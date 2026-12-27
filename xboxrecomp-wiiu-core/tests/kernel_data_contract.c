@@ -224,7 +224,13 @@ static void device_tests(XrImports *r){
     CHECK(load(m,dev+0x38,4)==0&&load(m,dev+0x38+124,4)==0);
     CHECK(call(r,65,6,(uint32_t[]){0x7900,128,0x7840,7,0,0x7854})==XR_NT_NAME_COLLISION);
     CHECK(call(r,17,1,(uint32_t[]){dev})==XR_NT_INVALID_PARAMETER);
+    CHECK(call(r,247,5,(uint32_t[]){0x7840,0x40,0,0,0x7854})==0&&load(m,0x7854,4)==dev&&load(m,dev+4,4)==2);
+    CHECK(call(r,68,1,(uint32_t[]){dev})==XR_NT_ACCESS_DENIED);
+    CHECK(xr_nt_reference_pointer(r->nt,m,dev)==0&&load(m,dev+4,4)==3);
+    CHECK(xr_nt_dereference_object(r->nt,m,dev)==0&&xr_nt_dereference_object(r->nt,m,dev)==0&&load(m,dev+4,4)==1);
+    CHECK(xr_nt_dereference_object(r->nt,m,dev)==XR_NT_INVALID_HANDLE);
     CHECK(call(r,68,1,(uint32_t[]){dev})==0&&call(r,68,1,(uint32_t[]){dev})==XR_NT_INVALID_HANDLE);
+    CHECK(call(r,247,5,(uint32_t[]){0x7840,0x40,0,0,0x7854})==XR_NT_NAME_NOT_FOUND&&load(m,0x7854,4)==0);
     CHECK(call(r,65,6,(uint32_t[]){0,70000,0,7,0,0x7850})==XR_NT_INVALID_PARAMETER);
     CHECK(call(r,3,6,(uint32_t[]){0,0,0x1234,0,0,0})==0);
     CHECK(call(r,2,4,(uint32_t[]){0,1,0,0x7850})==0&&load(m,0x7850,4)==0x1234);
@@ -254,6 +260,14 @@ static void nt_tests(XrImports *r,const char *root){
     CHECK(call(r,211,5,(uint32_t[]){h,0x5000,0x5100,8,14})==0&&load(m,0x5100,8)==4);
     XrVolumeInfo info;uint32_t volume=xr_nt_volume_info(r->nt,h,&info);
     if(report)fprintf(report,"volume_status=%08x\n",volume);
+    CHECK(volume==0&&info.total>0&&info.available<=info.total);
+    CHECK(call(r,200,10,(uint32_t[]){h,0,0,0,0x5000,0x90028,0,0,0,0})==0&&load(m,0x5004,4)==0);
+    CHECK(call(r,200,10,(uint32_t[]){h,0,0,0,0x5000,0x9003c,0,0,0x5100,2})==0&&load(m,0x5100,2)==0&&load(m,0x5004,4)==2);
+    CHECK(call(r,200,10,(uint32_t[]){h,0,0,0,0x5000,0x9003c,0,0,0x5100,1})==XR_NT_BUFFER_TOO_SMALL);
+    CHECK(call(r,200,10,(uint32_t[]){h,0,0,0,0x5000,0x1234,0,0,0,0})==XR_NT_NOT_SUPPORTED);
+    CHECK(call(r,252,1,(uint32_t[]){1})==0&&call(r,253,2,(uint32_t[]){0,0})==0);
+    CHECK(call(r,44,2,(uint32_t[]){7,0x5100})==7&&load(m,0x5100,1)==7);
+    CHECK(call(r,44,2,(uint32_t[]){32,0x5100})==0&&load(m,0x5100,1)==7);
     if(!volume)CHECK(info.available<=info.total);
     CHECK(call(r,218,5,(uint32_t[]){h,0x5000,0x5100,8,4})==0&&load(m,0x5100,4)==7&&load(m,0x5104,4)==0);
     CHECK(call(r,218,5,(uint32_t[]){h,0x5000,0x5100,24,3})==volume);

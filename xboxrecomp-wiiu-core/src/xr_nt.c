@@ -31,10 +31,11 @@ typedef struct Object {
 typedef struct Waiter { struct Waiter *next; OSEvent wake; bool granted,all,alertable; unsigned count,mode;OSThread *host; Object *objects[XR_NT_MAX_WAIT]; XrNtStatus result; } Waiter;
 typedef struct { Object *obj; uint32_t generation,key; } Slot;
 typedef struct {Object *obj;unsigned count;uint32_t address;} Ref;
-typedef struct {XrMemory *memory;XrGuestPages *pages;uint32_t address,size;char name[128];} Device;
+typedef struct {XrMemory *memory;XrGuestPages *pages;uint32_t address,size,refs;char name[128];} Device;
+typedef struct {uint32_t address,routine,context,vector,irql;bool connected,share;} Interrupt;
 typedef struct {XrDpcCall call;bool queued,active;} Dpc;
 typedef struct Critical {struct Critical *next;uint32_t guest;OSMutex mutex;OSThread *owner;unsigned depth,entrants;} Critical;
-struct XrNt { OSMutex lock;uint32_t av_saved,av_mode,av_step,av_format,av_pitch,av_frame;bool shutdown_requested,clock_override;uint64_t clock_value,clock_anchor;uint8_t smc_led_override,smc_led_states,smc_scratch,smc_version_index;Device devices[32];Critical *critical;unsigned critical_count; Slot slot[SLOTS];Object *links[26];Object *running[SLOTS];Object *owned_mutants;Ref reference[SLOTS];uint32_t next_reference;XrMemory *reference_memory; char mount[4][PATH_CAP]; Waiter *first,*last; Dpc dpc[SLOTS];uint8_t dpc_queue[SLOTS];unsigned dpc_count;bool dpc_pumping;XrMemory *dpc_memory; };
+struct XrNt { OSMutex lock,interrupt_lock;Interrupt interrupts[32];uint32_t av_saved,av_mode,av_step,av_format,av_pitch,av_frame;bool shutdown_requested,clock_override;uint64_t clock_value,clock_anchor;uint8_t smc_led_override,smc_led_states,smc_scratch,smc_version_index;Device devices[32];Critical *critical;unsigned critical_count; Slot slot[SLOTS];Object *links[26];Object *running[SLOTS];Object *owned_mutants;Ref reference[SLOTS];uint32_t next_reference;XrMemory *reference_memory; char mount[4][PATH_CAP]; Waiter *first,*last; Dpc dpc[SLOTS];uint8_t dpc_queue[SLOTS];unsigned dpc_count;bool dpc_pumping;XrMemory *dpc_memory; };
 
 static Object *make_object(Kind kind){
     Object *o=calloc(1,sizeof *o);if(o){o->kind=kind;o->refs=1;OSInitMutex(&o->lock);}return o;
@@ -86,7 +87,7 @@ XrNt *xr_nt_create(const XrMounts *m){
     if(!m)return NULL;
     const char *paths[]={m->d,m->t,m->u,m->z};XrNt *nt=calloc(1,sizeof *nt);if(!nt)return NULL;
     for(unsigned i=0;i<4;i++){if(!paths[i]||!*paths[i]||strlen(paths[i])>=PATH_CAP){free(nt);return NULL;}strcpy(nt->mount[i],paths[i]);}
-    OSInitMutex(&nt->lock);return nt;
+    OSInitMutex(&nt->lock);OSInitMutex(&nt->interrupt_lock);return nt;
 }
 XrNt *xr_nt_create_app_mounts(const char *root){
     if(!root||!*root||strlen(root)>PATH_CAP-8)return NULL;
@@ -386,9 +387,17 @@ XrNtStatus xr_nt_volume_info(XrNt *nt,XrHandle h,XrVolumeInfo *out){
     struct statvfs st;OSLockMutex(&o->lock);
     const char *path=o->kind==FILE_OBJECT?o->u.file.path:o->u.directory.path;
     XrNtStatus r=XR_NT_OK;
-    if(statvfs(path,&st))r=from_errno(errno);
+    if(statvfs(path,&st)){
+        /* SDK/Cemu SD backend may not expose statvfs. Report a virtual disk
+         * capacity only for a still-valid file/directory. Actual writes
+         * remain subject to the host filesystem and can fail independently. */
+        struct stat valid;
+        int rc=o->kind==FILE_OBJECT?fstat(o->u.file.fd,&valid):stat(path,&valid);
+        if(rc)r=from_errno(errno);
+        else{out->total=UINT64_C(8)*1024*1024*1024/16384;out->available=o->read_only_volume?0:out->total;}
+    }
     else{uint64_t block=st.f_frsize?st.f_frsize:st.f_bsize;if(!block||st.f_blocks>UINT64_MAX/block||st.f_bavail>UINT64_MAX/block)r=XR_NT_IO_ERROR;
-        else{out->total=(uint64_t)st.f_blocks*block/16384;out->available=o->read_only_volume?0:(uint64_t)st.f_bavail*block/16384;}}
+        else{out->total=(uint64_t)st.f_blocks*block/16384;out->available=o->read_only_volume?0:(uint64_t)st.f_bavail*block/16384;if(out->available>out->total)out->available=out->total;}}
     OSUnlockMutex(&o->lock);release(nt,o);return r;
 }
 XrNtStatus xr_nt_volume_device(XrNt *nt,XrHandle h,uint32_t *type,uint32_t *characteristics){
@@ -397,6 +406,16 @@ XrNtStatus xr_nt_volume_device(XrNt *nt,XrHandle h,uint32_t *type,uint32_t *char
     *type=o->read_only_volume?2u:7u; /* virtual CD-ROM view or disk view */
     *characteristics=o->read_only_volume?3u:0u;
     release(nt,o);return XR_NT_OK;
+}
+XrNtStatus xr_nt_fs_control(XrNt *nt,XrHandle h,uint32_t control,uint16_t *compression){
+    if(control!=0x90028u&&control!=0x9003cu)return XR_NT_NOT_SUPPORTED;
+    if(control==0x9003cu&&!compression)return XR_NT_INVALID_PARAMETER;
+    Object *o=acquire_filelike(nt,h);if(!o)return XR_NT_INVALID_HANDLE;
+    OSLockMutex(&o->lock);struct stat info;
+    int rc=o->kind==FILE_OBJECT?fstat(o->u.file.fd,&info):stat(o->u.directory.path,&info);
+    XrNtStatus st=rc?from_errno(errno):XR_NT_OK;
+    if(!st&&control==0x9003cu)*compression=0; /* virtual FATX view, uncompressed */
+    OSUnlockMutex(&o->lock);release(nt,o);return st;
 }
 XrNtStatus xr_nt_media_verify(XrNt *nt,XrHandle h){
     Object *o=acquire_filelike(nt,h);if(!o)return XR_NT_INVALID_HANDLE;
@@ -559,7 +578,7 @@ XrNtStatus xr_nt_dereference_object(XrNt *nt,XrMemory *m,uint32_t va){
     OSLockMutex(&nt->lock);Ref *r=find_reference(nt,va);XrNtStatus st=XR_NT_INVALID_HANDLE;
     if(r&&nt->reference_memory==m){Object *o=r->obj;if(--r->count==0){
         memset(xr_ram_span(m,va,XR_OBJECT_REGION_STRIDE),0,XR_OBJECT_REGION_STRIDE);o->shadow_mem=NULL;o->shadow_va=0;memset(r,0,sizeof *r);
-    }drop_locked(o);st=XR_NT_OK;}
+    }drop_locked(o);st=XR_NT_OK;}else for(unsigned i=0;i<32;i++){Device *d=&nt->devices[i];if(d->address==va&&d->memory==m&&d->refs){--d->refs;xr_guest_store(m,va+4,4,d->refs+1);st=XR_NT_OK;break;}}
     OSUnlockMutex(&nt->lock);return st;
 }
 /* Read-only virtual configuration, not console EEPROM decryption. No policy,
@@ -571,7 +590,7 @@ XrNtStatus xr_nt_query_setting(XrNt *nt,uint32_t index,uint32_t *value){
 XrNtStatus xr_nt_reference_pointer(XrNt *nt,XrMemory *m,uint32_t va){
     if(!nt||!m)return XR_NT_INVALID_PARAMETER;
     OSLockMutex(&nt->lock);Ref *r=find_reference(nt,va);XrNtStatus st=XR_NT_INVALID_HANDLE;
-    if(r&&nt->reference_memory==m){if(r->obj->refs==UINT_MAX)st=XR_NT_NO_MEMORY;else{r->obj->refs++;r->count++;st=XR_NT_OK;}}
+    if(r&&nt->reference_memory==m){if(r->obj->refs==UINT_MAX)st=XR_NT_NO_MEMORY;else{r->obj->refs++;r->count++;st=XR_NT_OK;}}else for(unsigned i=0;i<32;i++){Device *d=&nt->devices[i];if(d->address==va&&d->memory==m){if(d->refs>=UINT_MAX-1)st=XR_NT_NO_MEMORY;else{++d->refs;xr_guest_store(m,va+4,4,d->refs+1);st=XR_NT_OK;}break;}}
     OSUnlockMutex(&nt->lock);return st;
 }
 /* Named symbolic links only alias non-reserved drive letters onto the fixed
@@ -806,7 +825,7 @@ XrNtStatus xr_nt_device_delete(XrNt *nt,XrMemory *m,XrGuestPages *pages,uint32_t
     if(!nt||!m||!pages||!address)return XR_NT_INVALID_PARAMETER;
     OSLockMutex(&nt->lock);XrNtStatus st=XR_NT_INVALID_HANDLE;
     for(unsigned i=0;i<32;i++){Device *d=&nt->devices[i];if(d->address==address&&d->memory==m&&d->pages==pages){
-        if(xr_pages_free_device(pages,address)){memset(d,0,sizeof *d);st=XR_NT_OK;}
+        if(!d->refs&&xr_pages_free_device(pages,address)){memset(d,0,sizeof *d);st=XR_NT_OK;}
         else st=XR_NT_ACCESS_DENIED;
         break;
     }}
@@ -899,3 +918,56 @@ XrNtStatus xr_nt_pci_access(XrNt *nt,XrMemory *m,uint32_t bus,uint32_t slot,uint
     if(!write&&!st&&!xr_memory_write(m,buffer,data,bytes))st=XR_NT_INVALID_PARAMETER;
     OSUnlockMutex(&nt->lock);return st;
 }
+/* Name lookup for locally created devices only; names are counted ANSI.
+ * No arbitrary guest object pointers become references. */
+XrNtStatus xr_nt_reference_name(XrNt *nt,XrMemory *m,const uint32_t *a){
+    uint64_t len,cap,buf;char name[128];
+    if(!nt||!m||!a[0]||!a[4]||a[4]>XR_KERNEL_DATA_BASE-4||!xr_ram_span(m,a[4],4)||
+       !xr_guest_load(m,a[0],2,&len)||!xr_guest_load(m,a[0]+2,2,&cap)||!xr_guest_load(m,a[0]+4,4,&buf)||
+       !len||len>cap||len>=sizeof name||!buf||!xr_ram_span(m,(uint32_t)buf,(size_t)len)||
+       !xr_memory_read(m,(uint32_t)buf,name,(size_t)len)||memchr(name,0,(size_t)len))return XR_NT_INVALID_PARAMETER;
+    name[len]=0;
+    if((a[1]&~0x40u)||a[3])return XR_NT_NOT_SUPPORTED;
+    OSLockMutex(&nt->lock);XrNtStatus st=XR_NT_NAME_NOT_FOUND;uint32_t result=0;
+    for(unsigned i=0;i<32;i++){
+        Device *d=&nt->devices[i];if(!d->address||d->memory!=m||!d->name[0])continue;
+        if((a[1]&0x40u)?strcasecmp(d->name,name):strcmp(d->name,name))continue;
+        if(a[2])st=XR_NT_OBJECT_TYPE_MISMATCH;
+        else if(d->refs>=UINT_MAX-1)st=XR_NT_NO_MEMORY;
+        else if(a[4]>=d->address&&a[4]<d->address+d->size)st=XR_NT_INVALID_PARAMETER;
+        else{++d->refs;result=d->address;xr_guest_store(m,result+4,4,d->refs+1);st=XR_NT_OK;}
+        break;
+    }
+    xr_guest_store(m,a[4],4,result);OSUnlockMutex(&nt->lock);return st;
+}
+static Interrupt *interrupt_find(XrNt *nt,uint32_t address){
+    for(unsigned i=0;i<32;i++)if(nt->interrupts[i].address==address)return &nt->interrupts[i];
+    return NULL;
+}
+XrNtStatus xr_nt_interrupt_init(XrNt *nt,XrMemory *m,const uint32_t *a){
+    if(!nt||!m||!a[0]||(a[0]&3)||a[0]>XR_KERNEL_DATA_BASE-44||!xr_ram_span(m,a[0],44)||
+        !a[1]||!xr_ram_span(m,a[1],1)||a[3]>=32||a[4]<2||a[4]>31||a[5]>1||a[6]>1)return XR_NT_INVALID_PARAMETER;
+    OSLockMutex(&nt->interrupt_lock);Interrupt *i=interrupt_find(nt,a[0]);XrNtStatus st=XR_NT_NO_MEMORY;
+    if(i&&i->connected)st=XR_NT_ACCESS_DENIED;
+    else{
+        if(!i)for(unsigned j=0;j<32;j++)if(!nt->interrupts[j].address){i=&nt->interrupts[j];break;}
+        if(i){*i=(Interrupt){.address=a[0],.routine=a[1],.context=a[2],.vector=a[3],.irql=a[4],.share=a[6]!=0};
+            memset(xr_ram_span(m,a[0],44),0,44);
+            xr_guest_store(m,a[0],4,a[1]);xr_guest_store(m,a[0]+4,4,a[2]);xr_guest_store(m,a[0]+8,4,a[3]);st=XR_NT_OK;}
+    }
+    OSUnlockMutex(&nt->interrupt_lock);return st;
+}
+bool xr_nt_interrupt_connect(XrNt *nt,XrMemory *m,uint32_t address,bool connect){
+    if(!nt||!m||!address||!xr_ram_span(m,address,44))return false;
+    OSLockMutex(&nt->interrupt_lock);Interrupt *i=interrupt_find(nt,address);bool ok=i&&i->connected!=connect;
+    if(ok&&connect)for(unsigned j=0;j<32;j++){Interrupt *other=&nt->interrupts[j];if(other!=i&&other->connected&&other->vector==i->vector&&(!i->share||!other->share)){ok=false;break;}}
+    if(ok)i->connected=connect;
+    OSUnlockMutex(&nt->interrupt_lock);return ok;
+}
+bool xr_nt_interrupt_enter(XrNt *nt,XrMemory *m,uint32_t address,uint32_t *irql){
+    if(!nt||!m||!address||!irql||!xr_ram_span(m,address,44))return false;
+    OSLockMutex(&nt->interrupt_lock);Interrupt *i=interrupt_find(nt,address);
+    if(!i||!i->connected){OSUnlockMutex(&nt->interrupt_lock);return false;}
+    *irql=i->irql;return true;
+}
+void xr_nt_interrupt_leave(XrNt *nt){OSUnlockMutex(&nt->interrupt_lock);}

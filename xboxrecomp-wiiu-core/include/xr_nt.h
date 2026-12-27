@@ -111,6 +111,8 @@ XrNtStatus xr_nt_open_directory(XrNt *nt,const char *guest,XrHandle *out);
 XrNtStatus xr_nt_query_directory(XrNt *nt,XrHandle handle,const char *pattern,bool restart,size_t capacity,char name[256],XrFileAttributes *attributes,size_t *length);
 XrNtStatus xr_nt_handle_attributes(XrNt *nt,XrHandle handle,XrFileAttributes *out);
 XrNtStatus xr_nt_volume_device(XrNt *nt,XrHandle handle,uint32_t *type,uint32_t *characteristics);
+/* Virtual filesystem controls: read-only metadata only. */
+XrNtStatus xr_nt_fs_control(XrNt *nt,XrHandle handle,uint32_t control,uint16_t *compression);
 XrNtStatus xr_nt_media_verify(XrNt *nt,XrHandle handle);
 XrNtStatus xr_nt_file_info(XrNt *nt,XrHandle handle,XrFileInfo *out);
 XrNtStatus xr_nt_file_set_position(XrNt *nt,XrHandle handle,uint64_t position);

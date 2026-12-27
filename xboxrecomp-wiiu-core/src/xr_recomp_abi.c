@@ -144,7 +144,7 @@ bool xr_recomp_try_icall(uint32_t a){
     if(kernel)t->frame.esp+=4;
     if(xr_icall(c->calls,c->imports,t,a)){
         unsigned ordinal=(a-0xfe000000u)/4;
-        if(kernel&&(ordinal==238||ordinal==99||ordinal==158||ordinal==159||ordinal==233||ordinal==234||ordinal==235))return xr_recomp_pump_dpcs();
+        if(kernel&&(ordinal==161||ordinal==238||ordinal==99||ordinal==158||ordinal==159||ordinal==233||ordinal==234||ordinal==235))return xr_recomp_pump_dpcs();
         return true;
     }
     if(kernel)t->frame.esp=sp;
@@ -153,10 +153,11 @@ bool xr_recomp_try_icall(uint32_t a){
 }
 bool xr_recomp_pump_dpcs(void){
     CPUContext *c=xr_recomp_current();XrGuestThread *t=c->thread;
+    uint64_t irql=0;if(!xr_fs_load(c->thread,0x24,1,&irql))return false;if(irql>=2||c->in_dpc)return true;
     XrNt *nt=c->imports->nt;if(!xr_nt_dpc_begin(nt))return true;
     XrDpcCall call;bool ok=true;
     for(unsigned i=0;i<32&&xr_nt_dpc_next(nt,&call);i++){
-        CPUContext saved=*c;XrGuestThread original=*t;c->in_dpc=true;uint32_t sp=t->frame.esp;
+        CPUContext saved=*c;XrGuestThread original=*t;c->in_dpc=true;xr_fs_store(t,0x24,1,2);uint32_t sp=t->frame.esp;
         if(sp<20||sp-20<t->stack||sp>t->stack+t->stack_size||!xr_ram_span(t->memory,sp-20,20))ok=false;
         else{
             const uint32_t args[]={0,call.address,call.context,call.arg1,call.arg2};
@@ -164,7 +165,7 @@ bool xr_recomp_pump_dpcs(void){
             t->frame.esp=sp-20;
             ok=xr_recomp_try_icall(call.routine)&&t->frame.esp==sp;
         }
-        *t=original;*c=saved;xr_nt_dpc_finish(nt,call.address);
+        *t=original;*c=saved;xr_fs_store(t,0x24,1,irql);xr_nt_dpc_finish(nt,call.address);
         if(!ok)break;
     }
     xr_nt_dpc_end(nt);return ok;
@@ -249,6 +250,66 @@ uint32_t xr_recomp_firmware_return(XrImports *r,uint32_t routine){
     CPUContext *c=OSGetThreadSpecific(SLOT);
     if(!c||c->imports!=r||!c->termination||c->in_dpc||routine!=0)return XR_NT_NOT_SUPPORTED;
     xr_nt_request_shutdown(r->nt);return xr_recomp_system_thread_terminate(r,0);
+}
+/* IRQL is guest thread state, not a request to mask physical Wii U interrupts. */
+uint32_t xr_recomp_irql(XrImports *r,uint32_t level,bool raise){
+    CPUContext *c=OSGetThreadSpecific(SLOT);uint64_t old;
+    if(!c||c->imports!=r||level>31||!xr_fs_load(c->thread,0x24,1,&old)||old>31||
+       (raise?level<old:level>old))return XR_NT_INVALID_PARAMETER;
+    xr_fs_store(c->thread,0x24,1,level);return raise?(uint32_t)old:XR_NT_OK;
+}
+uint32_t xr_recomp_sync_interrupt(XrImports *r,const uint32_t *a){
+    CPUContext *c=OSGetThreadSpecific(SLOT);
+    if(!c||c->imports!=r||!xr_icall_has_target(c->calls,a[1]))return 0;
+    XrGuestThread *t=c->thread;uint32_t sp=t->frame.esp,level;
+    uint64_t old;
+    if(sp<8||sp-8<t->stack||sp>t->stack+t->stack_size||!xr_ram_span(t->memory,sp-8,8)||
+       !xr_fs_load(t,0x24,1,&old)||!xr_nt_interrupt_enter(r->nt,r->memory,a[0],&level))return 0;
+    if(old>level){xr_nt_interrupt_leave(r->nt);return 0;}
+    CPUContext saved=*c;XrGuestThread original=*t;
+    c->in_dpc=true;xr_fs_store(t,0x24,1,level);
+    xr_guest_store(t->memory,sp-8,4,0);xr_guest_store(t->memory,sp-4,4,a[2]);t->frame.esp=sp-8;
+    bool ok=xr_recomp_try_icall(a[1])&&t->frame.esp==sp;uint32_t result=t->frame.eax&255u;
+    *t=original;*c=saved;xr_fs_store(t,0x24,1,old);xr_nt_interrupt_leave(r->nt);
+    return ok&&result!=0;
+}
+uint32_t xr_recomp_bugcheck(XrImports *r,uint32_t code){
+    CPUContext *c=OSGetThreadSpecific(SLOT);
+    if(!c||c->imports!=r||!c->termination||c->in_dpc)return XR_NT_NOT_SUPPORTED;
+    fprintf(stderr,"guest bugcheck: %08" PRIx32 "\n",code);
+    xr_nt_request_shutdown(r->nt);return xr_recomp_system_thread_terminate(r,code);
+}
+/* Bounded cdecl decoder: never pass a guest format string to host printf.
+ * Deliberately supports only plain scalar conversions, with no %n or floats. */
+static bool debug_char(XrMemory *m,uint32_t a,char *out){
+    uint64_t v;if(!a||!xr_ram_span(m,a,1)||!xr_guest_load(m,a,1,&v))return false;*out=(char)v;return true;
+}
+uint32_t xr_recomp_dbgprint(XrImports *r,uint32_t stack){
+    uint64_t fmt;char line[512];size_t used=0;unsigned arg=0;
+    if(!stack||!xr_ram_span(r->memory,stack,4)||!xr_guest_load(r->memory,stack,4,&fmt)||!fmt)return XR_NT_INVALID_PARAMETER;
+    for(unsigned i=0;i<256;i++){
+        char ch;if(!debug_char(r->memory,(uint32_t)fmt+i,&ch))return XR_NT_INVALID_PARAMETER;
+        if(!ch){line[used]=0;fprintf(stderr,"%s",line);return XR_NT_OK;}
+        if(ch!='%'){if(used+1>=sizeof line)return XR_NT_BUFFER_TOO_SMALL;line[used++]=ch;continue;}
+        if(++i>=256||!debug_char(r->memory,(uint32_t)fmt+i,&ch))return XR_NT_INVALID_PARAMETER;
+        if(ch=='%'){if(used+1>=sizeof line)return XR_NT_BUFFER_TOO_SMALL;line[used++]='%';continue;}
+        uint64_t raw;if(++arg>16||!xr_ram_span(r->memory,stack+arg*4,4)||!xr_guest_load(r->memory,stack+arg*4,4,&raw))return XR_NT_INVALID_PARAMETER;
+        uint32_t val=(uint32_t)raw;char tmp[32];int n=0;
+        if(ch=='s'){
+            for(unsigned j=0;j<128;j++){char c;if(!debug_char(r->memory,val+j,&c))return XR_NT_INVALID_PARAMETER;if(!c)break;
+                if(j==127||used+1>=sizeof line)return XR_NT_BUFFER_TOO_SMALL;
+                line[used++]=c;}
+            continue;
+        }
+        switch(ch){case 'd':case 'i':n=snprintf(tmp,sizeof tmp,"%d",(int32_t)val);break;
+            case 'u':n=snprintf(tmp,sizeof tmp,"%u",val);break;
+            case 'x':n=snprintf(tmp,sizeof tmp,"%x",val);break;case 'X':n=snprintf(tmp,sizeof tmp,"%X",val);break;
+            case 'p':n=snprintf(tmp,sizeof tmp,"0x%08x",val);break;
+            case 'c':tmp[0]=(char)val;n=1;break;default:return XR_NT_NOT_SUPPORTED;}
+        if(n<0||(size_t)n>=sizeof tmp||used+(size_t)n>=sizeof line)return XR_NT_BUFFER_TOO_SMALL;
+        memcpy(line+used,tmp,(size_t)n);used+=(size_t)n;
+    }
+    return XR_NT_BUFFER_TOO_SMALL;
 }
 void xr_recomp_icall(uint32_t a){if(!xr_recomp_try_icall(a))abort();}
 

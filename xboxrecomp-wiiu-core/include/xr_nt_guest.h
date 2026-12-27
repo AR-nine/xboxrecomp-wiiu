@@ -39,6 +39,12 @@ bool xr_nt_dpc_begin(XrNt *nt);
 bool xr_nt_dpc_next(XrNt *nt,XrDpcCall *call);
 void xr_nt_dpc_finish(XrNt *nt,uint32_t va);
 void xr_nt_dpc_end(XrNt *nt);
+/* Cooperative interrupt registry. No physical interrupt delivery. */
+XrNtStatus xr_nt_interrupt_init(XrNt *nt,XrMemory *m,const uint32_t *args);
+bool xr_nt_interrupt_connect(XrNt *nt,XrMemory *m,uint32_t address,bool connect);
+bool xr_nt_interrupt_enter(XrNt *nt,XrMemory *m,uint32_t address,uint32_t *irql);
+void xr_nt_interrupt_leave(XrNt *nt);
+XrNtStatus xr_nt_reference_name(XrNt *nt,XrMemory *m,const uint32_t *args);
 #ifdef __cplusplus
 }
 #endif

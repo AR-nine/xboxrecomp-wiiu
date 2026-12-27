@@ -2,6 +2,10 @@
 #include <string.h>
 #include <coreinit/time.h>
 #include <coreinit/thread.h>
+uint32_t xr_recomp_irql(XrImports *r,uint32_t level,bool raise);
+uint32_t xr_recomp_sync_interrupt(XrImports *r,const uint32_t *a);
+uint32_t xr_recomp_bugcheck(XrImports *r,uint32_t code);
+uint32_t xr_recomp_dbgprint(XrImports *r,uint32_t stack);
 uint32_t xr_recomp_firmware_return(XrImports *r,uint32_t routine);
 uint32_t xr_recomp_system_thread_create(XrImports *r,const uint32_t *a);
 uint32_t xr_recomp_system_thread_terminate(XrImports *r,uint32_t status);
@@ -28,6 +32,27 @@ static XrNtStatus many(XrImports *r,uint32_t count,uint32_t va,uint32_t type,uin
 static uint32_t invoke(XrImports *r,unsigned ord,const uint32_t *a){
     XrMemory *m=r->memory;XrNt *nt=r->nt;XrHandle h;uint32_t v,p,actual;bool prev;XrNtStatus st;
     switch(ord){
+    case 44:
+        if(a[0]>=32||!ptr(m,a[1],1))return 0;
+        xr_guest_store(m,a[1],1,a[0]);return a[0];
+    case 95:return xr_recomp_bugcheck(r,a[0]);
+    case 98:case 100:return xr_nt_interrupt_connect(nt,m,a[0],ord==98);
+    case 109:return xr_nt_interrupt_init(nt,m,a);
+    case 129:return xr_recomp_irql(r,2,true);
+    case 153:return xr_recomp_sync_interrupt(r,a);
+    case 247:return xr_nt_reference_name(nt,m,a);
+    case 252:return a[0]<=1?0:XR_NT_INVALID_PARAMETER; /* virtual offline PHY */
+    case 253:return a[0]<=1&&!a[1]?XR_NT_OK:XR_NT_NOT_SUPPORTED;
+    case 200:{
+        if(!ptr(m,a[4],8))return XR_NT_INVALID_PARAMETER;
+        uint32_t size=0;uint16_t compression=0;
+        if(a[1]||a[2]||a[3]||a[6]||a[7])st=XR_NT_NOT_SUPPORTED;
+        else if(a[5]==0x9003cu&&(a[9]<2||!ptr(m,a[8],2)))st=XR_NT_BUFFER_TOO_SMALL;
+        else if(a[5]==0x90028u&&(a[8]||a[9]))st=XR_NT_INVALID_PARAMETER;
+        else if(!(st=xr_nt_fs_control(nt,a[0],a[5],&compression))&&a[5]==0x9003cu){
+            xr_guest_store(m,a[8],2,compression);size=2;
+        }
+        put32(m,a[4],st);put32(m,a[4]+4,size);return st;}
     case 1:return xr_nt_av_saved(nt);
     case 2:
         if(a[3]&&!ptr(m,a[3],4))return XR_NT_INVALID_PARAMETER;
@@ -260,6 +285,8 @@ bool xr_import_dispatch_ecx(XrImports *r,unsigned ordinal,XrImportFrame *f,uint3
     const Entry *e=NULL;for(unsigned i=0;i<sizeof entries/sizeof *entries;i++)if(entries[i].ordinal==ordinal){e=&entries[i];break;}
     if(!e||(e->argc&&!ptr(r->memory,f->esp,e->argc*4))||f->esp>UINT32_MAX-e->argc*4)return false;
     if(ordinal==126||ordinal==127){uint64_t t=ordinal==126?(uint64_t)OSGetSystemTime():OSTimerClockSpeed;f->eax=(uint32_t)t;f->edx=(uint32_t)(t>>32);return true;}
+    if(ordinal==8){f->eax=xr_recomp_dbgprint(r,f->esp);return true;} /* cdecl variadic: caller pops args */
+    if(ordinal==160||ordinal==161){f->eax=xr_recomp_irql(r,ecx&255u,ordinal==160);return true;}
     if(ordinal==250||ordinal==251){f->eax=ordinal==250?xr_nt_dereference_object(r->nt,r->memory,ecx):xr_nt_reference_pointer(r->nt,r->memory,ecx);return true;}
     uint32_t a[10];for(unsigned i=0;i<e->argc;i++)if(!get32(r->memory,f->esp+i*4,&a[i]))return false;
     f->eax=invoke(r,ordinal,a);f->esp+=e->argc*4;return true;

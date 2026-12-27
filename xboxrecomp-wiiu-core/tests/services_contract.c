@@ -50,6 +50,8 @@ static void system_worker(void){
     }
     g_esp+=12;
 }
+static void interrupt_sync(void){MEM32(0x7680)=MEM8(g_fs_base+0x24);MEM32(0x7684)=MEM32(g_esp+4);g_eax=1;g_esp+=8;}
+static void bugcheck_entry(void){PUSH32(g_esp,0x1234);PUSH32(g_esp,0);xr_recomp_icall(0xfe000000u+95*4);MEM32(0x7688)=1;g_esp+=4;}
 static void firmware_exit(void){
     PUSH32(g_esp,0);PUSH32(g_esp,0);xr_recomp_icall(0xfe000000u+49*4);
     MEM32(0x7500)=1;g_esp+=4; /* must never return from firmware request */
@@ -60,11 +62,11 @@ static bool read_port(void *p,uint32_t a,unsigned n,uint64_t *v){Port *s=p;if(a!
 static bool write_port(void *p,uint32_t a,unsigned n,uint64_t v){Port *s=p;if(a!=0xcf8)return false;s->port=a;s->width=n;s->writes++;s->value=(uint32_t)v;return true;}
 static void run(XrMemory *m,const char *root){
     XrGuestPages *pages=xr_pages_create(m,0x200000,0x200000);XrMounts mounts={root,root,root,root};XrNt *nt=xr_nt_create(&mounts);
-    XrGuestThread t={0},other={0};CPUContext ctx={0};XrImports imports={m,nt,pages};XrIcallTable *calls=xr_icall_create(5);
+    XrGuestThread t={0},other={0};CPUContext ctx={0};XrImports imports={m,nt,pages};XrIcallTable *calls=xr_icall_create(7);
     CHECK(pages&&nt&&calls);if(!pages||!nt||!calls)goto done;
     CHECK(xr_thread_guest_init(&t,m,pages,65536,0,0,0));CHECK(xr_thread_guest_init(&other,m,pages,65536,0,0,0));
     CHECK(xr_icall_add_manual(calls,0x11000,manual_a));CHECK(xr_icall_add_manual(calls,0x11004,manual_b));
-    CHECK(xr_icall_add_manual(calls,0x1100c,manual_dpc));CHECK(xr_icall_add_manual(calls,0x11010,system_worker));CHECK(xr_icall_add_manual(calls,0x11018,firmware_exit));CHECK(!xr_icall_lookup_manual(calls,0x11000));CHECK(xr_icall_seal(calls));
+    CHECK(xr_icall_add_manual(calls,0x1100c,manual_dpc));CHECK(xr_icall_add_manual(calls,0x11010,system_worker));CHECK(xr_icall_add_manual(calls,0x11018,firmware_exit));CHECK(!xr_icall_lookup_manual(calls,0x11000));CHECK(xr_icall_add_manual(calls,0x1101c,interrupt_sync));CHECK(xr_icall_add_manual(calls,0x11020,bugcheck_entry));CHECK(xr_icall_seal(calls));
     bool attached=xr_recomp_attach(&ctx,&t,&imports,calls);CHECK(attached);if(!attached)goto done;
     uint32_t sp=g_esp;set_regs(100);CHECK(regs_equal(100)&&g_fs_base==t.fs);
     XrHandle self=0;uint32_t object=0;int32_t old=99;int64_t zero=0;
@@ -86,6 +88,24 @@ static void run(XrMemory *m,const char *root){
     CHECK(xr_nt_dpc_insert(nt,0x7000,10,20));
     CHECK(xr_recomp_pump_dpcs()&&dpc_calls==1&&dpc_args[0]==0x7000&&dpc_args[1]==0x1234&&dpc_args[2]==10&&dpc_args[3]==20);
     CHECK(regs_equal(100)&&g_esp==sp&&MEM8(0x7002)==0);
+    PUSH32(g_esp,0);CHECK(xr_recomp_try_icall(0xfe000000u+129*4)&&g_eax==0&&g_esp==sp&&MEM8(g_fs_base+0x24)==2);
+    CHECK(xr_nt_dpc_insert(nt,0x7000,11,22)&&xr_recomp_pump_dpcs()&&MEM8(0x7002)==1);
+    g_ecx=0;PUSH32(g_esp,0);CHECK(xr_recomp_try_icall(0xfe000000u+161*4)&&g_esp==sp&&MEM8(g_fs_base+0x24)==0&&MEM8(0x7002)==0);
+    g_ecx=4;PUSH32(g_esp,0);CHECK(xr_recomp_try_icall(0xfe000000u+160*4)&&g_eax==0&&MEM8(g_fs_base+0x24)==4);
+    g_ecx=0;PUSH32(g_esp,0);CHECK(xr_recomp_try_icall(0xfe000000u+161*4)&&MEM8(g_fs_base+0x24)==0);
+    uint32_t intr[]={0x7700,0x1101c,0xfeed,7,7,0,0};
+    for(unsigned i=7;i;i--)PUSH32(g_esp,intr[i-1]);
+    PUSH32(g_esp,0);CHECK(xr_recomp_try_icall(0xfe000000u+109*4)&&g_eax==0&&g_esp==sp&&MEM32(0x7708)==7);
+    PUSH32(g_esp,0x7700);PUSH32(g_esp,0);CHECK(xr_recomp_try_icall(0xfe000000u+98*4)&&g_eax==1&&g_esp==sp);
+    CHECK(!xr_nt_interrupt_connect(nt,m,0x7700,true));
+    PUSH32(g_esp,0xabcdef);PUSH32(g_esp,0x1101c);PUSH32(g_esp,0x7700);PUSH32(g_esp,0);
+    CHECK(xr_recomp_try_icall(0xfe000000u+153*4)&&g_eax==1&&g_esp==sp&&MEM32(0x7680)==7&&MEM32(0x7684)==0xabcdef&&MEM8(g_fs_base+0x24)==0);
+    PUSH32(g_esp,0x7700);PUSH32(g_esp,0);CHECK(xr_recomp_try_icall(0xfe000000u+100*4)&&g_eax==1&&g_esp==sp);
+    CHECK(!xr_nt_interrupt_connect(nt,m,0x7700,false));
+    memcpy(XBOX_PTR_BYTES(0x7800,9),"dbg %x\n",8);
+    PUSH32(g_esp,0x1234);PUSH32(g_esp,0x7800);PUSH32(g_esp,0);
+    CHECK(xr_recomp_try_icall(0xfe000000u+8*4)&&g_eax==0&&g_esp==sp-8);g_esp=sp;
+    dpc_calls--;set_regs(100);
     CHECK(xr_ke_timer_init(nt,0x7100,false)==0);
     CHECK(xr_ke_timer_set_dpc(nt,0x7100,0,0,0x7000,NULL)==0);
     CHECK(xr_recomp_pump_dpcs()&&dpc_calls==2&&dpc_args[2]==0&&dpc_args[3]==0);
@@ -186,6 +206,7 @@ static void run(XrMemory *m,const char *root){
     CHECK(xr_recomp_try_icall(0xfe000000u+255*4)&&g_eax==0&&g_esp==sp);
     child=MEM32(0x7200);CHECK(xr_nt_wait(nt,child,&zero)==XR_NT_TIMEOUT);
     uint32_t shutdown_code=99;CHECK(!xr_nt_shutdown_pending(nt)&&xr_recomp_run_entry(0x11018,NULL,0,&shutdown_code)&&shutdown_code==0&&xr_nt_shutdown_pending(nt)&&MEM32(0x7500)==0&&g_esp==sp);
+    uint32_t bugcode=0;CHECK(xr_recomp_run_entry(0x11020,NULL,0,&bugcode)&&bugcode==0x1234&&MEM32(0x7688)==0&&g_esp==sp);
     CHECK(xr_recomp_detach(&ctx));CHECK(!recomp_lookup_manual(0x11000));
     uint64_t canceled_marker=1;CHECK(xr_nt_wait(nt,child,&zero)==0&&xr_guest_load(m,0x7540,4,&canceled_marker)&&canceled_marker==0&&xr_nt_close(nt,child)==0);
     CHECK(xr_nt_wait_many(nt,&self,1,false,true,&zero)==0);

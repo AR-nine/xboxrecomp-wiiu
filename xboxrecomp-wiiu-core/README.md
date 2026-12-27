@@ -18,18 +18,18 @@ and selected file information classes, recursive critical sections over
 OSMutex, and notification/synchronization timers with relative due times and
 optional periods. Timer expiration is evaluated during waits and cooperative DPC safe points;
 absolute deadlines, actual MMU
-protection and physical device model are not implemented here. File-volume capacity is conditional on statvfs; the virtual device-class query is supported. Unsupported cases return errors rather than
+protection and physical device model are not implemented here. File-volume reports host capacity when available, otherwise virtual 8 GiB geometry; device-class query is supported. Unsupported cases return errors rather than
 success-only stubs. The virtual hardware profile is not a physical Xbox.
 
 `XR_FULL_KERNEL` remains FALSE.
 
-Cemu 2.6 independent contracts: kernel data 851/851, XBE 121/121,
-imports 134/134, services 232/232, CafeOS core 25/25, NT 75/75, vector 43/43.
+Cemu 2.6 independent contracts: kernel data 945/945, XBE 121/121,
+imports 134/134, services 261/261, CafeOS core 25/25, NT 75/75, vector 43/43.
 These are generic subsystem checks, not a full-title execution test.
 
 ### Extended independent runtime services
 
-The manifests now register 118 callable ordinals and 14 default-available data
+The manifests now register 132 callable ordinals and 14 default-available data
 exports; external data remains opt-in and the IDE channel is the synchronous VFS subset.
 New services implement guest-arena page pins (including nested pins and atomic
 range validation), allocation statistics, per-runtime AV saved-data addresses,
@@ -39,7 +39,7 @@ image/cache pages outside it are not tracked. POSIX ctime is a creation-time
 surrogate, and file attributes are a subset. No new title-specific behavior or
 console keys are supplied. The diagnostic `xr_import_preflight` RPX reads
 `xr-preflight-input.xbe` from SD and writes `xr-import-preflight.txt`. It never
-starts guest execution. Cemu 2.6 generic tests: 1481/1481 checks passed (including 43 vector checks).
+starts guest execution. Cemu 2.6 generic tests: 1604/1604 checks passed (including 43 vector checks).
 
 ### Optional kernel data provisioning and object references
 
@@ -94,7 +94,7 @@ yield, delay and wait imports (or an explicit pump). Each callback gets its four
 arguments on the guest stack; the interrupted guest register context is restored.
 Relative timers may queue a registered DPC with zero system arguments, evaluated
 at the same safe points and during timer waits. This is cooperative, not an
-OSAlarm/interrupt worker: no real IRQL, pre-emption, arbitrary asynchronous
+OSAlarm/interrupt worker: guest-only IRQL, no physical interrupt pre-emption, arbitrary asynchronous
 execution, or guarantee of progress while all guest threads block. Callback
 dispatch/stack failure is reported; no unconditional success stubs are installed.
 
@@ -135,9 +135,7 @@ DeviceQueue list at offsets 0x28/0x2c, corresponding to the upstream synchronous
 host-backed disk model. It is not a physical ATA controller. IoCreateDevice and
 IoDeleteDevice manage bounded guest DEVICE_OBJECT headers, zeroed extensions
 and a local named-device reservation registry with dedicated page ownership.
-No guest driver registration, device-stack traversal, driver StartIo, general
-IRP allocation/dispatch/completion, or device object references by name are
-claimed. HalReturnToFirmware supports only the guest halt routine; it and
+No guest driver registration, device-stack traversal, driver StartIo or general IRP allocation/dispatch/completion is claimed. Named local devices can now be referenced by name or pointer and cannot be deleted while references remain. HalReturnToFirmware supports only the guest halt routine; it and
 HalInitiateShutdown request virtual runtime shutdown and unwind an owned entry,
 without powering off or rebooting the host. No shutdown notification callbacks
 are emulated. AV mode/query state and a small synthetic SMBus register profile
@@ -149,16 +147,45 @@ Directory handles support existing synchronous read-only opens, ANSI
 case-insensitive wildcard enumeration (one entry per query, cursor shared by
 duplicates, restart and retry on short output). NtQueryInformationFile basic
 and network-open classes are added. NtQueryVolumeInformationFile supports
-virtual device type and characteristics; size queries use statvfs only when
-available, and return the real error when not. Cemu SD still does not expose
-statvfs capacity. NtDeviceIoControlFile supports only virtual CD-ROM/media
-check-verify on read-only D mounts. Other IOCTLs, APC, async, rename and arbitrary
+virtual device type and characteristics; size queries use statvfs when available. If capacity is unavailable but the opened object still exists, report a synthetic 8 GiB virtual volume with 512-byte sectors and 32 sectors per allocation unit. Read-only D mounts report zero free units. This does not reserve physical SD space; writes remain subject to the underlying filesystem. NtDeviceIoControlFile supports only virtual CD-ROM/media
+check-verify on read-only D mounts. NtFsControlFile implements IS_VOLUME_MOUNTED and GET_COMPRESSION (uncompressed virtual filesystem). Other IOCTLs, APC, async, rename and arbitrary
 FS controls are rejected. NtSetSystemTime adjusts only a per-runtime virtual
 wall clock; KeQuerySystemTime reads it, not the host clock. Relative timers,
 TSC, host timestamps and host settings are unaffected.
 
-Cemu 2.6 independent regression: kernel data 851/851, services 232/232,
+Cemu 2.6 independent regression: kernel data 945/945, services 261/261,
 XBE 121/121, imports 134/134, CafeOS core 25/25, NT 75/75, vector 43/43;
-total 1481/1481. The generic import preflight remains read-only and never runs
+total 1604/1604. The generic import preflight remains read-only and never runs
 guest code. Manifest counts describe registered subsets, not full argument
 or platform compatibility.
+### Cooperative IRQL, interrupt synchronization and diagnostics
+
+KfRaiseIrql/KfLowerIrql use the guest ECX fastcall argument and update the
+thread-local PCR byte at FS:0x24. KeRaiseIrqlToDpcLevel returns the prior level.
+Invalid transitions are rejected; DPC safe-point pumping is deferred at level
+2 or higher and resumes on lowering. DPC callbacks run at level 2. Interrupt
+initialization and connect/disconnect use a bounded per-runtime registry,
+including shared-vector conflict checks. KeSynchronizeExecution invokes a
+sealed guest callback under the runtime interrupt mutex at the registered IRQL
+and restores register context and IRQL on return. This is cooperative
+synchronization only: no physical Wii U interrupt masking, IRQ source delivery,
+or full IRQL-aware scheduling/wait restrictions. HalGetInterruptVector uses
+the virtual upstream identity mapping.
+
+DbgPrint accepts bounded cdecl scalar/string formatting (plain d/i/u/x/X/p/c/s
+and percent; widths, floating-point and writeback conversions unsupported).
+KeBugCheck ends an owned guest entry with its code and requests virtual
+shutdown without exiting the host emulator. The virtual PHY is explicitly
+offline; initialization accepts the basic reset/no-context form.
+ObReferenceObjectByName supports counted ANSI names of locally created
+DEVICE_OBJECTs (optional case-insensitive lookup, null type/context only).
+References are balanced via existing pointer reference and dereference calls.
+
+Default-profile read-only import preflight: 119/147 registered subsets,
+28 missing (23 functions and five external data exports). Runtime and
+offline CSV agree exactly. The generic Cemu regression passes 1604/1604.
+Full SEH/unwind, driver IRP dispatch/completion, shutdown notification,
+FPU save/restore, MMU protection/persistence, GPU reservation, dynamic XBE
+section lifecycle and remaining crypto functions are still unregistered.
+No signature bypass, fabricated key data or success-only upstream stubs
+are installed. Guest execution is not part of this diagnostic.
