@@ -119,8 +119,14 @@ XrNtStatus xr_nt_duplicate(XrNt *nt,XrHandle h,uint32_t options,XrHandle *out){
 
 static int drive_letter(char c){if(c>='a'&&c<='z')c=(char)(c-'a'+'A');return c>='A'&&c<='Z'?c-'A':-1;}
 static const char *strip_namespace(const char *p){if(!strncasecmp(p,"\\??\\",4))return p+4;if(!strncasecmp(p,"\\DosDevices\\",12))return p+12;return p;}
-static int link_index(const char *name){if(!name)return -1;const char *p=strip_namespace(name);if(!p[0]||p[1]!=':'||p[2])return -1;int i=drive_letter(p[0]);return i==3||i==19||i==20||i==25?-1:i;}
 static bool sep(char c){return c=='/'||c=='\\';}
+static int link_index(const char *name){
+    if(!name)return -1;
+    const char *p=strip_namespace(name);
+    if(!p[0]||p[1]!=':'||(p[2]&&(!sep(p[2])||p[3])))return -1;
+    return drive_letter(p[0]);
+}
+static int fixed_drive(int i){switch(i){case 3:return 0;case 19:return 1;case 20:return 2;case 25:return 3;default:return -1;}}
 static bool device_mount(const char *p,unsigned *drive,const char **tail){
     static const char cd[]="\\Device\\CdRom0", hd[]="\\Device\\Harddisk0\\partition";
     size_t n=sizeof cd-1;
@@ -131,28 +137,37 @@ static bool device_mount(const char *p,unsigned *drive,const char **tail){
     }
     return false;
 }
-static bool base_target(const char *name){
-    if(!name)return false;
+static int base_target(const char *name){
+    if(!name)return -1;
     const char *p=strip_namespace(name),*tail;unsigned drive;
-    if(device_mount(p,&drive,&tail))return true;
-    int i=drive_letter(p[0]);return (i==3||i==19||i==20||i==25)&&p[1]==':'&&sep(p[2]);
+    if(device_mount(p,&drive,&tail))return (int)drive;
+    if(!p[0]||p[1]!=':'||(p[2]&&!sep(p[2])))return -1;
+    return fixed_drive(drive_letter(p[0]));
 }
 /* Return the actual resolved mount for root opens, not a host-path prefix
  * guess (mount strings may overlap or even be identical). */
-static XrNtStatus resolve_path(XrNt *nt,const char *guest,char *host,size_t cap,bool write,int *root_mount){
+static XrNtStatus resolve_path(XrNt *nt,const char *guest,char *host,size_t cap,bool write,int *root_mount,bool follow_link){
     if(!nt||!guest||!host||!cap)return XR_NT_INVALID_PARAMETER;
     const char *p=guest;unsigned drive;
     if(!strncasecmp(p,"\\??\\",4))p+=4;else if(!strncasecmp(p,"\\DosDevices\\",12))p+=12;
     const char *tail;if(device_mount(p,&drive,&tail)){p=tail;}
-    else {if(!p[0]||p[1]!=':'||!sep(p[2]))return XR_NT_INVALID_PARAMETER;
-        switch(p[0]){case 'D':case 'd':drive=0;break;case 'T':case 't':drive=1;break;case 'U':case 'u':drive=2;break;case 'Z':case 'z':drive=3;break;default:{
-            int idx=drive_letter(p[0]);if(idx<0)return XR_NT_INVALID_PARAMETER;
+    else {
+        if(!p[0]||p[1]!=':'||(p[2]&&!sep(p[2])))return XR_NT_INVALID_PARAMETER;
+        int idx=drive_letter(p[0]);if(idx<0)return XR_NT_INVALID_PARAMETER;
+        if(follow_link){
             char expanded[PATH_CAP];OSLockMutex(&nt->lock);Object *link=nt->links[idx];
-            if(!link){OSUnlockMutex(&nt->lock);return XR_NT_INVALID_PARAMETER;}
-            int n=snprintf(expanded,sizeof expanded,"%s%s",link->u.target,p+2);OSUnlockMutex(&nt->lock);
-            if(n<0||(size_t)n>=sizeof expanded)return XR_NT_INVALID_PARAMETER;
-            return resolve_path(nt,expanded,host,cap,write,root_mount);
-        }}p+=2;}
+            int n=link?snprintf(expanded,sizeof expanded,"%s%s",link->u.target,p+2):0;
+            bool found=link!=NULL;OSUnlockMutex(&nt->lock);
+            if(found){
+                if(n<0||(size_t)n>=sizeof expanded)return XR_NT_INVALID_PARAMETER;
+                /* Targets refer to the fixed mount layer, never another
+                 * guest link; even same-letter registrations cannot recurse. */
+                return resolve_path(nt,expanded,host,cap,write,root_mount,false);
+            }
+        }
+        int fixed=fixed_drive(idx);if(fixed<0)return XR_NT_INVALID_PARAMETER;
+        drive=(unsigned)fixed;p+=2;
+    }
     if(write&&drive==0)return XR_NT_ACCESS_DENIED;
     size_t used=strlen(nt->mount[drive]),base=used;if(used>=cap)return XR_NT_INVALID_PARAMETER;memcpy(host,nt->mount[drive],used+1);
     while(*p){while(sep(*p))p++;if(!*p)break;const char *start=p;while(*p&&!sep(*p)){
@@ -166,7 +181,7 @@ static XrNtStatus resolve_path(XrNt *nt,const char *guest,char *host,size_t cap,
     return XR_NT_OK;
 }
 XrNtStatus xr_nt_path(XrNt *nt,const char *guest,char *host,size_t cap,bool write){
-    return resolve_path(nt,guest,host,cap,write,NULL);
+    return resolve_path(nt,guest,host,cap,write,NULL,true);
 }
 
 static XrNtStatus create_event(XrNt *nt,uint32_t key,bool manual,bool initial,XrHandle *out){
@@ -526,7 +541,7 @@ XrNtStatus xr_nt_handle_attributes(XrNt *nt,XrHandle h,XrFileAttributes *out){
 XrNtStatus xr_nt_open_directory_shared(XrNt *nt,const char *guest,unsigned access,unsigned share,XrHandle *out){
     if(!nt||!out||!access||(access&~3u)||(share&~3u))return XR_NT_INVALID_PARAMETER;
     char path[PATH_CAP];int root_mount=-1;
-    XrNtStatus st=resolve_path(nt,guest,path,sizeof path,(access&XR_FILE_WRITE)!=0,&root_mount);if(st)return st;
+    XrNtStatus st=resolve_path(nt,guest,path,sizeof path,(access&XR_FILE_WRITE)!=0,&root_mount,true);if(st)return st;
     Object *o=make_object(DIRECTORY_OBJECT);if(!o)return XR_NT_NO_MEMORY;
     char probe[PATH_CAP];o->read_only_volume=xr_nt_path(nt,guest,probe,sizeof probe,true)==XR_NT_ACCESS_DENIED;
     OSLockMutex(&nt->lock);
@@ -655,11 +670,15 @@ XrNtStatus xr_nt_reference_pointer(XrNt *nt,XrMemory *m,uint32_t va){
     if(r&&nt->reference_memory==m){if(r->obj->refs==UINT_MAX)st=XR_NT_NO_MEMORY;else{r->obj->refs++;r->count++;st=XR_NT_OK;}}else for(unsigned i=0;i<32;i++){Device *d=&nt->devices[i];if(d->address==va&&d->memory==m){if(d->refs>=UINT_MAX-1)st=XR_NT_NO_MEMORY;else{++d->refs;xr_guest_store(m,va+4,4,d->refs+1);st=XR_NT_OK;}break;}}
     OSUnlockMutex(&nt->lock);return st;
 }
-/* Named symbolic links only alias non-reserved drive letters onto the fixed
- * guest mount roots. Never create host links, remap D/T/U/Z or follow chains. */
+/* Guest link records target only the fixed mount layer. D stays read-only,
+ * U and Z stay within their partition, and T may address its dedicated
+ * mount or title data inside partition1 (U). No host links or chains. */
 XrNtStatus xr_nt_link_create(XrNt *nt,const char *name,const char *target){
-    int i=link_index(name);if(!nt||i<0||!base_target(target)||strlen(target)>=PATH_CAP)return XR_NT_INVALID_PARAMETER;
-    char path[PATH_CAP];XrNtStatus st=xr_nt_path(nt,target,path,sizeof path,false);if(st)return st;
+    int i=link_index(name),mount=base_target(target);
+    if(!nt||i<0||mount<0||strlen(target)>=PATH_CAP)return XR_NT_INVALID_PARAMETER;
+    int fixed=fixed_drive(i);
+    if(fixed>=0&&fixed!=mount&&!(fixed==1&&mount==2))return XR_NT_INVALID_PARAMETER;
+    char path[PATH_CAP];XrNtStatus st=resolve_path(nt,target,path,sizeof path,false,NULL,false);if(st)return st;
     Object *o=make_object(LINK_OBJECT);if(!o)return XR_NT_NO_MEMORY;strcpy(o->u.target,target);
     OSLockMutex(&nt->lock);if(nt->links[i])st=XR_NT_NAME_COLLISION;else{nt->links[i]=o;st=XR_NT_OK;}OSUnlockMutex(&nt->lock);
     if(st)free(o);
@@ -671,15 +690,13 @@ XrNtStatus xr_nt_link_delete(XrNt *nt,const char *name){
 }
 XrNtStatus xr_nt_link_open(XrNt *nt,const char *name,XrHandle *out){
     if(!nt||!name||!out)return XR_NT_INVALID_PARAMETER;
-    int i=link_index(name);Object *o=NULL;
-    if(i<0){
-        const char *p=strip_namespace(name);int letter=drive_letter(p[0]);
-        if(letter<0||p[1]!=':'||p[2])return XR_NT_INVALID_PARAMETER;
-        const char *target=letter==3?"\\Device\\CdRom0":letter==20?"\\Device\\Harddisk0\\partition1":letter==25?"\\Device\\Harddisk0\\partition2":letter==19?"T:\\":NULL;
-        if(!target)return XR_NT_INVALID_PARAMETER;
+    int i=link_index(name);if(i<0)return XR_NT_INVALID_PARAMETER;
+    OSLockMutex(&nt->lock);Object *o=nt->links[i];if(o)o->refs++;OSUnlockMutex(&nt->lock);
+    if(!o){
+        /* The fixed mount remains available if no explicit link is registered. */
+        const char *target=i==3?"\\Device\\CdRom0":i==20?"\\Device\\Harddisk0\\partition1":i==25?"\\Device\\Harddisk0\\partition2":i==19?"T:\\":NULL;
+        if(!target)return XR_NT_NAME_NOT_FOUND;
         o=make_object(LINK_OBJECT);if(!o)return XR_NT_NO_MEMORY;strcpy(o->u.target,target);
-    }else{
-        OSLockMutex(&nt->lock);o=nt->links[i];if(o)o->refs++;OSUnlockMutex(&nt->lock);
     }
     if(!o)return XR_NT_NAME_NOT_FOUND;
     XrNtStatus st=insert(nt,o,0,out);if(st)release(nt,o);return st;

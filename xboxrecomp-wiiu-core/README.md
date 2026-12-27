@@ -70,10 +70,11 @@ file objects have opaque tokens, not a complete Xbox FILE_OBJECT layout.
 Pointer and fastcall reference/dereference operations use a monotonic address
 space and reject stale cells; one NT context per guest memory is required.
 Guest event waiter lists and arbitrary object layouts are not emulated.
-Symbolic link names are bounded, case-insensitive non-reserved drive aliases
-onto fixed D/T/U/Z or CD mount paths. They cannot replace built-in drives,
-chain aliases, bypass read-only mounts or create host symlinks. Deleting the
-name does not invalidate opened link handles. ExQueryNonVolatileSetting serves
+Symbolic link names are bounded, case-insensitive drive aliases onto the
+fixed D/T/U/Z or native device mount layer. Explicit D/T/U/Z records are
+supported subject to the partition constraints below. Links cannot chain,
+bypass read-only mounts or create host symlinks. Deleting an explicit record
+does not invalidate opened link handles. ExQueryNonVolatileSetting serves
 a read-only virtual profile for language, video/audio, timezone bias, misc
 and two factory DWORDs (see below); other values return not-found, including
 policy/password settings.
@@ -465,3 +466,33 @@ services 348/348, imports 231/231, XBE 137/137, NT 75/75, vector 43/43,
 CafeOS core 25/25, portable generated C 16/16). The independent
 default-main smoke reached guest_thread=started, guest_workers=drained
 and exit=0. No production-title run was part of this validation.
+
+
+### Image-backed DOS symbolic links
+
+IoCreateSymbolicLink (67, two stdcall arguments) and IoDeleteSymbolicLink
+(69, one) read the counted, little-endian ANSI_STRING descriptor and buffer
+using read-only RAM access. Writable spans are not required, so image data
+and read-only pages are valid inputs. Null, malformed, oversized, embedded
+NUL, MMIO, inaccessible and mirror-crossing spans are rejected.
+
+Drive names accept DOS namespace prefixes, case variations and a single
+optional trailing separator. Explicit D/T/U/Z mappings have real link
+records, can be opened and queried, and are used during path resolution.
+D targets only CD, U only partition1/U, Z only cache/Z; T may target the
+dedicated T mount or partition1 title data. Targets resolve against the
+underlying fixed mounts (not recursively through guest-created links).
+A duplicate explicit name returns NAME_COLLISION; deleting it restores
+the built-in mount fallback, while existing link handles retain their
+original target. No arbitrary guest object namespaces or host symlinks
+are introduced and D remains read-only.
+
+The loader does not enforce all XBE section permissions automatically;
+the synthetic XBE contract explicitly marks its string page read-only
+after loading to test the read-only ABI.
+
+Cemu 2.6 independent regression: 2674/2674, including XBE 275/275
+(+138), kernel data 1661/1661, services 348/348, imports 231/231,
+NT 75/75, core 25/25, vector 43/43 and portable codegen 16/16.
+The separately linked default-main smoke reached guest_thread=started,
+guest_workers=drained and exit=0. No production-title run was performed.

@@ -7,7 +7,7 @@ static FILE *report;static unsigned checks,fail;
 extern void xr_test_generated_entry(void);
 extern void xr_test_generated_callee(void);
 static void le32(uint8_t *p,uint32_t v){for(unsigned i=0;i<4;i++)p[i]=(uint8_t)(v>>(8*i));}
-static uint8_t fixture[0x600];
+static uint8_t fixture[0x700];
 static void build(bool debug){
     memset(fixture,0,sizeof fixture);memcpy(fixture,"XBEH",4);
     le32(fixture+0x104,0x10000);le32(fixture+0x108,0x400);le32(fixture+0x10c,0x4000);
@@ -121,12 +121,104 @@ static void minimal(const char *path,XrMemory *mem){
     CHECK(g_xbox_code_lo==0x11000&&g_xbox_code_hi==0x14000);
     xr_xbe_unload(&x);
 }
+/* Independently authored PE-style data descriptors inside a loaded XBE,
+ * with buffers in a separate read-only section. No title data is required. */
+static uint32_t link_call(XrImports *r,uint32_t stack,unsigned ord,uint32_t name,uint32_t target){
+    unsigned argc=ord==67?2:1;
+    XrImportFrame f={.esp=stack-argc*4,.edx=0xabcdef01};
+    CHECK(xr_guest_store(r->memory,f.esp,4,name));
+    if(argc==2)CHECK(xr_guest_store(r->memory,f.esp+4,4,target));
+    CHECK(xr_import_dispatch(r,ord,&f)&&f.esp==stack&&f.edx==0xabcdef01);
+    return f.eax;
+}
+static void image_string(uint32_t descriptor,const char *str,unsigned *offset){
+    unsigned n=strlen(str);
+    CHECK(*offset+n<0xe0);
+    le32(fixture+descriptor,n|(n<<16)); /* counted, no terminating NUL required */
+    le32(fixture+descriptor+4,0x13000+*offset);
+    memcpy(fixture+0x600+*offset,str,n);
+    *offset+=n;
+}
+static void link_image(const char *file,XrMemory *mem,const char *root){
+    build(false);
+    le32(fixture+0x200+56*2,0); /* read-only data section */
+    le32(fixture+0x200+56*2+12,0x600);
+    le32(fixture+0x200+56*2+16,0x100);
+    le32(fixture+0x580,0x80000043);le32(fixture+0x584,0x80000045);
+    const char *names[]={"\\??\\u:","\\??\\T:\\","\\DosDevices\\z:","\\??\\D:\\"};
+    const char *targets[]={"\\Device\\Harddisk0\\partition1\\","\\Device\\Harddisk0\\partition1\\TDATA","\\device\\harddisk0\\PARTITION5","\\Device\\CdRom0\\"};
+    const char *drives[]={"U:\\child","T:\\child","Z:\\child","D:\\child"};
+    const char *native[]={"\\Device\\Harddisk0\\partition1\\child","\\Device\\Harddisk0\\partition1\\TDATA\\child","\\Device\\Harddisk0\\partition5\\child","\\Device\\CdRom0\\child"};
+    unsigned offset=0;
+    for(unsigned i=0;i<4;i++){
+        image_string(0x530+i*16,names[i],&offset);
+        image_string(0x538+i*16,targets[i],&offset);
+    }
+    memcpy(fixture+0x6e0,fixture+0x530,16); /* read-only descriptor variant */
+    XrXbeImage img={0};XrXbeDiagnostic d;
+    XrXbeStatus status=load(file,mem,&img,&d);CHECK(status==XR_XBE_OK);
+    if(status!=XR_XBE_OK)return;
+    CHECK(img.thunk_count==2);
+    char roots[4][512];for(unsigned i=0;i<4;i++)snprintf(roots[i],sizeof roots[i],"%s/xr-image-link-mount-%u",root,i);
+    XrMounts mounts={roots[0],roots[1],roots[2],roots[3]};XrNt *nt=xr_nt_create(&mounts);
+    CHECK(nt);
+    if(nt){
+        /* The loader currently maps image pages RW; emulate explicit page
+         * protection here to prove both descriptor and buffer need READ only. */
+        mem->page_protect[0x13000/4096]=2;
+        CHECK(xr_memory_access(mem,0x13000,0x100,XR_ACCESS_READ)&&!xr_ram_span(mem,0x13000,1));
+        XrImports r={mem,nt,img.pages};uint32_t stack=img.initial_thread.frame.esp;
+        for(unsigned i=0;i<4;i++){
+            uint32_t name=0x12030+i*16,target=name+8;
+            CHECK(link_call(&r,stack,67,name,target)==XR_NT_OK);
+            CHECK(link_call(&r,stack,67,name,target)==XR_NT_NAME_COLLISION);
+            char a[1024],b[1024],queried[128];size_t length=0;XrHandle h=0;
+            CHECK(xr_nt_path(nt,drives[i],a,sizeof a,false)==0&&xr_nt_path(nt,native[i],b,sizeof b,false)==0&&!strcmp(a,b));
+            CHECK(xr_nt_link_open(nt,names[i],&h)==0&&h);
+            CHECK(xr_nt_link_query(nt,h,queried,sizeof queried,&length)==0&&length==strlen(targets[i])&&!strcmp(queried,targets[i]));
+            CHECK(link_call(&r,stack,69,name,0)==0);
+            CHECK(link_call(&r,stack,69,name,0)==XR_NT_NAME_NOT_FOUND);
+            CHECK(xr_nt_link_query(nt,h,queried,sizeof queried,&length)==0&&!strcmp(queried,targets[i]));
+            CHECK(xr_nt_close(nt,h)==0);
+            if(i==1)CHECK(xr_nt_path(nt,"T:\\child",a,sizeof a,false)==0&&strstr(a,roots[1])==a);
+        }
+        CHECK(link_call(&r,stack,67,0x130e0,0x130e8)==0);
+        CHECK(link_call(&r,stack,69,0x130e0,0)==0);
+        /* Same-letter registration points to the underlying mount, not itself. */
+        CHECK(xr_nt_link_create(nt,"T:","T:\\")==0);
+        char a[1024];CHECK(xr_nt_path(nt,"T:\\child",a,sizeof a,false)==0&&strstr(a,roots[1])==a);
+        CHECK(xr_nt_link_delete(nt,"\\??\\t:\\")==0);
+        CHECK(xr_nt_link_create(nt,"D:","U:\\")==XR_NT_INVALID_PARAMETER);
+        CHECK(xr_nt_link_create(nt,"U:","D:\\")==XR_NT_INVALID_PARAMETER);
+        CHECK(xr_nt_link_create(nt,"Z:","U:\\")==XR_NT_INVALID_PARAMETER);
+        CHECK(xr_nt_link_create(nt,"T:","U:\\..\\escape")==XR_NT_ACCESS_DENIED);
+        CHECK(xr_nt_link_create(nt,"D:","\\Device\\CdRom0")==0);
+        CHECK(xr_nt_path(nt,"D:\\child",a,sizeof a,true)==XR_NT_ACCESS_DENIED);
+        CHECK(xr_nt_link_delete(nt,"D:")==0);
+        /* Invalid descriptor/buffer, lengths, and NOACCESS remain rejected. */
+        CHECK(link_call(&r,stack,67,0xfe000000,0x12038)==XR_NT_INVALID_PARAMETER);
+        CHECK(link_call(&r,stack,67,0x03fffffc,0x12038)==XR_NT_INVALID_PARAMETER);
+        CHECK(xr_guest_store(mem,0x12034,4,0x03fffffe));
+        CHECK(link_call(&r,stack,67,0x12030,0x12038)==XR_NT_INVALID_PARAMETER);
+        CHECK(xr_guest_store(mem,0x12034,4,0xfe000000));
+        CHECK(link_call(&r,stack,67,0x12030,0x12038)==XR_NT_INVALID_PARAMETER);
+        CHECK(xr_guest_store(mem,0x12034,4,0x13000));
+        CHECK(xr_guest_store(mem,0x12030,2,0xffff));
+        CHECK(link_call(&r,stack,67,0x12030,0x12038)==XR_NT_INVALID_PARAMETER);
+        mem->page_protect[0x13000/4096]=1;
+        CHECK(link_call(&r,stack,67,0x130e0,0x130e8)==XR_NT_INVALID_PARAMETER);
+        CHECK(link_call(&r,stack,69,0x130e0,0)==XR_NT_INVALID_PARAMETER);
+        mem->page_protect[0x13000/4096]=0;
+        xr_nt_destroy(nt);
+    }
+    xr_xbe_unload(&img);CHECK(!img.memory);
+}
 int main(void){
     WHBProcInit();if(!WHBMountSdCard()){WHBProcShutdown();return 2;}
     const char *root=WHBGetSdCardMountPath();char path[512],file[512];
     snprintf(path,sizeof path,"%s/xr-xbe-contract.txt",root);snprintf(file,sizeof file,"%s/xr-synthetic-fixture.xbe",root);
     report=fopen(path,"w");XrMemory mem={0};CHECK(xr_memory_init(&mem));
-    if(mem.ram){good(file,&mem,root,false);good(file,&mem,root,true);bad(file,&mem);minimal(file,&mem);xr_memory_shutdown(&mem);}
+    if(mem.ram){good(file,&mem,root,false);good(file,&mem,root,true);bad(file,&mem);minimal(file,&mem);link_image(file,&mem,root);xr_memory_shutdown(&mem);}
     remove(file);if(report){fprintf(report,"checks=%u\nfail=%u\n",checks,fail);fclose(report);}
     WHBUnmountSdCard();WHBProcShutdown();return fail?1:0;
 }

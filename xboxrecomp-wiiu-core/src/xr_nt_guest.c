@@ -68,8 +68,13 @@ XrNtStatus xr_nt_guest_delete(XrNt *nt,XrMemory *m,uint32_t attrs){
     char path[1024];XrNtStatus st=object_path(nt,m,attrs,path,false);return st?st:xr_nt_delete_file(nt,path);
 }
 static XrNtStatus ansi_path(XrMemory *m,uint32_t desc,char path[1024]){
-    uint64_t n,cap,p;if(!desc||!xr_ram_span(m,desc,8)||!le(m,desc,2,&n)||!le(m,desc+2,2,&cap)||!le(m,desc+4,4,&p)||!p||!n||n>cap||n>=1024)return XR_NT_INVALID_PARAMETER;
-    if(!xr_ram_span(m,(uint32_t)p,(size_t)n)||!xr_memory_read(m,(uint32_t)p,path,(size_t)n)||memchr(path,0,(size_t)n))return XR_NT_INVALID_PARAMETER;
+    /* Input-only counted string: copy from RAM, not a writable span or
+     * scalar load with MMIO fallback. XBE .rdata is a valid source. */
+    uint8_t raw[8];
+    if(!desc||(desc&(XR_RAM_BYTES-1))>XR_RAM_BYTES-sizeof raw||!xr_memory_read(m,desc,raw,sizeof raw))return XR_NT_INVALID_PARAMETER;
+    uint32_t n=(uint32_t)raw[0]|(uint32_t)raw[1]<<8,cap=(uint32_t)raw[2]|(uint32_t)raw[3]<<8;
+    uint32_t p=(uint32_t)raw[4]|(uint32_t)raw[5]<<8|(uint32_t)raw[6]<<16|(uint32_t)raw[7]<<24;
+    if(!p||!n||n>cap||n>=1024||n>XR_RAM_BYTES-(p&(XR_RAM_BYTES-1))||!xr_memory_read(m,p,path,n)||memchr(path,0,n))return XR_NT_INVALID_PARAMETER;
     path[n]=0;return XR_NT_OK;
 }
 XrNtStatus xr_nt_guest_link_create(XrNt *nt,XrMemory *m,uint32_t name,uint32_t target){

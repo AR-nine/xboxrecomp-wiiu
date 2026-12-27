@@ -178,3 +178,9 @@ materialize writable mount roots; the virtual EEPROM profile provides
 factory AV and game-region DWORDs 0x103/0x104. Cemu 2.6 regression:
 **2536/2536**, including 1661 kernel-data checks. The independent
 default-main smoke exited normally. Registered ordinal counts are unchanged.
+
+Image-backed DOS symbolic links now accept read-only ANSI_STRING inputs
+and explicit bounded D/T/U/Z mappings without host links or alias chains.
+See the core README for mount restrictions and fallback semantics.
+Cemu 2.6 independent regression: **2674/2674**, including 275 XBE
+checks; the independent default-main smoke exited normally.
