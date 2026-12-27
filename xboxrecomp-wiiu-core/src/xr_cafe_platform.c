@@ -1,4 +1,5 @@
 #include "xr_cafe_platform.h"
+#include "xr_kernel_data.h"
 #include <coreinit/memdefaultheap.h>
 #include <coreinit/thread.h>
 #include <coreinit/time.h>
@@ -22,9 +23,9 @@ bool xr_memory_init(XrMemory *m){
     if(!p)return false;
     /* CafeOS application MEM2 effective range. Never accept MEM1/foreground. */
     uintptr_t a=(uintptr_t)p;if(a<0x10000000u||a>0x50000000u-XR_RAM_BYTES){MEMFreeToDefaultHeap(p);return false;}
-    memset(p,0,XR_RAM_BYTES);memset(m,0,sizeof *m);m->ram=p;return true;
+    memset(p,0,XR_RAM_BYTES);memset(m,0,sizeof *m);m->ram=p;xr_kernel_data_init(m);return true;
 }
-void xr_memory_shutdown(XrMemory *m){if(m){if(m->ram)MEMFreeToDefaultHeap(m->ram);memset(m,0,sizeof *m);}}
+void xr_memory_shutdown(XrMemory *m){if(m){if(m->ram){volatile uint8_t *data=m->ram+XR_KERNEL_DATA_BASE;for(size_t i=0;i<XR_RAM_BYTES-XR_KERNEL_DATA_BASE;i++)data[i]=0;MEMFreeToDefaultHeap(m->ram);}memset(m,0,sizeof *m);}}
 void xr_memory_bind(XrMemory *m,XrMmioDevice nv2a,XrMmioDevice apu){if(m){m->nv2a=nv2a;m->apu=apu;}}
 void xr_memory_bind_ports(XrMemory *m,XrPortBus ports){if(m)m->ports=ports;}
 static bool port_width(uint16_t port,unsigned n){return (n==1||n==2||n==4)&&n<=0x10000u-port;}
@@ -35,10 +36,10 @@ bool xr_port_read(XrMemory *m,uint16_t p,unsigned n,uint32_t *v){
 bool xr_port_write(XrMemory *m,uint16_t p,unsigned n,uint32_t v){
     return m&&port_width(p,n)&&m->ports.write&&m->ports.write(m->ports.ctx,p,n,v&(UINT32_MAX>>(32-8*n)));
 }
-void *xr_ram_span(XrMemory *m,uint32_t a,size_t n){uint32_t off;if(!m||!m->ram||!ram_range(a,n,&off)||n>XR_RAM_BYTES-off)return NULL;return m->ram+off;}
+void *xr_ram_span(XrMemory *m,uint32_t a,size_t n){uint32_t off;if(!m||!m->ram||!ram_range(a,n,&off)||n>XR_RAM_BYTES-off)return NULL;xr_kernel_data_refresh(m,off,n);return m->ram+off;}
 static bool ram_copy(XrMemory *m,uint32_t a,void *p,size_t n,bool write){
     uint32_t off;if(!m||!m->ram||(!p&&n)||!ram_range(a,n,&off))return false;
-    uint8_t *b=p;while(n){size_t chunk=XR_RAM_BYTES-off;if(chunk>n)chunk=n;if(write)memcpy(m->ram+off,b,chunk);else memcpy(b,m->ram+off,chunk);n-=chunk;b+=chunk;off=0;}return true;
+    uint8_t *b=p;while(n){size_t chunk=XR_RAM_BYTES-off;if(chunk>n)chunk=n;if(write)memcpy(m->ram+off,b,chunk);else {xr_kernel_data_refresh(m,off,chunk);memcpy(b,m->ram+off,chunk);}n-=chunk;b+=chunk;off=0;}return true;
 }
 bool xr_memory_read(void *m,uint32_t a,void *p,size_t n){return ram_copy(m,a,p,n,false);}
 bool xr_memory_write(XrMemory *m,uint32_t a,const void *p,size_t n){return ram_copy(m,a,(void *)p,n,true);}

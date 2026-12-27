@@ -25,8 +25,8 @@ int main(void){
     CHECK(xr_nt_path(nt,"U:\\.. \\evil",path,sizeof path,true)==XR_NT_ACCESS_DENIED);
     CHECK(xr_nt_path(nt,"X:\\x",path,sizeof path,false)==XR_NT_INVALID_PARAMETER);
     CHECK(xr_nt_path(nt,"T:\\a",path,2,false)==XR_NT_INVALID_PARAMETER);
-    XrNt *app=xr_nt_create_app_mounts("sd:/wiiu/apps/xboxrecomp_wiiu");CHECK(app!=NULL);
-    if(app){CHECK(xr_nt_path(app,"D:\\a.bin",path,sizeof path,false)==XR_NT_OK&&!strcmp(path,"sd:/wiiu/apps/xboxrecomp_wiiu/game/a.bin"));CHECK(xr_nt_path(app,"Z:\\cache",path,sizeof path,true)==XR_NT_OK&&!strcmp(path,"sd:/wiiu/apps/xboxrecomp_wiiu/Z/cache"));xr_nt_destroy(app);}
+    XrNt *app=xr_nt_create_app_mounts("sd:/wiiu/apps/xr_contract_fixture");CHECK(app!=NULL);
+    if(app){CHECK(xr_nt_path(app,"D:\\a.bin",path,sizeof path,false)==XR_NT_OK&&!strcmp(path,"sd:/wiiu/apps/xr_contract_fixture/game/a.bin"));CHECK(xr_nt_path(app,"Z:\\cache",path,sizeof path,true)==XR_NT_OK&&!strcmp(path,"sd:/wiiu/apps/xr_contract_fixture/Z/cache"));xr_nt_destroy(app);}
     int64_t poll=0,short_wait=-20000,absolute=1;XrHandle h=0,old;bool prev;
     CHECK(xr_nt_create_event(nt,false,false,&h)==XR_NT_OK);old=h;
     CHECK(xr_nt_wait(nt,h,&poll)==XR_NT_TIMEOUT);

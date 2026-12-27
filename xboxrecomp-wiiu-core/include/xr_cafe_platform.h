@@ -9,6 +9,8 @@
 extern "C" {
 #endif
 #define XR_RAM_BYTES (64u*1024u*1024u)
+#define XR_KERNEL_DATA_BYTES 0x10000u
+#define XR_KERNEL_DATA_BASE (XR_RAM_BYTES-XR_KERNEL_DATA_BYTES)
 #define XR_NV2A_BASE UINT32_C(0xfd000000)
 #define XR_APU_BASE UINT32_C(0xfe800000)
 typedef bool (*XrMmioRead)(void *,uint32_t,unsigned,uint64_t *);
@@ -17,7 +19,7 @@ typedef struct {void *ctx;XrMmioRead read;XrMmioWrite write;} XrMmioDevice;
 /* x86 I/O ports are a different address space from MMIO. A device model
  * (including PCI configuration, if implemented) may explicitly bind it. */
 typedef struct {void *ctx;XrMmioRead read;XrMmioWrite write;} XrPortBus;
-typedef struct {uint8_t *ram;XrMmioDevice nv2a,apu;XrPortBus ports;} XrMemory;
+typedef struct {uint8_t *ram;XrMmioDevice nv2a,apu;XrPortBus ports;uint32_t kernel_data_mask;uint64_t kernel_start_ns;} XrMemory;
 /* Init/shutdown and device binding require quiescent guest threads. */
 bool xr_memory_init(XrMemory *m);
 void xr_memory_shutdown(XrMemory *m);

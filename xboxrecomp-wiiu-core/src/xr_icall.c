@@ -1,4 +1,5 @@
 #include "xr_icall.h"
+#include "xr_kernel_data.h"
 #include <stdlib.h>
 #include <string.h>
 #define TOKEN UINT32_C(0xfe000000)
@@ -45,8 +46,8 @@ bool xr_icall_seal(XrIcallTable *t){if(!t||t->sealed)return false;qsort(t->entri
 static Entry *find(XrIcallTable *t,uint32_t a){if(!t||!t->sealed)return NULL;Entry key={.address=a};return bsearch(&key,t->entries,t->count,sizeof *t->entries,cmp);}
 XrManualGuestFn xr_icall_lookup_manual(XrIcallTable *t,uint32_t a){Entry *e=find(t,a);return e?e->manual:NULL;}
 bool xr_thunks_bind(XrMemory *m,uint32_t a,unsigned count){if(!a||!count||count>4096||!xr_ram_span(m,a,count*4))return false;
-    for(unsigned i=0;i<count;i++){uint64_t u;if(!xr_guest_load(m,a+4*i,4,&u)||(u&0xfffff000u)!=0x80000000u||!xr_import_supported((unsigned)u&4095))return false;}
-    for(unsigned i=0;i<count;i++){uint64_t u;xr_guest_load(m,a+4*i,4,&u);xr_guest_store(m,a+4*i,4,TOKEN+4*((unsigned)u&4095));}return true;
+    for(unsigned i=0;i<count;i++){uint64_t u;if(!xr_guest_load(m,a+4*i,4,&u)||(u&0xfffff000u)!=0x80000000u||(!xr_import_supported((unsigned)u&4095)&&!xr_kernel_data_address(m,(unsigned)u&4095)))return false;}
+    for(unsigned i=0;i<count;i++){uint64_t u;xr_guest_load(m,a+4*i,4,&u);unsigned ord=(unsigned)u&4095;uint32_t data=xr_kernel_data_address(m,ord);xr_guest_store(m,a+4*i,4,data?data:TOKEN+4*ord);}return true;
 }
 bool xr_icall(XrIcallTable *t,XrImports *r,XrGuestThread *thread,uint32_t target){if(!thread||!r||thread->memory!=r->memory)return false;
     if(target>=TOKEN&&target<TOKEN_END&&!(target&3))return xr_import_dispatch(r,(target-TOKEN)/4,&thread->frame);

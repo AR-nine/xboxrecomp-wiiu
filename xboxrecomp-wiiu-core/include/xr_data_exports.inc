@@ -1,0 +1,25 @@
+/* XR_DATA_EXPORT(ordinal,name,offset,size,mode)
+ * DEFAULT: backed by the normal virtual runtime profile.
+ * EXTERNAL: storage exists, but only explicitly supplied bytes enable it.
+ * UNAVAILABLE: requires an object/device implementation, not raw bytes.
+ * All offsets are in the reserved guest kernel-data region. */
+XR_DATA_EXPORT(16,ExEventObjectType,0x000,4,UNAVAILABLE)
+XR_DATA_EXPORT(40,HalDiskCachePartitionCount,0x010,4,DEFAULT)
+XR_DATA_EXPORT(41,HalDiskModelNumber,0x020,8,DEFAULT)
+XR_DATA_EXPORT(42,HalDiskSerialNumber,0x030,8,DEFAULT)
+XR_DATA_EXPORT(71,IoFileObjectType,0x040,4,UNAVAILABLE)
+XR_DATA_EXPORT(156,KeTickCount,0x050,4,DEFAULT)
+XR_DATA_EXPORT(157,KeTimeIncrement,0x054,4,DEFAULT)
+XR_DATA_EXPORT(164,LaunchDataPage,0x060,4,DEFAULT)
+XR_DATA_EXPORT(259,PsThreadObjectType,0x070,4,UNAVAILABLE)
+XR_DATA_EXPORT(321,XboxEEPROMKey,0x080,16,EXTERNAL)
+XR_DATA_EXPORT(322,XboxHardwareInfo,0x090,8,DEFAULT)
+XR_DATA_EXPORT(323,XboxHDKey,0x0a0,16,EXTERNAL)
+XR_DATA_EXPORT(324,XboxKrnlVersion,0x0b0,8,DEFAULT)
+XR_DATA_EXPORT(325,XboxSignatureKey,0x0c0,16,EXTERNAL)
+XR_DATA_EXPORT(326,XeImageFileName,0x0d0,8,DEFAULT)
+XR_DATA_EXPORT(353,XboxLANKey,0x100,16,EXTERNAL)
+XR_DATA_EXPORT(354,XboxAlternateSignatureKeys,0x120,256,EXTERNAL)
+XR_DATA_EXPORT(355,XePublicKeyData,0x220,284,EXTERNAL)
+XR_DATA_EXPORT(356,HalBootSMCVideoMode,0x340,4,DEFAULT)
+XR_DATA_EXPORT(357,IdexChannelObject,0x400,512,UNAVAILABLE)

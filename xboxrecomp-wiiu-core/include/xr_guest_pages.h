@@ -14,6 +14,17 @@ void xr_pages_destroy(XrGuestPages *pages);
  * Physical alias is returned for contiguous allocations, low VA otherwise. */
 bool xr_pages_alloc(XrGuestPages *pages,uint32_t requested,uint32_t bytes,uint32_t alignment,bool contiguous,uint32_t *address,uint32_t *actual_bytes);
 bool xr_pages_free(XrGuestPages *pages,uint32_t address,bool contiguous);
+/* Bounded physical allocation and separately owned pool/stack allocations. */
+bool xr_pages_alloc_contiguous_range(XrGuestPages *pages,uint32_t bytes,uint32_t low,uint32_t high,uint32_t alignment,uint32_t *address);
+bool xr_pages_alloc_pool(XrGuestPages *pages,uint32_t bytes,uint32_t *address);
+bool xr_pages_free_pool(XrGuestPages *pages,uint32_t address);
+uint32_t xr_pages_pool_size(XrGuestPages *pages,uint32_t address);
+bool xr_pages_alloc_stack(XrGuestPages *pages,uint32_t bytes,uint32_t *top);
+bool xr_pages_free_stack(XrGuestPages *pages,uint32_t top,uint32_t base);
+/* Pin tracked committed pages and prevent freeing pinned runs. */
+bool xr_pages_pin(XrGuestPages *pages,uint32_t address,uint32_t bytes,bool unlock);
+bool xr_pages_statistics(XrGuestPages *pages,uint32_t out[9]);
+bool xr_pages_allocation_info(XrGuestPages *pages,uint32_t address,uint32_t *size);
 /* Only the exclusive allocator arena is described; untracked memory fails. */
 bool xr_pages_query(XrGuestPages *pages,uint32_t address,uint32_t *base,uint32_t *allocation,uint32_t *bytes,bool *committed);
 #ifdef __cplusplus

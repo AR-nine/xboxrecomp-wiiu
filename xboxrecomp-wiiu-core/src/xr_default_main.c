@@ -59,6 +59,11 @@ int main(int argc,char **argv){
     file=fopen(path,"rb");if(!file){note(log,"error=xbe_open");goto cleanup;}
     XrXbeDiagnostic d;XrXbeStatus st=xr_xbe_load(file,&memory,&image,&d);fclose(file);file=NULL;
     note(log,"xbe=%s detail=%08x",xr_xbe_status_name(st),d.detail);
+    if(st==XR_XBE_IMPORT){
+        note(log,"import_count=%u missing_unique=%u",d.import_count,d.missing_count);
+        for(unsigned ordinal=0;ordinal<=XR_XBE_MAX_IMPORT_ORDINAL;ordinal++)
+            if(xr_xbe_missing_import(&d,ordinal))note(log,"missing_import=%u (0x%03x)",ordinal,ordinal);
+    }
     if(st!=XR_XBE_OK)goto cleanup;
     note(log,"entry=%08x thunks=%u tls=%08x",image.entry,image.thunk_count,image.tls);
     calls=xr_icall_create(p->function_capacity);

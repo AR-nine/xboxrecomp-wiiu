@@ -6,7 +6,14 @@ extern "C" {
 #endif
 typedef enum {XR_XBE_OK=0,XR_XBE_ARGUMENT,XR_XBE_IO,XR_XBE_HEADER,XR_XBE_SECTION,
     XR_XBE_ENTRY,XR_XBE_THUNK,XR_XBE_IMPORT,XR_XBE_TLS,XR_XBE_NOMEM} XrXbeStatus;
-typedef struct {XrXbeStatus status;uint32_t detail;} XrXbeDiagnostic;
+#define XR_XBE_MAX_IMPORT_ORDINAL 4095u
+typedef struct {
+    XrXbeStatus status;
+    uint32_t detail;
+    unsigned import_count,missing_count;
+    uint32_t missing_bits[128]; /* distinct unsupported ordinals, numeric order */
+} XrXbeDiagnostic;
+bool xr_xbe_missing_import(const XrXbeDiagnostic *diagnostic,unsigned ordinal);
 typedef struct {
     XrMemory *memory;XrGuestPages *pages;XrGuestThread initial_thread;
     uint32_t base,size,entry,thunks,thunk_count,tls;bool debug;

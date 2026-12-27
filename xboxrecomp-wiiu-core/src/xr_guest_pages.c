@@ -3,35 +3,68 @@
 #include <string.h>
 #define CONT UINT16_MAX
 #define PHYS UINT32_C(0x80000000)
-struct XrGuestPages{XrMemory *memory;OSMutex lock;uint32_t start,count;uint16_t *run;uint8_t *kind;};
+struct XrGuestPages{XrMemory *memory;OSMutex lock;uint32_t start,count;uint16_t *run,*pins;uint8_t *kind;uint32_t *requested;};
 XrGuestPages *xr_pages_create(XrMemory *m,uint32_t start,uint32_t length){
-    if(!start||!length||(start|length)&(XR_PAGE_SIZE-1)||start>=XR_RAM_BYTES||length>XR_RAM_BYTES-start||!xr_ram_span(m,start,length))return NULL;
+    if(!start||!length||(start|length)&(XR_PAGE_SIZE-1)||start>=XR_KERNEL_DATA_BASE||length>XR_KERNEL_DATA_BASE-start||!xr_ram_span(m,start,length))return NULL;
     XrGuestPages *p=calloc(1,sizeof *p);if(!p)return NULL;p->memory=m;p->start=start;p->count=length/XR_PAGE_SIZE;
-    p->run=calloc(p->count,sizeof *p->run);p->kind=calloc(p->count,1);if(!p->run||!p->kind){xr_pages_destroy(p);return NULL;}OSInitMutex(&p->lock);return p;
+    p->run=calloc(p->count,sizeof *p->run);p->pins=calloc(p->count,sizeof *p->pins);p->kind=calloc(p->count,1);p->requested=calloc(p->count,sizeof *p->requested);if(!p->run||!p->pins||!p->kind||!p->requested){xr_pages_destroy(p);return NULL;}OSInitMutex(&p->lock);return p;
 }
-void xr_pages_destroy(XrGuestPages *p){if(p){free(p->run);free(p->kind);free(p);}}
-bool xr_pages_alloc(XrGuestPages *p,uint32_t requested,uint32_t bytes,uint32_t align,bool contiguous,uint32_t *out,uint32_t *actual){
-    if(!p||!out||!bytes||bytes>XR_RAM_BYTES||align<XR_PAGE_SIZE||(align&(align-1))||align>XR_RAM_BYTES)return false;
+void xr_pages_destroy(XrGuestPages *p){if(p){free(p->run);free(p->pins);free(p->kind);free(p->requested);free(p);}}
+enum { VIRTUAL=1,CONTIGUOUS=2,POOL=3,KSTACK=4 };
+static bool alloc_kind(XrGuestPages *p,uint32_t requested,uint32_t bytes,uint32_t align,unsigned kind,uint32_t low,uint32_t high,uint32_t *out,uint32_t *actual){
+    if(!p||!out||!bytes||bytes>XR_RAM_BYTES||align<XR_PAGE_SIZE||(align&(align-1))||align>XR_RAM_BYTES||low>high)return false;
     uint32_t count=(bytes+XR_PAGE_SIZE-1)/XR_PAGE_SIZE;if(count>p->count)return false;
     if(requested&&(requested<p->start||requested>=XR_RAM_BYTES||requested&(align-1)))return false;
     OSLockMutex(&p->lock);bool ok=false;
     uint32_t first=requested?(requested-p->start)/XR_PAGE_SIZE:0;
     for(uint32_t i=first;i<=p->count-count;i++){
         uint32_t addr=p->start+i*XR_PAGE_SIZE;
-        if(addr&(align-1)){if(requested)break;continue;}
+        if(addr<low||addr&(align-1)){if(requested)break;continue;}
+        if((uint64_t)addr+count*XR_PAGE_SIZE-1>high)break;
         uint32_t j=0;while(j<count&&!p->run[i+j])j++;
         if(j!=count){if(requested)break;i+=j;continue;}
         void *span=xr_ram_span(p->memory,addr,count*XR_PAGE_SIZE);if(!span)break;
-        memset(span,0,count*XR_PAGE_SIZE);p->run[i]=(uint16_t)count;p->kind[i]=contiguous?2:1;
+        memset(span,0,count*XR_PAGE_SIZE);p->run[i]=(uint16_t)count;p->kind[i]=(uint8_t)kind;p->requested[i]=bytes;
         for(j=1;j<count;j++)p->run[i+j]=CONT;
-        *out=addr|(contiguous?PHYS:0);if(actual)*actual=count*XR_PAGE_SIZE;ok=true;break;
+        *out=addr|(kind==CONTIGUOUS?PHYS:0);if(actual)*actual=count*XR_PAGE_SIZE;ok=true;break;
     }OSUnlockMutex(&p->lock);return ok;
 }
-bool xr_pages_free(XrGuestPages *p,uint32_t address,bool contiguous){
-    if(!p||(address&(XR_PAGE_SIZE-1))||((address&PHYS)!=0)!=contiguous)return false;
+bool xr_pages_alloc(XrGuestPages *p,uint32_t requested,uint32_t bytes,uint32_t align,bool contiguous,uint32_t *out,uint32_t *actual){
+    return alloc_kind(p,requested,bytes,align,contiguous?CONTIGUOUS:VIRTUAL,0,UINT32_MAX,out,actual);
+}
+bool xr_pages_alloc_contiguous_range(XrGuestPages *p,uint32_t bytes,uint32_t low,uint32_t high,uint32_t align,uint32_t *out){
+    if(!align)align=XR_PAGE_SIZE;
+    if(align<XR_PAGE_SIZE&&(align&(align-1))==0)align=XR_PAGE_SIZE;
+    return alloc_kind(p,0,bytes,align,CONTIGUOUS,low,high,out,NULL);
+}
+static bool free_kind(XrGuestPages *p,uint32_t address,unsigned kind,uint32_t exact_top){
+    if(!p||(address&(XR_PAGE_SIZE-1))||((address&PHYS)!=0)!=(kind==CONTIGUOUS))return false;
     uint32_t a=address&~PHYS;if(a<p->start||a>=p->start+p->count*XR_PAGE_SIZE)return false;
-    uint32_t i=(a-p->start)/XR_PAGE_SIZE;OSLockMutex(&p->lock);uint16_t count=p->run[i];bool ok=count&&count!=CONT&&p->kind[i]==(contiguous?2:1);
-    if(ok){memset(p->run+i,0,count*sizeof *p->run);p->kind[i]=0;}OSUnlockMutex(&p->lock);return ok;
+    uint32_t i=(a-p->start)/XR_PAGE_SIZE;OSLockMutex(&p->lock);uint16_t count=p->run[i];bool ok=count&&count!=CONT&&p->kind[i]==kind;
+    if(ok&&kind==KSTACK)ok=exact_top==a+count*XR_PAGE_SIZE;
+    if(ok)for(uint32_t j=0;j<count;j++)if(p->pins[i+j]){ok=false;break;}
+    if(ok){memset(p->run+i,0,count*sizeof *p->run);p->kind[i]=0;p->requested[i]=0;}OSUnlockMutex(&p->lock);return ok;
+}
+bool xr_pages_free(XrGuestPages *p,uint32_t address,bool contiguous){return free_kind(p,address,contiguous?CONTIGUOUS:VIRTUAL,0);}
+bool xr_pages_alloc_pool(XrGuestPages *p,uint32_t bytes,uint32_t *out){return alloc_kind(p,0,bytes,XR_PAGE_SIZE,POOL,0,UINT32_MAX,out,NULL);}
+bool xr_pages_free_pool(XrGuestPages *p,uint32_t a){return free_kind(p,a,POOL,0);}
+uint32_t xr_pages_pool_size(XrGuestPages *p,uint32_t a){
+    if(!p||a<p->start||a>=p->start+p->count*XR_PAGE_SIZE||(a&(XR_PAGE_SIZE-1)))return 0;
+    uint32_t i=(a-p->start)/XR_PAGE_SIZE;OSLockMutex(&p->lock);
+    uint32_t n=p->kind[i]==POOL?p->requested[i]:0;OSUnlockMutex(&p->lock);return n;
+}
+bool xr_pages_alloc_stack(XrGuestPages *p,uint32_t bytes,uint32_t *top){
+    uint32_t base,actual;if(!top||!alloc_kind(p,0,bytes,XR_PAGE_SIZE,KSTACK,0,UINT32_MAX,&base,&actual))return false;
+    *top=base+actual;return true;
+}
+bool xr_pages_free_stack(XrGuestPages *p,uint32_t top,uint32_t base){return free_kind(p,base,KSTACK,top);}
+bool xr_pages_allocation_info(XrGuestPages *p,uint32_t a,uint32_t *bytes){
+    if(!p||!bytes)return false;
+    if(a>=PHYS&&a<PHYS+XR_RAM_BYTES)a-=PHYS;
+    if(a<p->start||a>=p->start+p->count*XR_PAGE_SIZE)return false;
+    uint32_t i=(a-p->start)/XR_PAGE_SIZE;OSLockMutex(&p->lock);
+    bool ok=p->run[i]!=0;if(ok){while(i&&p->run[i]==CONT)i--;*bytes=p->run[i]*XR_PAGE_SIZE;}
+    OSUnlockMutex(&p->lock);return ok;
 }
 bool xr_pages_query(XrGuestPages *p,uint32_t a,uint32_t *base,uint32_t *alloc,uint32_t *bytes,bool *committed){
     if(!p||!base||!alloc||!bytes||!committed||a<p->start||a>=p->start+p->count*XR_PAGE_SIZE)return false;
@@ -39,4 +72,28 @@ bool xr_pages_query(XrGuestPages *p,uint32_t a,uint32_t *base,uint32_t *alloc,ui
     if(!p->run[i]){while(j&&!p->run[j-1])j--;end=i+1;while(end<p->count&&!p->run[end])end++;*alloc=0;*committed=false;}
     else{while(j&&p->run[j]==CONT)j--;end=j+p->run[j];*alloc=p->start+j*XR_PAGE_SIZE;*committed=true;}
     *base=p->start+j*XR_PAGE_SIZE;*bytes=(end-j)*XR_PAGE_SIZE;OSUnlockMutex(&p->lock);return true;
+}
+bool xr_pages_pin(XrGuestPages *p,uint32_t a,uint32_t bytes,bool unlock){
+    if(!p||!bytes)return false;
+    if(a>=PHYS&&a<PHYS+XR_RAM_BYTES)a-=PHYS;
+    if(a<p->start||(uint64_t)a+bytes>(uint64_t)p->start+p->count*XR_PAGE_SIZE)return false;
+    uint32_t first=(a-p->start)/XR_PAGE_SIZE,last=(a-p->start+bytes-1)/XR_PAGE_SIZE;
+    OSLockMutex(&p->lock);bool ok=true;
+    for(uint32_t i=first;i<=last;i++)if(!p->run[i]||(unlock?!p->pins[i]:p->pins[i]==UINT16_MAX)){ok=false;break;}
+    if(ok)for(uint32_t i=first;i<=last;i++){if(unlock)p->pins[i]--;else p->pins[i]++;}
+    OSUnlockMutex(&p->lock);return ok;
+}
+bool xr_pages_statistics(XrGuestPages *p,uint32_t out[9]){
+    if(!p||!out)return false;
+    memset(out,0,9*sizeof *out);out[0]=36;out[1]=XR_RAM_BYTES/XR_PAGE_SIZE;
+    OSLockMutex(&p->lock);
+    for(uint32_t i=0;i<p->count;i++){
+        if(!p->run[i]){out[2]++;continue;}
+        if(p->run[i]==CONT)continue;
+        uint32_t n=p->run[i];
+        if(p->kind[i]==VIRTUAL){out[3]+=n*XR_PAGE_SIZE;out[4]+=n*XR_PAGE_SIZE;}
+        else if(p->kind[i]==POOL)out[6]+=n;
+        else if(p->kind[i]==KSTACK)out[7]+=n;
+    }
+    OSUnlockMutex(&p->lock);return true;
 }

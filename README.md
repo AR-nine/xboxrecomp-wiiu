@@ -30,7 +30,7 @@ The original Xbox CPU code is translated **ahead of time** to C and compiled to 
 | Layer | Available | Important limits |
 | --- | --- | --- |
 | CPU ABI, memory | checked LE scalar lvalues, 64 MiB MEM2, mirrors, SSE/MMX/x87 subset, atomic helpers, CafeOS thread-specific contexts | not a complete x86 instruction/FP/atomic-order implementation; no desktop TLS binary ABI |
-| XBE / imports | checked section mapping, BSS, entry decoding, thunk binding, initial TLS, sealed native dispatch, 27 kernel import ordinals | one loaded image, no TLS callbacks, no arbitrary dynamically loaded code, no full Xbox kernel |
+| XBE / imports | checked section mapping, BSS, entry decoding, thunk binding, initial TLS, sealed native dispatch, 77 callable kernel ordinals and 10 default-available data exports | one loaded image, no TLS callbacks, no arbitrary dynamically loaded code, no full Xbox kernel |
 | Kernel / VFS | handles, events, semaphores, wait, allocation, regular synchronous file IO, D/T/U/Z mappings | unsupported NT options and services rejected; caller owns process/thread policy |
 | NV2A | ported register handlers, bounded pushbuffer walker/executor subset, decoded draw bridge, textures/BC1-3/Morton/mips, simple combiners | no full PFIFO scheduler, complete shader/combiner translation, IRQ delivery or arbitrary render state support |
 | Audio | stereo PCM16 queue and AX, bounded voice mix/ADPCM decode helpers, media callback interface | no complete MCPX DSP/APU model; no built-in music library implementation or title soundtrack hooks |

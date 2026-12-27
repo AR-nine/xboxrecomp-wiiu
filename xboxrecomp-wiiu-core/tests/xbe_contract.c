@@ -14,7 +14,8 @@ static void build(bool debug){
     le32(fixture+0x110,0x178);le32(fixture+0x11c,3);le32(fixture+0x120,0x10200);
     le32(fixture+0x128,0x11000^(debug?0x94859d4bu:0xa8fc57abu));
     le32(fixture+0x12c,0x120a0);le32(fixture+0x130,65536);
-    le32(fixture+0x154,0x12080^(debug?0xefb1f152u:0x5b6d40b6u));
+    le32(fixture+0x154,0x10190); /* debug Unicode filename pointer, not a thunk */
+    le32(fixture+0x158,0x12080^(debug?0xefb1f152u:0x5b6d40b6u));
     uint32_t s[3][5]={{4,0x11000,0x100,0x400,0x100},{1,0x12000,0x1000,0x500,0x100},{1,0x13000,0x1000,0,0}};
     for(unsigned i=0;i<3;i++)for(unsigned j=0;j<5;j++)le32(fixture+0x200+56*i+4*j,s[i][j]);
     fixture[0x400]=0x90; /* arbitrary test data; never executed as machine code */
@@ -80,21 +81,29 @@ static void bad(const char *path,XrMemory *mem){
     XrXbeImage x={0};XrXbeDiagnostic d;uint64_t u;
     build(false);fixture[0]='?';CHECK(load(path,mem,&x,&d)==XR_XBE_HEADER&&!x.memory);
     build(false);le32(fixture+0x104,0x20000);CHECK(load(path,mem,&x,&d)==XR_XBE_HEADER);
+    build(false);le32(fixture+0x15c,0x101a0);CHECK(load(path,mem,&x,&d)==XR_XBE_HEADER);
     build(false);le32(fixture+0x11c,0xffffffff);CHECK(load(path,mem,&x,&d)==XR_XBE_HEADER);
     build(false);le32(fixture+0x10c,0xffffffff);CHECK(load(path,mem,&x,&d)==XR_XBE_HEADER);
     build(false);le32(fixture+0x200+56+4,0x11080);CHECK(load(path,mem,&x,&d)==XR_XBE_SECTION&&d.detail==1);
     build(false);le32(fixture+0x200+12,0xffffff00);CHECK(load(path,mem,&x,&d)==XR_XBE_SECTION);
     build(false);le32(fixture+0x128,0x12000^0xa8fc57ab);CHECK(load(path,mem,&x,&d)==XR_XBE_ENTRY);
-    build(false);le32(fixture+0x154,0x12081^0x5b6d40b6);CHECK(load(path,mem,&x,&d)==XR_XBE_THUNK);
+    build(false);le32(fixture+0x158,0x12081^0x5b6d40b6);CHECK(load(path,mem,&x,&d)==XR_XBE_THUNK);
     build(false);le32(fixture+0x580,0x80000fff);CHECK(load(path,mem,&x,&d)==XR_XBE_IMPORT&&d.detail==4095);
-    build(false);le32(fixture+0x154,0x120fc^0x5b6d40b6);le32(fixture+0x5fc,0x8000007f);CHECK(load(path,mem,&x,&d)==XR_XBE_THUNK);
+    CHECK(d.import_count==1&&d.missing_count==1&&xr_xbe_missing_import(&d,4095));
+    build(false);le32(fixture+0x580,0x80000ffe);le32(fixture+0x584,0x80000fff);
+    le32(fixture+0x588,0x80000ffe);
+    CHECK(load(path,mem,&x,&d)==XR_XBE_IMPORT&&d.detail==4094);
+    CHECK(d.import_count==3&&d.missing_count==2&&xr_xbe_missing_import(&d,4094)&&xr_xbe_missing_import(&d,4095)&&!xr_xbe_missing_import(&d,4096));
+    le32(fixture+0x58c,0x12345678);
+    CHECK(load(path,mem,&x,&d)==XR_XBE_THUNK&&d.detail==0x12345678);
+    build(false);le32(fixture+0x158,0x120fc^0x5b6d40b6);le32(fixture+0x5fc,0x8000007f);CHECK(load(path,mem,&x,&d)==XR_XBE_THUNK);
     build(false);le32(fixture+0x5a4,0x13004);CHECK(load(path,mem,&x,&d)==XR_XBE_TLS);
     build(false);le32(fixture+0x5ac,0x120e0);le32(fixture+0x5e0,0x11000);CHECK(load(path,mem,&x,&d)==XR_XBE_TLS);
     CHECK(!x.memory&&xr_guest_load(mem,0x12080,4,&u)&&u==0);
     CHECK(!g_xbox_mem_offset&&!g_xbox_code_lo&&!g_xbox_code_hi&&xr_recomp_image_available());
 }
 static void minimal(const char *path,XrMemory *mem){
-    build(false);le32(fixture+0x12c,0);le32(fixture+0x154,0x5b6d40b6u);
+    build(false);le32(fixture+0x12c,0);le32(fixture+0x158,0x5b6d40b6u);
     le32(fixture+0x200+56*2,4); /* a second executable section, virtual/BSS only */
     XrXbeImage x={0};XrXbeDiagnostic d;
     CHECK(load(path,mem,&x,&d)==XR_XBE_OK);

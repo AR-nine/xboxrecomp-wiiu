@@ -33,6 +33,8 @@ XrNt *xr_nt_create(const XrMounts *mounts);
 XrNt *xr_nt_create_app_mounts(const char *app_root);
 void xr_nt_destroy(XrNt *nt);
 XrNtStatus xr_nt_path(XrNt *nt,const char *guest,char *host,size_t capacity,bool write);
+uint32_t xr_nt_av_saved(XrNt *nt);
+void xr_nt_set_av_saved(XrNt *nt,uint32_t guest);
 XrNtStatus xr_nt_close(XrNt *nt,XrHandle handle);
 XrNtStatus xr_nt_create_event(XrNt *nt,bool manual,bool initial,XrHandle *out);
 XrNtStatus xr_nt_set_event(XrNt *nt,XrHandle handle,bool *previous);
@@ -57,6 +59,23 @@ XrNtStatus xr_nt_create_file(XrNt *nt,const char *guest,unsigned access,unsigned
 XrNtStatus xr_nt_read_file(XrNt *nt,XrHandle handle,void *buffer,size_t bytes,const int64_t *offset,size_t *done);
 XrNtStatus xr_nt_write_file(XrNt *nt,XrHandle handle,const void *buffer,size_t bytes,const int64_t *offset,size_t *done);
 XrNtStatus xr_nt_flush_file(XrNt *nt,XrHandle handle);
+/* Non-DPC timers, relative due time only; signal state evaluated on waits. */
+XrNtStatus xr_ke_timer_init(XrNt *nt,uint32_t key,bool manual);
+XrNtStatus xr_ke_timer_set(XrNt *nt,uint32_t key,int64_t due,int32_t period_ms,bool *previous);
+XrNtStatus xr_ke_timer_cancel(XrNt *nt,uint32_t key,bool *previous);
+XrNtStatus xr_nt_critical_init(XrNt *nt,uint32_t guest_address);
+XrNtStatus xr_nt_critical_enter(XrNt *nt,uint32_t guest_address);
+XrNtStatus xr_nt_critical_leave(XrNt *nt,uint32_t guest_address);
+XrNtStatus xr_nt_duplicate(XrNt *nt,XrHandle handle,uint32_t options,XrHandle *out);
+typedef struct {uint64_t creation,access,write,change,allocation,size;uint32_t attributes;} XrFileAttributes;
+XrNtStatus xr_nt_query_attributes(XrNt *nt,const char *path,XrFileAttributes *out);
+XrNtStatus xr_nt_delete_file(XrNt *nt,const char *path);
+typedef struct {uint64_t size,allocation,position;uint32_t links;} XrFileInfo;
+typedef struct {uint64_t total,available;} XrVolumeInfo;
+XrNtStatus xr_nt_file_info(XrNt *nt,XrHandle handle,XrFileInfo *out);
+XrNtStatus xr_nt_file_set_position(XrNt *nt,XrHandle handle,uint64_t position);
+XrNtStatus xr_nt_file_set_size(XrNt *nt,XrHandle handle,uint64_t size);
+XrNtStatus xr_nt_volume_info(XrNt *nt,XrHandle handle,XrVolumeInfo *out);
 #ifdef __cplusplus
 }
 #endif

@@ -34,3 +34,22 @@ XrNtStatus xr_nt_guest_wait(XrNt *nt,XrMemory *m,uint32_t object,bool keyed,uint
     uint64_t raw;int64_t t;if(timeout){if(!le(m,timeout,8,&raw))return XR_NT_INVALID_PARAMETER;memcpy(&t,&raw,sizeof t);}
     return keyed?xr_ke_wait_for_single_object(nt,object,timeout?&t:NULL):xr_nt_wait(nt,object,timeout?&t:NULL);
 }
+static XrNtStatus object_path(XrMemory *m,uint32_t attrs,char path[1024]){
+    uint64_t root,name,len,max,buffer;
+    if(!attrs||!xr_ram_span(m,attrs,12)||!le(m,attrs,4,&root)||!le(m,attrs+4,4,&name))return XR_NT_INVALID_PARAMETER;
+    if(root)return XR_NT_NOT_SUPPORTED;
+    if(!name||!xr_ram_span(m,(uint32_t)name,8)||!le(m,(uint32_t)name,2,&len)||!le(m,(uint32_t)name+2,2,&max)||!le(m,(uint32_t)name+4,4,&buffer)||!buffer||!len||len>max||len>=1024)return XR_NT_INVALID_PARAMETER;
+    if(!xr_ram_span(m,(uint32_t)buffer,(size_t)len)||!xr_memory_read(m,(uint32_t)buffer,path,(size_t)len)||memchr(path,0,(size_t)len))return XR_NT_INVALID_PARAMETER;
+    path[len]=0;return XR_NT_OK;
+}
+XrNtStatus xr_nt_guest_attributes(XrNt *nt,XrMemory *m,uint32_t attrs,uint32_t info){
+    if(!info||!xr_ram_span(m,info,56))return XR_NT_INVALID_PARAMETER;
+    char path[1024];XrNtStatus st=object_path(m,attrs,path);if(st)return st;
+    XrFileAttributes a;st=xr_nt_query_attributes(nt,path,&a);if(st)return st;
+    const uint64_t fields[]={a.creation,a.access,a.write,a.change,a.allocation,a.size};
+    for(unsigned i=0;i<6;i++)xr_guest_store(m,info+8*i,8,fields[i]);
+    xr_guest_store(m,info+48,4,a.attributes);xr_guest_store(m,info+52,4,0);return XR_NT_OK;
+}
+XrNtStatus xr_nt_guest_delete(XrNt *nt,XrMemory *m,uint32_t attrs){
+    char path[1024];XrNtStatus st=object_path(m,attrs,path);return st?st:xr_nt_delete_file(nt,path);
+}

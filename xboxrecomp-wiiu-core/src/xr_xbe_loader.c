@@ -1,4 +1,5 @@
 #include "xr_xbe_loader.h"
+#include "xr_kernel_data.h"
 #include "xr_recomp_diagnostics.h"
 #include <stdlib.h>
 #include <string.h>
@@ -6,6 +7,8 @@
 #define BASE 0x10000u
 #define HEADER_MIN 0x178u
 #define SH_SIZE 56u
+#define XBE_KERNEL_THUNK_OFFSET 0x158u
+#define XBE_NONKERNEL_IMPORT_OFFSET 0x15cu
 #define MAX_SECTIONS 1024u
 typedef struct {uint32_t flags,va,size,raw,raw_size;} Section;
 static uint32_t le(const uint8_t *b){return (uint32_t)b[0]|(uint32_t)b[1]<<8|(uint32_t)b[2]<<16|(uint32_t)b[3]<<24;}
@@ -22,21 +25,28 @@ static uint32_t initialized_remaining(const Section *s,unsigned count,uint32_t h
     return 0;
 }
 static XrXbeStatus result(XrXbeDiagnostic *d,XrXbeStatus st,uint32_t detail){if(d){d->status=st;d->detail=detail;}return st;}
+bool xr_xbe_missing_import(const XrXbeDiagnostic *d,unsigned ordinal){
+    return d&&ordinal<=XR_XBE_MAX_IMPORT_ORDINAL&&(d->missing_bits[ordinal/32]&(UINT32_C(1)<<(ordinal%32)));
+}
+static void missing_import(XrXbeDiagnostic *d,unsigned ordinal){
+    if(d&&!xr_xbe_missing_import(d,ordinal)){d->missing_bits[ordinal/32]|=UINT32_C(1)<<(ordinal%32);d->missing_count++;}
+}
 const char *xr_xbe_status_name(XrXbeStatus st){
     static const char *const names[]={"ok","argument","io","header","section","entry","thunk","import","tls","memory"};
     return (unsigned)st<sizeof names/sizeof names[0]?names[st]:"unknown";
 }
 XrXbeStatus xr_xbe_load(FILE *f,XrMemory *mem,XrXbeImage *out,XrXbeDiagnostic *d){
+    if(d)memset(d,0,sizeof *d);
     if(!f||!mem||!mem->ram||!out||out->memory||out->pages||out->initial_thread.fs||!xr_recomp_image_available())return result(d,XR_XBE_ARGUMENT,0);
     uint8_t header[HEADER_MIN];if(fseek(f,0,SEEK_END))return result(d,XR_XBE_IO,0);
     long end=ftell(f);if(end<(long)sizeof header||!read_at(f,0,header,sizeof header))return result(d,XR_XBE_IO,0);
     uint32_t total=(uint32_t)end,h=le(header+0x108),size=le(header+0x10c),count=le(header+0x11c),table=le(header+0x120);
-    if(memcmp(header,"XBEH",4)||le(header+0x104)!=BASE||h<HEADER_MIN||h>total||size<h||size>XR_RAM_BYTES-BASE||
+    if(memcmp(header,"XBEH",4)||le(header+0x104)!=BASE||h<HEADER_MIN||h>total||size<h||size>XR_KERNEL_DATA_BASE-BASE||
        le(header+0x110)<HEADER_MIN||le(header+0x110)>h||!count||count>MAX_SECTIONS||
-       !inside(table,count*SH_SIZE,BASE,h)||le(header+0x158))return result(d,XR_XBE_HEADER,0);
+       !inside(table,count*SH_SIZE,BASE,h)||le(header+XBE_NONKERNEL_IMPORT_OFFSET))return result(d,XR_XBE_HEADER,0);
     uint32_t arena=(BASE+size+4095)&~4095u;
     uint32_t stack=le(header+0x130);if(stack<65536)stack=65536;
-    if(stack>8u*1024u*1024u||arena>=XR_RAM_BYTES||XR_RAM_BYTES-arena<((stack+4095)&~4095u)+4096u)return result(d,XR_XBE_NOMEM,arena);
+    if(stack>8u*1024u*1024u||arena>=XR_KERNEL_DATA_BASE||XR_KERNEL_DATA_BASE-arena<((stack+4095)&~4095u)+4096u)return result(d,XR_XBE_NOMEM,arena);
     uint8_t *stage=calloc(1,size);Section *sections=calloc(count,sizeof *sections);
     XrXbeStatus st=XR_XBE_OK;uint32_t detail=0;XrXbeImage x={0};bool copied=false;
     if(!stage||!sections){st=XR_XBE_NOMEM;goto done;}
@@ -52,17 +62,18 @@ XrXbeStatus xr_xbe_load(FILE *f,XrMemory *mem,XrXbeImage *out,XrXbeDiagnostic *d
     uint32_t ep[2]={le(header+0x128)^0xa8fc57abu,le(header+0x128)^0x94859d4bu};
     bool a=mapped(sections,count,h,ep[0],1,true),b=mapped(sections,count,h,ep[1],1,true);
     if(a==b){st=XR_XBE_ENTRY;detail=le(header+0x128);goto done;}
-    x.debug=b;x.entry=ep[b];x.thunks=le(header+0x154)^(b?0xefb1f152u:0x5b6d40b6u);
+    x.debug=b;x.entry=ep[b];x.thunks=le(header+XBE_KERNEL_THUNK_OFFSET)^(b?0xefb1f152u:0x5b6d40b6u);
     if(x.thunks){
         uint32_t avail=initialized_remaining(sections,count,h,x.thunks)/4;
         if((x.thunks&3)||!avail){st=XR_XBE_THUNK;detail=x.thunks;goto done;}
-        bool terminated=false;for(unsigned i=0;i<avail&&i<=4096;i++){
+        bool terminated=false,unsupported=false;uint32_t first_missing=0;for(unsigned i=0;i<avail&&i<=4096;i++){
             uint32_t v=le(stage+x.thunks-BASE+4*i);
-            if(!v){x.thunk_count=i;terminated=true;break;}
+            if(!v){x.thunk_count=i;terminated=true;if(d)d->import_count=i;break;}
             if(i==4096||(v&0xfffff000u)!=0x80000000u){st=XR_XBE_THUNK;detail=v;goto done;}
-            if(!xr_import_supported(v&4095)){st=XR_XBE_IMPORT;detail=v&4095;goto done;}
+            if(!xr_import_supported(v&4095)&&!xr_kernel_data_address(mem,v&4095)){if(!unsupported)first_missing=v&4095;unsupported=true;missing_import(d,v&4095);}
         }
         if(!terminated){st=XR_XBE_THUNK;detail=x.thunks;goto done;}
+        if(unsupported){st=XR_XBE_IMPORT;detail=first_missing;goto done;}
     }
     x.tls=le(header+0x12c);
     if(x.tls){
@@ -74,7 +85,7 @@ XrXbeStatus xr_xbe_load(FILE *f,XrMemory *mem,XrXbeImage *out,XrXbeDiagnostic *d
            (callback&&(!mapped(sections,count,h,callback,4,false)||le(stage+callback-BASE)))){st=XR_XBE_TLS;detail=x.tls;goto done;}
     }
     x.memory=mem;x.base=BASE;x.size=size;
-    x.pages=xr_pages_create(mem,arena,XR_RAM_BYTES-arena);if(!x.pages){st=XR_XBE_NOMEM;goto done;}
+    x.pages=xr_pages_create(mem,arena,XR_KERNEL_DATA_BASE-arena);if(!x.pages){st=XR_XBE_NOMEM;goto done;}
     if(!xr_memory_write(mem,BASE,stage,size)){st=XR_XBE_NOMEM;goto done;}copied=true;
     if(x.thunk_count&&!xr_thunks_bind(mem,x.thunks,x.thunk_count)){st=XR_XBE_THUNK;detail=x.thunks;goto done;}
     if(x.tls?!xr_thread_guest_init_tls_directory(&x.initial_thread,mem,x.pages,stack,x.tls):
