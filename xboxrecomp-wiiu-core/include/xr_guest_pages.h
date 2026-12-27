@@ -1,6 +1,7 @@
 #ifndef XR_GUEST_PAGES_H
 #define XR_GUEST_PAGES_H
 #include "xr_cafe_platform.h"
+#include "xr_nt.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -16,6 +17,11 @@ bool xr_pages_request_reboot(XrGuestPages *pages);
  * Physical alias is returned for contiguous allocations, low VA otherwise. */
 bool xr_pages_alloc(XrGuestPages *pages,uint32_t requested,uint32_t bytes,uint32_t alignment,bool contiguous,uint32_t *address,uint32_t *actual_bytes);
 bool xr_pages_free(XrGuestPages *pages,uint32_t address,bool contiguous);
+/* Guest NT reservations are separate from internal stack/PCR allocations.
+ * Only the exclusive linear MEM2 arena is supported; no mirrored VA grants. */
+XrNtStatus xr_pages_vm_allocate(XrGuestPages *pages,uint32_t *base,uint32_t *bytes,uint32_t zero_bits,uint32_t type,uint32_t protect);
+XrNtStatus xr_pages_vm_free(XrGuestPages *pages,uint32_t *base,uint32_t *bytes,uint32_t type);
+bool xr_pages_vm_query(XrGuestPages *pages,uint32_t address,uint32_t out[7]);
 /* Bounded physical allocation and separately owned pool/stack allocations. */
 bool xr_pages_alloc_contiguous_range(XrGuestPages *pages,uint32_t bytes,uint32_t low,uint32_t high,uint32_t alignment,uint32_t *address);
 bool xr_pages_alloc_pool(XrGuestPages *pages,uint32_t bytes,uint32_t *address);

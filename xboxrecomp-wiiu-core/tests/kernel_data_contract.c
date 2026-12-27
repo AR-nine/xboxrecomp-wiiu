@@ -2,6 +2,7 @@
 #include "xr_icall.h"
 #include "xr_io.h"
 #include "xr_nt_guest.h"
+#include "xr_telemetry.h"
 #include <whb/proc.h>
 #include <whb/sdcard.h>
 #include <string.h>
@@ -192,7 +193,38 @@ static int lock_worker(void *arg){
     atomic_store(&job->stage,2);
     return xr_nt_critical_leave(job->nt,0x6000)!=0;
 }
+static void vm_tests(XrImports *r){
+    XrMemory *m=r->memory;uint64_t value=0;
+    uint32_t a[]={0x6800,0,0x6804,0x102000,4};
+    CHECK(xr_guest_store(m,0x6800,4,0)&&xr_guest_store(m,0x6804,4,12288));
+    CHECK(call(r,184,5,a)==0);
+    uint32_t base=load(m,0x6800,4);if(!base)return;
+    CHECK(base==0x3fd000&&load(m,0x6804,4)==12288);
+    CHECK(!xr_guest_load(m,base,4,&value)&&!xr_guest_store(m,base,4,1));
+    CHECK(call(r,217,2,(uint32_t[]){base,0x6900})==0&&load(m,0x6910,4)==0x2000&&load(m,0x690c,4)==12288);
+    CHECK(xr_guest_store(m,0x6800,4,base+4096)&&xr_guest_store(m,0x6804,4,128));a[3]=0x1000;
+    CHECK(call(r,184,5,a)==0&&load(m,0x6804,4)==4096);
+    CHECK(xr_guest_store(m,base+4096,4,0x12345678));
+    CHECK(call(r,217,2,(uint32_t[]){base+4096,0x6900})==0&&load(m,0x6910,4)==0x1000&&load(m,0x690c,4)==4096);
+    CHECK(call(r,184,5,a)==0&&load(m,base+4096,4)==0x12345678);
+    CHECK(call(r,182,3,(uint32_t[]){base+4096,4096,2})==0);
+    CHECK(call(r,184,5,a)==0&&!xr_guest_store(m,base+4096,4,0));
+    CHECK(call(r,199,3,(uint32_t[]){0x6800,0x6804,0x4000})==0&&!xr_guest_load(m,base+4096,4,&value));
+    CHECK(call(r,184,5,a)==0&&load(m,base+4096,4)==0);
+    CHECK(xr_guest_store(m,0x6800,4,base)&&xr_guest_store(m,0x6804,4,0));
+    CHECK(call(r,199,3,(uint32_t[]){0x6800,0x6804,0x8000})==0);
+    CHECK(call(r,217,2,(uint32_t[]){base,0x6900})==0&&load(m,0x6910,4)==0x10000);
+    CHECK(xr_guest_store(m,0x6804,4,4096));a[3]=0x3000;
+    CHECK(call(r,184,5,a)==0);base=load(m,0x6800,4);CHECK(base!=0&&xr_guest_store(m,base,4,1));
+    CHECK(xr_guest_store(m,0x6804,4,0)&&call(r,199,3,(uint32_t[]){0x6800,0x6804,0x8000})==0);
+    CHECK(xr_guest_store(m,0x6804,4,4096));a[3]=0x800000;
+    CHECK(call(r,184,5,a)==XR_NT_NOT_SUPPORTED);
+}
 static void critical_tests(XrImports *r){
+    CHECK(call(r,291,1,(uint32_t[]){0x6021})==0);
+    CHECK(call(r,277,1,(uint32_t[]){0x80006021})==0);
+    CHECK(call(r,294,1,(uint32_t[]){0x6021})==0);
+    CHECK(call(r,277,1,(uint32_t[]){0})==XR_NT_INVALID_PARAMETER);
     CHECK(call(r,291,1,(uint32_t[]){0x6000})==0);
     CHECK(call(r,277,1,(uint32_t[]){0x6000})==0&&call(r,277,1,(uint32_t[]){0x6000})==0);
     LockJob job={.nt=r->nt,.stage=ATOMIC_VAR_INIT(0)};
@@ -376,12 +408,30 @@ static void nt_tests(XrImports *r,const char *root){
     CHECK(xr_guest_store(m,0x5500,1,'T'));CHECK(call(r,195,1,(uint32_t[]){0x5610})==0);
     CHECK(call(r,210,2,(uint32_t[]){0x5610,0x5700})==XR_NT_NAME_NOT_FOUND);
 }
+static void error_telemetry_tests(XrImports *r,const char *root){
+    char path[512],line[1024];snprintf(path,sizeof path,"%s/xr-kernel-error-contract.log",root);
+    FILE *f=fopen(path,"w");CHECK(f!=NULL);if(!f)return;
+    CHECK(xr_telemetry_begin(f));
+    CHECK(call(r,277,1,(uint32_t[]){0x6040})==0);
+    CHECK(call(r,294,1,(uint32_t[]){0x6040})==0);
+    XrImportFrame frame={.esp=0x1000,.edx=0xabcdef};
+    CHECK(xr_guest_store(r->memory,0x1000,4,0));
+    CHECK(xr_import_dispatch_ecx(r,277,&frame,0x12345678)&&frame.eax==XR_NT_INVALID_PARAMETER);
+    CHECK(xr_guest_store(r->memory,0x6800,4,0)&&xr_guest_store(r->memory,0x6804,4,8192));
+    CHECK(call(r,184,5,(uint32_t[]){0x6800,0,0x6804,0x800000,4})==XR_NT_NOT_SUPPORTED);
+    xr_telemetry_end();fclose(f);f=fopen(path,"r");CHECK(f!=NULL);if(!f)return;
+    bool cs=false,vm=false;while(fgets(line,sizeof line,f)){
+        if(strstr(line,"kernel_error ordinal=277")&&strstr(line,"ecx=12345678 edx=00abcdef")&&strstr(line,"arg0=00000000"))cs=true;
+        if(strstr(line,"kernel_error ordinal=184")&&strstr(line,"arg3=00800000 arg4=00000004")&&strstr(line,"vm_valid=3 vm_base=00000000 vm_size=00002000"))vm=true;
+    }
+    fclose(f);CHECK(cs&&vm);
+}
 int main(void){
     WHBProcInit();if(!WHBMountSdCard()){WHBProcShutdown();return 2;}
     const char *root=WHBGetSdCardMountPath();char path[512];snprintf(path,sizeof path,"%s/xr-kernel-data-contract.txt",root);report=fopen(path,"w");
     XrMemory m={0};CHECK(xr_memory_init(&m));
     if(m.ram){data_tests(&m);XrGuestPages *pages=xr_pages_create(&m,0x200000,0x200000);XrMounts mounts={root,root,root,root};XrNt *nt=xr_nt_create(&mounts);
-        CHECK(nt&&pages);if(nt&&pages){XrImports r={&m,nt,pages};key_file_tests(&r,root);reference_tests(&r);link_tests(&r);page_tests(&r);protection_tests(&r);gpu_tests(&r);rtl_tests(&r);critical_tests(&r);timer_tests(&r);device_tests(&r);nt_tests(&r,root);}
+        CHECK(nt&&pages);if(nt&&pages){XrImports r={&m,nt,pages};key_file_tests(&r,root);reference_tests(&r);link_tests(&r);page_tests(&r);protection_tests(&r);vm_tests(&r);gpu_tests(&r);rtl_tests(&r);critical_tests(&r);timer_tests(&r);device_tests(&r);nt_tests(&r,root);error_telemetry_tests(&r,root);}
         xr_nt_destroy(nt);xr_pages_destroy(pages);persist_tests(&m);xr_memory_shutdown(&m);}
     if(report){fprintf(report,"checks=%u\nfail=%u\n",checks,failed);fclose(report);}WHBUnmountSdCard();WHBProcShutdown();return failed?1:0;
 }

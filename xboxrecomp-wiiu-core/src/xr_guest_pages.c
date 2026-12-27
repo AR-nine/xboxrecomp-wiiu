@@ -3,12 +3,12 @@
 #include <string.h>
 #define CONT UINT16_MAX
 #define PHYS UINT32_C(0x80000000)
-struct XrGuestPages{XrMemory *memory;OSMutex lock;uint32_t start,count,gpu_pages;uint16_t *run,*pins;uint8_t *kind,*persistent;bool reboot;XrPersistRun *snapshot;uint32_t *requested;};
-enum { VIRTUAL=1,CONTIGUOUS=2,POOL=3,KSTACK=4,DEVICE=5,GPU=6 };
+struct XrGuestPages{XrMemory *memory;OSMutex lock;uint32_t start,count,gpu_pages;uint16_t *run,*pins;uint8_t *kind,*persistent,*committed,*allocation_protect;bool reboot;XrPersistRun *snapshot;uint32_t *requested;};
+enum { VIRTUAL=1,CONTIGUOUS=2,POOL=3,KSTACK=4,DEVICE=5,GPU=6,NTVIRTUAL=7 };
 XrGuestPages *xr_pages_create(XrMemory *m,uint32_t start,uint32_t length){
     if(!start||!length||(start|length)&(XR_PAGE_SIZE-1)||start>=XR_KERNEL_DATA_BASE||length>XR_KERNEL_DATA_BASE-start||!xr_ram_span(m,start,length))return NULL;
     XrGuestPages *p=calloc(1,sizeof *p);if(!p)return NULL;p->memory=m;p->start=start;p->count=length/XR_PAGE_SIZE;
-    p->run=calloc(p->count,sizeof *p->run);p->pins=calloc(p->count,sizeof *p->pins);p->kind=calloc(p->count,1);p->persistent=calloc(p->count,1);p->requested=calloc(p->count,sizeof *p->requested);if(!p->run||!p->pins||!p->kind||!p->requested||!p->persistent){xr_pages_destroy(p);return NULL;}OSInitMutex(&p->lock);
+    p->run=calloc(p->count,sizeof *p->run);p->pins=calloc(p->count,sizeof *p->pins);p->kind=calloc(p->count,1);p->persistent=calloc(p->count,1);p->committed=calloc(p->count,1);p->allocation_protect=calloc(p->count,1);p->requested=calloc(p->count,sizeof *p->requested);if(!p->run||!p->pins||!p->kind||!p->requested||!p->persistent||!p->committed||!p->allocation_protect){xr_pages_destroy(p);return NULL;}OSInitMutex(&p->lock);
     for(unsigned k=0;k<m->persist_count;k++){
         XrPersistRun r=m->persist_runs[k];
         if(r.address<start||!r.pages||r.pages>=CONT||(r.address-start)%XR_PAGE_SIZE||
@@ -28,7 +28,7 @@ void xr_pages_destroy(XrGuestPages *p){if(p){
             free(p->memory->persist_runs);p->memory->persist_runs=runs;p->memory->persist_count=n;p->snapshot=NULL;}
     }
     if(p->memory&&p->memory->page_protect){for(unsigned i=0;i<p->count;i++)__atomic_store_n(p->memory->page_protect+p->start/4096+i,0,__ATOMIC_RELEASE);}
-    free(p->run);free(p->pins);free(p->kind);free(p->persistent);free(p->snapshot);free(p->requested);free(p);}}
+    free(p->run);free(p->pins);free(p->kind);free(p->persistent);free(p->committed);free(p->allocation_protect);free(p->snapshot);free(p->requested);free(p);}}
 static bool alloc_kind(XrGuestPages *p,uint32_t requested,uint32_t bytes,uint32_t align,unsigned kind,uint32_t low,uint32_t high,uint32_t *out,uint32_t *actual){
     if(!p||!out||!bytes||bytes>XR_RAM_BYTES||align<XR_PAGE_SIZE||(align&(align-1))||align>XR_RAM_BYTES||low>high)return false;
     uint32_t count=(bytes+XR_PAGE_SIZE-1)/XR_PAGE_SIZE;if(count>p->count)return false;
@@ -61,7 +61,7 @@ static bool free_kind(XrGuestPages *p,uint32_t address,unsigned kind,uint32_t ex
     uint32_t i=(a-p->start)/XR_PAGE_SIZE;OSLockMutex(&p->lock);uint16_t count=p->run[i];bool ok=count&&count!=CONT&&p->kind[i]==kind;
     if(ok&&kind==KSTACK)ok=exact_top==a+count*XR_PAGE_SIZE;
     if(ok)for(uint32_t j=0;j<count;j++)if(p->pins[i+j]){ok=false;break;}
-    if(ok){for(unsigned j=0;j<count;j++)__atomic_store_n(p->memory->page_protect+(a/4096)+j,0,__ATOMIC_RELEASE);memset(p->run+i,0,count*sizeof *p->run);p->kind[i]=0;p->persistent[i]=0;p->requested[i]=0;}OSUnlockMutex(&p->lock);return ok;
+    if(ok){memset(p->committed+i,0,count);p->allocation_protect[i]=0;for(unsigned j=0;j<count;j++)__atomic_store_n(p->memory->page_protect+(a/4096)+j,0,__ATOMIC_RELEASE);memset(p->run+i,0,count*sizeof *p->run);p->kind[i]=0;p->persistent[i]=0;p->requested[i]=0;}OSUnlockMutex(&p->lock);return ok;
 }
 bool xr_pages_free(XrGuestPages *p,uint32_t address,bool contiguous){return free_kind(p,address,contiguous?CONTIGUOUS:VIRTUAL,0);}
 bool xr_pages_alloc_pool(XrGuestPages *p,uint32_t bytes,uint32_t *out){return alloc_kind(p,0,bytes,XR_PAGE_SIZE,POOL,0,UINT32_MAX,out,NULL);}
@@ -110,19 +110,18 @@ bool xr_pages_allocation_info(XrGuestPages *p,uint32_t a,uint32_t *bytes){
     OSUnlockMutex(&p->lock);return ok;
 }
 bool xr_pages_query(XrGuestPages *p,uint32_t a,uint32_t *base,uint32_t *alloc,uint32_t *bytes,bool *committed){
-    if(!p||!base||!alloc||!bytes||!committed||a<p->start||a>=p->start+p->count*XR_PAGE_SIZE)return false;
-    uint32_t i=(a-p->start)/XR_PAGE_SIZE,j=i,end;OSLockMutex(&p->lock);
-    if(!p->run[i]){while(j&&!p->run[j-1])j--;end=i+1;while(end<p->count&&!p->run[end])end++;*alloc=0;*committed=false;}
-    else{while(j&&p->run[j]==CONT)j--;end=j+p->run[j];*alloc=p->start+j*XR_PAGE_SIZE;*committed=true;}
-    *base=p->start+j*XR_PAGE_SIZE;*bytes=(end-j)*XR_PAGE_SIZE;OSUnlockMutex(&p->lock);return true;
+    uint32_t out[7];if(!base||!alloc||!bytes||!committed||!xr_pages_vm_query(p,a,out))return false;
+    *base=out[0];*alloc=out[1];*bytes=out[3];*committed=out[4]==0x1000;return true;
 }
+static unsigned run_base(XrGuestPages *p,unsigned i){while(i&&p->run[i]==CONT)i--;return i;}
+static bool is_committed(XrGuestPages *p,unsigned i){return p->run[i]&&(p->kind[run_base(p,i)]!=NTVIRTUAL||p->committed[i]);}
 bool xr_pages_pin(XrGuestPages *p,uint32_t a,uint32_t bytes,bool unlock){
     if(!p||!bytes)return false;
     if(a>=PHYS&&a<PHYS+XR_RAM_BYTES)a-=PHYS;
     if(a<p->start||(uint64_t)a+bytes>(uint64_t)p->start+p->count*XR_PAGE_SIZE)return false;
     uint32_t first=(a-p->start)/XR_PAGE_SIZE,last=(a-p->start+bytes-1)/XR_PAGE_SIZE;
     OSLockMutex(&p->lock);bool ok=true;
-    for(uint32_t i=first;i<=last;i++)if(!p->run[i]||(unlock?!p->pins[i]:p->pins[i]==UINT16_MAX)){ok=false;break;}
+    for(uint32_t i=first;i<=last;i++)if(!is_committed(p,i)||(unlock?!p->pins[i]:p->pins[i]==UINT16_MAX)){ok=false;break;}
     if(ok)for(uint32_t i=first;i<=last;i++){if(unlock)p->pins[i]--;else p->pins[i]++;}
     OSUnlockMutex(&p->lock);return ok;
 }
@@ -147,14 +146,99 @@ bool xr_pages_protect(XrGuestPages *p,uint32_t a,uint32_t bytes,uint32_t prot){
     if(a<p->start||(uint64_t)a+bytes>(uint64_t)p->start+p->count*XR_PAGE_SIZE)return false;
     uint32_t first=(a-p->start)/XR_PAGE_SIZE,last=(a-p->start+bytes-1)/XR_PAGE_SIZE,base=first;
     OSLockMutex(&p->lock);while(base&&p->run[base]==CONT)base--;
-    bool ok=p->run[base]&&p->run[base]!=CONT&&(p->kind[base]==VIRTUAL||p->kind[base]==CONTIGUOUS)&&last<base+p->run[base];
-    if(ok)for(unsigned i=first;i<=last;i++)if(p->pins[i]){ok=false;break;}
+    bool ok=p->run[base]&&p->run[base]!=CONT&&(p->kind[base]==VIRTUAL||p->kind[base]==CONTIGUOUS||p->kind[base]==NTVIRTUAL)&&last<base+p->run[base];
+    if(ok)for(unsigned i=first;i<=last;i++)if(p->pins[i]||!is_committed(p,i)){ok=false;break;}
     if(ok)for(unsigned i=first;i<=last;i++)__atomic_store_n(p->memory->page_protect+p->start/4096+i,(uint8_t)prot,__ATOMIC_RELEASE);
     OSUnlockMutex(&p->lock);return ok;
 }
 uint32_t xr_pages_protection(XrGuestPages *p,uint32_t a){
     uint32_t size;if(!xr_pages_allocation_info(p,a,&size))return 1;
     uint8_t prot=__atomic_load_n(p->memory->page_protect+(a&(XR_RAM_BYTES-1))/4096,__ATOMIC_ACQUIRE);return prot?prot:4;
+}
+/* Reserve/commit are tracked separately, even though the backing MEM2
+ * allocation is already physically present. Uncommitted pages deny access. */
+enum { VM_COMMIT=0x1000,VM_RESERVE=0x2000,VM_DECOMMIT=0x4000,VM_RELEASE=0x8000,VM_TOP_DOWN=0x100000 };
+static bool vm_span(XrGuestPages *p,uint32_t a,uint32_t bytes,unsigned *first,unsigned *count){
+    if(!p||!bytes||a<p->start||(uint64_t)a+bytes>(uint64_t)p->start+p->count*XR_PAGE_SIZE)return false;
+    *first=(a-p->start)/XR_PAGE_SIZE;
+    *count=(unsigned)(((uint64_t)(a&(XR_PAGE_SIZE-1))+bytes+XR_PAGE_SIZE-1)/XR_PAGE_SIZE);
+    return *count<=p->count-*first;
+}
+static void vm_protect(XrGuestPages *p,unsigned i,unsigned prot){
+    __atomic_store_n(p->memory->page_protect+p->start/XR_PAGE_SIZE+i,(uint8_t)prot,__ATOMIC_RELEASE);
+}
+XrNtStatus xr_pages_vm_allocate(XrGuestPages *p,uint32_t *base,uint32_t *bytes,uint32_t zero_bits,uint32_t type,uint32_t protect){
+    if(!p||!base||!bytes||!*bytes||zero_bits>21||!protection_valid(protect))return XR_NT_INVALID_PARAMETER;
+    if(!(type&(VM_RESERVE|VM_COMMIT))||(type&~(VM_RESERVE|VM_COMMIT|VM_TOP_DOWN)))return XR_NT_NOT_SUPPORTED;
+    uint32_t a=*base,n=*bytes;unsigned first=0,count=0;
+    uint64_t ceiling=(uint64_t)(UINT32_MAX>>zero_bits)+1;
+    bool reserve=(type&VM_RESERVE)||!a,commit=(type&VM_COMMIT)!=0;
+    if(a){if(!vm_span(p,a,n,&first,&count))return XR_NT_INVALID_PARAMETER;}
+    else{if(n>XR_RAM_BYTES)return XR_NT_NO_MEMORY;count=(n+XR_PAGE_SIZE-1)/XR_PAGE_SIZE;}
+    if(!count||count>p->count)return XR_NT_NO_MEMORY;
+    OSLockMutex(&p->lock);XrNtStatus st=XR_NT_NO_MEMORY;
+    if(reserve){
+        bool found=false;
+        for(unsigned step=0;step<=p->count-count;step++){
+            unsigned i=a?first:((type&VM_TOP_DOWN)?p->count-count-step:step);
+            if(i<=p->count-count&&(uint64_t)p->start+(i+count)*XR_PAGE_SIZE<=ceiling){
+                unsigned j=0;while(j<count&&!p->run[i+j])j++;
+                if(j==count){first=i;found=true;break;}
+            }
+            if(a)break;
+        }
+        if(!found){if(a)st=0xc0000018u;goto done;}
+        p->run[first]=count;p->kind[first]=NTVIRTUAL;p->requested[first]=count*XR_PAGE_SIZE;p->allocation_protect[first]=protect;
+        for(unsigned j=1;j<count;j++)p->run[first+j]=CONT;
+    }else{
+        unsigned owner=run_base(p,first);
+        if(p->kind[owner]!=NTVIRTUAL||first+count>owner+p->run[owner]){st=0xc0000018u;goto done;}
+        if((uint64_t)p->start+(first+count)*XR_PAGE_SIZE>ceiling){st=XR_NT_INVALID_PARAMETER;goto done;}
+        /* Recommit preserves existing protection. */
+    }
+    for(unsigned j=0;j<count;j++){
+        unsigned i=first+j;
+        if(commit){
+            if(!p->committed[i]){memset(p->memory->ram+p->start+i*XR_PAGE_SIZE,0,XR_PAGE_SIZE); p->committed[i]=1;vm_protect(p,i,protect);}
+        }else vm_protect(p,i,1);
+    }
+    *base=p->start+first*XR_PAGE_SIZE;*bytes=count*XR_PAGE_SIZE;st=XR_NT_OK;
+done:OSUnlockMutex(&p->lock);return st;
+}
+XrNtStatus xr_pages_vm_free(XrGuestPages *p,uint32_t *base,uint32_t *bytes,uint32_t type){
+    if(!p||!base||!bytes||!*base)return XR_NT_INVALID_PARAMETER;
+    if(type!=VM_RELEASE&&type!=VM_DECOMMIT)return XR_NT_NOT_SUPPORTED;
+    uint32_t a=*base,n=*bytes;unsigned first,count;
+    if(type==VM_RELEASE&&(n||(a&(XR_PAGE_SIZE-1))))return XR_NT_INVALID_PARAMETER;
+    if(!vm_span(p,a,n?n:1,&first,&count))return XR_NT_INVALID_PARAMETER;
+    OSLockMutex(&p->lock);XrNtStatus st=XR_NT_INVALID_PARAMETER;
+    unsigned owner=run_base(p,first);
+    if(p->kind[owner]!=NTVIRTUAL)goto done;
+    if(type==VM_RELEASE||!n){if(first!=owner||a!=p->start+owner*XR_PAGE_SIZE)goto done;count=p->run[owner];}
+    if(first+count>owner+p->run[owner])goto done;
+    for(unsigned j=0;j<count;j++)if(p->pins[first+j]){st=XR_NT_ACCESS_DENIED;goto done;}
+    for(unsigned j=0;j<count;j++){p->committed[first+j]=0;vm_protect(p,first+j,type==VM_RELEASE?0:1);}
+    if(type==VM_RELEASE){memset(p->run+owner,0,count*sizeof *p->run);p->kind[owner]=0;p->requested[owner]=0;p->allocation_protect[owner]=0;*base=0;*bytes=0;}
+    else{*base=p->start+first*XR_PAGE_SIZE;*bytes=count*XR_PAGE_SIZE;}
+    st=XR_NT_OK;
+done:OSUnlockMutex(&p->lock);return st;
+}
+bool xr_pages_vm_query(XrGuestPages *p,uint32_t a,uint32_t out[7]){
+    if(!p||!out||a<p->start||a>=p->start+p->count*XR_PAGE_SIZE)return false;
+    unsigned i=(a-p->start)/XR_PAGE_SIZE,owner,j,end;OSLockMutex(&p->lock);
+    if(!p->run[i]){
+        j=i;while(j&&!p->run[j-1])j--;end=i+1;while(end<p->count&&!p->run[end])end++;
+        uint32_t r[]={p->start+j*XR_PAGE_SIZE,0,0,(end-j)*XR_PAGE_SIZE,0x10000,0,0};memcpy(out,r,sizeof r);
+    }else{
+        owner=run_base(p,i);j=i;end=owner+p->run[owner];
+        bool ntvirtual=p->kind[owner]==NTVIRTUAL;bool committed=!ntvirtual||p->committed[i];uint32_t prot=__atomic_load_n(p->memory->page_protect+p->start/XR_PAGE_SIZE+i,__ATOMIC_ACQUIRE);
+        if(!prot)prot=4;
+        /* Query groups adjacent pages of the same allocation, state, protection. */
+        while(j>owner&&(!ntvirtual||p->committed[j-1])==committed){uint32_t x=__atomic_load_n(p->memory->page_protect+p->start/XR_PAGE_SIZE+j-1,__ATOMIC_ACQUIRE);if((x?x:4)!=prot)break;j--;}
+        unsigned k=i+1;while(k<end&&(!ntvirtual||p->committed[k])==committed){uint32_t x=__atomic_load_n(p->memory->page_protect+p->start/XR_PAGE_SIZE+k,__ATOMIC_ACQUIRE);if((x?x:4)!=prot)break;k++;}
+        uint32_t r[]={p->start+j*XR_PAGE_SIZE,p->start+owner*XR_PAGE_SIZE,p->allocation_protect[owner]?p->allocation_protect[owner]:4,(k-j)*XR_PAGE_SIZE,committed?VM_COMMIT:VM_RESERVE,committed?prot:0,0x20000};memcpy(out,r,sizeof r);
+    }
+    OSUnlockMutex(&p->lock);return true;
 }
 bool xr_pages_statistics(XrGuestPages *p,uint32_t out[9]){
     if(!p||!out)return false;
@@ -165,6 +249,7 @@ bool xr_pages_statistics(XrGuestPages *p,uint32_t out[9]){
         if(p->run[i]==CONT)continue;
         uint32_t n=p->run[i];
         if(p->kind[i]==VIRTUAL){out[3]+=n*XR_PAGE_SIZE;out[4]+=n*XR_PAGE_SIZE;}
+        else if(p->kind[i]==NTVIRTUAL){out[3]+=n*XR_PAGE_SIZE;for(unsigned j=0;j<n;j++){if(p->committed[i+j])out[4]+=XR_PAGE_SIZE;else out[2]++;}}
         else if((p->kind[i]==POOL||p->kind[i]==DEVICE))out[6]+=n;
         else if(p->kind[i]==KSTACK)out[7]+=n;
     }

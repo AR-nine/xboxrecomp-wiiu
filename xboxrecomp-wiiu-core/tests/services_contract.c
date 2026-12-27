@@ -58,7 +58,7 @@ static void bugcheck_entry(void){PUSH32(g_esp,0x1234);PUSH32(g_esp,0);xr_recomp_
 static void shutdown_note(void){uint32_t count=MEM32(0x7a00);MEM32(0x7a04+4*count)=MEM32(g_esp+4);MEM32(0x7a00)=count+1;g_esp+=8;}
 static void seh_handler(void){uint32_t record=MEM32(g_esp+4),frame=MEM32(g_esp+8);MEM32(0x7a20)=MEM32(record+4);MEM32(0x7a24)=frame;g_eax=(MEM32(record+4)&2)?1:0;g_esp+=4;}
 static void firmware_exit(void){
-    PUSH32(g_esp,0);PUSH32(g_esp,0);xr_recomp_icall(0xfe000000u+49*4);
+    PUSH32(g_esp,MEM32(0x7504));PUSH32(g_esp,0);xr_recomp_icall(0xfe000000u+49*4);
     MEM32(0x7500)=1;g_esp+=4; /* must never return from firmware request */
 }
 static void manual_b(void){g_eax=42;g_esp+=4;}
@@ -274,11 +274,12 @@ static void run(XrMemory *m,const char *root){
     CHECK(xr_recomp_try_icall(0xfe000000u+255*4)&&g_eax==0&&g_esp==sp);
     child=MEM32(0x7200);CHECK(xr_nt_wait(nt,child,&zero)==XR_NT_TIMEOUT);
     MEM32(0x7d00)=0x11024;MEM32(0x7d04)=4;MEM32(0x7d10)=0x11024;MEM32(0x7d14)=10;MEM32(0x7d20)=0x11024;MEM32(0x7d24)=7;
-    for(unsigned i=0;i<3;i++){PUSH32(g_esp,1);PUSH32(g_esp,0x7d00+16*i);PUSH32(g_esp,0);CHECK(xr_recomp_try_icall(0xfe000000u+47*4)&&g_eax==0);}
+    for(unsigned i=0;i<3;i++){PUSH32(g_esp,0xdeadbe01);PUSH32(g_esp,0x7d00+16*i);PUSH32(g_esp,0);CHECK(xr_recomp_try_icall(0xfe000000u+47*4)&&g_eax==0);}
     CHECK(MEM32(0x7d18)==0x7d28&&MEM32(0x7d28)==0x7d08);
-    PUSH32(g_esp,0);PUSH32(g_esp,0x7d20);PUSH32(g_esp,0);CHECK(xr_recomp_try_icall(0xfe000000u+47*4)&&g_eax==0&&MEM32(0x7d18)==0x7d08);
-    uint32_t shutdown_code=99;CHECK(!xr_nt_shutdown_pending(nt)&&xr_recomp_run_entry(0x11018,NULL,0,&shutdown_code)&&shutdown_code==0&&xr_nt_shutdown_pending(nt)&&MEM32(0x7500)==0&&g_esp==sp);
+    PUSH32(g_esp,0xabcdef00);PUSH32(g_esp,0x7d20);PUSH32(g_esp,0);CHECK(xr_recomp_try_icall(0xfe000000u+47*4)&&g_eax==0&&MEM32(0x7d18)==0x7d08);
+    MEM32(0x7504)=0;uint32_t shutdown_code=99;CHECK(!xr_nt_shutdown_pending(nt)&&xr_recomp_run_entry(0x11018,NULL,0,&shutdown_code)&&shutdown_code==0&&xr_nt_shutdown_pending(nt)&&MEM32(0x7500)==0&&g_esp==sp);
     CHECK(MEM32(0x7a00)==2&&MEM32(0x7a04)==0x7d10&&MEM32(0x7a08)==0x7d00);
+    MEM32(0x7504)=1;CHECK(xr_recomp_run_entry(0x11018,NULL,0,&shutdown_code)&&shutdown_code==0&&MEM32(0x7500)==0&&g_esp==sp);
     uint32_t bugcode=0;CHECK(xr_recomp_run_entry(0x11020,NULL,0,&bugcode)&&bugcode==0x1234&&MEM32(0x7688)==0&&g_esp==sp);
     CHECK(xr_recomp_detach(&ctx));CHECK(xr_guest_current(OS_THREAD_SPECIFIC_10)==NULL);CHECK(!recomp_lookup_manual(0x11000));
     uint64_t canceled_marker=1;CHECK(xr_nt_wait(nt,child,&zero)==0&&xr_guest_load(m,0x7540,4,&canceled_marker)&&canceled_marker==0&&xr_nt_close(nt,child)==0);

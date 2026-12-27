@@ -357,3 +357,36 @@ default-main smoke passed with a live heartbeat, 5 ICALLs, 4 kernel thunks,
 and normal guest return/exit=0. A separate test observed 20 lines for
 25 distinct unimplemented events and recorded both rejected NV2A methods
 and the first unsupported method (0x1ffc).
+
+### Kernel initialization compatibility and error telemetry
+
+The NT virtual allocator now models separate MEM_RESERVE/MEM_COMMIT,
+combined reserve+commit, MEM_TOP_DOWN, bounded ZeroBits, PAGE protections,
+MEM_DECOMMIT/MEM_RELEASE and NtQueryVirtualMemory. Reserved pages deny
+access until committed; first commit zeroes backing RAM and repeat commit
+preserves data and protection. This is a bounded linear MEM2 arena, not
+a full Xbox VAD/MMU; unsupported flags and addresses outside it still fail.
+The allocator does not reserve over internal stacks, pools or device runs.
+
+Ordinals 277/291/294 use one stdcall stack pointer to a writable 20-byte
+guest critical-section record; packed records and validated RAM aliases
+share the same shadow lock. Ordinal 47 reads BOOLEAN from its low byte,
+validates the callback, and diagnoses shutdown-snapshot or memory-owner
+denials. Ordinal 49 accepts standard root firmware routines as virtual
+guest termination; quick reboot preserves eligible allocations, but no
+actual image relaunch or host firmware reboot is performed. Unsupported
+worker/DPC contexts still fail explicitly.
+
+With telemetry enabled, the first 20 error returns or dispatch failures
+have an independent, flushed kernel_error stream. It captures pre-call
+ESP, ECX, EDX, up to five stack arguments and arg_valid mask; ordinal 184
+also captures the readable initial BaseAddress and RegionSize values
+(vm_valid mask). Known raw-return APIs are excluded from NTSTATUS
+classification; the raw EAX is always preserved in ordinary telemetry.
+These are diagnostic registers, not evidence of a specific failure
+cause without a corresponding execution trace.
+
+Cemu 2.6: seven independent regression suites passed 2094/2094 checks,
+including error telemetry after a prior successful call. The original
+synthetic default-main smoke passed xbe=ok, guest_thread=started and
+exit=0. No production-title boot was used to validate these changes.

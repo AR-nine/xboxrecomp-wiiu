@@ -347,7 +347,8 @@ uint32_t xr_recomp_fp_state(XrImports *r,uint32_t address,bool save){
 }
 uint32_t xr_recomp_shutdown_register(XrImports *r,uint32_t address,uint32_t enable){
     CPUContext *c=OSGetThreadSpecific(SLOT);uint64_t routine=0,priority=0;
-    if(!c||c->imports!=r||enable>1||!address||!xr_ram_span(r->memory,address,16))return XR_NT_INVALID_PARAMETER;
+    if(!c||c->imports!=r||!address||!xr_ram_span(r->memory,address,16))return XR_NT_INVALID_PARAMETER;
+    enable&=255u; /* BOOLEAN is the low byte of the stack argument. */
     if(enable&&(!xr_guest_load(r->memory,address,4,&routine)||!xr_guest_load(r->memory,address+4,4,&priority)||
         !xr_icall_has_target(c->calls,(uint32_t)routine)))return XR_NT_INVALID_PARAMETER;
     return xr_nt_shutdown_register(r->nt,r->memory,address,(uint32_t)routine,(int32_t)priority,enable!=0);
@@ -369,10 +370,16 @@ bool xr_recomp_shutdown_notifications(void){
 }
 uint32_t xr_recomp_firmware_return(XrImports *r,uint32_t routine){
     CPUContext *c=OSGetThreadSpecific(SLOT);
-    if(!c||c->imports!=r||!c->termination||c->in_dpc||(routine!=0&&(routine!=2||c->worker_child)))return XR_NT_NOT_SUPPORTED;
+    if(!c||c->imports!=r||!c->termination||c->in_dpc||routine>4||(routine&&c->worker_child)){
+        xr_telemetry_note("firmware_return=unsupported routine=%u attached=%u boundary=%u child=%u in_dpc=%u",routine,(unsigned)(c&&c->imports==r),(unsigned)(c&&c->termination),(unsigned)(c&&c->worker_child),(unsigned)(c&&c->in_dpc));
+        return XR_NT_NOT_SUPPORTED;
+    }
+    /* All standard root firmware transitions terminate the virtual guest.
+       Never reboot the host or silently continue after a reboot request. */
+    xr_telemetry_note("firmware_return=virtual_exit routine=%u",routine);
     if(!c->worker_child&&!xr_recomp_shutdown_notifications())return XR_NT_INVALID_PARAMETER;
     if(routine==2&&!xr_pages_request_reboot(r->pages))return XR_NT_INVALID_PARAMETER;
-    xr_nt_request_shutdown(r->nt);return xr_recomp_system_thread_terminate(r,0);
+    xr_nt_request_shutdown(r->nt);return xr_recomp_system_thread_terminate(r,routine==4?XR_NT_IO_ERROR:0);
 }
 bool xr_recomp_io_callback(XrImports *r,uint32_t routine,const uint32_t *args,unsigned count,uint32_t *result){
     CPUContext *c=OSGetThreadSpecific(SLOT);

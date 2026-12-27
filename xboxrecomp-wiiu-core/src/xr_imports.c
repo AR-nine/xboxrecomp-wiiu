@@ -36,7 +36,7 @@ static XrNtStatus many(XrImports *r,uint32_t count,uint32_t va,uint32_t type,uin
     return xr_nt_wait_many_ex(r->nt,ids,count,keyed,type==0,timeout?&t:NULL,mode,alert!=0);
 }
 static uint32_t invoke(XrImports *r,unsigned ord,const uint32_t *a){
-    XrMemory *m=r->memory;XrNt *nt=r->nt;XrHandle h;uint32_t v,p,actual;bool prev;XrNtStatus st;
+    XrMemory *m=r->memory;XrNt *nt=r->nt;XrHandle h;uint32_t v,p;bool prev;XrNtStatus st;
     switch(ord){
     case 62:case 74:case 81:case 83:case 84:case 85:case 359:return xr_io_import(r,ord,a);
     case 47:return xr_recomp_shutdown_register(r,a[0],a[1]);
@@ -185,18 +185,24 @@ static uint32_t invoke(XrImports *r,unsigned ord,const uint32_t *a){
     case 179:return xr_pages_protection(r->pages,a[0]); /* tracked arena only */
     case 180:return xr_pages_allocation_info(r->pages,a[0],&v)?v:0;
     case 171:return xr_pages_free(r->pages,a[0],true)?XR_NT_OK:XR_NT_INVALID_PARAMETER;
-    case 184:
-        if(a[1]||a[3]!=0x3000||a[4]!=4)return XR_NT_NOT_SUPPORTED;
-        if(!get32(m,a[0],&p)||!get32(m,a[2],&v)||a[0]==a[2])return XR_NT_INVALID_PARAMETER;
-        if(!xr_pages_alloc(r->pages,p,v,XR_PAGE_SIZE,false,&h,&actual))return XR_NT_NO_MEMORY;
-        put32(m,a[0],h);put32(m,a[2],actual);return XR_NT_OK;
-    case 199:
-        if(a[2]!=0x8000)return XR_NT_NOT_SUPPORTED;
-        if(!get32(m,a[0],&p)||!get32(m,a[1],&v)||v||a[0]==a[1]||!xr_pages_free(r->pages,p,false))return XR_NT_INVALID_PARAMETER;
-        put32(m,a[0],0);put32(m,a[1],0);return XR_NT_OK;
-    case 217:{uint32_t base,allocation,bytes;bool committed;if(!ptr(m,a[1],28))return XR_NT_INVALID_PARAMETER;
-        if(!xr_pages_query(r->pages,a[0],&base,&allocation,&bytes,&committed))return XR_NT_NOT_SUPPORTED;
-        uint32_t out[]={base,allocation,committed?4u:0u,bytes,committed?0x1000u:0x10000u,committed?xr_pages_protection(r->pages,a[0]):0u,committed?0x20000u:0u};
+    case 184: case 199:{
+        uint32_t size_ptr=ord==184?a[2]:a[1];
+        if(!get32(m,a[0],&p)||!get32(m,size_ptr,&v))return XR_NT_INVALID_PARAMETER;
+        uint32_t x=a[0]&(XR_RAM_BYTES-1),y=size_ptr&(XR_RAM_BYTES-1);
+        if(x<y+4&&y<x+4)return XR_NT_INVALID_PARAMETER;
+        /* Do not protect/decommit the in-out pointers themselves. */
+        if(p&&p<XR_RAM_BYTES){
+            uint32_t lo=p&~(XR_PAGE_SIZE-1),span=v;
+            if(ord==199&&!span&&!xr_pages_allocation_info(r->pages,p,&span))return XR_NT_INVALID_PARAMETER;
+            uint64_t hi=((uint64_t)p+span+XR_PAGE_SIZE-1)&~(uint64_t)(XR_PAGE_SIZE-1);
+            if((x<hi&&x+4>lo)||(y<hi&&y+4>lo))return XR_NT_INVALID_PARAMETER;
+        }
+        st=ord==184?xr_pages_vm_allocate(r->pages,&p,&v,a[1],a[3],a[4]):xr_pages_vm_free(r->pages,&p,&v,a[2]);
+        if(st)return st;
+        if(!xr_guest_store(m,a[0],4,p)||!xr_guest_store(m,size_ptr,4,v))return XR_NT_INVALID_PARAMETER;
+        return XR_NT_OK;}
+    case 217:{uint32_t out[7];if(!ptr(m,a[1],28))return XR_NT_INVALID_PARAMETER;
+        if(!xr_pages_vm_query(r->pages,a[0],out))return XR_NT_NOT_SUPPORTED;
         for(unsigned i=0;i<7;i++)put32(m,a[1]+4*i,out[i]);
         return XR_NT_OK;}
     case 289:{if(!ptr(m,a[0],8))return XR_NT_INVALID_PARAMETER;unsigned len=0;
@@ -291,8 +297,11 @@ static uint32_t invoke(XrImports *r,unsigned ord,const uint32_t *a){
         for(uint32_t i=0;i<bytes;i+=4){if(!get32(m,a[0]+i,&v)||v!=a[2])return i;}
         return bytes;}
     case 277:case 291:case 294:
-        if(!ptr(m,a[0],20))return XR_NT_INVALID_PARAMETER;
-        return ord==277?xr_nt_critical_enter(nt,a[0]):ord==291?xr_nt_critical_init(nt,a[0]):xr_nt_critical_leave(nt,a[0]);
+        /* x86 guest CS is a 20-byte opaque record, not a native mutex.
+         * Valid packed structures and aliases share a single shadow lock. */
+        p=a[0]&(XR_RAM_BYTES-1);
+        if(!p||p>XR_KERNEL_DATA_BASE-20||!ptr(m,a[0],20))return XR_NT_INVALID_PARAMETER;
+        return ord==277?xr_nt_critical_enter(nt,p):ord==291?xr_nt_critical_init(nt,p):xr_nt_critical_leave(nt,p);
     case 260:case 279:case 286:case 287:case 290:case 301:case 304:case 305:case 308:case 320:return xr_rtl_import(r,ord,a);
     case 335: case 336: case 337: case 338: case 339: case 340: case 344: case 345: case 346: case 347: case 349:return xr_crypto_import(m,ord,a);
     default:return XR_NT_NOT_SUPPORTED;
@@ -326,10 +335,22 @@ static void open_path(XrImports *r,XrImportFrame *f,char path[1024]){
 bool xr_import_dispatch_ecx(XrImports *r,unsigned ordinal,XrImportFrame *f,uint32_t ecx){
     if(!xr_telemetry_active())return dispatch_ecx(r,ordinal,f,ecx);
     xr_telemetry_kernel_begin(ordinal);
+    XrKernelArgs in={.ecx=ecx};if(f){in.esp=f->esp;in.edx=f->edx;}
+    unsigned count=0;for(unsigned i=0;i<sizeof entries/sizeof *entries;i++)if(entries[i].ordinal==ordinal){count=entries[i].argc;break;}
+    if(r&&r->memory&&f){
+        for(unsigned i=0;i<count&&i<5;i++)if(in.esp<=UINT32_MAX-4*i&&get32(r->memory,in.esp+4*i,&in.args[i]))in.valid|=1u<<i;
+        if(ordinal==184){if((in.valid&1)&&get32(r->memory,in.args[0],&in.vm_base))in.vm_valid|=1;if((in.valid&4)&&get32(r->memory,in.args[2],&in.vm_size))in.vm_valid|=2;}
+    }
     char path[1024];bool open=ordinal==190||ordinal==202;
     if(open){open_path(r,f,path);xr_telemetry_vfs(false,ordinal,path,0);}
     bool ok=dispatch_ecx(r,ordinal,f,ecx);uint32_t eax=ok?f->eax:0;
     if(open)xr_telemetry_vfs(true,ordinal,path,ok?eax:XR_NT_INVALID_PARAMETER);
-    xr_telemetry_kernel_end(ordinal,ok,eax);return ok;
+    xr_telemetry_kernel_end(ordinal,ok,eax);
+    /* Raw high-bit return values are not always status codes; avoid known
+       pointer/time/size-returning exports in the limited error stream. */
+    bool raw=ordinal==14||ordinal==15||ordinal==23||ordinal==44||ordinal==126||ordinal==127||
+        ordinal==165||ordinal==166||ordinal==168||ordinal==169||ordinal==173||ordinal==180;
+    if(!ok||(!raw&&(eax&0x80000000u)))xr_telemetry_kernel_error(ordinal,ok,eax,&in);
+    return ok;
 }
 bool xr_import_dispatch(XrImports *r,unsigned ordinal,XrImportFrame *f){return xr_import_dispatch_ecx(r,ordinal,f,0);}

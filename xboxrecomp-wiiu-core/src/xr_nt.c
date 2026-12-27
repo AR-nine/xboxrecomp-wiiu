@@ -1,5 +1,6 @@
 #include "xr_nt_guest.h"
 #include "xr_io.h"
+#include "xr_telemetry.h"
 #include "xr_kernel_data.h"
 #include "xr_guest_pages.h"
 #include <coreinit/event.h>
@@ -437,13 +438,13 @@ static Critical *critical_find(XrNt *nt,uint32_t guest,bool create){
     c->guest=guest;OSInitMutex(&c->mutex);c->next=nt->critical;nt->critical=c;nt->critical_count++;return c;
 }
 XrNtStatus xr_nt_critical_init(XrNt *nt,uint32_t guest){
-    if(!nt||!guest||(guest&3))return XR_NT_INVALID_PARAMETER;
+    if(!nt||!guest)return XR_NT_INVALID_PARAMETER;
     OSLockMutex(&nt->lock);Critical *c=critical_find(nt,guest,true);
     XrNtStatus st=!c?XR_NT_NO_MEMORY:c->entrants?XR_NT_INVALID_PARAMETER:XR_NT_OK;
     OSUnlockMutex(&nt->lock);return st;
 }
 XrNtStatus xr_nt_critical_enter(XrNt *nt,uint32_t guest){
-    if(!nt||!guest||(guest&3))return XR_NT_INVALID_PARAMETER;
+    if(!nt||!guest)return XR_NT_INVALID_PARAMETER;
     OSLockMutex(&nt->lock);Critical *c=critical_find(nt,guest,true);
     if(c)c->entrants++;
     OSUnlockMutex(&nt->lock);if(!c)return XR_NT_NO_MEMORY;
@@ -452,7 +453,7 @@ XrNtStatus xr_nt_critical_enter(XrNt *nt,uint32_t guest){
     OSUnlockMutex(&nt->lock);return XR_NT_OK;
 }
 XrNtStatus xr_nt_critical_leave(XrNt *nt,uint32_t guest){
-    if(!nt||!guest||(guest&3))return XR_NT_INVALID_PARAMETER;
+    if(!nt||!guest)return XR_NT_INVALID_PARAMETER;
     OSLockMutex(&nt->lock);Critical *c=critical_find(nt,guest,false);
     if(!c||!c->depth||c->owner!=OSGetCurrentThread()){OSUnlockMutex(&nt->lock);return XR_NT_INVALID_PARAMETER;}
     if(!--c->depth)c->owner=NULL;
@@ -977,7 +978,7 @@ void xr_nt_interrupt_leave(XrNt *nt){OSUnlockMutex(&nt->interrupt_lock);}
 XrNtStatus xr_nt_shutdown_register(XrNt *nt,XrMemory *m,uint32_t address,uint32_t routine,int32_t priority,bool enable){
     if(!nt||!m||!address||(address&3)||address>XR_KERNEL_DATA_BASE-16||!xr_ram_span(m,address,16))return XR_NT_INVALID_PARAMETER;
     OSLockMutex(&nt->lock);XrNtStatus st=XR_NT_OK;unsigned n=nt->notification_count,i=0;
-    if(nt->notifications_taken||(nt->notification_memory&&nt->notification_memory!=m)){st=XR_NT_ACCESS_DENIED;goto done;}
+    if(nt->notifications_taken||(nt->notification_memory&&nt->notification_memory!=m)){xr_telemetry_note("shutdown_registration=denied snapshot_taken=%u owner_mismatch=%u",(unsigned)nt->notifications_taken,(unsigned)(nt->notification_memory&&nt->notification_memory!=m));st=XR_NT_ACCESS_DENIED;goto done;}
     while(i<n&&nt->notifications[i].address!=address)i++;
     if(enable){
         if(i<n){st=XR_NT_NAME_COLLISION;goto done;}

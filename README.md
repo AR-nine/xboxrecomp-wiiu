@@ -153,3 +153,12 @@ The managed entry uses checked CafeOS slots 10/11 and a non-executable
 guest return sentinel below the TLS area. See the core README for exact
 counter semantics, stack and logging limits. A synthetic default-main
 smoke ran successfully in Cemu with a live heartbeat and normal exit.
+
+The kernel initialization update adds bounded NT reserve/commit/decommit
+and top-down allocations, canonical guest critical-section addresses,
+low-byte BOOLEAN shutdown registration handling, and root-level virtual
+firmware termination. The first 20 kernel errors include pre-call
+registers and stack arguments; NtAllocateVirtualMemory also reports
+the initial base and size when readable. See the core README for limits.
+Cemu 2.6 independent regression: **2094/2094**; original synthetic
+default-main smoke exited normally. This does not claim title compatibility.

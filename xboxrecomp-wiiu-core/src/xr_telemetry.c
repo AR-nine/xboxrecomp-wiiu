@@ -13,7 +13,7 @@ typedef struct {
     uint32_t kernel_last,kernel_return,eax,unimpl_last,first_rejected,first_unknown,first_sub,first_data,walk_result;
     bool dispatched,has_rejected,has_unknown;
     char vfs_path[1024],vfs_return_path[1024];uint32_t vfs_status;
-    Seen seen[KINDS];
+    Seen seen[KINDS];unsigned kernel_error_lines;
 } Telemetry;
 static Telemetry s;
 static OSMutex lock;
@@ -73,6 +73,18 @@ void xr_telemetry_kernel_end(unsigned o,bool dispatched,uint32_t eax){
     if(!xr_telemetry_active())return;
     OSLockMutex(&lock);s.kernel_returns++;s.kernel_return=o;s.dispatched=dispatched;s.eax=eax;
     if(first(KEND,((uint64_t)o<<1)|dispatched))line("telemetry=kernel_return ordinal=%u dispatched=%u eax=%08" PRIx32,o,(unsigned)dispatched,eax);
+    OSUnlockMutex(&lock);
+}
+void xr_telemetry_kernel_error(unsigned o,bool dispatched,uint32_t eax,const XrKernelArgs *a){
+    if(!xr_telemetry_active()||!a)return;
+    OSLockMutex(&lock);
+    if(s.kernel_error_lines<LIMIT){
+        s.kernel_error_lines++;
+        line("telemetry=kernel_error ordinal=%u dispatched=%u eax=%08" PRIx32 " esp=%08" PRIx32 " ecx=%08" PRIx32 " edx=%08" PRIx32
+             " arg_valid=%02x arg0=%08" PRIx32 " arg1=%08" PRIx32 " arg2=%08" PRIx32 " arg3=%08" PRIx32 " arg4=%08" PRIx32
+             " vm_valid=%x vm_base=%08" PRIx32 " vm_size=%08" PRIx32,
+             o,(unsigned)dispatched,eax,a->esp,a->ecx,a->edx,a->valid,a->args[0],a->args[1],a->args[2],a->args[3],a->args[4],a->vm_valid,a->vm_base,a->vm_size);
+    }
     OSUnlockMutex(&lock);
 }
 void xr_telemetry_vfs(bool returned,unsigned o,const char *path,uint32_t status){
