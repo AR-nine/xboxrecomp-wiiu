@@ -129,11 +129,17 @@ New universal glue is prepared under MIT, with upstream MIT copyright notices pr
 
 Developer XRK1 fixtures for independently authored homebrew can be generated
 with `python tools/make_dev_keys.py "X:\wiiu\apps\xboxrecomp\keys.bin"` (the
-directory must exist). The script generates five random nonzero records, not
-console keys or an RSA certificate. It refuses to overwrite existing files by
-default. See the core README for the XRK1 specification and cooperative DPC
+directory must exist). The script generates six XRK1 records (636 bytes):
+five random nonzero records and ordinal 355 (XePublicKeyData), a 284-byte
+RSA1 public-only test key matching the existing independent RSA/SHA-1
+contract (2048-bit modulus, exponent 65537). No actual console keys,
+private key or signing capability are included. It refuses to overwrite
+existing files unless `--force` is explicit. The fixed public test record
+is not a production trust anchor. Run `python tools/test_make_dev_keys.py -v`
+to check the generator and matching signature vector. See the core README
+for the XRK1 specification and cooperative DPC
 limitations. The current independent Cemu regression passes 1944/1944 checks; this is
 not verification of a production-title boot.
-Default-profile import audit: **142/147** registered subsets; **0 missing functions**, five optional external XRK1 data exports. Read-only Cemu preflight agrees with the CSV; it does not execute guest code.
+Default-profile import audit: **142/147** registered subsets; **0 missing functions**, five optional external XRK1 data exports. Read-only Cemu preflight agrees with the CSV; it does not execute guest code. With the six-record developer fixture, a synthetic data-only XBE carrying the same 147 ordinal IDs binds 147/147 imports in Cemu 2.6 (zero missing). The independent import/crypto contract also passes 231/231 checks.
 
 Added bounded guest FPU snapshots, cooperative HAL shutdown callbacks, exclusive GPU RAM reservation, strict standard RSA verification and DES/EDE3 CBC, and returning-handler SEH subsets. See core README for exact limits; bounded IRP dispatch, device packet queues and checked page permissions are now implemented. Contiguous runs can survive allocator recreation within the same MEM2 mapping; automatic image relaunch, a physical MMU and full driver compatibility remain absent.

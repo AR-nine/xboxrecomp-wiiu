@@ -102,9 +102,14 @@ For independently authored homebrew, generate a new XRK1 test-only file:
 
     python tools/make_dev_keys.py "X:\wiiu\apps\xboxrecomp\keys.bin"
 
-The directory must already exist and the output path is explicit. Five random,
-nonzero records are written (321, 323, 325, 353, 354; 348 bytes), no real console
-secrets or RSA public key. Existing files are protected unless --force is given.
+The directory must already exist and the output path is explicit. Six records
+(636 bytes) are written: five random nonzero records (321, 323, 325, 353, 354)
+and one fixed, public-only synthetic RSA test record (355, 284 bytes).
+Its RSA1 layout is 20 bytes of LE header (magic, 264, 2048, 255, 65537),
+the 256-byte little-endian modulus from the independent import crypto
+contract, and eight zero reserved bytes. The matching synthetic signature
+is verified by XcVerifyPKCS1Signature; no private key or real console trust
+material is supplied. Existing files are protected unless --force is given.
 The file is for exercising the XRK1 parser and homebrew crypto calls, not for
 authenticating or booting commercial software. Never commit generated key files.
 ### Managed guest workers, synchronization, device and VFS subsets
