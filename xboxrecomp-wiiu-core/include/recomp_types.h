@@ -28,7 +28,7 @@ typedef struct {uint32_t address,serial;double stack[8];int top,cmp;uint16_t con
 typedef struct {
     XrGuestThread *thread;XrImports *imports;XrIcallTable *calls;
     double fp_stack[8];int fp_top,df,fp_cmp;uint32_t seh_ebp;
-    uint16_t fp_control_word,fp_cc;
+    uint16_t fp_control_word,fp_cc;uint32_t mxcsr;
     XrFpSave fp_saves[8];unsigned fp_depth;uint32_t fp_serial;
     RecompXmm xmm[8];RecompMmx mm[8];
     unsigned diagnostic_count;char diagnostic[256];
@@ -96,6 +96,7 @@ XR_LE_FIELD(XrLEFloat,float);XR_LE_FIELD(XrLEDouble,double);
 #define g_fp_cmp (xr_recomp_current()->fp_cmp)
 #define g_fp_control_word (xr_recomp_current()->fp_control_word)
 #define g_fp_cc (xr_recomp_current()->fp_cc)
+#define g_mxcsr (xr_recomp_current()->mxcsr)
 #define g_xmm0 (xr_recomp_current()->xmm[0])
 #define g_xmm1 (xr_recomp_current()->xmm[1])
 #define g_xmm2 (xr_recomp_current()->xmm[2])

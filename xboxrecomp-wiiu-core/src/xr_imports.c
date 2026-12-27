@@ -35,6 +35,14 @@ static XrNtStatus many(XrImports *r,uint32_t count,uint32_t va,uint32_t type,uin
     int64_t t;uint64_t raw;if(timeout){if(!ptr(r->memory,timeout,8)||!xr_guest_load(r->memory,timeout,8,&raw))return XR_NT_INVALID_PARAMETER;memcpy(&t,&raw,8);}
     return xr_nt_wait_many_ex(r->nt,ids,count,keyed,type==0,timeout?&t:NULL,mode,alert!=0);
 }
+static uint32_t open_file(XrImports *r,uint32_t out,uint32_t desired,uint32_t attrs,uint32_t io,uint32_t share,uint32_t options){
+    /* Open-existing synchronous host subset. No delete access, APC or unbuffered flags. */
+    const uint32_t read_mask=0x80000089u,write_mask=0x40000116u,extra=0x00120000u;
+    unsigned access=(desired&read_mask?XR_FILE_READ:0)|(desired&write_mask?XR_FILE_WRITE:0);
+    if((desired&~(read_mask|write_mask|extra))||!access||(share&~3u)||(options&~0x71u)||
+       (options&0x41u)==0x41u||(options&0x30u)==0x30u)return XR_NT_NOT_SUPPORTED;
+    return xr_nt_guest_open_shared(r->nt,r->memory,out,attrs,io,access,XR_FILE_OPEN,share,(options&1)?1:(options&0x40)?2:0);
+}
 static uint32_t invoke(XrImports *r,unsigned ord,const uint32_t *a){
     XrMemory *m=r->memory;XrNt *nt=r->nt;XrHandle h;uint32_t v,p;bool prev;XrNtStatus st;
     switch(ord){
@@ -72,7 +80,6 @@ static uint32_t invoke(XrImports *r,unsigned ord,const uint32_t *a){
     case 1:return xr_nt_av_saved(nt);
     case 2:
         if(a[3]&&!ptr(m,a[3],4))return XR_NT_INVALID_PARAMETER;
-        if(!a[3]&&a[1]!=2&&a[1]!=13)return XR_NT_INVALID_PARAMETER;
         st=xr_nt_av_option(nt,a[1],a[2],&v);if(!st&&a[3])put32(m,a[3],v);return st;
     case 3:
         if(a[5]&&!xr_ram_span(m,a[5],1))return XR_NT_INVALID_PARAMETER;
@@ -172,7 +179,9 @@ static uint32_t invoke(XrImports *r,unsigned ord,const uint32_t *a){
     case 159:if(a[2]>1||a[3]>1)return XR_NT_INVALID_PARAMETER;return xr_nt_guest_wait_ex(nt,m,a[0],true,a[4],a[2],a[3]!=0);
     case 165:return xr_pages_alloc(r->pages,0,a[0],XR_PAGE_SIZE,true,&v,NULL)?v:0;
     case 166:
-        if(a[4]!=4)return 0; /* only read/write cache policy is modeled */
+        /* The guest buffer is contiguous in MEM2. Cache flags are
+           virtual hints only; do not change host PPC cache mappings. */
+        if((a[4]&~0x600u)!=4||(a[4]&0x600u)==0x600u)return 0;
         return xr_pages_alloc_contiguous_range(r->pages,a[0],a[1],a[2],a[3],&v)?v:0;
     case 169:return !a[1]&&xr_pages_alloc_stack(r->pages,a[0],&v)?v:0;
     case 170:return xr_pages_free_stack(r->pages,a[0],a[1])?XR_NT_OK:XR_NT_INVALID_PARAMETER;
@@ -218,9 +227,8 @@ static uint32_t invoke(XrImports *r,unsigned ord,const uint32_t *a){
         if(!st)put32(m,a[0],h);
         return st;
     case 190:
-        /* Read-only existing synchronous files; no exclusive sharing or APC. */
-        if(a[4]||a[6]!=1||a[7]!=XR_FILE_OPEN||!(a[8]&0x20u)||(a[8]&~0x61u)||((a[8]&0x41u)==0x41u)||(a[1]&~0x80120081u)||!(a[1]&0x80000001u))return XR_NT_NOT_SUPPORTED;
-        return xr_nt_guest_open_kind(nt,m,a[0],a[2],a[3],XR_FILE_READ,XR_FILE_OPEN,(a[8]&1)!=0);
+        if(a[4]||a[7]!=XR_FILE_OPEN)return XR_NT_NOT_SUPPORTED;
+        return open_file(r,a[0],a[1],a[2],a[3],a[6],a[8]);
     case 195:return xr_nt_guest_delete(nt,m,a[0]);
     case 210:return xr_nt_guest_attributes(nt,m,a[0],a[1]);
     case 197:
@@ -229,10 +237,10 @@ static uint32_t invoke(XrImports *r,unsigned ord,const uint32_t *a){
     case 198:
         if(!ptr(m,a[1],8))return XR_NT_INVALID_PARAMETER;
         st=xr_nt_flush_file(nt,a[0]);put32(m,a[1],st);put32(m,a[1]+4,0);return st;
-    case 202:
-        /* Same existing, read-only, synchronous subset as NtCreateFile. */
-        if(a[4]!=1||!(a[5]&0x20u)||(a[5]&~0x61u)||((a[5]&0x41u)==0x41u)||(a[1]&~0x80120081u)||!(a[1]&0x80000001u))return XR_NT_NOT_SUPPORTED;
-        return xr_nt_guest_open_kind(nt,m,a[0],a[2],a[3],XR_FILE_READ,XR_FILE_OPEN,(a[5]&1)!=0);
+    case 201:
+        if(a[1]&~0x0012000fu)return XR_NT_NOT_SUPPORTED;
+        return xr_nt_guest_open_object_directory(nt,m,a[0],a[2]);
+    case 202:return open_file(r,a[0],a[1],a[2],a[3],a[4],a[5]);
     case 207:return xr_nt_guest_query_directory(nt,m,a);
     case 218:{
         if(!ptr(m,a[1],8))return XR_NT_INVALID_PARAMETER;
@@ -338,7 +346,7 @@ bool xr_import_dispatch_ecx(XrImports *r,unsigned ordinal,XrImportFrame *f,uint3
     XrKernelArgs in={.ecx=ecx};if(f){in.esp=f->esp;in.edx=f->edx;}
     unsigned count=0;for(unsigned i=0;i<sizeof entries/sizeof *entries;i++)if(entries[i].ordinal==ordinal){count=entries[i].argc;break;}
     if(r&&r->memory&&f){
-        for(unsigned i=0;i<count&&i<5;i++)if(in.esp<=UINT32_MAX-4*i&&get32(r->memory,in.esp+4*i,&in.args[i]))in.valid|=1u<<i;
+        for(unsigned i=0;i<count&&i<6;i++)if(in.esp<=UINT32_MAX-4*i&&get32(r->memory,in.esp+4*i,&in.args[i]))in.valid|=1u<<i;
         if(ordinal==184){if((in.valid&1)&&get32(r->memory,in.args[0],&in.vm_base))in.vm_valid|=1;if((in.valid&4)&&get32(r->memory,in.args[2],&in.vm_size))in.vm_valid|=2;}
     }
     char path[1024];bool open=ordinal==190||ordinal==202;
@@ -350,7 +358,8 @@ bool xr_import_dispatch_ecx(XrImports *r,unsigned ordinal,XrImportFrame *f,uint3
        pointer/time/size-returning exports in the limited error stream. */
     bool raw=ordinal==14||ordinal==15||ordinal==23||ordinal==44||ordinal==126||ordinal==127||
         ordinal==165||ordinal==166||ordinal==168||ordinal==169||ordinal==173||ordinal==180;
-    if(!ok||(!raw&&(eax&0x80000000u)))xr_telemetry_kernel_error(ordinal,ok,eax,&in);
+    bool null_alloc=ok&&!eax&&(ordinal==14||ordinal==15||ordinal==165||ordinal==166||ordinal==168||ordinal==169);
+    if(!ok||null_alloc||(!raw&&(eax&0x80000000u)))xr_telemetry_kernel_error(ordinal,ok,eax,&in);
     return ok;
 }
 bool xr_import_dispatch(XrImports *r,unsigned ordinal,XrImportFrame *f){return xr_import_dispatch_ecx(r,ordinal,f,0);}

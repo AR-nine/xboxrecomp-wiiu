@@ -83,8 +83,17 @@ bool xr_recomp_attach(CPUContext *c,XrGuestThread *t,XrImports *r,XrIcallTable *
     if(!c||!t||!t->fs||!r||r->memory!=t->memory||OSGetThreadSpecific(SLOT))return false;
     if(!r->nt||!xr_guest_attach(t,GUEST_SLOT))return false;
     if(xr_nt_thread_register(r->nt,t->kthread)!=XR_NT_OK){xr_guest_detach(t,GUEST_SLOT);return false;}
-    memset(c,0,sizeof *c);c->thread=t;c->imports=r;c->calls=calls;c->fp_control_word=0x37f;
+    memset(c,0,sizeof *c);c->thread=t;c->imports=r;c->calls=calls;c->fp_control_word=0x37f;c->mxcsr=0x1f80;
     OSSetThreadSpecific(SLOT,c);return true;
+}
+bool xr_recomp_quiesce_workers(void){
+    CPUContext *c=OSGetThreadSpecific(SLOT);
+    if(!c||c->worker_child||c->in_dpc||c->termination)return false;
+    join_workers(c->workers);c->workers=NULL;return true;
+}
+bool xr_recomp_set_mxcsr(uint32_t value,uint32_t instruction_va){
+    if(value&0xffff0000u){recomp_unimpl("ldmxcsr reserved bits (guest #GP not modeled)",instruction_va);return false;}
+    xr_recomp_current()->mxcsr=value;return true;
 }
 bool xr_recomp_detach(CPUContext *c){if(!c||OSGetThreadSpecific(SLOT)!=c||xr_guest_current(GUEST_SLOT)!=c->thread)return false;if(xr_nt_thread_unregister(c->imports->nt,c->thread->kthread)!=XR_NT_OK)return false;OSSetThreadSpecific(SLOT,NULL);xr_guest_detach(c->thread,GUEST_SLOT);if(!c->worker_child)join_workers(c->workers);c->workers=NULL;return true;}
 CPUContext *xr_recomp_current(void){CPUContext *c=OSGetThreadSpecific(SLOT);if(!c)abort();return c;}
@@ -348,6 +357,7 @@ uint32_t xr_recomp_fp_state(XrImports *r,uint32_t address,bool save){
 uint32_t xr_recomp_shutdown_register(XrImports *r,uint32_t address,uint32_t enable){
     CPUContext *c=OSGetThreadSpecific(SLOT);uint64_t routine=0,priority=0;
     if(!c||c->imports!=r||!address||!xr_ram_span(r->memory,address,16))return XR_NT_INVALID_PARAMETER;
+    address&=XR_RAM_BYTES-1;
     enable&=255u; /* BOOLEAN is the low byte of the stack argument. */
     if(enable&&(!xr_guest_load(r->memory,address,4,&routine)||!xr_guest_load(r->memory,address+4,4,&priority)||
         !xr_icall_has_target(c->calls,(uint32_t)routine)))return XR_NT_INVALID_PARAMETER;

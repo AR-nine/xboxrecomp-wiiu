@@ -9,7 +9,7 @@ typedef struct {XrGuestThread *thread;XrImports *imports;XrIcallTable *calls;uin
 /* Every former native TLS name is exercised through the generated header. */
 static void seed_regs(uint32_t v){
     g_eax=v;g_ecx=v+1;g_edx=v+2;g_ebx=v+3;g_ebp=v+4;g_esi=v+5;g_edi=v+6;
-    g_eflags=v+7;g_seh_ebp=v+8;g_df=1;g_fp_top=3;g_fp_control_word=0x37f;g_fp_cmp=2;g_fp_cc=0x4500;
+    g_eflags=v+7;g_seh_ebp=v+8;g_df=1;g_fp_top=3;g_fp_control_word=0x37f;g_fp_cmp=2;g_fp_cc=0x4500;g_mxcsr=v==100?0x1f80:0x5f80;
     for(unsigned i=0;i<8;i++)g_fp_stack[i]=v+i;
 #define SEED(n) g_xmm##n.u[0]=v+n;g_mm##n.q=v+n
     SEED(0);SEED(1);SEED(2);SEED(3);SEED(4);SEED(5);SEED(6);SEED(7);
@@ -17,7 +17,7 @@ static void seed_regs(uint32_t v){
 }
 static bool verify_regs(uint32_t v,bool called,uint32_t fs){
     uint32_t result=v+7;
-    bool ok=g_eax==(called?result:v)&&g_ecx==(called?result:v+1)&&g_edx==(called?fs:v+2)&&g_ebx==v+3&&g_ebp==v+4&&g_esi==v+5&&g_edi==v+6&&g_eflags==v+7&&g_seh_ebp==v+8&&g_df==1&&g_fp_top==(called?2:3)&&g_fp_control_word==0x37f&&g_fp_cmp==2&&g_fp_cc==0x4500&&g_fs_base==fs;
+    bool ok=g_eax==(called?result:v)&&g_ecx==(called?result:v+1)&&g_edx==(called?fs:v+2)&&g_ebx==v+3&&g_ebp==v+4&&g_esi==v+5&&g_edi==v+6&&g_eflags==v+7&&g_seh_ebp==v+8&&g_df==1&&g_fp_top==(called?2:3)&&g_fp_control_word==0x37f&&g_fp_cmp==2&&g_fp_cc==0x4500&&g_fs_base==fs&&g_mxcsr==(called?0x3f80:(v==100?0x1f80:0x5f80));
     for(unsigned i=0;i<8;i++)ok=ok&&g_fp_stack[i]==(called&&i==2?1.0:(double)(v+i));
     ok=ok&&g_xmm0.u[0]==(called?result:v)&&g_mm0.q==(called?result:v);
 #define EQ(n) ok=ok&&g_xmm##n.u[0]==v+n&&g_mm##n.q==v+n
@@ -25,8 +25,9 @@ static bool verify_regs(uint32_t v,bool called,uint32_t fs){
 #undef EQ
     return ok;
 }
-static bool invoke(uint32_t v){uint32_t sp=g_esp;PUSH32(g_esp,v);PUSH32(g_esp,0x1234);return xr_recomp_try_icall(0x11000)&&g_esp==sp;}
+static bool invoke(uint32_t v){uint32_t sp=g_esp;PUSH32(g_esp,v);PUSH32(g_esp,0x1234);return xr_recomp_try_icall(0x11000)&&g_esp==sp&&MEM32(sp-20)==(v==100?0x1f80:0x5f80)&&MEM32(sp-16)==0x3f80;}
 static int worker(void *arg){Job *j=arg;CPUContext cpu={0};if(!xr_recomp_attach(&cpu,j->thread,j->imports,j->calls))return 1;
+    if(g_mxcsr!=0x1f80){xr_recomp_detach(&cpu);return 3;}
     uint32_t sp=g_esp;seed_regs(j->seed);bool ok=verify_regs(j->seed,false,j->thread->fs)&&invoke(j->seed)&&verify_regs(j->seed,true,j->thread->fs)&&g_esp==sp;
     return xr_recomp_detach(&cpu)&&ok?0:2;
 }
@@ -38,9 +39,10 @@ static void run(XrMemory *mem,const char *root){
     CHECK(xr_icall_add_manual(calls,0x11000,recomp_lookup(0x11000))&&xr_icall_add_manual(calls,0x11040,recomp_lookup(0x11040))&&xr_icall_seal(calls));
     CHECK(xr_thread_guest_init(&t,mem,pages,65536,0,0,0));CHECK(xr_thread_guest_init(&other,mem,pages,65536,0,0,0));
     bool attached=xr_recomp_attach(&cpu,&t,&imports,calls);CHECK(attached);if(!attached)goto done;
-    uint32_t sp=g_esp;seed_regs(100);CHECK(verify_regs(100,false,t.fs));CHECK(invoke(100));CHECK(verify_regs(100,true,t.fs));
+    uint32_t sp=g_esp;seed_regs(100);CHECK(verify_regs(100,false,t.fs));CHECK(invoke(100));CHECK(verify_regs(100,true,t.fs));g_mxcsr=0x7f80;
     Job job={&other,&imports,calls,500};XrThread *th=xr_thread_start(worker,&job,128*1024,16);CHECK(th!=NULL);
     if(th){int rc=-1;CHECK(xr_thread_join(&th,&rc)&&rc==0);}
+    CHECK(g_mxcsr==0x7f80);g_mxcsr=0x3f80;
     CHECK(verify_regs(100,true,t.fs)&&g_esp==sp&&other.frame.eax==507&&other.fs!=t.fs);
     CHECK(xr_recomp_detach(&cpu));
 done:

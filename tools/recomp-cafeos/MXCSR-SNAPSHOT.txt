@@ -1,0 +1,6 @@
+tools/recomp/lifter.py
+  before MXCSR (LF-normalized): 62b36712ab8310cc8bea8ef3990fb5a5c452efd50b371325e238a7616a044979
+  after MXCSR (LF-normalized): b2045935250d1802eb8e492e7028244df3d64e66615634891841594a3a064459
+tools/recomp/translator.py
+  before MXCSR (LF-normalized): 325ac0a3a01e4b27075f47ca33caf32559c04d979e1dd94a198a4a2c1fcea333
+  after MXCSR (LF-normalized): 98b3210dab3341e7865ad5801a0897117eb5a238a9612efb6a848576dc25d48f

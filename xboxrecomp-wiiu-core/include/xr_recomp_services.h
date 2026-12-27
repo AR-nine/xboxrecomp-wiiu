@@ -21,6 +21,10 @@ void recomp_unimpl(const char *text,uint32_t va);
  * Zero means none or no attached thread. */
 unsigned xr_recomp_last_diagnostic(char *buffer,size_t capacity);
 bool xr_recomp_shutdown_notifications(void);
+/* Root-only normal-exit barrier; drains active workers before shutdown callbacks. */
+bool xr_recomp_quiesce_workers(void);
+/* Model MXCSR register bits without changing the native PPC FPSCR. */
+bool xr_recomp_set_mxcsr(uint32_t value,uint32_t instruction_va);
 #ifdef __cplusplus
 }
 #endif

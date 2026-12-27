@@ -1,0 +1,26 @@
+diff --git a/tools/recomp/lifter.py b/tools/recomp/lifter.py
+--- a/tools/recomp/lifter.py
++++ b/tools/recomp/lifter.py
+@@ -1760,4 +1760,12 @@
+                    "emms", "femms", "cvtpi2ps"):
+             return self._lift_mmx(insn, m, ops)
++
++        # CafeOS-only MXCSR state. Desktop runtime has its own ABI.
++        if getattr(self, "cafeos_tls", False) and m in ("stmxcsr", "ldmxcsr"):
++            if len(ops) == 1 and ops[0].type == "mem":
++                address = _fmt_mem(ops[0])
++                if m == "stmxcsr":
++                    return [f"MEM32({address}) = g_mxcsr;"]
++                return [f"xr_recomp_set_mxcsr(MEM32({address}), 0x{insn.address:08x}u);"]
+-
++
+         if m in ("movss", "movsd", "movaps", "movups", "movlps", "movhps",
+diff --git a/tools/recomp/translator.py b/tools/recomp/translator.py
+--- a/tools/recomp/translator.py
++++ b/tools/recomp/translator.py
+@@ -2839,4 +2839,5 @@
+         wrapped = set(wrapped or ())
+         self.translator.lifter.wrapped_functions = wrapped
++        self.translator.lifter.cafeos_tls = bool(cafeos_tls)
+         wrapper_names = {a: f"sub_{a:08X}" for a in wrapped}
+         manual_decls = {}

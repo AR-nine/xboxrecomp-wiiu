@@ -12,8 +12,9 @@ XrNtStatus xr_nt_device_delete(XrNt *nt,XrMemory *m,struct XrGuestPages *pages,u
 /* Marshals 32-bit LE guest OBJECT_ATTRIBUTES, ANSI_STRING and IO_STATUS_BLOCK.
  * These helpers are for a guest-call dispatcher, not native xbox_* imports.
  * Guest open currently supports only XR_FILE_OPEN. Caller maps access/options,
- * rejects async/APC/root-handle/share modes it
- * cannot support, and handles the guest calling convention. */
+ * rejects unsupported async/APC/access/share modes, and handles the
+ * guest calling convention. The recognized root namespaces are bounded;
+ * arbitrary filesystem parent handles are not supported. */
 XrNtStatus xr_nt_guest_attributes(XrNt *nt,XrMemory *mem,uint32_t attrs_va,uint32_t info_va);
 XrNtStatus xr_nt_guest_delete(XrNt *nt,XrMemory *mem,uint32_t attrs_va);
 /* Handle references retain real host objects; guest addresses are opaque bodies. */
@@ -24,6 +25,8 @@ XrNtStatus xr_nt_guest_link_create(XrNt *nt,XrMemory *m,uint32_t name,uint32_t t
 XrNtStatus xr_nt_guest_link_delete(XrNt *nt,XrMemory *m,uint32_t name);
 XrNtStatus xr_nt_guest_link_open(XrNt *nt,XrMemory *m,uint32_t out,uint32_t attrs);
 XrNtStatus xr_nt_guest_link_query(XrNt *nt,XrMemory *m,uint32_t handle,uint32_t target,uint32_t length);
+XrNtStatus xr_nt_guest_open_shared(XrNt *nt,XrMemory *m,uint32_t out,uint32_t attrs,uint32_t io,unsigned access,unsigned disposition,unsigned share,unsigned kind);
+XrNtStatus xr_nt_guest_open_object_directory(XrNt *nt,XrMemory *m,uint32_t out,uint32_t attrs);
 XrNtStatus xr_nt_guest_open_kind(XrNt *nt,XrMemory *mem,uint32_t handle_va,uint32_t attrs_va,uint32_t iosb_va,unsigned access,unsigned disposition,bool directory);
 XrNtStatus xr_nt_guest_query_directory(XrNt *nt,XrMemory *m,const uint32_t *a);
 XrNtStatus xr_nt_guest_open(XrNt *nt,XrMemory *mem,uint32_t handle_va,uint32_t attrs_va,uint32_t iosb_va,unsigned access,unsigned disposition);

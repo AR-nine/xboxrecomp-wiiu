@@ -120,6 +120,46 @@ static void link_tests(XrImports *r){
     int64_t zero=0;CHECK(xr_nt_wait(r->nt,h,&zero)==XR_NT_INVALID_HANDLE);
     CHECK(xr_nt_close(r->nt,h)==0);CHECK(call(r,215,3,(uint32_t[]){h,0x6a70,0x6a80})==XR_NT_INVALID_HANDLE);
 }
+static void namespace_tests(XrImports *r){
+    XrMemory *m=r->memory;char a[1024],b[1024];
+    CHECK(xr_nt_path(r->nt,"\\Device\\Harddisk0\\PaRtItIoN1\\",a,sizeof a,true)==0&&xr_nt_path(r->nt,"U:\\",b,sizeof b,true)==0&&!strcmp(a,b));
+    for(unsigned i=2;i<=5;i++){
+        char path[100];snprintf(path,sizeof path,"\\Device\\Harddisk0\\partition%u\\cache",i);
+        CHECK(xr_nt_path(r->nt,path,a,sizeof a,true)==0&&xr_nt_path(r->nt,"Z:\\cache",b,sizeof b,true)==0&&!strcmp(a,b));
+    }
+    CHECK(xr_nt_path(r->nt,"\\Device\\Harddisk0\\partition10\\",a,sizeof a,false)==XR_NT_INVALID_PARAMETER);
+    CHECK(xr_nt_path(r->nt,"\\Device\\Harddisk0\\partition1\\..\\escape",a,sizeof a,true)==XR_NT_ACCESS_DENIED);
+    CHECK(xr_nt_path(r->nt,"\\Device\\CdRom0\\file",a,sizeof a,true)==XR_NT_ACCESS_DENIED);
+    uint32_t attrs=0x6a50,desc=0x6a40,buf=0x6a00,out=0x6a60,io=0x6a90;
+    const char *name="\\Device\\Harddisk0\\partition1\\";
+    CHECK(xr_memory_write(m,buf,name,strlen(name)));string_desc(m,desc,buf,strlen(name),strlen(name));
+    CHECK(xr_guest_store(m,attrs,4,0)&&xr_guest_store(m,attrs+4,4,desc));
+    CHECK(call(r,202,6,(uint32_t[]){out,0x00100001,attrs,io,3,0x21})==0&&load(m,io,4)==0);
+    uint32_t h=load(m,out,4);CHECK(h!=0&&xr_nt_close(r->nt,h)==0);
+    CHECK(call(r,202,6,(uint32_t[]){out,0xc0000000,attrs,io,3,0x20})==0);
+    h=load(m,out,4);CHECK(h!=0&&xr_nt_close(r->nt,h)==0);
+    /* A real object-directory handle can be used as the relative namespace. */
+    CHECK(xr_guest_store(m,attrs,4,0xfffffffe)&&xr_guest_store(m,attrs+4,4,0));
+    CHECK(call(r,201,3,(uint32_t[]){out,1,attrs})==0);uint32_t dir=load(m,out,4);CHECK(dir);
+    name="U:";CHECK(xr_memory_write(m,buf,name,2));string_desc(m,desc,buf,2,2);
+    CHECK(xr_guest_store(m,attrs,4,dir)&&xr_guest_store(m,attrs+4,4,desc));
+    CHECK(call(r,203,2,(uint32_t[]){out,attrs})==0);h=load(m,out,4);
+    string_desc(m,0x6a70,0x6b00,0,100);CHECK(h&&call(r,215,3,(uint32_t[]){h,0x6a70,0x6a80})==0&&!strcmp(xr_ram_span(m,0x6b00,100),"\\Device\\Harddisk0\\partition1"));
+    CHECK(xr_nt_close(r->nt,h)==0&&xr_nt_close(r->nt,dir)==0);
+    CHECK(xr_guest_store(m,attrs,4,0xfffffffd)&&xr_guest_store(m,attrs+4,4,0));
+    CHECK(call(r,201,3,(uint32_t[]){out,1,attrs})==0);dir=load(m,out,4);CHECK(dir&&xr_nt_close(r->nt,dir)==0);
+    /* Existing file opened by relative root, with real sharing conflict. */
+    XrHandle file=0;CHECK(xr_nt_create_file(r->nt,"U:\\xr-namespace-contract.tmp",3,XR_FILE_OVERWRITE_IF,&file)==0&&xr_nt_close(r->nt,file)==0);
+    name="U:\\xr-namespace-contract.tmp";CHECK(xr_memory_write(m,buf,name,strlen(name)));string_desc(m,desc,buf,strlen(name),strlen(name));
+    CHECK(xr_guest_store(m,attrs,4,0xfffffffe)&&xr_guest_store(m,attrs+4,4,desc));
+    CHECK(call(r,202,6,(uint32_t[]){out,0xc0000000,attrs,io,0,0x60})==0);h=load(m,out,4);CHECK(h);
+    CHECK(call(r,202,6,(uint32_t[]){out,0x80000000,attrs,io,3,0x60})==XR_NT_SHARING_VIOLATION);
+    size_t written=0;CHECK(xr_nt_write_file(r->nt,h,"abc",3,NULL,&written)==0&&written==3);
+    CHECK(xr_nt_delete_file(r->nt,name)==XR_NT_SHARING_VIOLATION&&xr_nt_close(r->nt,h)==0);
+    CHECK(xr_nt_delete_file(r->nt,name)==0);
+    CHECK(xr_guest_store(m,attrs,4,0x12345678));
+    CHECK(call(r,202,6,(uint32_t[]){out,0x80000000,attrs,io,3,0x60})==XR_NT_INVALID_HANDLE);
+}
 static void page_tests(XrImports *r){
     XrMemory *m=r->memory;
     uint32_t pool=call(r,15,2,(uint32_t[]){123,0x41414141});CHECK(pool!=0);
@@ -132,6 +172,11 @@ static void page_tests(XrImports *r){
     CHECK(call(r,180,1,(uint32_t[]){a+4096})==8192&&call(r,179,1,(uint32_t[]){a})==4);
     CHECK(!call(r,166,5,(uint32_t[]){8192,0x220000,0x220fff,4096,4}));
     CHECK(!call(r,166,5,(uint32_t[]){8192,0,0xffffffff,4096,2}));
+    uint32_t cached=call(r,166,5,(uint32_t[]){4096,0,0xffffffff,4096,0x404});
+    CHECK(cached&&xr_guest_store(m,cached,4,0x1234)&&load(m,cached,4)==0x1234&&call(r,171,1,(uint32_t[]){cached})==0);
+    cached=call(r,166,5,(uint32_t[]){4096,0,0xffffffff,4096,0x204});
+    CHECK(cached&&call(r,171,1,(uint32_t[]){cached})==0);
+    CHECK(!call(r,166,5,(uint32_t[]){4096,0,0xffffffff,4096,0x604}));
     CHECK(call(r,175,3,(uint32_t[]){a+4095,2,0})==0);
     CHECK(call(r,176,2,(uint32_t[]){a&0x3ffffff,0})==0);
     CHECK(call(r,171,1,(uint32_t[]){a})==XR_NT_INVALID_PARAMETER);
@@ -276,11 +321,14 @@ static void device_tests(XrImports *r){
     CHECK(call(r,65,6,(uint32_t[]){0,70000,0,7,0,0x7850})==XR_NT_INVALID_PARAMETER);
     CHECK(call(r,3,6,(uint32_t[]){0,0,0x1234,0,0,0})==0);
     CHECK(call(r,2,4,(uint32_t[]){0,1,0,0x7850})==0&&load(m,0x7850,4)==0x1234);
-    CHECK(call(r,2,4,(uint32_t[]){0,6,0,0x7850})==0&&load(m,0x7850,4)==0x00400101);
+    CHECK(call(r,2,4,(uint32_t[]){0,6,0,0x7850})==0&&load(m,0x7850,4)==0x00400104);
+    CHECK(call(r,2,4,(uint32_t[]){0,9,1,0})==0);
+    CHECK(call(r,2,4,(uint32_t[]){0,9,0,0x7850})==0&&load(m,0x7850,4)==0x57);
+    CHECK(call(r,2,4,(uint32_t[]){0,9,1,0xffffffff})==XR_NT_INVALID_PARAMETER);
     CHECK(call(r,2,4,(uint32_t[]){0,0xff,0,0x7850})==XR_NT_NOT_SUPPORTED);
     CHECK(call(r,50,4,(uint32_t[]){0x20,0x1b,0,0x45})==0);
     CHECK(call(r,45,4,(uint32_t[]){0x20,0x1b,0,0x7850})==0&&load(m,0x7850,4)==0x45);
-    CHECK(call(r,45,4,(uint32_t[]){0x20,4,0,0x7850})==0&&load(m,0x7850,4)==1);
+    CHECK(call(r,45,4,(uint32_t[]){0x20,4,0,0x7850})==0&&load(m,0x7850,4)==4);
     CHECK(call(r,50,4,(uint32_t[]){0x20,0xff,0,0})==XR_NT_NOT_SUPPORTED);
     CHECK(xr_guest_store(m,0x7860,8,UINT64_C(132000000000000000)));
     uint64_t before=xr_nt_system_time(r->nt);CHECK(call(r,228,2,(uint32_t[]){0x7860,0x7868})==0&&load(m,0x7868,8)>=before);
@@ -419,19 +467,21 @@ static void error_telemetry_tests(XrImports *r,const char *root){
     CHECK(xr_import_dispatch_ecx(r,277,&frame,0x12345678)&&frame.eax==XR_NT_INVALID_PARAMETER);
     CHECK(xr_guest_store(r->memory,0x6800,4,0)&&xr_guest_store(r->memory,0x6804,4,8192));
     CHECK(call(r,184,5,(uint32_t[]){0x6800,0,0x6804,0x800000,4})==XR_NT_NOT_SUPPORTED);
+    CHECK(call(r,166,5,(uint32_t[]){4096,0,0xffffffff,4096,0x604})==0);
     xr_telemetry_end();fclose(f);f=fopen(path,"r");CHECK(f!=NULL);if(!f)return;
-    bool cs=false,vm=false;while(fgets(line,sizeof line,f)){
+    bool cs=false,vm=false,alloc=false;while(fgets(line,sizeof line,f)){
         if(strstr(line,"kernel_error ordinal=277")&&strstr(line,"ecx=12345678 edx=00abcdef")&&strstr(line,"arg0=00000000"))cs=true;
         if(strstr(line,"kernel_error ordinal=184")&&strstr(line,"arg3=00800000 arg4=00000004")&&strstr(line,"vm_valid=3 vm_base=00000000 vm_size=00002000"))vm=true;
+        if(strstr(line,"kernel_error ordinal=166")&&strstr(line,"result_kind=null_pointer")&&strstr(line,"arg4=00000604"))alloc=true;
     }
-    fclose(f);CHECK(cs&&vm);
+    fclose(f);CHECK(cs&&vm&&alloc);
 }
 int main(void){
     WHBProcInit();if(!WHBMountSdCard()){WHBProcShutdown();return 2;}
     const char *root=WHBGetSdCardMountPath();char path[512];snprintf(path,sizeof path,"%s/xr-kernel-data-contract.txt",root);report=fopen(path,"w");
     XrMemory m={0};CHECK(xr_memory_init(&m));
     if(m.ram){data_tests(&m);XrGuestPages *pages=xr_pages_create(&m,0x200000,0x200000);XrMounts mounts={root,root,root,root};XrNt *nt=xr_nt_create(&mounts);
-        CHECK(nt&&pages);if(nt&&pages){XrImports r={&m,nt,pages};key_file_tests(&r,root);reference_tests(&r);link_tests(&r);page_tests(&r);protection_tests(&r);vm_tests(&r);gpu_tests(&r);rtl_tests(&r);critical_tests(&r);timer_tests(&r);device_tests(&r);nt_tests(&r,root);error_telemetry_tests(&r,root);}
+        CHECK(nt&&pages);if(nt&&pages){XrImports r={&m,nt,pages};key_file_tests(&r,root);reference_tests(&r);link_tests(&r);namespace_tests(&r);page_tests(&r);protection_tests(&r);vm_tests(&r);gpu_tests(&r);rtl_tests(&r);critical_tests(&r);timer_tests(&r);device_tests(&r);nt_tests(&r,root);error_telemetry_tests(&r,root);}
         xr_nt_destroy(nt);xr_pages_destroy(pages);persist_tests(&m);xr_memory_shutdown(&m);}
     if(report){fprintf(report,"checks=%u\nfail=%u\n",checks,failed);fclose(report);}WHBUnmountSdCard();WHBProcShutdown();return failed?1:0;
 }

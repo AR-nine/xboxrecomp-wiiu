@@ -82,8 +82,8 @@ void xr_telemetry_kernel_error(unsigned o,bool dispatched,uint32_t eax,const XrK
         s.kernel_error_lines++;
         line("telemetry=kernel_error ordinal=%u dispatched=%u eax=%08" PRIx32 " esp=%08" PRIx32 " ecx=%08" PRIx32 " edx=%08" PRIx32
              " arg_valid=%02x arg0=%08" PRIx32 " arg1=%08" PRIx32 " arg2=%08" PRIx32 " arg3=%08" PRIx32 " arg4=%08" PRIx32
-             " vm_valid=%x vm_base=%08" PRIx32 " vm_size=%08" PRIx32,
-             o,(unsigned)dispatched,eax,a->esp,a->ecx,a->edx,a->valid,a->args[0],a->args[1],a->args[2],a->args[3],a->args[4],a->vm_valid,a->vm_base,a->vm_size);
+             " arg5=%08" PRIx32 " vm_valid=%x vm_base=%08" PRIx32 " vm_size=%08" PRIx32 " result_kind=%s",
+             o,(unsigned)dispatched,eax,a->esp,a->ecx,a->edx,a->valid,a->args[0],a->args[1],a->args[2],a->args[3],a->args[4],a->args[5],a->vm_valid,a->vm_base,a->vm_size,!dispatched?"dispatch_failure":eax?"status":"null_pointer");
     }
     OSUnlockMutex(&lock);
 }

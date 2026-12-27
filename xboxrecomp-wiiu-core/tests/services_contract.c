@@ -12,14 +12,14 @@ static FILE *report;static unsigned checks,failed;
 #define CHECK(x) do{checks++;if(!(x)){failed++;if(report)fprintf(report,"FAIL %d: %s\n",__LINE__,#x);}}while(0)
 static void set_regs(uint32_t v){
     g_eax=v;g_ecx=v+1;g_edx=v+2;g_ebx=v+3;g_ebp=v+4;g_esi=v+5;g_edi=v+6;
-    g_eflags=v+7;g_seh_ebp=v+8;g_df=1;g_fp_top=3;g_fp_control_word=0x37f;g_fp_cmp=2;g_fp_cc=0x4500;
+    g_eflags=v+7;g_seh_ebp=v+8;g_df=1;g_fp_top=3;g_fp_control_word=0x37f;g_fp_cmp=2;g_fp_cc=0x4500;g_mxcsr=0x1f80|(v&0x6000);
     for(unsigned i=0;i<8;i++)g_fp_stack[i]=v+i;
 #define SET(n) g_xmm##n.u[0]=v+n;g_mm##n.q=v+n
     SET(0);SET(1);SET(2);SET(3);SET(4);SET(5);SET(6);SET(7);
 #undef SET
 }
 static bool regs_equal(uint32_t v){
-    bool ok=g_eax==v&&g_ecx==v+1&&g_edx==v+2&&g_ebx==v+3&&g_ebp==v+4&&g_esi==v+5&&g_edi==v+6&&g_eflags==v+7&&g_seh_ebp==v+8&&g_df==1&&g_fp_top==3&&g_fp_control_word==0x37f&&g_fp_cmp==2&&g_fp_cc==0x4500;
+    bool ok=g_eax==v&&g_ecx==v+1&&g_edx==v+2&&g_ebx==v+3&&g_ebp==v+4&&g_esi==v+5&&g_edi==v+6&&g_eflags==v+7&&g_seh_ebp==v+8&&g_df==1&&g_fp_top==3&&g_fp_control_word==0x37f&&g_fp_cmp==2&&g_fp_cc==0x4500&&g_mxcsr==(0x1f80|(v&0x6000));
     for(unsigned i=0;i<8;i++)ok=ok&&g_fp_stack[i]==v+i;
 #define EQ(n) ok=ok&&g_xmm##n.u[0]==v+n&&g_mm##n.q==v+n
     EQ(0);EQ(1);EQ(2);EQ(3);EQ(4);EQ(5);EQ(6);EQ(7);
@@ -28,7 +28,8 @@ static bool regs_equal(uint32_t v){
 }
 typedef struct {XrGuestThread *thread;XrImports *imports;} Job;
 static int worker(void *p){Job *j=p;CPUContext ctx={0};if(!xr_recomp_attach(&ctx,j->thread,j->imports,NULL))return 1;
-    uint32_t sp=g_esp;set_regs(500);PUSH32(g_esp,0xabcdef01);xbox_SpinWait(0);bool ok=regs_equal(500)&&g_fs_base==j->thread->fs&&g_esp==sp-4&&MEM32(g_esp)==0xabcdef01;
+    if(g_mxcsr!=0x1f80)return 3;
+    uint32_t sp=g_esp;set_regs(500);g_mxcsr=0x3f80;CHECK(g_mxcsr==0x3f80);g_mxcsr=0x1f80;PUSH32(g_esp,0xabcdef01);xbox_SpinWait(0);bool ok=regs_equal(500)&&g_fs_base==j->thread->fs&&g_esp==sp-4&&MEM32(g_esp)==0xabcdef01;
     g_esp=sp;return xr_recomp_detach(&ctx)&&ok?0:2;}
 static void manual_a(void){g_eax=MEM32(g_esp+4)+1;g_esp+=8;}
 static unsigned dpc_calls;static uint32_t dpc_args[4];
@@ -42,6 +43,9 @@ static void system_worker(void){
         MEM32(dst+20)=xr_nt_delay(nt,0,0,true);
     }else if(value==0xa1e7){
         XrNt *nt=xr_recomp_current()->imports->nt;MEM32(dst+20)=xr_nt_delay(nt,-10000000,1,true);
+    }else if(value==0xd123){
+        xr_sleep_ns(30000000);
+        MEM32(dst+20)=xr_nt_shutdown_register(xr_recomp_current()->imports->nt,xr_recomp_current()->thread->memory,0x7d30,0x11024,2,true);
     }else if(value==0xbeef){
         XrNt *nt=xr_recomp_current()->imports->nt;int64_t poll=0;
         MEM32(dst+20)=xr_nt_wait(nt,MEM32(dst+24),&poll);
@@ -115,7 +119,10 @@ static void run(XrMemory *m,const char *root){
     CHECK(xr_icall_add_manual(calls,0x11000,manual_a));CHECK(xr_icall_add_manual(calls,0x11004,manual_b));
     CHECK(xr_icall_add_manual(calls,0x1100c,manual_dpc));CHECK(xr_icall_add_manual(calls,0x11010,system_worker));CHECK(xr_icall_add_manual(calls,0x11018,firmware_exit));CHECK(!xr_icall_lookup_manual(calls,0x11000));CHECK(xr_icall_add_manual(calls,0x1101c,interrupt_sync));CHECK(xr_icall_add_manual(calls,0x11020,bugcheck_entry));CHECK(xr_icall_add_manual(calls,0x11024,shutdown_note));CHECK(xr_icall_add_manual(calls,0x11028,seh_handler));CHECK(xr_icall_add_manual(calls,0x1102c,io_dispatch));CHECK(xr_icall_add_manual(calls,0x11030,io_start));CHECK(xr_icall_add_manual(calls,0x11034,io_completion));CHECK(xr_icall_add_manual(calls,0x11038,sentinel_indirect));CHECK(xr_icall_add_manual(calls,0x1103c,sentinel_corrupt));CHECK(xr_icall_seal(calls));
     bool attached=xr_recomp_attach(&ctx,&t,&imports,calls);CHECK(attached);if(!attached)goto done;
-    CHECK(xr_guest_current(OS_THREAD_SPECIFIC_10)==&t);
+    CHECK(xr_guest_current(OS_THREAD_SPECIFIC_10)==&t&&g_mxcsr==0x1f80);
+    MEM32(0x6080)=g_mxcsr;CHECK(MEM32(0x6080)==0x1f80);
+    CHECK(xr_recomp_set_mxcsr(0x3f80,0x1000)&&g_mxcsr==0x3f80);
+    CHECK(!xr_recomp_set_mxcsr(0x10000,0x1001)&&g_mxcsr==0x3f80);
     uint32_t initial_sp=g_esp,code=99;
     CHECK(!xr_recomp_try_icall(XR_ENTRY_RETURN_SENTINEL));
     CHECK(xr_recomp_run_entry(0x11038,NULL,0,&code)&&code==0&&g_esp==initial_sp);
@@ -139,6 +146,8 @@ static void run(XrMemory *m,const char *root){
     MEM32(g_fs_base)=UINT32_MAX;g_esp=sp;set_regs(100);
     XrHandle self=0;uint32_t object=0;int32_t old=99;int64_t zero=0;
     CHECK(xr_nt_thread_open(nt,t.kthread,&self)==0);
+    XrHandle pseudodup=0;CHECK(xr_nt_duplicate(nt,0xfffffffe,0,&pseudodup)==0&&pseudodup!=self);
+    CHECK(xr_nt_wait(nt,pseudodup,&zero)==XR_NT_TIMEOUT&&xr_nt_close(nt,pseudodup)==0);
     CHECK(xr_nt_reference_object(nt,m,self,xr_kernel_data_type(m,259),&object)==0&&object);
     CHECK(xr_nt_wait_many(nt,&self,1,false,true,&zero)==XR_NT_TIMEOUT);
     CHECK(xr_nt_thread_priority(nt,t.kthread,false,0,&old)==0&&old==0);
@@ -237,7 +246,7 @@ static void run(XrMemory *m,const char *root){
     set_regs(100);
     Job job={&other,&imports};XrThread *th=xr_thread_start(worker,&job,128*1024,16);CHECK(th!=NULL);
     if(th){int rc=-1;CHECK(xr_thread_join(&th,&rc)&&rc==0);}
-    CHECK(regs_equal(100)&&g_esp==sp&&g_fs_base==t.fs&&other.frame.eax==500);
+    CHECK(regs_equal(100)&&g_mxcsr==0x1f80&&g_esp==sp&&g_fs_base==t.fs&&other.frame.eax==500);
     recomp_func_t a=recomp_lookup_manual(0x11000),b=recomp_lookup_manual(0x11004);
     CHECK(a==manual_a&&b==manual_b&&!recomp_lookup_manual(0x11008));
     if(a&&b){PUSH32(g_esp,10);PUSH32(g_esp,0x1234);a();CHECK(g_eax==11&&g_esp==sp);PUSH32(g_esp,0x1234);b();CHECK(g_eax==42&&g_esp==sp);}
@@ -269,6 +278,12 @@ static void run(XrMemory *m,const char *root){
     char buf[256];unsigned prev=xr_recomp_last_diagnostic(buf,sizeof buf);recomp_debug_service(1,0x1000);CHECK(xr_recomp_last_diagnostic(buf,sizeof buf)==prev+1&&strstr(buf,"hello"));
     recomp_debug_service(1,0);CHECK(xr_recomp_last_diagnostic(buf,sizeof buf)==prev+2&&strstr(buf,"invalid"));
     recomp_unimpl("test instruction",0x1234);CHECK(xr_recomp_last_diagnostic(buf,sizeof buf)==prev+3&&strstr(buf,"test instruction"));
+    args[7]=0;args[5]=0x7520;args[6]=0xd123;args[9]=0x11010;
+    MEM32(0x7d30)=0x11024;MEM32(0x7d34)=2;
+    for(unsigned i=10;i;i--){PUSH32(g_esp,args[i-1]);}PUSH32(g_esp,0);
+    CHECK(xr_recomp_try_icall(0xfe000000u+255*4)&&g_eax==0);
+    child=MEM32(0x7200);CHECK(xr_recomp_quiesce_workers()&&MEM32(0x7534)==0&&xr_nt_wait(nt,child,&zero)==0);
+    CHECK(xr_nt_close(nt,child)==0&&xr_nt_shutdown_register(nt,m,0x7d30,0,0,false)==0);
     args[7]=1;args[5]=0x7540;args[6]=0xfeed;args[9]=0x11010;
     for(unsigned i=10;i;i--){PUSH32(g_esp,args[i-1]);}PUSH32(g_esp,0);
     CHECK(xr_recomp_try_icall(0xfe000000u+255*4)&&g_eax==0&&g_esp==sp);

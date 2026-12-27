@@ -257,7 +257,7 @@ and offline audit agree. The preflight does not execute guest code.
 
 ### Bounded IRP manager and page protection (current)
 
-The callable manifest now contains **155 ordinals** and **14** default data
+The callable manifest now contains **156 ordinals** and **14** default data
 exports. Default-profile import audit: **142/147** registered subsets,
 **0 missing functions** and five optional external data exports (323, 325,
 353, 354, 355). The independent preflight does not start guest execution.
@@ -390,3 +390,52 @@ Cemu 2.6: seven independent regression suites passed 2094/2094 checks,
 including error telemetry after a prior successful call. The original
 synthetic default-main smoke passed xbe=ok, guest_thread=started and
 exit=0. No production-title boot was used to validate these changes.
+
+### Native paths, guest object namespaces, AV profile and MXCSR
+
+- Native device aliases are matched case-insensitively at a component
+  boundary: Harddisk0 partition1 maps to U, partitions2–5 to Z, CdRom0
+  to read-only D. The original path traversal checks remain in effect.
+  Existing T/U/Z mount directories are required. NtOpenFile/NtCreateFile
+  can open existing read/write files or directories, with read/write
+  share compatibility within this NT instance; delete sharing, arbitrary
+  relative file-directory handles, async and create dispositions remain
+  outside the guest subset. No host links are created.
+- OBJECT_ATTRIBUTES root -2 selects the DOS namespace and -3 selects
+  the Win32 named-object namespace. NtOpenDirectoryObject (201) returns
+  a real table handle for either namespace; NtOpenSymbolicLinkObject
+  (203) resolves existing and built-in DOS drive links. The named-object
+  directory is not a filesystem and arbitrary named objects are not
+  implemented through it. NtDuplicateObject (197), by contrast, treats
+  input HANDLE -2 as the current registered guest thread and returns a
+  separately closeable handle.
+- AV options match the documented virtual HDTV/NTSC-M/60 Hz profile,
+  with 480i/480p/720p/widescreen capability bits (0x57) and optional
+  result pointer; no host TV encoder is programmed. The renderer is
+  still a subset; these capability bits are not a claim of every mode
+  or hardware feature being rendered correctly.
+- Normal initial-thread return now drains the owned worker group
+  before taking the shutdown callback snapshot. The root remains
+  attached while workers finish, so valid late registrations are
+  permitted; registration after snapshot or against a different
+  memory owner is still denied. Existing suspended-start cancellation
+  and no-new-workers-during-drain restriction remain. Worker-requested
+  full firmware transitions are still not implemented.
+- CPUContext initializes MXCSR to 0x1f80 per attached thread. Opt-in
+  CafeOS codegen lowers stmxcsr/ldmxcsr to LE memory and the guest
+  MXCSR shadow, not PPC FPSCR. Reserved high bits are diagnosed and
+  leave the prior value unchanged; full #GP, rounding, exception,
+  DAZ/FTZ and SSE numerical semantics are not implemented.
+- MmAllocateContiguousMemoryEx accepts PAGE_READWRITE with one of
+  PAGE_NOCACHE/PAGE_WRITECOMBINE as virtual cache hints. Physical limits
+  and alignment are still checked, conflicting flags rejected; host
+  cache mode is not changed. The first twenty error records now include
+  arg5, and NULL returns from allocation exports are logged with
+  result_kind=null_pointer (raw EAX zero, not NTSTATUS success).
+
+Independent Cemu 2.6 regression: 2269/2269 across eight suites,
+including 16/16 for the original generated two-function MXCSR fixture.
+The separate default-main smoke passed xbe=ok, guest_thread=started,
+guest_root=returned, guest_workers=drained and exit=0, with nine accepted
+NV2A methods, one presented frame and 32 played PCM frames. This is a
+synthetic program, not a verified commercial title boot.

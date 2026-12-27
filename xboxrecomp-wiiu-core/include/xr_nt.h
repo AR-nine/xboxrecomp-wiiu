@@ -19,6 +19,7 @@ typedef struct XrNt XrNt;
 #define XR_NT_BUFFER_TOO_SMALL UINT32_C(0xc0000023)
 #define XR_NT_INVALID_PARAMETER UINT32_C(0xc000000d)
 #define XR_NT_NO_MEMORY UINT32_C(0xc0000017)
+#define XR_NT_SHARING_VIOLATION UINT32_C(0xc0000043)
 #define XR_NT_ACCESS_DENIED UINT32_C(0xc0000022)
 #define XR_NT_NAME_NOT_FOUND UINT32_C(0xc0000034)
 #define XR_NT_NAME_COLLISION UINT32_C(0xc0000035)
@@ -89,6 +90,7 @@ XrNtStatus xr_ke_reset_event(XrNt *nt,uint32_t guest_address,bool *previous);
 XrNtStatus xr_ke_wait_for_single_object(XrNt *nt,uint32_t guest_address,const int64_t *timeout);
 XrNtStatus xr_ke_remove_event(XrNt *nt,uint32_t guest_address);
 /* Synchronous regular files only. offset NULL uses per-object file cursor. */
+XrNtStatus xr_nt_create_file_shared(XrNt *nt,const char *guest,unsigned access,unsigned disposition,unsigned share,XrHandle *out);
 XrNtStatus xr_nt_create_file(XrNt *nt,const char *guest,unsigned access,unsigned disposition,XrHandle *out);
 XrNtStatus xr_nt_read_file(XrNt *nt,XrHandle handle,void *buffer,size_t bytes,const int64_t *offset,size_t *done);
 XrNtStatus xr_nt_write_file(XrNt *nt,XrHandle handle,const void *buffer,size_t bytes,const int64_t *offset,size_t *done);
@@ -101,12 +103,17 @@ XrNtStatus xr_ke_timer_cancel(XrNt *nt,uint32_t key,bool *previous);
 XrNtStatus xr_nt_critical_init(XrNt *nt,uint32_t guest_address);
 XrNtStatus xr_nt_critical_enter(XrNt *nt,uint32_t guest_address);
 XrNtStatus xr_nt_critical_leave(XrNt *nt,uint32_t guest_address);
+/* Object-manager namespaces are separate from the mounted filesystem. */
+XrNtStatus xr_nt_namespace_name(XrNt *nt,XrHandle root,const char *name,char *out,size_t capacity);
+XrNtStatus xr_nt_open_object_directory(XrNt *nt,const char *name,XrHandle *out);
 XrNtStatus xr_nt_duplicate(XrNt *nt,XrHandle handle,uint32_t options,XrHandle *out);
 typedef struct {uint64_t creation,access,write,change,allocation,size;uint32_t attributes;} XrFileAttributes;
 XrNtStatus xr_nt_query_attributes(XrNt *nt,const char *path,XrFileAttributes *out);
 XrNtStatus xr_nt_delete_file(XrNt *nt,const char *path);
 typedef struct {uint64_t size,allocation,position;uint32_t links;} XrFileInfo;
 typedef struct {uint64_t total,available;} XrVolumeInfo;
+XrNtStatus xr_nt_open_directory_shared(XrNt *nt,const char *guest,unsigned access,unsigned share,XrHandle *out);
+XrNtStatus xr_nt_open_directory_access(XrNt *nt,const char *guest,unsigned access,XrHandle *out);
 XrNtStatus xr_nt_open_directory(XrNt *nt,const char *guest,XrHandle *out);
 XrNtStatus xr_nt_query_directory(XrNt *nt,XrHandle handle,const char *pattern,bool restart,size_t capacity,char name[256],XrFileAttributes *attributes,size_t *length);
 XrNtStatus xr_nt_handle_attributes(XrNt *nt,XrHandle handle,XrFileAttributes *out);

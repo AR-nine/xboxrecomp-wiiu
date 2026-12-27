@@ -19,7 +19,17 @@ static int guest_run(void *arg){
     if(xr_recomp_attach(&cpu,t,j->imports,j->calls)){
         xr_telemetry_note("guest_thread=attached guest_slot=10 cpu_slot=11 fs=%08x",t->fs);
         uint32_t exit_status=0;
-        if(xr_recomp_run_entry(j->image->entry,NULL,0,&exit_status)){status=(int)exit_status;if(!xr_nt_shutdown_pending(j->imports->nt)&&!xr_recomp_shutdown_notifications())status=1;}
+        if(xr_recomp_run_entry(j->image->entry,NULL,0,&exit_status)){
+            status=(int)exit_status;
+            /* Returning from the initial thread does not mean all guest
+               threads exited. Keep its context alive while workers drain. */
+            xr_telemetry_note("guest_root=returned status=%u",exit_status);
+            if(!xr_nt_shutdown_pending(j->imports->nt)){
+                xr_telemetry_note("guest_workers=draining");
+                if(!xr_recomp_quiesce_workers()||!xr_recomp_shutdown_notifications())status=1;
+                xr_telemetry_note("guest_workers=drained");
+            }
+        }
         if(!xr_recomp_detach(&cpu))status=1;
     }else xr_telemetry_note("error=guest_attach");
     xr_telemetry_note("guest_thread=finished status=%d",status);
