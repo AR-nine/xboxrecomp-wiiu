@@ -42,6 +42,12 @@ XrNtStatus xr_nt_link_create(XrNt *nt,const char *name,const char *target);
 XrNtStatus xr_nt_link_delete(XrNt *nt,const char *name);
 XrNtStatus xr_nt_link_open(XrNt *nt,const char *name,XrHandle *out);
 XrNtStatus xr_nt_link_query(XrNt *nt,XrHandle handle,char *target,size_t capacity,size_t *length);
+/* A registered guest thread is backed by the calling CafeOS thread. A handle
+ * and a reference outlive detach and become signaled when the thread exits. */
+XrNtStatus xr_nt_thread_register(XrNt *nt,uint32_t key);
+XrNtStatus xr_nt_thread_unregister(XrNt *nt,uint32_t key);
+XrNtStatus xr_nt_thread_open(XrNt *nt,uint32_t key,XrHandle *out);
+XrNtStatus xr_nt_thread_priority(XrNt *nt,uint32_t key,bool set,int32_t increment,int32_t *previous);
 XrNtStatus xr_nt_close(XrNt *nt,XrHandle handle);
 XrNtStatus xr_nt_create_event(XrNt *nt,bool manual,bool initial,XrHandle *out);
 XrNtStatus xr_nt_set_event(XrNt *nt,XrHandle handle,bool *previous);
@@ -66,9 +72,10 @@ XrNtStatus xr_nt_create_file(XrNt *nt,const char *guest,unsigned access,unsigned
 XrNtStatus xr_nt_read_file(XrNt *nt,XrHandle handle,void *buffer,size_t bytes,const int64_t *offset,size_t *done);
 XrNtStatus xr_nt_write_file(XrNt *nt,XrHandle handle,const void *buffer,size_t bytes,const int64_t *offset,size_t *done);
 XrNtStatus xr_nt_flush_file(XrNt *nt,XrHandle handle);
-/* Non-DPC timers, relative due time only; signal state evaluated on waits. */
+/* Relative timers, optional registered DPC; evaluated on waits and safe points. */
 XrNtStatus xr_ke_timer_init(XrNt *nt,uint32_t key,bool manual);
 XrNtStatus xr_ke_timer_set(XrNt *nt,uint32_t key,int64_t due,int32_t period_ms,bool *previous);
+XrNtStatus xr_ke_timer_set_dpc(XrNt *nt,uint32_t key,int64_t due,int32_t period_ms,uint32_t dpc,bool *previous);
 XrNtStatus xr_ke_timer_cancel(XrNt *nt,uint32_t key,bool *previous);
 XrNtStatus xr_nt_critical_init(XrNt *nt,uint32_t guest_address);
 XrNtStatus xr_nt_critical_enter(XrNt *nt,uint32_t guest_address);

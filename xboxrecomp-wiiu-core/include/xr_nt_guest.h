@@ -23,6 +23,14 @@ XrNtStatus xr_nt_guest_link_query(XrNt *nt,XrMemory *m,uint32_t handle,uint32_t 
 XrNtStatus xr_nt_guest_open(XrNt *nt,XrMemory *mem,uint32_t handle_va,uint32_t attrs_va,uint32_t iosb_va,unsigned access,unsigned disposition);
 XrNtStatus xr_nt_guest_transfer(XrNt *nt,XrMemory *mem,XrHandle handle,uint32_t iosb_va,uint32_t buffer_va,uint32_t bytes,uint32_t offset_va,bool write);
 XrNtStatus xr_nt_guest_wait(XrNt *nt,XrMemory *mem,uint32_t object,bool keyed,uint32_t timeout_va);
+typedef struct {uint32_t address,routine,context,arg1,arg2;} XrDpcCall;
+XrNtStatus xr_nt_dpc_init(XrNt *nt,XrMemory *m,uint32_t va,uint32_t routine,uint32_t context);
+bool xr_nt_dpc_insert(XrNt *nt,uint32_t va,uint32_t a,uint32_t b);
+bool xr_nt_dpc_remove(XrNt *nt,uint32_t va);
+bool xr_nt_dpc_begin(XrNt *nt);
+bool xr_nt_dpc_next(XrNt *nt,XrDpcCall *call);
+void xr_nt_dpc_finish(XrNt *nt,uint32_t va);
+void xr_nt_dpc_end(XrNt *nt);
 #ifdef __cplusplus
 }
 #endif

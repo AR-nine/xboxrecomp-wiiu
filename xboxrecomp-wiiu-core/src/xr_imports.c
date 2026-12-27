@@ -47,6 +47,10 @@ static uint32_t invoke(XrImports *r,unsigned ord,const uint32_t *a){
     case 69:return xr_nt_guest_link_delete(nt,m,a[0]);
     case 203:return xr_nt_guest_link_open(nt,m,a[0],a[1]);
     case 215:return xr_nt_guest_link_query(nt,m,a[0],a[1],a[2]);
+    case 107:return xr_nt_dpc_init(nt,m,a[0],a[1],a[2]);
+    case 119:return xr_nt_dpc_insert(nt,a[0],a[1],a[2]);
+    case 137:return xr_nt_dpc_remove(nt,a[0]);
+    case 124:case 143:{int32_t previous;st=xr_nt_thread_priority(nt,a[0],ord==143,ord==143?(int32_t)a[1]:0,&previous);return st?st:(uint32_t)previous;}
     case 97:
         st=xr_ke_timer_cancel(nt,a[0],&prev);return st?st:prev;
     case 113:
@@ -54,9 +58,9 @@ static uint32_t invoke(XrImports *r,unsigned ord,const uint32_t *a){
         st=xr_ke_timer_init(nt,a[0],a[1]==0);if(!st){memset(xr_ram_span(m,a[0],40),0,40);xr_guest_store(m,a[0],1,8+a[1]);xr_guest_store(m,a[0]+2,1,40);}
         return st;
     case 149:case 150:{
-        if(a[ord==149?3:4])return XR_NT_NOT_SUPPORTED; /* no DPC execution */
+
         uint64_t raw=(uint64_t)a[1]|(uint64_t)a[2]<<32;int64_t due;memcpy(&due,&raw,sizeof due);
-        st=xr_ke_timer_set(nt,a[0],due,ord==149?0:(int32_t)a[3],&prev);return st?st:prev;}
+        st=xr_ke_timer_set_dpc(nt,a[0],due,ord==149?0:(int32_t)a[3],a[ord==149?3:4],&prev);return st?st:prev;}
     case 99:{ /* nonalertable relative waits; positive deadlines remain unsupported */
         uint64_t raw;int64_t t;
         if(a[0]>1||a[1])return XR_NT_NOT_SUPPORTED;

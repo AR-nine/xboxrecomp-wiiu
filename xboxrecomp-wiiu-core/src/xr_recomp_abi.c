@@ -1,4 +1,5 @@
 #include "recomp_types.h"
+#include "xr_nt_guest.h"
 #include <inttypes.h>
 #include <coreinit/time.h>
 #include <stdarg.h>
@@ -57,10 +58,11 @@ void recomp_icall_fail_log(uint32_t va){trace_log(1,va);}
 #define SLOT OS_THREAD_SPECIFIC_11
 bool xr_recomp_attach(CPUContext *c,XrGuestThread *t,XrImports *r,XrIcallTable *calls){
     if(!c||!t||!t->fs||!r||r->memory!=t->memory||OSGetThreadSpecific(SLOT))return false;
+    if(!r->nt||xr_nt_thread_register(r->nt,t->kthread)!=XR_NT_OK)return false;
     memset(c,0,sizeof *c);c->thread=t;c->imports=r;c->calls=calls;c->fp_control_word=0x37f;
     OSSetThreadSpecific(SLOT,c);return true;
 }
-bool xr_recomp_detach(CPUContext *c){if(!c||OSGetThreadSpecific(SLOT)!=c)return false;OSSetThreadSpecific(SLOT,NULL);return true;}
+bool xr_recomp_detach(CPUContext *c){if(!c||OSGetThreadSpecific(SLOT)!=c)return false;if(xr_nt_thread_unregister(c->imports->nt,c->thread->kthread)!=XR_NT_OK)return false;OSSetThreadSpecific(SLOT,NULL);return true;}
 CPUContext *xr_recomp_current(void){CPUContext *c=OSGetThreadSpecific(SLOT);if(!c)abort();return c;}
 uint32_t *xr_recomp_reg(unsigned reg){
     XrGuestThread *t=xr_recomp_current()->thread;
@@ -119,10 +121,32 @@ bool xr_recomp_try_icall(uint32_t a){
         recomp_icall_not_code_log(a);return false;
     }
     if(kernel)t->frame.esp+=4;
-    if(xr_icall(c->calls,c->imports,t,a))return true;
+    if(xr_icall(c->calls,c->imports,t,a)){
+        unsigned ordinal=(a-0xfe000000u)/4;
+        if(kernel&&(ordinal==238||ordinal==99||ordinal==158||ordinal==159||ordinal==233||ordinal==234||ordinal==235))return xr_recomp_pump_dpcs();
+        return true;
+    }
     if(kernel)t->frame.esp=sp;
     recomp_icall_fail_log(a);
     return false;
+}
+bool xr_recomp_pump_dpcs(void){
+    CPUContext *c=xr_recomp_current();XrGuestThread *t=c->thread;
+    XrNt *nt=c->imports->nt;if(!xr_nt_dpc_begin(nt))return true;
+    XrDpcCall call;bool ok=true;
+    for(unsigned i=0;i<32&&xr_nt_dpc_next(nt,&call);i++){
+        CPUContext saved=*c;XrGuestThread original=*t;uint32_t sp=t->frame.esp;
+        if(sp<20||sp-20<t->stack||sp>t->stack+t->stack_size||!xr_ram_span(t->memory,sp-20,20))ok=false;
+        else{
+            const uint32_t args[]={0,call.address,call.context,call.arg1,call.arg2};
+            for(unsigned j=0;j<5;j++)xr_guest_store(t->memory,sp-20+j*4,4,args[j]);
+            t->frame.esp=sp-20;
+            ok=xr_recomp_try_icall(call.routine)&&t->frame.esp==sp;
+        }
+        *t=original;*c=saved;xr_nt_dpc_finish(nt,call.address);
+        if(!ok)break;
+    }
+    xr_nt_dpc_end(nt);return ok;
 }
 void xr_recomp_icall(uint32_t a){if(!xr_recomp_try_icall(a))abort();}
 

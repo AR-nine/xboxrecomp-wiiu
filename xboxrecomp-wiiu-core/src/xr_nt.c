@@ -17,19 +17,20 @@
 
 #define SLOTS 128u
 #define PATH_CAP 1024u
-typedef enum { EVENT, SEMAPHORE, TIMER, FILE_OBJECT, LINK_OBJECT } Kind;
+typedef enum { EVENT, SEMAPHORE, TIMER, FILE_OBJECT, LINK_OBJECT, THREAD_OBJECT } Kind;
 typedef struct Object {
     Kind kind; unsigned refs; OSMutex lock; XrMemory *shadow_mem;uint32_t shadow_va;
     union { struct { bool manual,signaled; } event;
             struct { uint32_t count,max; } sem;
-            struct { bool manual,signaled,active;uint64_t due,period; } timer;
-            struct { int fd; unsigned access; char path[PATH_CAP]; } file;char target[PATH_CAP]; } u;
+            struct { bool manual,signaled,active;uint64_t due,period;uint32_t dpc; } timer;
+            struct { int fd; unsigned access; char path[PATH_CAP]; } file;char target[PATH_CAP];struct {OSThread *host;uint32_t key;int32_t base,increment;bool done;} thread; } u;
 } Object;
 typedef struct Waiter { struct Waiter *next; OSEvent wake; bool granted,all; unsigned count; Object *objects[XR_NT_MAX_WAIT]; XrNtStatus result; } Waiter;
 typedef struct { Object *obj; uint32_t generation,key; } Slot;
 typedef struct {Object *obj;unsigned count;uint32_t address;} Ref;
+typedef struct {XrDpcCall call;bool queued,active;} Dpc;
 typedef struct Critical {struct Critical *next;uint32_t guest;OSMutex mutex;OSThread *owner;unsigned depth,entrants;} Critical;
-struct XrNt { OSMutex lock;uint32_t av_saved;Critical *critical;unsigned critical_count; Slot slot[SLOTS];Object *links[26];Ref reference[SLOTS];uint32_t next_reference;XrMemory *reference_memory; char mount[4][PATH_CAP]; Waiter *first,*last; };
+struct XrNt { OSMutex lock;uint32_t av_saved;Critical *critical;unsigned critical_count; Slot slot[SLOTS];Object *links[26];Object *running[SLOTS];Ref reference[SLOTS];uint32_t next_reference;XrMemory *reference_memory; char mount[4][PATH_CAP]; Waiter *first,*last; Dpc dpc[SLOTS];uint8_t dpc_queue[SLOTS];unsigned dpc_count;bool dpc_pumping;XrMemory *dpc_memory; };
 
 static Object *make_object(Kind kind){
     Object *o=calloc(1,sizeof *o);if(o){o->kind=kind;o->refs=1;OSInitMutex(&o->lock);}return o;
@@ -46,14 +47,16 @@ static Ref *find_reference(XrNt *nt,uint32_t va){
 }
 static Object *resolve_locked(XrNt *nt,uint32_t id,bool keyed){
     Slot *s=keyed?find_key(nt,id):find_handle(nt,id);if(s)return s->obj;
+    if(keyed)for(unsigned i=0;i<SLOTS;i++)if(nt->running[i]&&nt->running[i]->u.thread.key==id)return nt->running[i];
     Ref *ref=keyed?find_reference(nt,id):NULL;return ref?ref->obj:NULL;
 }
 static void update_shadow(Object *o){
     if(o->shadow_mem&&o->kind==EVENT)xr_guest_store(o->shadow_mem,o->shadow_va+4,4,o->u.event.signaled?1:0);
+    if(o->shadow_mem&&o->kind==THREAD_OBJECT)xr_guest_store(o->shadow_mem,o->shadow_va+4,4,o->u.thread.done?1:0);
 }
 static XrNtStatus insert(XrNt *nt,Object *o,uint32_t key,XrHandle *out){
     OSLockMutex(&nt->lock);
-    if(key&&((key&(XR_RAM_BYTES-1))>=XR_KERNEL_DATA_BASE||find_key(nt,key))){OSUnlockMutex(&nt->lock);return XR_NT_NAME_COLLISION;}
+    if(key&&((key&(XR_RAM_BYTES-1))>=XR_KERNEL_DATA_BASE||resolve_locked(nt,key,true))){OSUnlockMutex(&nt->lock);return XR_NT_NAME_COLLISION;}
     for(unsigned i=0;i<SLOTS;i++){Slot *s=&nt->slot[i];if(s->obj||s->generation==0xffffffu)continue;
         ++s->generation;s->obj=o;s->key=key;if(out)*out=handle_for(i,s);OSUnlockMutex(&nt->lock);return XR_NT_OK;}
     OSUnlockMutex(&nt->lock);return XR_NT_NO_MEMORY;
@@ -82,7 +85,7 @@ XrNt *xr_nt_create_app_mounts(const char *root){
     snprintf(u,sizeof u,"%s%sU",root,slash);snprintf(z,sizeof z,"%s%sZ",root,slash);
     XrMounts m={d,t,u,z};return xr_nt_create(&m);
 }
-void xr_nt_destroy(XrNt *nt){if(!nt)return;for(unsigned i=0;i<SLOTS;i++)if(nt->slot[i].obj)drop_locked(nt->slot[i].obj);for(unsigned i=0;i<26;i++)if(nt->links[i])drop_locked(nt->links[i]);for(unsigned i=0;i<SLOTS;i++){Ref *r=&nt->reference[i];if(r->obj){Object *o=r->obj;if(o->shadow_mem)memset(xr_ram_span(o->shadow_mem,o->shadow_va,XR_OBJECT_REGION_STRIDE),0,XR_OBJECT_REGION_STRIDE);o->shadow_mem=NULL;o->shadow_va=0;while(r->count){r->count--;drop_locked(o);}}}while(nt->critical){Critical *next=nt->critical->next;free(nt->critical);nt->critical=next;}free(nt);}
+void xr_nt_destroy(XrNt *nt){if(!nt)return;for(unsigned i=0;i<SLOTS;i++)if(nt->slot[i].obj)drop_locked(nt->slot[i].obj);for(unsigned i=0;i<26;i++)if(nt->links[i])drop_locked(nt->links[i]);for(unsigned i=0;i<SLOTS;i++)if(nt->running[i])drop_locked(nt->running[i]);for(unsigned i=0;i<SLOTS;i++){Ref *r=&nt->reference[i];if(r->obj){Object *o=r->obj;if(o->shadow_mem)memset(xr_ram_span(o->shadow_mem,o->shadow_va,XR_OBJECT_REGION_STRIDE),0,XR_OBJECT_REGION_STRIDE);o->shadow_mem=NULL;o->shadow_va=0;while(r->count){r->count--;drop_locked(o);}}}while(nt->critical){Critical *next=nt->critical->next;free(nt->critical);nt->critical=next;}free(nt);}
 XrNtStatus xr_nt_close(XrNt *nt,XrHandle h){return remove_id(nt,h,false);}
 XrNtStatus xr_nt_duplicate(XrNt *nt,XrHandle h,uint32_t options,XrHandle *out){
     if(!nt||!out||(options&~3u))return XR_NT_INVALID_PARAMETER;
@@ -133,29 +136,32 @@ static XrNtStatus create_event(XrNt *nt,uint32_t key,bool manual,bool initial,Xr
 }
 XrNtStatus xr_nt_create_event(XrNt *nt,bool manual,bool initial,XrHandle *out){return create_event(nt,0,manual,initial,out);}
 XrNtStatus xr_ke_initialize_event(XrNt *nt,uint32_t key,bool manual,bool initial){if(!key||(key&3))return XR_NT_INVALID_PARAMETER;return create_event(nt,key,manual,initial,NULL);}
-static void timer_refresh(Object *o){
+static Dpc *find_dpc(XrNt *nt,uint32_t va);
+static bool dpc_enqueue_locked(XrNt *nt,Dpc *d,uint32_t a,uint32_t b);
+static void timer_refresh(XrNt *nt,Object *o){
     if(o->kind!=TIMER||!o->u.timer.active)return;
     uint64_t now=(uint64_t)OSGetSystemTime();if(now<o->u.timer.due)return;
     o->u.timer.signaled=true;
+    if(o->u.timer.dpc)dpc_enqueue_locked(nt,find_dpc(nt,o->u.timer.dpc),0,0);
     uint64_t period=o->u.timer.period;
     if(!period)o->u.timer.active=false;
     else{uint64_t steps=(now-o->u.timer.due)/period+1;
         if(steps>(UINT64_MAX-o->u.timer.due)/period)o->u.timer.active=false;
         else o->u.timer.due+=steps*period;}
 }
-static bool signaled(Object *o){
-    if(o->kind==TIMER){timer_refresh(o);return o->u.timer.signaled;}
-    return o->kind==EVENT?o->u.event.signaled:o->u.sem.count!=0;
+static bool signaled(XrNt *nt,Object *o){
+    if(o->kind==TIMER){timer_refresh(nt,o);return o->u.timer.signaled;}
+    return o->kind==THREAD_OBJECT?o->u.thread.done:o->kind==EVENT?o->u.event.signaled:o->u.sem.count!=0;
 }
-static void consume(Object *o){if(o->kind==SEMAPHORE)--o->u.sem.count;else if(o->kind==TIMER){if(!o->u.timer.manual)o->u.timer.signaled=false;}else if(!o->u.event.manual){o->u.event.signaled=false;update_shadow(o);}}
-static bool grant(Waiter *w){
-    if(w->all){for(unsigned i=0;i<w->count;i++)if(!signaled(w->objects[i]))return false;
+static void consume(Object *o){if(o->kind==THREAD_OBJECT)return;if(o->kind==SEMAPHORE)--o->u.sem.count;else if(o->kind==TIMER){if(!o->u.timer.manual)o->u.timer.signaled=false;}else if(!o->u.event.manual){o->u.event.signaled=false;update_shadow(o);}}
+static bool grant(XrNt *nt,Waiter *w){
+    if(w->all){for(unsigned i=0;i<w->count;i++)if(!signaled(nt,w->objects[i]))return false;
         for(unsigned i=0;i<w->count;i++)consume(w->objects[i]);
         w->result=XR_NT_OK;}
-    else{unsigned i=0;while(i<w->count&&!signaled(w->objects[i]))i++;if(i==w->count)return false;consume(w->objects[i]);w->result=i;}
+    else{unsigned i=0;while(i<w->count&&!signaled(nt,w->objects[i]))i++;if(i==w->count)return false;consume(w->objects[i]);w->result=i;}
     return w->granted=true;
 }
-static void dispatch_locked(XrNt *nt){for(Waiter *w=nt->first;w;w=w->next)if(!w->granted&&grant(w))OSSignalEvent(&w->wake);}
+static void dispatch_locked(XrNt *nt){for(Waiter *w=nt->first;w;w=w->next)if(!w->granted&&grant(nt,w))OSSignalEvent(&w->wake);}
 static XrNtStatus set_event(XrNt *nt,uint32_t id,bool keyed,bool set,bool *previous){
     if(!nt)return XR_NT_INVALID_PARAMETER;
     OSLockMutex(&nt->lock);Object *o=resolve_locked(nt,id,keyed);
@@ -196,22 +202,25 @@ XrNtStatus xr_ke_timer_init(XrNt *nt,uint32_t key,bool manual){
     Object *o=make_object(TIMER);if(!o)return XR_NT_NO_MEMORY;
     o->u.timer.manual=manual;XrNtStatus r=insert(nt,o,key,NULL);if(r)free(o);return r;
 }
-XrNtStatus xr_ke_timer_set(XrNt *nt,uint32_t key,int64_t due,int32_t period,bool *previous){
+XrNtStatus xr_ke_timer_set_dpc(XrNt *nt,uint32_t key,int64_t due,int32_t period,uint32_t dpc,bool *previous){
     if(!nt||due>0||period<0)return XR_NT_NOT_SUPPORTED;
     OSLockMutex(&nt->lock);Slot *s=find_key(nt,key);Object *o=s?s->obj:NULL;
     if(!o||o->kind!=TIMER){OSUnlockMutex(&nt->lock);return XR_NT_INVALID_HANDLE;}
-    timer_refresh(o);if(previous)*previous=o->u.timer.active;
+    timer_refresh(nt,o);if(previous)*previous=o->u.timer.active;
+    if(dpc&&!find_dpc(nt,dpc)){OSUnlockMutex(&nt->lock);return XR_NT_NOT_SUPPORTED;}
+    o->u.timer.dpc=dpc;
     uint64_t ticks=due?(uint64_t)relative_ticks(due):0;
     uint64_t now=(uint64_t)OSGetSystemTime();o->u.timer.due=ticks>UINT64_MAX-now?UINT64_MAX:now+ticks;
     o->u.timer.period=((uint64_t)period*OSTimerClockSpeed+999u)/1000u;
     o->u.timer.active=true;o->u.timer.signaled=false;
     dispatch_locked(nt);OSUnlockMutex(&nt->lock);return XR_NT_OK;
 }
+XrNtStatus xr_ke_timer_set(XrNt *nt,uint32_t key,int64_t due,int32_t period,bool *previous){return xr_ke_timer_set_dpc(nt,key,due,period,0,previous);}
 XrNtStatus xr_ke_timer_cancel(XrNt *nt,uint32_t key,bool *previous){
     if(!nt)return XR_NT_INVALID_PARAMETER;
     OSLockMutex(&nt->lock);Slot *s=find_key(nt,key);Object *o=s?s->obj:NULL;
     if(!o||o->kind!=TIMER){OSUnlockMutex(&nt->lock);return XR_NT_INVALID_HANDLE;}
-    timer_refresh(o);if(previous)*previous=o->u.timer.active;o->u.timer.active=false;
+    timer_refresh(nt,o);if(previous)*previous=o->u.timer.active;o->u.timer.active=false;
     OSUnlockMutex(&nt->lock);return XR_NT_OK;
 }
 XrNtStatus xr_nt_wait_many(XrNt *nt,const uint32_t *ids,unsigned count,bool keyed,bool all,const int64_t *timeout){
@@ -220,11 +229,11 @@ XrNtStatus xr_nt_wait_many(XrNt *nt,const uint32_t *ids,unsigned count,bool keye
     Waiter w={.count=count,.all=all};bool timer_wait=false;OSLockMutex(&nt->lock);XrNtStatus r=XR_NT_OK;
     for(unsigned i=0;i<count;i++){
         Object *o=resolve_locked(nt,ids[i],keyed);
-        if(!o||(o->kind!=EVENT&&o->kind!=SEMAPHORE&&o->kind!=TIMER)){r=XR_NT_INVALID_HANDLE;goto done;}
+        if(!o||(o->kind!=EVENT&&o->kind!=SEMAPHORE&&o->kind!=TIMER&&o->kind!=THREAD_OBJECT)){r=XR_NT_INVALID_HANDLE;goto done;}
         for(unsigned j=0;j<i;j++)if(w.objects[j]==o){r=XR_NT_INVALID_PARAMETER;goto done;}
         w.objects[i]=o;++o->refs;if(o->kind==TIMER)timer_wait=true;
     }
-    if(grant(&w))r=w.result;
+    if(grant(nt,&w))r=w.result;
     else if(timeout&&!*timeout)r=XR_NT_TIMEOUT;
     else {OSInitEvent(&w.wake,false,OS_EVENT_MODE_MANUAL);
         if(nt->last)nt->last->next=&w;else nt->first=&w;nt->last=&w;OSUnlockMutex(&nt->lock);
@@ -380,7 +389,7 @@ XrNtStatus xr_nt_reference_object(XrNt *nt,XrMemory *m,XrHandle h,uint32_t type,
     if(!nt||!m||!m->ram||!guest)return XR_NT_INVALID_PARAMETER;
     OSLockMutex(&nt->lock);XrNtStatus st=XR_NT_INVALID_HANDLE;Slot *s=find_handle(nt,h);
     if(!s)goto done;
-    Object *o=s->obj;unsigned ordinal=o->kind==EVENT?16:o->kind==FILE_OBJECT?71:0;
+    Object *o=s->obj;unsigned ordinal=o->kind==EVENT?16:o->kind==FILE_OBJECT?71:o->kind==THREAD_OBJECT?259:0;
     if(!ordinal){st=XR_NT_NOT_SUPPORTED;goto done;}
     if(type&&type!=xr_kernel_data_type(m,ordinal)){st=XR_NT_OBJECT_TYPE_MISMATCH;goto done;}
     if(nt->reference_memory&&nt->reference_memory!=m){st=XR_NT_INVALID_PARAMETER;goto done;}
@@ -398,6 +407,7 @@ XrNtStatus xr_nt_reference_object(XrNt *nt,XrMemory *m,XrHandle h,uint32_t type,
         xr_guest_store(m,va,1,o->u.event.manual?0:1);xr_guest_store(m,va+2,1,4);
         xr_guest_store(m,va+4,4,o->u.event.signaled?1:0);xr_guest_store(m,va+8,4,va+8);xr_guest_store(m,va+12,4,va+8);
     }
+    else if(o->kind==THREAD_OBJECT){xr_guest_store(m,va,1,6);xr_guest_store(m,va+2,1,4);xr_guest_store(m,va+4,4,o->u.thread.done?1:0);xr_guest_store(m,va+8,4,va+8);xr_guest_store(m,va+12,4,va+8);}
     else xr_guest_store(m,va,4,xr_kernel_data_type(m,ordinal));
     nt->reference_memory=m;nt->next_reference++;*free_ref=(Ref){o,1,va};o->refs++;o->shadow_mem=m;o->shadow_va=va;*guest=va;st=XR_NT_OK;
 done:OSUnlockMutex(&nt->lock);return st;
@@ -449,3 +459,99 @@ XrNtStatus xr_nt_link_query(XrNt *nt,XrHandle h,char *target,size_t capacity,siz
     if(!st&&n){memcpy(target,o->u.target,n);if(capacity>n)target[n]=0;}
     release(nt,o);return st;
 }
+static Object *thread_by_key(XrNt *nt,uint32_t key){
+    for(unsigned i=0;i<SLOTS;i++)if(nt->running[i]&&nt->running[i]->u.thread.key==key)return nt->running[i];
+    Ref *r=find_reference(nt,key);return r&&r->obj->kind==THREAD_OBJECT?r->obj:NULL;
+}
+XrNtStatus xr_nt_thread_register(XrNt *nt,uint32_t key){
+    if(!nt||!key||(key&3)||(key&(XR_RAM_BYTES-1))>=XR_KERNEL_DATA_BASE)return XR_NT_INVALID_PARAMETER;
+    OSThread *host=OSGetCurrentThread();Object *o=make_object(THREAD_OBJECT);if(!o)return XR_NT_NO_MEMORY;
+    o->u.thread.host=host;o->u.thread.key=key;o->u.thread.base=OSGetThreadPriority(host);
+    OSLockMutex(&nt->lock);XrNtStatus st=XR_NT_NO_MEMORY;
+    if(thread_by_key(nt,key)||find_key(nt,key))st=XR_NT_NAME_COLLISION;
+    else for(unsigned i=0;i<SLOTS;i++)if(!nt->running[i]){nt->running[i]=o;st=XR_NT_OK;break;}
+    OSUnlockMutex(&nt->lock);if(st)free(o);return st;
+}
+XrNtStatus xr_nt_thread_unregister(XrNt *nt,uint32_t key){
+    if(!nt)return XR_NT_INVALID_PARAMETER;
+    OSLockMutex(&nt->lock);XrNtStatus st=XR_NT_INVALID_HANDLE;
+    for(unsigned i=0;i<SLOTS;i++){Object *o=nt->running[i];if(o&&o->u.thread.key==key){
+        if(o->u.thread.host!=OSGetCurrentThread()){st=XR_NT_ACCESS_DENIED;break;}
+        if(o->u.thread.increment)OSSetThreadPriority(o->u.thread.host,o->u.thread.base);
+        o->u.thread.done=true;o->u.thread.host=NULL;nt->running[i]=NULL;update_shadow(o);dispatch_locked(nt);drop_locked(o);st=XR_NT_OK;break;
+    }}OSUnlockMutex(&nt->lock);return st;
+}
+XrNtStatus xr_nt_thread_open(XrNt *nt,uint32_t key,XrHandle *out){
+    if(!nt||!out)return XR_NT_INVALID_PARAMETER;
+    OSLockMutex(&nt->lock);Object *o=thread_by_key(nt,key);if(o&&o->refs<UINT_MAX)o->refs++;else o=NULL;OSUnlockMutex(&nt->lock);
+    if(!o)return XR_NT_INVALID_HANDLE;
+    XrNtStatus st=insert(nt,o,0,out);if(st)release(nt,o);return st;
+}
+XrNtStatus xr_nt_thread_priority(XrNt *nt,uint32_t key,bool set,int32_t inc,int32_t *previous){
+    if(!nt||!previous||(set&&(inc<-15||inc>15)))return XR_NT_INVALID_PARAMETER;
+    OSLockMutex(&nt->lock);Object *o=thread_by_key(nt,key);XrNtStatus st=XR_NT_INVALID_HANDLE;
+    if(o&&!o->u.thread.done&&o->u.thread.host){
+        *previous=o->u.thread.increment;st=XR_NT_OK;
+        if(set){int32_t value=o->u.thread.base-inc;if(value<0)value=0;if(value>31)value=31;
+            if(!OSSetThreadPriority(o->u.thread.host,value))st=XR_NT_NOT_SUPPORTED;else o->u.thread.increment=inc;
+        }
+    }OSUnlockMutex(&nt->lock);return st;
+}
+
+/* Guest KDPC layout: type/inserted, LIST_ENTRY, routine/context/arguments.
+ * Host queue is authoritative; guest linked-list pointers are not followed. */
+static Dpc *find_dpc(XrNt *nt,uint32_t va){
+    for(unsigned i=0;i<SLOTS;i++)if(nt->dpc[i].call.address==va)return va?&nt->dpc[i]:NULL;
+    return NULL;
+}
+XrNtStatus xr_nt_dpc_init(XrNt *nt,XrMemory *m,uint32_t va,uint32_t routine,uint32_t context){
+    if(!nt||!m||!va||(va&3)||va>XR_KERNEL_DATA_BASE-28||!routine||routine>=XR_KERNEL_DATA_BASE||!xr_ram_span(m,va,28))return XR_NT_INVALID_PARAMETER;
+    OSLockMutex(&nt->lock);XrNtStatus st=XR_NT_NO_MEMORY;
+    if(nt->dpc_memory&&nt->dpc_memory!=m){st=XR_NT_INVALID_PARAMETER;goto done;}
+    Dpc *d=find_dpc(nt,va);
+    if(d&&(d->queued||d->active)){st=XR_NT_INVALID_PARAMETER;goto done;}
+    if(!d)for(unsigned i=0;i<SLOTS;i++)if(!nt->dpc[i].call.address){d=&nt->dpc[i];break;}
+    if(d){
+        nt->dpc_memory=m;*d=(Dpc){.call={va,routine,context,0,0}};
+        memset(xr_ram_span(m,va,28),0,28);xr_guest_store(m,va,2,0x13);
+        xr_guest_store(m,va+12,4,routine);xr_guest_store(m,va+16,4,context);st=XR_NT_OK;
+    }
+done:OSUnlockMutex(&nt->lock);return st;
+}
+static bool dpc_enqueue_locked(XrNt *nt,Dpc *d,uint32_t a,uint32_t b){
+    if(!d||d->queued||nt->dpc_count==SLOTS)return false;
+    d->queued=true;d->call.arg1=a;d->call.arg2=b;
+    nt->dpc_queue[nt->dpc_count++]=(uint8_t)(d-nt->dpc);
+    xr_guest_store(nt->dpc_memory,d->call.address+2,1,1);
+    xr_guest_store(nt->dpc_memory,d->call.address+20,4,a);xr_guest_store(nt->dpc_memory,d->call.address+24,4,b);
+    return true;
+}
+bool xr_nt_dpc_insert(XrNt *nt,uint32_t va,uint32_t a,uint32_t b){
+    if(!nt)return false;
+    OSLockMutex(&nt->lock);bool ok=dpc_enqueue_locked(nt,find_dpc(nt,va),a,b);OSUnlockMutex(&nt->lock);return ok;
+}
+bool xr_nt_dpc_remove(XrNt *nt,uint32_t va){
+    if(!nt)return false;
+    OSLockMutex(&nt->lock);Dpc *d=find_dpc(nt,va);bool ok=false;
+    if(d&&d->queued)for(unsigned i=0;i<nt->dpc_count;i++)if(nt->dpc_queue[i]==(unsigned)(d-nt->dpc)){
+        memmove(nt->dpc_queue+i,nt->dpc_queue+i+1,--nt->dpc_count-i);
+        d->queued=false;xr_guest_store(nt->dpc_memory,va+2,1,0);ok=true;break;
+    }
+    OSUnlockMutex(&nt->lock);return ok;
+}
+bool xr_nt_dpc_begin(XrNt *nt){
+    if(!nt)return false;
+    OSLockMutex(&nt->lock);bool ok=!nt->dpc_pumping;if(ok){nt->dpc_pumping=true;for(unsigned i=0;i<SLOTS;i++)if(nt->slot[i].obj)timer_refresh(nt,nt->slot[i].obj);dispatch_locked(nt);}OSUnlockMutex(&nt->lock);return ok;
+}
+bool xr_nt_dpc_next(XrNt *nt,XrDpcCall *call){
+    OSLockMutex(&nt->lock);bool ok=nt->dpc_pumping&&nt->dpc_count&&call;
+    if(ok){
+        Dpc *d=&nt->dpc[nt->dpc_queue[0]];memmove(nt->dpc_queue,nt->dpc_queue+1,--nt->dpc_count);
+        d->queued=false;d->active=true;*call=d->call;xr_guest_store(nt->dpc_memory,call->address+2,1,0);
+    }
+    OSUnlockMutex(&nt->lock);return ok;
+}
+void xr_nt_dpc_finish(XrNt *nt,uint32_t va){
+    OSLockMutex(&nt->lock);Dpc *d=find_dpc(nt,va);if(d)d->active=false;OSUnlockMutex(&nt->lock);
+}
+void xr_nt_dpc_end(XrNt *nt){OSLockMutex(&nt->lock);nt->dpc_pumping=false;OSUnlockMutex(&nt->lock);}

@@ -46,6 +46,7 @@ void *xr_recomp_host_span(uintptr_t pointer,size_t size);
 enum {XR_AT_ADD,XR_AT_OR,XR_AT_AND,XR_AT_XOR,XR_AT_XCHG,XR_AT_CAS};
 uint64_t xr_recomp_atomic(uintptr_t p,unsigned width,unsigned op,uint64_t compare,uint64_t value);
 bool xr_recomp_try_icall(uint32_t target);
+bool xr_recomp_pump_dpcs(void);
 void xr_recomp_icall(uint32_t target);
 uint32_t xbox_MmioLoad(uint32_t va,int size);
 void xbox_MmioStore(uint32_t va,uint32_t value,int size);

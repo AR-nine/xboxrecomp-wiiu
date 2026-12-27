@@ -40,6 +40,7 @@ void xr_kernel_data_init(XrMemory *m){
      * The data export is a pointer cell, not the type ID itself. */
     put32(p+0x000,XR_KERNEL_DATA_BASE+0x980);put32(p+0x980,0x45564e54);
     put32(p+0x040,XR_KERNEL_DATA_BASE+0x990);put32(p+0x990,0x46494c45);
+    put32(p+0x070,XR_KERNEL_DATA_BASE+0x9a0);put32(p+0x9a0,0x54485244);
     put32(p+0x010,0);
     string_data(m,0x020,MODEL_BUFFER,64,"XR VIRTUAL DISK");
     string_data(m,0x030,SERIAL_BUFFER,64,"XR0000000000");
@@ -72,6 +73,7 @@ uint32_t xr_kernel_data_type(const XrMemory *m,unsigned ordinal){
     if(!xr_kernel_data_address(m,ordinal))return 0;
     if(ordinal==16)return XR_KERNEL_DATA_BASE+0x980;
     if(ordinal==71)return XR_KERNEL_DATA_BASE+0x990;
+    if(ordinal==259)return XR_KERNEL_DATA_BASE+0x9a0;
     return 0;
 }
 static unsigned read16(const uint8_t *p){return (unsigned)p[0]|(unsigned)p[1]<<8;}

@@ -30,8 +30,8 @@ The original Xbox CPU code is translated **ahead of time** to C and compiled to 
 | Layer | Available | Important limits |
 | --- | --- | --- |
 | CPU ABI, memory | checked LE scalar lvalues, 64 MiB MEM2, mirrors, SSE/MMX/x87 subset, atomic helpers, CafeOS thread-specific contexts | not a complete x86 instruction/FP/atomic-order implementation; no desktop TLS binary ABI |
-| XBE / imports | checked section mapping, BSS, entry decoding, thunk binding, initial TLS, sealed native dispatch, 87 callable kernel ordinals and 12 default-available data exports | one loaded image, no TLS callbacks, no arbitrary dynamically loaded code, no full Xbox kernel |
-| Kernel / VFS | handles, events, semaphores, wait, allocation, regular synchronous file IO, D/T/U/Z mappings | unsupported NT options and services rejected; caller owns process/thread policy |
+| XBE / imports | checked section mapping, BSS, entry decoding, thunk binding, initial TLS, sealed native dispatch, 92 callable kernel ordinals and 13 default-available data exports | one loaded image, no TLS callbacks, no arbitrary dynamically loaded code, no full Xbox kernel |
+| Kernel / VFS | handles, events, semaphores, wait, allocation, attached thread object/priority subset, cooperative DPC queue and relative timers, regular synchronous file IO, D/T/U/Z mappings | unsupported NT options and services rejected; caller owns process/thread policy |
 | NV2A | ported register handlers, bounded pushbuffer walker/executor subset, decoded draw bridge, textures/BC1-3/Morton/mips, simple combiners | no full PFIFO scheduler, complete shader/combiner translation, IRQ delivery or arbitrary render state support |
 | Audio | stereo PCM16 queue and AX, bounded voice mix/ADPCM decode helpers, media callback interface | no complete MCPX DSP/APU model; no built-in music library implementation or title soundtrack hooks |
 | Input/display | native TV + DRC, VPAD/KPAD, dual-display state, touch routing | second camera/semantic split-screen and media transport require explicit application integration; not inferred from guest data |
@@ -126,3 +126,11 @@ The cleaned publication candidate independently passed **607/607 checks** in Cem
 ## Licensing and contributions
 
 New universal glue is prepared under MIT, with upstream MIT copyright notices preserved. The NV2A extraction retains its original LGPL notices and the upstream LGPL-2.1 license text; review `NOTICE.md` and `third_party/xboxrecomp-runtime/NOTICE`. Do not assume that the entire tree is MIT. When distributing binaries, review all applicable third-party terms and provide the relevant source/material needed for compliance. Only the original diagnostic GLSL/GSH is packaged; no sample shader with unclear redistribution terms is included. Review provenance and rights before publication. Contributions should be original or appropriately licensed and must not include commercial game assets, extracted code, credentials, firmware, or proprietary SDK components.
+
+Developer XRK1 fixtures for independently authored homebrew can be generated
+with `python tools/make_dev_keys.py "X:\wiiu\apps\xboxrecomp\keys.bin"` (the
+directory must exist). The script generates five random nonzero records, not
+console keys or an RSA certificate. It refuses to overwrite existing files by
+default. See the core README for the XRK1 specification and cooperative DPC
+limitations. The independent Cemu regression passes 1158/1158 checks; this is
+not verification of a production-title boot.
