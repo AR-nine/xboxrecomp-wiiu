@@ -35,7 +35,7 @@ typedef struct {XrMemory *memory;XrGuestPages *pages;uint32_t address,size,refs;
 typedef struct {uint32_t address,routine,context,vector,irql;bool connected,share;} Interrupt;
 typedef struct {XrDpcCall call;bool queued,active;} Dpc;
 typedef struct Critical {struct Critical *next;uint32_t guest;OSMutex mutex;OSThread *owner;unsigned depth,entrants;} Critical;
-struct XrNt { OSMutex lock,interrupt_lock;Interrupt interrupts[32];uint32_t av_saved,av_mode,av_step,av_format,av_pitch,av_frame;bool shutdown_requested,clock_override;uint64_t clock_value,clock_anchor;uint8_t smc_led_override,smc_led_states,smc_scratch,smc_version_index;Device devices[32];Critical *critical;unsigned critical_count; Slot slot[SLOTS];Object *links[26];Object *running[SLOTS];Object *owned_mutants;Ref reference[SLOTS];uint32_t next_reference;XrMemory *reference_memory; char mount[4][PATH_CAP]; Waiter *first,*last; Dpc dpc[SLOTS];uint8_t dpc_queue[SLOTS];unsigned dpc_count;bool dpc_pumping;XrMemory *dpc_memory; };
+struct XrNt { OSMutex lock,interrupt_lock;XrShutdownCall notifications[32];unsigned notification_count;bool notifications_taken;XrMemory *notification_memory;Interrupt interrupts[32];uint32_t av_saved,av_mode,av_step,av_format,av_pitch,av_frame;bool shutdown_requested,clock_override;uint64_t clock_value,clock_anchor;uint8_t smc_led_override,smc_led_states,smc_scratch,smc_version_index;Device devices[32];Critical *critical;unsigned critical_count; Slot slot[SLOTS];Object *links[26];Object *running[SLOTS];Object *owned_mutants;Ref reference[SLOTS];uint32_t next_reference;XrMemory *reference_memory; char mount[4][PATH_CAP]; Waiter *first,*last; Dpc dpc[SLOTS];uint8_t dpc_queue[SLOTS];unsigned dpc_count;bool dpc_pumping;XrMemory *dpc_memory; };
 
 static Object *make_object(Kind kind){
     Object *o=calloc(1,sizeof *o);if(o){o->kind=kind;o->refs=1;OSInitMutex(&o->lock);}return o;
@@ -971,3 +971,34 @@ bool xr_nt_interrupt_enter(XrNt *nt,XrMemory *m,uint32_t address,uint32_t *irql)
     *irql=i->irql;return true;
 }
 void xr_nt_interrupt_leave(XrNt *nt){OSUnlockMutex(&nt->interrupt_lock);}
+/* Guest HAL_SHUTDOWN_REGISTRATION: routine, priority, LIST_ENTRY. The
+ * shadow owns order and validates addresses; links are a guest circular list. */
+XrNtStatus xr_nt_shutdown_register(XrNt *nt,XrMemory *m,uint32_t address,uint32_t routine,int32_t priority,bool enable){
+    if(!nt||!m||!address||(address&3)||address>XR_KERNEL_DATA_BASE-16||!xr_ram_span(m,address,16))return XR_NT_INVALID_PARAMETER;
+    OSLockMutex(&nt->lock);XrNtStatus st=XR_NT_OK;unsigned n=nt->notification_count,i=0;
+    if(nt->notifications_taken||(nt->notification_memory&&nt->notification_memory!=m)){st=XR_NT_ACCESS_DENIED;goto done;}
+    while(i<n&&nt->notifications[i].address!=address)i++;
+    if(enable){
+        if(i<n){st=XR_NT_NAME_COLLISION;goto done;}
+        if(n==32){st=XR_NT_NO_MEMORY;goto done;}
+        for(i=0;i<n;i++)if(priority>nt->notifications[i].priority)break;
+        memmove(nt->notifications+i+1,nt->notifications+i,(n-i)*sizeof *nt->notifications);
+        nt->notifications[i]=(XrShutdownCall){address,routine,priority};n++;
+    }else{
+        if(i==n){st=XR_NT_NAME_NOT_FOUND;goto done;}
+        memmove(nt->notifications+i,nt->notifications+i+1,(n-i-1)*sizeof *nt->notifications);n--;
+        xr_guest_store(m,address+8,4,address+8);xr_guest_store(m,address+12,4,address+8);
+    }
+    nt->notification_memory=m;nt->notification_count=n;
+    for(i=0;i<n;i++){
+        uint32_t va=nt->notifications[i].address+8;
+        xr_guest_store(m,va,4,nt->notifications[(i+1)%n].address+8);
+        xr_guest_store(m,va+4,4,nt->notifications[(i+n-1)%n].address+8);
+    }
+done:OSUnlockMutex(&nt->lock);return st;
+}
+unsigned xr_nt_shutdown_take(XrNt *nt,XrShutdownCall out[32]){
+    OSLockMutex(&nt->lock);unsigned n=0;
+    if(!nt->notifications_taken){nt->notifications_taken=true;n=nt->notification_count;memcpy(out,nt->notifications,n*sizeof *out);}
+    OSUnlockMutex(&nt->lock);return n;
+}

@@ -24,10 +24,12 @@ typedef union __attribute__((scalar_storage_order("little-endian"))) {
 typedef union __attribute__((scalar_storage_order("little-endian"))) {
     int8_t b[8];uint8_t ub[8];int16_t w[4];uint16_t uw[4];int32_t d[2];uint32_t ud[2];uint64_t q;
 } RecompMmx;
+typedef struct {uint32_t address,serial;double stack[8];int top,cmp;uint16_t control,cc;} XrFpSave;
 typedef struct {
     XrGuestThread *thread;XrImports *imports;XrIcallTable *calls;
     double fp_stack[8];int fp_top,df,fp_cmp;uint32_t seh_ebp;
     uint16_t fp_control_word,fp_cc;
+    XrFpSave fp_saves[8];unsigned fp_depth;uint32_t fp_serial;
     RecompXmm xmm[8];RecompMmx mm[8];
     unsigned diagnostic_count;char diagnostic[256];
     struct XrWorkerGroup *workers;bool worker_child,in_dpc;void *termination;uint32_t exit_status;

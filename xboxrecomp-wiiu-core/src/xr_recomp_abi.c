@@ -246,9 +246,117 @@ uint32_t xr_recomp_system_thread_terminate(XrImports *r,uint32_t status){
     if(!c||c->imports!=r||!c->termination||c->in_dpc)return XR_NT_NOT_SUPPORTED;
     c->exit_status=status;longjmp(*(jmp_buf *)c->termination,1);
 }
+/* cdecl EXCEPTION_DISPOSITION handlers. Only returning unwind handlers and
+ * continue-execution without a nonlocal instruction/stack transfer are
+ * supported by the generated-C ABI. Validate the entire chain before popping. */
+typedef struct {uint32_t address,next,handler;} XrSehFrame;
+static bool seh_word(XrMemory *m,uint32_t va,uint32_t *out){uint64_t v;if(!xr_ram_span(m,va,4)||!xr_guest_load(m,va,4,&v))return false;*out=(uint32_t)v;return true;}
+uint32_t xr_recomp_seh(XrImports *r,const uint32_t *a,bool unwind){
+    CPUContext *c=OSGetThreadSpecific(SLOT);
+    if(!c||c->imports!=r||c->in_dpc)return XR_NT_NOT_SUPPORTED;
+    XrGuestThread *t=c->thread;uint32_t sp=t->frame.esp,head,target=unwind?a[0]:UINT32_MAX;
+    if(unwind&&a[1])return XR_NT_NOT_SUPPORTED; /* cannot jump native C frames */
+    if(!target)target=UINT32_MAX;
+    if(!seh_word(r->memory,t->fs,&head)||sp<t->stack+816||sp>t->stack+t->stack_size)return XR_NT_INVALID_PARAMETER;
+    XrSehFrame frames[64];unsigned n=0;uint32_t reg=head;
+    while(reg!=target){
+        if(reg==UINT32_MAX||n==64||(reg&3)||reg<sp||reg>t->stack+t->stack_size-8)return XR_NT_INVALID_PARAMETER;
+        XrSehFrame *f=&frames[n++];f->address=reg;
+        if(!seh_word(r->memory,reg,&f->next)||!seh_word(r->memory,reg+4,&f->handler)||
+           !xr_icall_has_target(c->calls,f->handler)||(f->next!=UINT32_MAX&&f->next<=reg))return XR_NT_INVALID_PARAMETER;
+        reg=f->next;
+    }
+    if(target!=UINT32_MAX&&((target&3)||target<sp||target>t->stack+t->stack_size-8))return XR_NT_INVALID_PARAMETER;
+    uint32_t record=unwind?a[2]:a[0],scratch=sp-80,context=sp-796,callsp=sp-816,flags,code,parameters;
+    if(!record&&unwind){record=scratch;memset(xr_ram_span(r->memory,record,80),0,80);xr_guest_store(r->memory,record,4,0xc0000027u);}
+    else if(!record||!xr_ram_span(r->memory,record,80))return XR_NT_INVALID_PARAMETER;
+    if(!seh_word(r->memory,record,&code)||!seh_word(r->memory,record+4,&flags)||!seh_word(r->memory,record+16,&parameters)||parameters>15)return XR_NT_INVALID_PARAMETER;
+    if(record<sp&&record+80>callsp&&record!=scratch)return XR_NT_INVALID_PARAMETER;
+    uint32_t ip=0;seh_word(r->memory,sp-4,&ip);
+    memset(xr_ram_span(r->memory,context,716),0,716);
+    xr_guest_store(r->memory,context,4,0x10003u);
+    const uint32_t regs[]={t->edi,t->esi,t->ebx,t->frame.edx,t->ecx,t->frame.eax,t->ebp,ip,0,t->eflags,sp,0};
+    for(unsigned i=0;i<12;i++)xr_guest_store(r->memory,context+156+4*i,4,regs[i]);
+    if(unwind)xr_guest_store(r->memory,record+4,4,flags|2u|(target==UINT32_MAX?4u:0));
+    for(unsigned i=0;i<n;i++){
+        XrSehFrame *f=&frames[i];
+        if(unwind)xr_fs_store(t,0,4,f->next);
+        CPUContext saved=*c;XrGuestThread original=*t;c->in_dpc=true;
+        uint32_t args[]={0,record,f->address,context,0};
+        for(unsigned j=0;j<5;j++)xr_guest_store(r->memory,callsp+j*4,4,args[j]);
+        t->frame.esp=callsp;
+        bool ok=xr_recomp_try_icall(f->handler)&&t->frame.esp==callsp+4;uint32_t disposition=t->frame.eax;
+        *t=original;*c=saved;
+        if(!ok)return XR_NT_INVALID_PARAMETER;
+        if(disposition==1)continue;
+        if(!unwind&&disposition==0&&!(flags&1)){
+            uint32_t eip,esp,ebp;if(!seh_word(r->memory,context+184,&eip)||!seh_word(r->memory,context+196,&esp)||!seh_word(r->memory,context+180,&ebp)||eip!=ip||esp!=sp||ebp!=t->ebp)return XR_NT_NOT_SUPPORTED;
+            /* Continue the original translated call only; general context
+             * replacement and handler-selected native jumps are not modeled. */
+            return XR_NT_OK;
+        }
+        return XR_NT_NOT_SUPPORTED;
+    }
+    if(unwind)return a[3];
+    /* Unhandled exception is an actual guest failure, not successful return. */
+    if(c->termination)return xr_recomp_system_thread_terminate(r,code);
+    return code?code:XR_NT_INVALID_PARAMETER;
+}
+/* KFLOATING_SAVE has only 32 guest bytes; eight emulated doubles alone
+ * require 64. A per-thread LIFO shadow retains the full modeled x87 state.
+ * The guest record contains LE metadata, not a host pointer. */
+uint32_t xr_recomp_fp_state(XrImports *r,uint32_t address,bool save){
+    CPUContext *c=OSGetThreadSpecific(SLOT);
+    if(!c||c->imports!=r||c->in_dpc||!address||(address&3)||address>XR_KERNEL_DATA_BASE-32||
+        !xr_ram_span(r->memory,address,32))return XR_NT_INVALID_PARAMETER;
+    if(save){
+        if(c->fp_depth==8||c->fp_serial==UINT32_MAX)return XR_NT_NO_MEMORY;
+        for(unsigned i=0;i<c->fp_depth;i++)if(c->fp_saves[i].address==address)return XR_NT_INVALID_PARAMETER;
+        XrFpSave *f=&c->fp_saves[c->fp_depth++];f->address=address;f->serial=++c->fp_serial;
+        memcpy(f->stack,c->fp_stack,sizeof f->stack);f->top=c->fp_top;f->cmp=c->fp_cmp;f->control=c->fp_control_word;f->cc=c->fp_cc;
+        memset(xr_ram_span(r->memory,address,32),0,32);
+        xr_guest_store(r->memory,address,4,f->control);
+        xr_guest_store(r->memory,address+4,4,(f->cc&0x4700u)|((f->top&7)<<11));
+        xr_guest_store(r->memory,address+20,4,c->thread->kthread);
+        xr_guest_store(r->memory,address+24,4,f->serial);
+        xr_guest_store(r->memory,address+28,4,0x58524650u);
+        memset(c->fp_stack,0,sizeof c->fp_stack);c->fp_top=0;c->fp_cmp=0;c->fp_cc=0;c->fp_control_word=0x37f;
+        return XR_NT_OK;
+    }
+    if(!c->fp_depth)return XR_NT_INVALID_PARAMETER;
+    XrFpSave *f=&c->fp_saves[c->fp_depth-1];uint64_t owner,serial,magic;
+    if(f->address!=address||!xr_guest_load(r->memory,address+20,4,&owner)||owner!=c->thread->kthread||
+        !xr_guest_load(r->memory,address+24,4,&serial)||serial!=f->serial||
+        !xr_guest_load(r->memory,address+28,4,&magic)||magic!=0x58524650u)return XR_NT_INVALID_PARAMETER;
+    memcpy(c->fp_stack,f->stack,sizeof f->stack);c->fp_top=f->top;c->fp_cmp=f->cmp;c->fp_control_word=f->control;c->fp_cc=f->cc;
+    memset(f,0,sizeof *f);c->fp_depth--;memset(xr_ram_span(r->memory,address,32),0,32);return XR_NT_OK;
+}
+uint32_t xr_recomp_shutdown_register(XrImports *r,uint32_t address,uint32_t enable){
+    CPUContext *c=OSGetThreadSpecific(SLOT);uint64_t routine=0,priority=0;
+    if(!c||c->imports!=r||enable>1||!address||!xr_ram_span(r->memory,address,16))return XR_NT_INVALID_PARAMETER;
+    if(enable&&(!xr_guest_load(r->memory,address,4,&routine)||!xr_guest_load(r->memory,address+4,4,&priority)||
+        !xr_icall_has_target(c->calls,(uint32_t)routine)))return XR_NT_INVALID_PARAMETER;
+    return xr_nt_shutdown_register(r->nt,r->memory,address,(uint32_t)routine,(int32_t)priority,enable!=0);
+}
+bool xr_recomp_shutdown_notifications(void){
+    CPUContext *c=OSGetThreadSpecific(SLOT);
+    if(!c||c->in_dpc||c->worker_child)return false;
+    XrShutdownCall list[32];unsigned n=xr_nt_shutdown_take(c->imports->nt,list);
+    XrGuestThread *t=c->thread;
+    for(unsigned i=0;i<n;i++){
+        uint32_t sp=t->frame.esp;
+        if(sp<8||sp-8<t->stack||sp>t->stack+t->stack_size||!xr_icall_has_target(c->calls,list[i].routine))return false;
+        CPUContext saved=*c;XrGuestThread original=*t;c->in_dpc=true;
+        xr_guest_store(t->memory,sp-8,4,0);xr_guest_store(t->memory,sp-4,4,list[i].address);t->frame.esp=sp-8;
+        bool ok=xr_recomp_try_icall(list[i].routine)&&t->frame.esp==sp;
+        *t=original;*c=saved;if(!ok)return false;
+    }
+    return true;
+}
 uint32_t xr_recomp_firmware_return(XrImports *r,uint32_t routine){
     CPUContext *c=OSGetThreadSpecific(SLOT);
     if(!c||c->imports!=r||!c->termination||c->in_dpc||routine!=0)return XR_NT_NOT_SUPPORTED;
+    if(!c->worker_child&&!xr_recomp_shutdown_notifications())return XR_NT_INVALID_PARAMETER;
     xr_nt_request_shutdown(r->nt);return xr_recomp_system_thread_terminate(r,0);
 }
 /* IRQL is guest thread state, not a request to mask physical Wii U interrupts. */

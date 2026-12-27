@@ -1,7 +1,11 @@
 #include "xr_imports.h"
+#include "xr_xbe_loader.h"
 #include <string.h>
 #include <coreinit/time.h>
 #include <coreinit/thread.h>
+uint32_t xr_recomp_seh(XrImports *r,const uint32_t *a,bool unwind);
+uint32_t xr_recomp_fp_state(XrImports *r,uint32_t address,bool save);
+uint32_t xr_recomp_shutdown_register(XrImports *r,uint32_t address,uint32_t enable);
 uint32_t xr_recomp_irql(XrImports *r,uint32_t level,bool raise);
 uint32_t xr_recomp_sync_interrupt(XrImports *r,const uint32_t *a);
 uint32_t xr_recomp_bugcheck(XrImports *r,uint32_t code);
@@ -32,6 +36,15 @@ static XrNtStatus many(XrImports *r,uint32_t count,uint32_t va,uint32_t type,uin
 static uint32_t invoke(XrImports *r,unsigned ord,const uint32_t *a){
     XrMemory *m=r->memory;XrNt *nt=r->nt;XrHandle h;uint32_t v,p,actual;bool prev;XrNtStatus st;
     switch(ord){
+    case 47:return xr_recomp_shutdown_register(r,a[0],a[1]);
+    case 139:case 142:return xr_recomp_fp_state(r,a[0],ord==142);
+    case 168:
+        if(a[1]&&!ptr(m,a[1],4))return 0;
+        if(!xr_pages_claim_gpu(r->pages,a[0],&v))return 0;
+        if(a[1])put32(m,a[1],0);
+        return v;
+    case 302:case 312:return xr_recomp_seh(r,a,ord==312);
+    case 327:case 328:return xr_xbe_section_reference(m,a[0],ord==327);
     case 44:
         if(a[0]>=32||!ptr(m,a[1],1))return 0;
         xr_guest_store(m,a[1],1,a[0]);return a[0];
@@ -276,7 +289,7 @@ static uint32_t invoke(XrImports *r,unsigned ord,const uint32_t *a){
         if(!ptr(m,a[0],20))return XR_NT_INVALID_PARAMETER;
         return ord==277?xr_nt_critical_enter(nt,a[0]):ord==291?xr_nt_critical_init(nt,a[0]):xr_nt_critical_leave(nt,a[0]);
     case 260:case 279:case 286:case 287:case 290:case 301:case 304:case 305:case 308:case 320:return xr_rtl_import(r,ord,a);
-    case 335: case 336: case 337: case 338: case 339: case 340: case 346:return xr_crypto_import(m,ord,a);
+    case 335: case 336: case 337: case 338: case 339: case 340: case 344: case 345: case 346: case 347: case 349:return xr_crypto_import(m,ord,a);
     default:return XR_NT_NOT_SUPPORTED;
     }
 }

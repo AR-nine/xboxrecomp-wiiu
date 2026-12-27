@@ -17,7 +17,7 @@ static int guest_run(void *arg){
     int status=1;
     if(xr_recomp_attach(&cpu,t,j->imports,j->calls)){
         uint32_t exit_status=0;
-        if(xr_recomp_run_entry(j->image->entry,NULL,0,&exit_status))status=(int)exit_status;
+        if(xr_recomp_run_entry(j->image->entry,NULL,0,&exit_status)){status=(int)exit_status;if(!xr_nt_shutdown_pending(j->imports->nt)&&!xr_recomp_shutdown_notifications())status=1;}
         if(!xr_recomp_detach(&cpu))status=1;
     }
     atomic_store_explicit(&guest_done,true,memory_order_release);return status;

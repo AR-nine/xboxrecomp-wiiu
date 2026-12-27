@@ -10,7 +10,10 @@
 #define XBE_KERNEL_THUNK_OFFSET 0x158u
 #define XBE_NONKERNEL_IMPORT_OFFSET 0x15cu
 #define MAX_SECTIONS 1024u
-typedef struct {uint32_t flags,va,size,raw,raw_size;} Section;
+typedef struct {uint32_t flags,va,size,raw,raw_size,refs;bool pinned;} Section;
+/* Single published image, consistent with the loader/ABI ownership contract.
+ * Keep the validated initial bytes, not a borrowed FILE or guest header data. */
+static struct {XrMemory *owner;uint8_t *bytes;Section *sections;uint32_t table,count;OSMutex lock;} backing;
 static uint32_t le(const uint8_t *b){return (uint32_t)b[0]|(uint32_t)b[1]<<8|(uint32_t)b[2]<<16|(uint32_t)b[3]<<24;}
 static bool inside(uint32_t a,uint32_t n,uint32_t base,uint32_t size){return a>=base&&a-base<=size&&n<=size-(a-base);}
 static bool read_at(FILE *f,uint32_t offset,void *dst,uint32_t n){return xr_file_seek(f,offset,SEEK_SET)&&fread(dst,1,n,f)==n;}
@@ -53,7 +56,7 @@ XrXbeStatus xr_xbe_load(FILE *f,XrMemory *mem,XrXbeImage *out,XrXbeDiagnostic *d
     if(!read_at(f,0,stage,h)){st=XR_XBE_IO;goto done;}
     for(unsigned i=0;i<count;i++){
         const uint8_t *p=stage+table-BASE+i*SH_SIZE;
-        Section *s=&sections[i];*s=(Section){le(p),le(p+4),le(p+8),le(p+12),le(p+16)};
+        Section *s=&sections[i];*s=(Section){.flags=le(p),.va=le(p+4),.size=le(p+8),.raw=le(p+12),.raw_size=le(p+16)};
         if(!s->size||!inside(s->va,s->size,BASE+h,size-h)||s->raw_size>s->size||
            !inside(s->raw,s->raw_size,0,total)||(s->raw_size&&s->raw<h)){st=XR_XBE_SECTION;detail=i;goto done;}
         for(unsigned j=0;j<i;j++)if(s->va<sections[j].va+sections[j].size&&sections[j].va<s->va+s->size){st=XR_XBE_SECTION;detail=i;goto done;}
@@ -96,14 +99,49 @@ XrXbeStatus xr_xbe_load(FILE *f,XrMemory *mem,XrXbeImage *out,XrXbeDiagnostic *d
         uint32_t stop=sections[i].va+sections[i].size;if(stop>hi)hi=stop;
     }
     if(!xr_recomp_publish_image(mem,lo,hi)){st=XR_XBE_ARGUMENT;goto done;}
+    /* Eager code and all sections used by thunk/TLS bootstrap stay resident.
+     * Other data sections are initially mapped but can transition to zero
+     * references; reload restores their validated original raw bytes and BSS. */
+    for(unsigned i=0;i<count;i++){
+        Section *s=&sections[i];uint32_t end=s->va+s->size;
+        s->pinned=(s->flags&4)!=0||(x.thunks&&x.thunks<end&&x.thunks+4*(x.thunk_count+1)>s->va);
+        if(x.tls){
+            const uint8_t *t=stage+x.tls-BASE;uint32_t start=le(t),stop=le(t+4),index=le(t+8),callback=le(t+12);
+            if((x.tls<end&&x.tls+24>s->va)||(start<end&&stop>s->va)||
+               (index<end&&index+4>s->va)||(callback&&callback<end&&callback+4>s->va))s->pinned=true;
+        }
+        s->refs=1;xr_guest_store(mem,table+i*SH_SIZE+24,4,1);
+    }
+    OSInitMutex(&backing.lock);backing.owner=mem;backing.bytes=stage;backing.sections=sections;backing.table=table;backing.count=count;
+    stage=NULL;sections=NULL;
     *out=x;
 done:
     if(st!=XR_XBE_OK){xr_thread_guest_destroy(&x.initial_thread);xr_pages_destroy(x.pages);if(copied)memset(xr_ram_span(mem,BASE,size),0,size);}
     free(stage);free(sections);return result(d,st,detail);
 }
+XrNtStatus xr_xbe_section_reference(XrMemory *m,uint32_t header,bool load){
+    if(!m||backing.owner!=m||header<backing.table||(header-backing.table)%SH_SIZE||
+        (header-backing.table)/SH_SIZE>=backing.count)return XR_NT_INVALID_PARAMETER;
+    OSLockMutex(&backing.lock);
+    Section *s=&backing.sections[(header-backing.table)/SH_SIZE];XrNtStatus status=XR_NT_OK;
+    if(load){
+        if(s->refs==UINT32_MAX)status=XR_NT_INVALID_PARAMETER;
+        else if(!s->refs&&!s->pinned){
+            if(!xr_memory_write(m,s->va,backing.bytes+s->va-BASE,s->size))status=XR_NT_IO_ERROR;
+        }
+        if(!status)s->refs++;
+    }else if(!s->refs)status=XR_NT_INVALID_PARAMETER;
+    else{
+        --s->refs;
+        if(!s->refs&&!s->pinned)memset(xr_ram_span(m,s->va,s->size),0,s->size);
+    }
+    if(!status)xr_guest_store(m,header+24,4,s->refs);
+    OSUnlockMutex(&backing.lock);return status;
+}
 void xr_xbe_unload(XrXbeImage *x){
     if(!x||!x->memory)return;
     xr_recomp_clear_image(x->memory);
+    if(backing.owner==x->memory){free(backing.bytes);free(backing.sections);memset(&backing,0,sizeof backing);}
     xr_thread_guest_destroy(&x->initial_thread);xr_pages_destroy(x->pages);
     void *p=xr_ram_span(x->memory,x->base,x->size);if(p)memset(p,0,x->size);
     memset(x,0,sizeof *x);

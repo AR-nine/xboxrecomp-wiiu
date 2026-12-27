@@ -52,6 +52,8 @@ static void system_worker(void){
 }
 static void interrupt_sync(void){MEM32(0x7680)=MEM8(g_fs_base+0x24);MEM32(0x7684)=MEM32(g_esp+4);g_eax=1;g_esp+=8;}
 static void bugcheck_entry(void){PUSH32(g_esp,0x1234);PUSH32(g_esp,0);xr_recomp_icall(0xfe000000u+95*4);MEM32(0x7688)=1;g_esp+=4;}
+static void shutdown_note(void){uint32_t count=MEM32(0x7a00);MEM32(0x7a04+4*count)=MEM32(g_esp+4);MEM32(0x7a00)=count+1;g_esp+=8;}
+static void seh_handler(void){uint32_t record=MEM32(g_esp+4),frame=MEM32(g_esp+8);MEM32(0x7a20)=MEM32(record+4);MEM32(0x7a24)=frame;g_eax=(MEM32(record+4)&2)?1:0;g_esp+=4;}
 static void firmware_exit(void){
     PUSH32(g_esp,0);PUSH32(g_esp,0);xr_recomp_icall(0xfe000000u+49*4);
     MEM32(0x7500)=1;g_esp+=4; /* must never return from firmware request */
@@ -62,13 +64,28 @@ static bool read_port(void *p,uint32_t a,unsigned n,uint64_t *v){Port *s=p;if(a!
 static bool write_port(void *p,uint32_t a,unsigned n,uint64_t v){Port *s=p;if(a!=0xcf8)return false;s->port=a;s->width=n;s->writes++;s->value=(uint32_t)v;return true;}
 static void run(XrMemory *m,const char *root){
     XrGuestPages *pages=xr_pages_create(m,0x200000,0x200000);XrMounts mounts={root,root,root,root};XrNt *nt=xr_nt_create(&mounts);
-    XrGuestThread t={0},other={0};CPUContext ctx={0};XrImports imports={m,nt,pages};XrIcallTable *calls=xr_icall_create(7);
+    XrGuestThread t={0},other={0};CPUContext ctx={0};XrImports imports={m,nt,pages};XrIcallTable *calls=xr_icall_create(9);
     CHECK(pages&&nt&&calls);if(!pages||!nt||!calls)goto done;
     CHECK(xr_thread_guest_init(&t,m,pages,65536,0,0,0));CHECK(xr_thread_guest_init(&other,m,pages,65536,0,0,0));
     CHECK(xr_icall_add_manual(calls,0x11000,manual_a));CHECK(xr_icall_add_manual(calls,0x11004,manual_b));
-    CHECK(xr_icall_add_manual(calls,0x1100c,manual_dpc));CHECK(xr_icall_add_manual(calls,0x11010,system_worker));CHECK(xr_icall_add_manual(calls,0x11018,firmware_exit));CHECK(!xr_icall_lookup_manual(calls,0x11000));CHECK(xr_icall_add_manual(calls,0x1101c,interrupt_sync));CHECK(xr_icall_add_manual(calls,0x11020,bugcheck_entry));CHECK(xr_icall_seal(calls));
+    CHECK(xr_icall_add_manual(calls,0x1100c,manual_dpc));CHECK(xr_icall_add_manual(calls,0x11010,system_worker));CHECK(xr_icall_add_manual(calls,0x11018,firmware_exit));CHECK(!xr_icall_lookup_manual(calls,0x11000));CHECK(xr_icall_add_manual(calls,0x1101c,interrupt_sync));CHECK(xr_icall_add_manual(calls,0x11020,bugcheck_entry));CHECK(xr_icall_add_manual(calls,0x11024,shutdown_note));CHECK(xr_icall_add_manual(calls,0x11028,seh_handler));CHECK(xr_icall_seal(calls));
     bool attached=xr_recomp_attach(&ctx,&t,&imports,calls);CHECK(attached);if(!attached)goto done;
     uint32_t sp=g_esp;set_regs(100);CHECK(regs_equal(100)&&g_fs_base==t.fs);
+    PUSH32(g_esp,0x7b00);PUSH32(g_esp,0);CHECK(xr_recomp_try_icall(0xfe000000u+142*4)&&g_eax==0&&g_esp==sp&&g_fp_stack[0]==0&&MEM32(0x7b00)==0x37f);
+    g_fp_stack[0]=72.5;g_fp_control_word=0x123;
+    PUSH32(g_esp,0x7b20);PUSH32(g_esp,0);CHECK(xr_recomp_try_icall(0xfe000000u+142*4)&&g_eax==0);
+    PUSH32(g_esp,0x7b00);PUSH32(g_esp,0);CHECK(xr_recomp_try_icall(0xfe000000u+139*4)&&g_eax==XR_NT_INVALID_PARAMETER);
+    PUSH32(g_esp,0x7b20);PUSH32(g_esp,0);CHECK(xr_recomp_try_icall(0xfe000000u+139*4)&&g_eax==0&&g_fp_stack[0]==72.5&&g_fp_control_word==0x123);
+    PUSH32(g_esp,0x7b00);PUSH32(g_esp,0);CHECK(xr_recomp_try_icall(0xfe000000u+139*4)&&g_eax==0&&g_fp_stack[0]==100&&g_fp_top==3&&g_fp_cc==0x4500&&g_esp==sp);
+    /* Two synthetic registration frames in the active guest stack. */
+    uint32_t frame=sp-24,frame2=sp-16;g_esp=sp-32;
+    MEM32(frame)=frame2;MEM32(frame+4)=0x11028;MEM32(frame2)=UINT32_MAX;MEM32(frame2+4)=0x11028;MEM32(g_fs_base)=frame;
+    memset(XBOX_PTR_BYTES(0x7c00,80),0,80);MEM32(0x7c00)=0x1234;
+    PUSH32(g_esp,0x7c00);PUSH32(g_esp,0);CHECK(xr_recomp_try_icall(0xfe000000u+302*4)&&g_eax==0&&MEM32(0x7a24)==frame&&MEM32(g_fs_base)==frame&&g_esp==sp-32);
+    PUSH32(g_esp,0x5678);PUSH32(g_esp,0);PUSH32(g_esp,0);PUSH32(g_esp,frame2);PUSH32(g_esp,0);
+    CHECK(xr_recomp_try_icall(0xfe000000u+312*4)&&g_eax==0x5678&&MEM32(g_fs_base)==frame2&&(MEM32(0x7a20)&2)&&g_esp==sp-32);
+    MEM32(frame2)=frame2;PUSH32(g_esp,0x7c00);PUSH32(g_esp,0);CHECK(xr_recomp_try_icall(0xfe000000u+302*4)&&g_eax==XR_NT_INVALID_PARAMETER&&MEM32(g_fs_base)==frame2);
+    MEM32(g_fs_base)=UINT32_MAX;g_esp=sp;set_regs(100);
     XrHandle self=0;uint32_t object=0;int32_t old=99;int64_t zero=0;
     CHECK(xr_nt_thread_open(nt,t.kthread,&self)==0);
     CHECK(xr_nt_reference_object(nt,m,self,xr_kernel_data_type(m,259),&object)==0&&object);
@@ -205,7 +222,12 @@ static void run(XrMemory *m,const char *root){
     for(unsigned i=10;i;i--){PUSH32(g_esp,args[i-1]);}PUSH32(g_esp,0);
     CHECK(xr_recomp_try_icall(0xfe000000u+255*4)&&g_eax==0&&g_esp==sp);
     child=MEM32(0x7200);CHECK(xr_nt_wait(nt,child,&zero)==XR_NT_TIMEOUT);
+    MEM32(0x7d00)=0x11024;MEM32(0x7d04)=4;MEM32(0x7d10)=0x11024;MEM32(0x7d14)=10;MEM32(0x7d20)=0x11024;MEM32(0x7d24)=7;
+    for(unsigned i=0;i<3;i++){PUSH32(g_esp,1);PUSH32(g_esp,0x7d00+16*i);PUSH32(g_esp,0);CHECK(xr_recomp_try_icall(0xfe000000u+47*4)&&g_eax==0);}
+    CHECK(MEM32(0x7d18)==0x7d28&&MEM32(0x7d28)==0x7d08);
+    PUSH32(g_esp,0);PUSH32(g_esp,0x7d20);PUSH32(g_esp,0);CHECK(xr_recomp_try_icall(0xfe000000u+47*4)&&g_eax==0&&MEM32(0x7d18)==0x7d08);
     uint32_t shutdown_code=99;CHECK(!xr_nt_shutdown_pending(nt)&&xr_recomp_run_entry(0x11018,NULL,0,&shutdown_code)&&shutdown_code==0&&xr_nt_shutdown_pending(nt)&&MEM32(0x7500)==0&&g_esp==sp);
+    CHECK(MEM32(0x7a00)==2&&MEM32(0x7a04)==0x7d10&&MEM32(0x7a08)==0x7d00);
     uint32_t bugcode=0;CHECK(xr_recomp_run_entry(0x11020,NULL,0,&bugcode)&&bugcode==0x1234&&MEM32(0x7688)==0&&g_esp==sp);
     CHECK(xr_recomp_detach(&ctx));CHECK(!recomp_lookup_manual(0x11000));
     uint64_t canceled_marker=1;CHECK(xr_nt_wait(nt,child,&zero)==0&&xr_guest_load(m,0x7540,4,&canceled_marker)&&canceled_marker==0&&xr_nt_close(nt,child)==0);

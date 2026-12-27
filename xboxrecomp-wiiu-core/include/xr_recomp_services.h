@@ -20,6 +20,7 @@ void recomp_unimpl(const char *text,uint32_t va);
 /* Copy the most recent per-thread diagnostic, and return its sequence.
  * Zero means none or no attached thread. */
 unsigned xr_recomp_last_diagnostic(char *buffer,size_t capacity);
+bool xr_recomp_shutdown_notifications(void);
 #ifdef __cplusplus
 }
 #endif

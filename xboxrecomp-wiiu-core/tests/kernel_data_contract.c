@@ -156,6 +156,14 @@ static void page_tests(XrImports *r){
     CHECK(call(r,170,2,(uint32_t[]){top,top-8192})==0);
     CHECK(call(r,320,2,(uint32_t[]){0x4000,16})==0&&load(m,0x4000,8)==0);
 }
+static void gpu_tests(XrImports *r){
+    uint32_t address=call(r,168,2,(uint32_t[]){UINT32_MAX,0x7800});
+    CHECK(address!=0&&load(r->memory,0x7800,4)==0);
+    CHECK(call(r,168,2,(uint32_t[]){65536,0x7800})==address+65536);
+    CHECK(call(r,168,2,(uint32_t[]){256*1024,0x7800})==0);
+    CHECK(!xr_pages_free(r->pages,address,true));
+    CHECK(call(r,168,2,(uint32_t[]){128*1024,0})==address);
+}
 static void rtl_tests(XrImports *r){
     XrMemory *m=r->memory;uint8_t cp[]={0x41,0x80,0xc9};
     CHECK(xr_memory_write(m,0x4100,cp,3));string_desc(m,0x4200,0x4100,3,3);
@@ -303,7 +311,7 @@ int main(void){
     const char *root=WHBGetSdCardMountPath();char path[512];snprintf(path,sizeof path,"%s/xr-kernel-data-contract.txt",root);report=fopen(path,"w");
     XrMemory m={0};CHECK(xr_memory_init(&m));
     if(m.ram){data_tests(&m);XrGuestPages *pages=xr_pages_create(&m,0x200000,0x200000);XrMounts mounts={root,root,root,root};XrNt *nt=xr_nt_create(&mounts);
-        CHECK(nt&&pages);if(nt&&pages){XrImports r={&m,nt,pages};key_file_tests(&r,root);reference_tests(&r);link_tests(&r);page_tests(&r);rtl_tests(&r);critical_tests(&r);timer_tests(&r);device_tests(&r);nt_tests(&r,root);}
+        CHECK(nt&&pages);if(nt&&pages){XrImports r={&m,nt,pages};key_file_tests(&r,root);reference_tests(&r);link_tests(&r);page_tests(&r);gpu_tests(&r);rtl_tests(&r);critical_tests(&r);timer_tests(&r);device_tests(&r);nt_tests(&r,root);}
         xr_nt_destroy(nt);xr_pages_destroy(pages);xr_memory_shutdown(&m);}
     if(report){fprintf(report,"checks=%u\nfail=%u\n",checks,failed);fclose(report);}WHBUnmountSdCard();WHBProcShutdown();return failed?1:0;
 }

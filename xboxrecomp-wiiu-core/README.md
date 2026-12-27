@@ -23,13 +23,13 @@ success-only stubs. The virtual hardware profile is not a physical Xbox.
 
 `XR_FULL_KERNEL` remains FALSE.
 
-Cemu 2.6 independent contracts: kernel data 945/945, XBE 121/121,
-imports 134/134, services 261/261, CafeOS core 25/25, NT 75/75, vector 43/43.
+Cemu 2.6 independent contracts: kernel data 963/963, XBE 137/137,
+imports 231/231, services 289/289, CafeOS core 25/25, NT 75/75, vector 43/43.
 These are generic subsystem checks, not a full-title execution test.
 
 ### Extended independent runtime services
 
-The manifests now register 132 callable ordinals and 14 default-available data
+The manifests now register 144 callable ordinals and 14 default-available data
 exports; external data remains opt-in and the IDE channel is the synchronous VFS subset.
 New services implement guest-arena page pins (including nested pins and atomic
 range validation), allocation statistics, per-runtime AV saved-data addresses,
@@ -39,7 +39,7 @@ image/cache pages outside it are not tracked. POSIX ctime is a creation-time
 surrogate, and file attributes are a subset. No new title-specific behavior or
 console keys are supplied. The diagnostic `xr_import_preflight` RPX reads
 `xr-preflight-input.xbe` from SD and writes `xr-import-preflight.txt`. It never
-starts guest execution. Cemu 2.6 generic tests: 1604/1604 checks passed (including 43 vector checks).
+starts guest execution. Cemu 2.6 generic tests: 1763/1763 checks passed (including 43 vector checks).
 
 ### Optional kernel data provisioning and object references
 
@@ -137,8 +137,7 @@ IoDeleteDevice manage bounded guest DEVICE_OBJECT headers, zeroed extensions
 and a local named-device reservation registry with dedicated page ownership.
 No guest driver registration, device-stack traversal, driver StartIo or general IRP allocation/dispatch/completion is claimed. Named local devices can now be referenced by name or pointer and cannot be deleted while references remain. HalReturnToFirmware supports only the guest halt routine; it and
 HalInitiateShutdown request virtual runtime shutdown and unwind an owned entry,
-without powering off or rebooting the host. No shutdown notification callbacks
-are emulated. AV mode/query state and a small synthetic SMBus register profile
+without powering off or rebooting the host. Virtual HAL shutdown notification callbacks are now dispatched once on a normal root shutdown; no physical firmware notification is emitted. AV mode/query state and a small synthetic SMBus register profile
 are per-runtime state only; no physical encoder or SMC manipulation. PCI
 configuration access is restricted to the explicitly bound guest port bus and
 does not reach host hardware.
@@ -153,9 +152,9 @@ FS controls are rejected. NtSetSystemTime adjusts only a per-runtime virtual
 wall clock; KeQuerySystemTime reads it, not the host clock. Relative timers,
 TSC, host timestamps and host settings are unaffected.
 
-Cemu 2.6 independent regression: kernel data 945/945, services 261/261,
-XBE 121/121, imports 134/134, CafeOS core 25/25, NT 75/75, vector 43/43;
-total 1604/1604. The generic import preflight remains read-only and never runs
+Cemu 2.6 independent regression: kernel data 963/963, services 289/289,
+XBE 137/137, imports 231/231, CafeOS core 25/25, NT 75/75, vector 43/43;
+total 1763/1763. The generic import preflight remains read-only and never runs
 guest code. Manifest counts describe registered subsets, not full argument
 or platform compatibility.
 ### Cooperative IRQL, interrupt synchronization and diagnostics
@@ -181,11 +180,72 @@ ObReferenceObjectByName supports counted ANSI names of locally created
 DEVICE_OBJECTs (optional case-insensitive lookup, null type/context only).
 References are balanced via existing pointer reference and dereference calls.
 
-Default-profile read-only import preflight: 119/147 registered subsets,
-28 missing (23 functions and five external data exports). Runtime and
-offline CSV agree exactly. The generic Cemu regression passes 1604/1604.
-Full SEH/unwind, driver IRP dispatch/completion, shutdown notification,
-FPU save/restore, MMU protection/persistence, GPU reservation, dynamic XBE
-section lifecycle and remaining crypto functions are still unregistered.
+Default-profile read-only import preflight: 131/147 registered subsets,
+16 missing (11 functions and five external data exports). Runtime and
+offline CSV agree exactly. The generic Cemu regression passes 1763/1763.
+Full SEH/nonlocal unwind, driver IRP dispatch/completion, physical MMU protection and cross-reboot persistence remain unsupported. The bounded SEH, FPU, GPU, XBE section and crypto subsets are described below.
 No signature bypass, fabricated key data or success-only upstream stubs
 are installed. Guest execution is not part of this diagnostic.
+### Section lifecycle, FPU, virtual shutdown and crypto
+
+XeLoadSection/XeUnloadSection only accept exact validated 56-byte header
+addresses of the currently published image. Initial eager references equal
+one; the reference word at header +0x18 mirrors the locked host counter.
+Noncritical data reaching zero references is cleared and restored from
+immutable loader-owned backing on the next load, including zero BSS. Shared
+page neighbors are not cleared. Executable, IAT and TLS bootstrap sections
+remain resident even at zero references because generated native dispatch
+and existing TLS depend on them. No arbitrary dynamic native-code loading,
+page-level protection or separate image admission is implied.
+
+KeSaveFloatingPointState/KeRestoreFloatingPointState save the modeled double
+x87 stack, top, condition, comparison and control state using a bounded
+per-thread LIFO shadow. Eight doubles cannot fit in a 32-byte KFLOATING_SAVE.
+The guest 32-byte LE record contains control/status and checked owner/serial
+metadata, no host pointer. Saves initialize the emulated FP state; restores
+check identity, ordering and ownership, then consume the record. No full
+80-bit x87, real x86 FXSAVE, cross-thread restore or SSE save is advertised.
+
+HalRegisterShutdownNotification uses 16-byte registration descriptors
+(routine, signed priority, circular LIST_ENTRY) and a bounded priority-ordered
+registry. Only sealed guest callbacks are accepted. Registration can be
+removed; the root snapshots the list once for normal virtual firmware shutdown
+or normal default-entry completion. Callbacks receive their registration
+address and run outside the registry mutex. Bugcheck does not run callbacks;
+physical firmware, arbitrary asynchronous callbacks and forced worker shutdown
+are not implemented.
+
+MmClaimGpuInstanceMemory reserves an exclusive high-end page range from the
+guest allocator, returning the physical alias, with 128 KiB for MAXULONG.
+Subsequent claims within that reservation return a matching tail address;
+growth past the initial reservation and conflicting allocations fail.
+Ordinary free cannot release those pages. This is reserved RAM, not a physical
+NV2A instance-memory mapping. MmPersistContiguousMemory and MmSetAddressProtect
+remain absent: the current runtime does not implement soft reboot persistence
+or enforcement of page permissions on direct generated-C lvalues.
+
+XcModExp performs actual bounded modular arithmetic (1..64 LE 32-bit limbs,
+returns one on success, zero for invalid operands). XcKeyTable and
+XcBlockCryptCBC implement DES and EDE3 CBC with standard bit permutations,
+cipher selectors 0/1 and operation 0 decrypt / 1 encrypt. The paired key-table
+uses portable 128-byte DES or 384-byte EDE3 LE round-key storage; compatibility
+with raw externally produced Xbox key-table bytes is not claimed.
+XcVerifyPKCS1Signature checks standard SHA-1 EMSA-PKCS1-v1_5 for a 284-byte
+2048-bit RSA1 public blob and LE signature integer, with strict padding,
+digest and range checks. Only synthetic and standard vectors have been tested;
+nonstandard encoding variants are unsupported. No signature bypass, external
+key material, or private-key security claim; modular math is not constant-time.
+
+SEH uses bounded monotonic FS:[0] in-stack registrations; cdecl handlers are
+validated against sealed dispatch and invoked with a guest record/context.
+RtlUnwind supports returning handlers and null TargetIp, updating FS:[0] as
+frames are popped. RtlRaiseException supports continue-execution in the
+original translated caller; unhandled exceptions terminate an owned entry.
+Nonlocal native C control transfers, context replacement, nested/collided
+unwinds and complete x86 CONTEXT/FPU layouts are not implemented; unsupported
+dispositions and malformed chains return errors, not successful no-ops.
+
+Cemu 2.6: 1763 independent checks passed. The default-profile read-only import
+probe binds 131/147 requested subsets; 16 missing = 11 functions (nine IRP
+functions and two memory functions) plus five external data exports. Probe
+and offline audit agree. The preflight does not execute guest code.

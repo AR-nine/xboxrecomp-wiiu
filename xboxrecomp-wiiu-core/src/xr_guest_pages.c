@@ -3,14 +3,14 @@
 #include <string.h>
 #define CONT UINT16_MAX
 #define PHYS UINT32_C(0x80000000)
-struct XrGuestPages{XrMemory *memory;OSMutex lock;uint32_t start,count;uint16_t *run,*pins;uint8_t *kind;uint32_t *requested;};
+struct XrGuestPages{XrMemory *memory;OSMutex lock;uint32_t start,count,gpu_pages;uint16_t *run,*pins;uint8_t *kind;uint32_t *requested;};
 XrGuestPages *xr_pages_create(XrMemory *m,uint32_t start,uint32_t length){
     if(!start||!length||(start|length)&(XR_PAGE_SIZE-1)||start>=XR_KERNEL_DATA_BASE||length>XR_KERNEL_DATA_BASE-start||!xr_ram_span(m,start,length))return NULL;
     XrGuestPages *p=calloc(1,sizeof *p);if(!p)return NULL;p->memory=m;p->start=start;p->count=length/XR_PAGE_SIZE;
     p->run=calloc(p->count,sizeof *p->run);p->pins=calloc(p->count,sizeof *p->pins);p->kind=calloc(p->count,1);p->requested=calloc(p->count,sizeof *p->requested);if(!p->run||!p->pins||!p->kind||!p->requested){xr_pages_destroy(p);return NULL;}OSInitMutex(&p->lock);return p;
 }
 void xr_pages_destroy(XrGuestPages *p){if(p){free(p->run);free(p->pins);free(p->kind);free(p->requested);free(p);}}
-enum { VIRTUAL=1,CONTIGUOUS=2,POOL=3,KSTACK=4,DEVICE=5 };
+enum { VIRTUAL=1,CONTIGUOUS=2,POOL=3,KSTACK=4,DEVICE=5,GPU=6 };
 static bool alloc_kind(XrGuestPages *p,uint32_t requested,uint32_t bytes,uint32_t align,unsigned kind,uint32_t low,uint32_t high,uint32_t *out,uint32_t *actual){
     if(!p||!out||!bytes||bytes>XR_RAM_BYTES||align<XR_PAGE_SIZE||(align&(align-1))||align>XR_RAM_BYTES||low>high)return false;
     uint32_t count=(bytes+XR_PAGE_SIZE-1)/XR_PAGE_SIZE;if(count>p->count)return false;
@@ -52,6 +52,29 @@ uint32_t xr_pages_pool_size(XrGuestPages *p,uint32_t a){
     if(!p||a<p->start||a>=p->start+p->count*XR_PAGE_SIZE||(a&(XR_PAGE_SIZE-1)))return 0;
     uint32_t i=(a-p->start)/XR_PAGE_SIZE;OSLockMutex(&p->lock);
     uint32_t n=p->kind[i]==POOL?p->requested[i]:0;OSUnlockMutex(&p->lock);return n;
+}
+bool xr_pages_claim_gpu(XrGuestPages *p,uint32_t bytes,uint32_t *address){
+    if(!p||!address||!bytes)return false;
+    if(bytes==UINT32_MAX)bytes=128u*1024u;
+    if(bytes>XR_RAM_BYTES)return false;
+    uint32_t pages=(bytes+XR_PAGE_SIZE-1)/XR_PAGE_SIZE;
+    OSLockMutex(&p->lock);bool ok=false;
+    if(pages<=p->count){
+        if(p->gpu_pages)ok=pages<=p->gpu_pages;
+        else{
+            uint32_t i=p->count-pages,j=0;
+            while(j<pages&&!p->run[i+j])j++;
+            if(j==pages){
+                uint32_t base=p->start+i*XR_PAGE_SIZE;
+                memset(xr_ram_span(p->memory,base,pages*XR_PAGE_SIZE),0,pages*XR_PAGE_SIZE);
+                p->run[i]=(uint16_t)pages;p->kind[i]=GPU;p->requested[i]=bytes;
+                for(j=1;j<pages;j++)p->run[i+j]=CONT;
+                p->gpu_pages=pages;ok=true;
+            }
+        }
+        if(ok)*address=(p->start+p->count*XR_PAGE_SIZE-bytes)|PHYS;
+    }
+    OSUnlockMutex(&p->lock);return ok;
 }
 bool xr_pages_alloc_device(XrGuestPages *p,uint32_t n,uint32_t *a){return alloc_kind(p,0,n,XR_PAGE_SIZE,DEVICE,0,UINT32_MAX,a,NULL);}
 bool xr_pages_free_device(XrGuestPages *p,uint32_t a){return free_kind(p,a,DEVICE,0);}

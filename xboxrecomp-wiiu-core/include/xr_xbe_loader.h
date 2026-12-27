@@ -20,12 +20,14 @@ typedef struct {
 } XrXbeImage;
 /* Exclusive freshly initialized RAM, zero-initialized output. Caller owns FILE
  * and RAM. Image is data, not native executable code. No signature verification.
- * All sections must fit the low 64 MiB, no demand loading or non-kernel imports.
+ * All sections must fit the low 64 MiB, no non-kernel imports; eager residency with data-section reload support.
  * On success the loader owns the page arena above the image and initial thread.
  * Only one loaded image per process (ABI global diagnostics).
  * On failure no new published image exists. Quiesce guests before unload. */
 XrXbeStatus xr_xbe_load(FILE *file,XrMemory *memory,XrXbeImage *image,XrXbeDiagnostic *diagnostic);
 void xr_xbe_unload(XrXbeImage *image);
+/* Exact validated section header VA; immutable backing retained until unload. */
+XrNtStatus xr_xbe_section_reference(XrMemory *memory,uint32_t header,bool load);
 const char *xr_xbe_status_name(XrXbeStatus status);
 #ifdef __cplusplus
 }

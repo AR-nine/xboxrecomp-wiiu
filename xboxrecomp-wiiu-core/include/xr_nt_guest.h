@@ -45,6 +45,10 @@ bool xr_nt_interrupt_connect(XrNt *nt,XrMemory *m,uint32_t address,bool connect)
 bool xr_nt_interrupt_enter(XrNt *nt,XrMemory *m,uint32_t address,uint32_t *irql);
 void xr_nt_interrupt_leave(XrNt *nt);
 XrNtStatus xr_nt_reference_name(XrNt *nt,XrMemory *m,const uint32_t *args);
+/* Virtual HAL shutdown list, snapshot once; callbacks run outside NT lock. */
+typedef struct {uint32_t address,routine;int32_t priority;} XrShutdownCall;
+XrNtStatus xr_nt_shutdown_register(XrNt *nt,XrMemory *m,uint32_t address,uint32_t routine,int32_t priority,bool enable);
+unsigned xr_nt_shutdown_take(XrNt *nt,XrShutdownCall out[32]);
 #ifdef __cplusplus
 }
 #endif

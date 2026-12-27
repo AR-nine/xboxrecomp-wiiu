@@ -70,6 +70,16 @@ static void good(const char *path,XrMemory *mem,const char *root,bool debug){
             CHECK(trace.count==25&&trace.index==25&&g_icall_count==25&&g_icall_trace_idx==25);
             for(unsigned i=0;i<ICALL_TRACE_SIZE;i++)CHECK(trace.targets[i]==0x11004&&g_icall_trace[i]==0x11004);
             CHECK(g_esp==sp);
+            uint32_t section=0x10200+56*2;
+            CHECK(MEM32(section+24)==1);
+            MEM32(0x13000)=0x12345678;
+            PUSH32(g_esp,section);PUSH32(g_esp,0);CHECK(xr_recomp_try_icall(0xfe000000u+328*4)&&g_eax==0&&g_esp==sp&&MEM32(section+24)==0&&MEM32(0x13000)==0);
+            PUSH32(g_esp,section);PUSH32(g_esp,0);CHECK(xr_recomp_try_icall(0xfe000000u+327*4)&&g_eax==0&&g_esp==sp&&MEM32(section+24)==1&&MEM32(0x13000)==0);
+            CHECK(xr_xbe_section_reference(mem,section,true)==0&&MEM32(section+24)==2);
+            CHECK(xr_xbe_section_reference(mem,section,false)==0&&MEM32(section+24)==1);
+            CHECK(xr_xbe_section_reference(mem,section+4,true)==XR_NT_INVALID_PARAMETER);
+            CHECK(xr_xbe_section_reference(mem,0x10200,false)==0&&MEM8(0x11000)==0x90);
+            CHECK(xr_xbe_section_reference(mem,0x10200,true)==0&&MEM32(0x10218)==1);
             CHECK(xr_recomp_detach(&c));
         }
     }xr_icall_destroy(calls);xr_nt_destroy(nt);
