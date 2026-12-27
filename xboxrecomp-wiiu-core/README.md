@@ -4,7 +4,7 @@ A 64 MiB MEM2 guest RAM model with checked LE accesses, a partial NT/VFS layer, 
 
 ### Kernel data and additional service contracts
 
-The guest RAM range `0x03ff0000`тАУ`0x03ffffff` is reserved for kernel data.
+The guest RAM range `0x03ff0000`╤В╨Р╨г`0x03ffffff` is reserved for kernel data.
 Data imports are bound as guest addresses, never function tokens or native
 pointers. The manifest distinguishes defaults for the virtual hardware profile,
 externally provisioned values (including keys), and limited object/device exports. No console-specific keys are generated or embedded. Supply authorized
@@ -29,7 +29,7 @@ These are generic subsystem checks, not a full-title execution test.
 
 ### Extended independent runtime services
 
-The manifests now register 144 callable ordinals and 14 default-available data
+The manifests now register 144 callable ordinals at that milestone and 14 default-available data
 exports; external data remains opt-in and the IDE channel is the synchronous VFS subset.
 New services implement guest-arena page pins (including nested pins and atomic
 range validation), allocation statistics, per-runtime AV saved-data addresses,
@@ -55,7 +55,7 @@ The file is only read; an invalid file is rejected without partial publication.
 Do not upload console key material to a repository. `eeprom.bin` is not decoded.
 
 The optional file format is **XRK1**: bytes `XRK1`, a uint32 LE record count
-(1тАУ6), then for each record uint16 LE ordinal, uint16 LE byte count and the
+(1╤В╨Р╨г6), then for each record uint16 LE ordinal, uint16 LE byte count and the
 provided raw byte payload. No duplicate/unknown/default ordinals, zero-only
 payloads, truncated records or trailing bytes. Accepted external records are
 321 (16 bytes), 323 (16), 325 (16), 353 (16), 354 (256), and 355 (284), as
@@ -180,7 +180,7 @@ ObReferenceObjectByName supports counted ANSI names of locally created
 DEVICE_OBJECTs (optional case-insensitive lookup, null type/context only).
 References are balanced via existing pointer reference and dereference calls.
 
-Default-profile read-only import preflight: 131/147 registered subsets,
+Previous default-profile read-only import preflight: 131/147 registered subsets,
 16 missing (11 functions and five external data exports). Runtime and
 offline CSV agree exactly. The generic Cemu regression passes 1763/1763.
 Full SEH/nonlocal unwind, driver IRP dispatch/completion, physical MMU protection and cross-reboot persistence remain unsupported. The bounded SEH, FPU, GPU, XBE section and crypto subsets are described below.
@@ -249,3 +249,53 @@ Cemu 2.6: 1763 independent checks passed. The default-profile read-only import
 probe binds 131/147 requested subsets; 16 missing = 11 functions (nine IRP
 functions and two memory functions) plus five external data exports. Probe
 and offline audit agree. The preflight does not execute guest code.
+
+### Bounded IRP manager and page protection (current)
+
+The callable manifest now contains **155 ordinals** and **14** default data
+exports. Default-profile import audit: **142/147** registered subsets,
+**0 missing functions** and five optional external data exports (323, 325,
+353, 354, 355). The independent preflight does not start guest execution.
+
+* The local upstream IRP exports are mostly stubs; this implementation uses
+  the published Xbox device/IRP/stack layout and upstream signatures rather
+  than copying success-only bodies. It owns up to 64 packets with up to eight
+  stack locations each; validates device references and uses sealed guest
+  MajorFunction and StartIo callbacks. IofCallDriver uses ECX/EDX, and
+  IofCompleteRequest ECX/DL. Completion updates the LE IOSB, signals the
+  registered event, and unwinds explicitly registered completion callbacks.
+  The public Xbox stack declaration does not establish inline completion
+  routine/context offsets, so native drivers register them through
+  xr_io_set_completion; arbitrary guest-written completion metadata is not
+  supported. Device packet queues are stable by key; cancellation routines,
+  APC delivery, arbitrary guest-created IRPs and full driver installation
+  remain unsupported. IoMarkIrpMustComplete tracks owned pending packets;
+  orderly teardown resolves marked unfinished packets with STATUS_CANCELLED.
+  Priority boost is accepted as an ABI argument but does not schedule host
+  thread priority.
+* Explicitly bound VFS files implement read/write, flush and bounded media
+  verification, not physical CD-ROM/ATA access. Unsupported control codes
+  and invalid memory ranges fail. Synchronous wrappers own a guest event
+  and IOSB and wait for a pending driver outside the manager lock.
+* MmSetAddressProtect changes tracked virtual/contiguous allocation pages
+  (not pool, stack, GPU or arbitrary image pages) and checks scalar/copy
+  RAM access including physical aliases and mirror wrap. Read/write spans
+  require both rights; sealed dispatch checks execute permission for code
+  addresses. Previously escaped raw pointers, device DMA and direct
+  generated-C lvalues are not a full x86 MMU. Unsupported protection flags
+  and changes over pinned pages are rejected.
+* MmPersistContiguousMemory validates and marks entire owned contiguous
+  allocations. Virtual HalQuickReboot (routine 2) requests allocator
+  preservation on orderly root shutdown; a newly created allocator in the
+  same XrMemory restores the marked runs without zeroing. An incompatible
+  arena fails rather than overwriting retained memory. The default starter
+  still exits and frees MEM2; automatic relaunch of an image or retention
+  across host process exit is not implemented.
+
+The five external data exports remain opt-in; no title-specific asset,
+credential, or authenticity bypass is provided.
+
+Cemu 2.6 regression: **1944/1944** checks passed (kernel data 1112,
+services 321, imports 231, XBE 137, CafeOS core 25, NT 75, vector 43).
+Offline CSV and Cemu preflight both report five missing external exports,
+with zero differences.

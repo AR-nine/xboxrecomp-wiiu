@@ -94,7 +94,7 @@ uint32_t *xr_recomp_reg(unsigned reg){
 void *xr_recomp_ram(uint32_t a,size_t n){void *p=xr_ram_span(xr_recomp_current()->thread->memory,a,n);if(!p)abort();return p;}
 void *xr_recomp_host_span(uintptr_t p,size_t n){
     uintptr_t base=(uintptr_t)xr_recomp_current()->thread->memory->ram;
-    if(!base||p<base||p-base>=XR_RAM_BYTES||n>XR_RAM_BYTES-(p-base))abort();
+    if(!base||p<base||p-base>=XR_RAM_BYTES||n>XR_RAM_BYTES-(p-base)||!xr_memory_access(xr_recomp_current()->thread->memory,(uint32_t)(p-base),n,XR_ACCESS_READ|XR_ACCESS_WRITE))abort();
     return (void *)p;
 }
 /* Serialize explicit LOCK helpers including cross-word/64-bit cases.
@@ -355,9 +355,22 @@ bool xr_recomp_shutdown_notifications(void){
 }
 uint32_t xr_recomp_firmware_return(XrImports *r,uint32_t routine){
     CPUContext *c=OSGetThreadSpecific(SLOT);
-    if(!c||c->imports!=r||!c->termination||c->in_dpc||routine!=0)return XR_NT_NOT_SUPPORTED;
+    if(!c||c->imports!=r||!c->termination||c->in_dpc||(routine!=0&&(routine!=2||c->worker_child)))return XR_NT_NOT_SUPPORTED;
     if(!c->worker_child&&!xr_recomp_shutdown_notifications())return XR_NT_INVALID_PARAMETER;
+    if(routine==2&&!xr_pages_request_reboot(r->pages))return XR_NT_INVALID_PARAMETER;
     xr_nt_request_shutdown(r->nt);return xr_recomp_system_thread_terminate(r,0);
+}
+bool xr_recomp_io_callback(XrImports *r,uint32_t routine,const uint32_t *args,unsigned count,uint32_t *result){
+    CPUContext *c=OSGetThreadSpecific(SLOT);
+    if(!c||c->imports!=r||!result||count>3||!xr_icall_has_target(c->calls,routine))return false;
+    XrGuestThread *t=c->thread;uint32_t sp=t->frame.esp,bytes=(count+1)*4;
+    if(sp<bytes||sp-bytes<t->stack||sp>t->stack+t->stack_size)return false;
+    CPUContext saved=*c;XrGuestThread original=*t;c->in_dpc=true;
+    xr_guest_store(t->memory,sp-bytes,4,0);
+    for(unsigned i=0;i<count;i++)xr_guest_store(t->memory,sp-bytes+4+4*i,4,args[i]);
+    t->frame.esp=sp-bytes;
+    bool ok=xr_recomp_try_icall(routine)&&t->frame.esp==sp;*result=t->frame.eax;
+    *t=original;*c=saved;return ok;
 }
 /* IRQL is guest thread state, not a request to mask physical Wii U interrupts. */
 uint32_t xr_recomp_irql(XrImports *r,uint32_t level,bool raise){

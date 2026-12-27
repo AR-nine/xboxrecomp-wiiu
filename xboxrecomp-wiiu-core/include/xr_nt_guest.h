@@ -49,6 +49,11 @@ XrNtStatus xr_nt_reference_name(XrNt *nt,XrMemory *m,const uint32_t *args);
 typedef struct {uint32_t address,routine;int32_t priority;} XrShutdownCall;
 XrNtStatus xr_nt_shutdown_register(XrNt *nt,XrMemory *m,uint32_t address,uint32_t routine,int32_t priority,bool enable);
 unsigned xr_nt_shutdown_take(XrNt *nt,XrShutdownCall out[32]);
+/* Device references and an explicit VFS file-backed built-in device. */
+XrNtStatus xr_nt_device_acquire(XrNt *nt,XrMemory *m,uint32_t address,uint32_t *driver,uint32_t *stack);
+XrNtStatus xr_nt_device_bind_file(XrNt *nt,XrMemory *m,uint32_t address,const char *path,unsigned access);
+XrNtStatus xr_nt_device_io(XrNt *nt,XrMemory *m,uint32_t address,uint32_t major,uint32_t buffer,uint32_t length,int64_t offset,uint32_t control,uint32_t *done);
+bool xr_nt_event_exists(XrNt *nt,uint32_t address);
 #ifdef __cplusplus
 }
 #endif

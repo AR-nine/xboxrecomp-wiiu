@@ -19,7 +19,8 @@ typedef struct {void *ctx;XrMmioRead read;XrMmioWrite write;} XrMmioDevice;
 /* x86 I/O ports are a different address space from MMIO. A device model
  * (including PCI configuration, if implemented) may explicitly bind it. */
 typedef struct {void *ctx;XrMmioRead read;XrMmioWrite write;} XrPortBus;
-typedef struct {uint8_t *ram;XrMmioDevice nv2a,apu;XrPortBus ports;uint32_t kernel_data_mask;uint64_t kernel_start_ns;} XrMemory;
+typedef struct {uint32_t address,pages,requested;} XrPersistRun;
+typedef struct {uint8_t *ram;uint8_t *page_protect;XrPersistRun *persist_runs;uint32_t persist_count;XrMmioDevice nv2a,apu;XrPortBus ports;uint32_t kernel_data_mask;uint64_t kernel_start_ns;} XrMemory;
 /* Init/shutdown and device binding require quiescent guest threads. */
 bool xr_memory_init(XrMemory *m);
 void xr_memory_shutdown(XrMemory *m);
@@ -38,6 +39,9 @@ bool xr_guest_load(XrMemory *m,uint32_t address,unsigned width,uint64_t *value);
 bool xr_guest_store(XrMemory *m,uint32_t address,unsigned width,uint64_t value);
 /* Contiguous RAM-only span for DMA. Does not cross a physical wrap. */
 void *xr_ram_span(XrMemory *m,uint32_t address,size_t bytes);
+/* Explicit direction checks. Raw writable spans require both R and W. */
+enum {XR_ACCESS_READ=1,XR_ACCESS_WRITE=2,XR_ACCESS_EXECUTE=4};
+bool xr_memory_access(XrMemory *m,uint32_t address,size_t bytes,unsigned access);
 typedef struct XrThread XrThread;
 typedef int (*XrThreadEntry)(void *);
 XrThread *xr_thread_start(XrThreadEntry entry,void *arg,size_t stack_bytes,int priority);

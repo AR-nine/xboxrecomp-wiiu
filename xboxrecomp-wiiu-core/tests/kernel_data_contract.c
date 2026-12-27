@@ -1,5 +1,7 @@
 #include "xr_kernel_data.h"
 #include "xr_icall.h"
+#include "xr_io.h"
+#include "xr_nt_guest.h"
 #include <whb/proc.h>
 #include <whb/sdcard.h>
 #include <string.h>
@@ -227,9 +229,9 @@ static void device_tests(XrImports *r){
     XrMemory *m=r->memory;
     const char *name="\\Device\\XRContract";CHECK(xr_memory_write(m,0x7800,name,strlen(name)));string_desc(m,0x7840,0x7800,strlen(name),strlen(name));
     CHECK(call(r,65,6,(uint32_t[]){0x7900,128,0x7840,7,1,0x7850})==0);
-    uint32_t dev=(uint32_t)load(m,0x7850,4);CHECK(dev&&load(m,dev,2)==3&&load(m,dev+2,2)==0x38&&load(m,dev+8,4)==0x7900);
-    CHECK(load(m,dev+0x18,4)==dev+0x38&&load(m,dev+0x1c,1)==7&&load(m,dev+0x28,4)==dev+0x28);
-    CHECK(load(m,dev+0x38,4)==0&&load(m,dev+0x38+124,4)==0);
+    uint32_t dev=(uint32_t)load(m,0x7850,4);CHECK(dev&&load(m,dev,2)==3&&load(m,dev+2,2)==0x48&&load(m,dev+8,4)==0x7900);
+    CHECK(load(m,dev+0x18,4)==dev+0x48&&load(m,dev+0x1c,1)==7&&load(m,dev+0x2c,4)==dev+0x2c);
+    CHECK(load(m,dev+0x48,4)==0&&load(m,dev+0x48+124,4)==0);
     CHECK(call(r,65,6,(uint32_t[]){0x7900,128,0x7840,7,0,0x7854})==XR_NT_NAME_COLLISION);
     CHECK(call(r,17,1,(uint32_t[]){dev})==XR_NT_INVALID_PARAMETER);
     CHECK(call(r,247,5,(uint32_t[]){0x7840,0x40,0,0,0x7854})==0&&load(m,0x7854,4)==dev&&load(m,dev+4,4)==2);
@@ -253,6 +255,73 @@ static void device_tests(XrImports *r){
     CHECK(call(r,128,1,(uint32_t[]){0x7870})==0&&load(m,0x7870,8)>=UINT64_C(132000000000000000)&&load(m,0x7870,8)<UINT64_C(132000000010000000));
     CHECK(xr_guest_store(m,0x7860,8,UINT64_MAX)&&call(r,228,2,(uint32_t[]){0x7860,0})==XR_NT_INVALID_PARAMETER);
     CHECK(call(r,358,0,NULL)==0&&call(r,49,1,(uint32_t[]){0})==XR_NT_NOT_SUPPORTED&&call(r,358,0,NULL)==0);
+}
+static void protection_tests(XrImports *r){
+    XrMemory *m=r->memory;uint32_t a=0;
+    CHECK(xr_pages_alloc(r->pages,0,8192,4096,false,&a,NULL));
+    if(!a)return;
+    CHECK(xr_guest_store(m,a,4,0x12345678));
+    CHECK(call(r,182,3,(uint32_t[]){a,4096,2})==0);
+    CHECK(load(m,a,4)==0x12345678&&call(r,179,1,(uint32_t[]){a})==2);
+    CHECK(!xr_guest_store(m,a,4,0)&&!xr_guest_store(m,a|0x80000000,1,0)&&!xr_ram_span(m,a,4));
+    CHECK(!xr_memory_access(m,a,1,XR_ACCESS_EXECUTE));
+    CHECK(call(r,182,3,(uint32_t[]){a,4096,1})==0);
+    uint64_t v;CHECK(!xr_guest_load(m,a,4,&v));
+    CHECK(call(r,182,3,(uint32_t[]){a,4096,0x40})==0&&xr_memory_access(m,a,1,XR_ACCESS_EXECUTE));
+    CHECK(call(r,182,3,(uint32_t[]){a+4096,4096,2})==0);
+    CHECK(xr_guest_store(m,a+4095,1,0x5a));
+    CHECK(!xr_guest_store(m,a+4095,2,0xaaee)&&load(m,a+4095,1)==0x5a);
+    CHECK(call(r,182,3,(uint32_t[]){a,12288,4})==XR_NT_INVALID_PARAMETER);
+    CHECK(call(r,182,3,(uint32_t[]){a,4096,0xff})==XR_NT_INVALID_PARAMETER);
+    CHECK(xr_pages_free(r->pages,a,false));
+    uint32_t c=call(r,165,1,(uint32_t[]){5000});CHECK(c!=0);
+    CHECK(call(r,178,3,(uint32_t[]){c,5000,1})==0);
+    CHECK(call(r,178,3,(uint32_t[]){c,4096,1})==XR_NT_INVALID_PARAMETER);
+    CHECK(call(r,178,3,(uint32_t[]){c,8192,0})==0);
+    CHECK(call(r,171,1,(uint32_t[]){c})==0);
+}
+static void persist_tests(XrMemory *m){
+    XrGuestPages *p=xr_pages_create(m,0x600000,0x10000);uint32_t a=0,b=0,size=0;
+    CHECK(p&&xr_pages_alloc(p,0,5000,4096,true,&a,NULL));
+    if(!p||!a){xr_pages_destroy(p);return;}
+    CHECK(xr_guest_store(m,a,4,0x1234abcd));
+    CHECK(!xr_pages_mark_persistent(p,a+4096,4096,true));
+    CHECK(xr_pages_mark_persistent(p,a,5000,true));
+    CHECK(xr_pages_request_reboot(p));xr_pages_destroy(p);
+    p=xr_pages_create(m,0x600000,0x10000);CHECK(p!=NULL);if(!p)return;
+    CHECK(xr_pages_allocation_info(p,a,&size)&&size==8192&&load(m,a,4)==0x1234abcd);
+    CHECK(xr_pages_alloc(p,0,4096,4096,true,&b,NULL)&&b!=a);
+    CHECK(xr_pages_mark_persistent(p,a,8192,false)&&xr_pages_request_reboot(p));
+    xr_pages_destroy(p);p=xr_pages_create(m,0x600000,0x10000);CHECK(p!=NULL);if(!p)return;
+    CHECK(!xr_pages_allocation_info(p,a,&size));
+    CHECK(xr_pages_alloc(p,0,8192,4096,true,&b,NULL)&&b==a&&load(m,b,4)==0);
+    xr_pages_destroy(p);
+}
+static void irp_file_tests(XrImports *r){
+    XrMemory *m=r->memory;
+    CHECK(call(r,65,6,(uint32_t[]){0,0,0,2,0,0x7d00})==0);
+    uint32_t dev=load(m,0x7d00,4);if(!dev)return;
+    CHECK(xr_nt_device_bind_file(r->nt,m,dev,"D:\\xr-kernel-file-test.txt",XR_FILE_READ)==0);
+    CHECK(xr_ke_initialize_event(r->nt,0x7d10,true,false)==0);
+    CHECK(xr_guest_store(m,0x7d30,8,2));
+    uint32_t a[]={2,dev,0x7d40,4,0x7d30,0x7d10,0x7d20};
+    uint32_t irp=call(r,62,7,a);CHECK(irp!=0);
+    if(irp){
+        CHECK(load(m,irp,2)==6&&load(m,irp+XR_IRP_STATUS,4)==XR_IO_PENDING);
+        CHECK(call(r,359,1,(uint32_t[]){irp})==0);
+        XrImportFrame f={.esp=0x1000,.edx=irp};
+        CHECK(xr_import_dispatch_ecx(r,86,&f,dev)&&f.eax==0&&f.esp==0x1000);
+        CHECK(load(m,0x7d20,4)==0&&load(m,0x7d24,4)==4);
+        CHECK(!memcmp(xr_ram_span(m,0x7d40,4),"st12",4));
+        int64_t poll=0;CHECK(xr_ke_wait_for_single_object(r->nt,0x7d10,&poll)==0);
+        CHECK(!xr_pages_allocation_info(r->pages,irp,&dev));dev=load(m,0x7d00,4);
+    }
+    CHECK(call(r,85,5,(uint32_t[]){2,dev,0x7d40,4,0x7d30})==0);
+    CHECK(call(r,84,8,(uint32_t[]){0x24800,dev,0,0,0x7d40,4,0x7d50,0})==0&&load(m,0x7d50,4)==4);
+    irp=call(r,62,7,a);CHECK(irp!=0);
+    if(irp)CHECK(call(r,74,2,(uint32_t[]){dev,irp})==XR_IO_INVALID_REQUEST&&load(m,0x7d20,4)==XR_IO_INVALID_REQUEST);
+    CHECK(xr_ke_remove_event(r->nt,0x7d10)==0);
+    CHECK(call(r,68,1,(uint32_t[]){dev})==0);
 }
 static void nt_tests(XrImports *r,const char *root){
     XrMemory *m=r->memory;char path[512];snprintf(path,sizeof path,"%s/xr-kernel-file-test.txt",root);
@@ -291,6 +360,7 @@ static void nt_tests(XrImports *r,const char *root){
     CHECK(!memcmp(xr_ram_span(m,0x5900+64,strlen("xr-kernel-file-test.txt")),"xr-kernel-file-test.txt",strlen("xr-kernel-file-test.txt")));
     CHECK(call(r,207,10,dq)==XR_NT_NO_MORE_FILES);CHECK(call(r,207,10,dq)==XR_NT_NO_MORE_FILES);
     dq[9]=1;CHECK(call(r,207,10,dq)==0);CHECK(xr_nt_close(r->nt,dir)==0);
+    irp_file_tests(r);
     XrHandle dvd=0;CHECK(xr_nt_create_file(r->nt,"D:\\xr-kernel-file-test.txt",XR_FILE_READ,XR_FILE_OPEN,&dvd)==0);
     CHECK(call(r,218,5,(uint32_t[]){dvd,0x5000,0x5100,8,4})==0&&load(m,0x5100,4)==2&&load(m,0x5104,4)==3);
     CHECK(call(r,196,10,(uint32_t[]){dvd,0,0,0,0x5000,0x24800,0,0,0x5100,4})==0&&load(m,0x5100,4)==1);
@@ -311,7 +381,7 @@ int main(void){
     const char *root=WHBGetSdCardMountPath();char path[512];snprintf(path,sizeof path,"%s/xr-kernel-data-contract.txt",root);report=fopen(path,"w");
     XrMemory m={0};CHECK(xr_memory_init(&m));
     if(m.ram){data_tests(&m);XrGuestPages *pages=xr_pages_create(&m,0x200000,0x200000);XrMounts mounts={root,root,root,root};XrNt *nt=xr_nt_create(&mounts);
-        CHECK(nt&&pages);if(nt&&pages){XrImports r={&m,nt,pages};key_file_tests(&r,root);reference_tests(&r);link_tests(&r);page_tests(&r);gpu_tests(&r);rtl_tests(&r);critical_tests(&r);timer_tests(&r);device_tests(&r);nt_tests(&r,root);}
-        xr_nt_destroy(nt);xr_pages_destroy(pages);xr_memory_shutdown(&m);}
+        CHECK(nt&&pages);if(nt&&pages){XrImports r={&m,nt,pages};key_file_tests(&r,root);reference_tests(&r);link_tests(&r);page_tests(&r);protection_tests(&r);gpu_tests(&r);rtl_tests(&r);critical_tests(&r);timer_tests(&r);device_tests(&r);nt_tests(&r,root);}
+        xr_nt_destroy(nt);xr_pages_destroy(pages);persist_tests(&m);xr_memory_shutdown(&m);}
     if(report){fprintf(report,"checks=%u\nfail=%u\n",checks,failed);fclose(report);}WHBUnmountSdCard();WHBProcShutdown();return failed?1:0;
 }

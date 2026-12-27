@@ -127,7 +127,7 @@ cleanup:
     if(ax)xa2_shutdown();
     if(input)hal_input_shutdown();
     if(gx)hal_gx2_shutdown();
-    xr_icall_destroy(calls);xr_xbe_unload(&image);xr_nt_destroy(nt);xr_memory_shutdown(&memory);
+    xr_icall_destroy(calls);xr_nt_destroy(nt);xr_xbe_unload(&image);xr_memory_shutdown(&memory);
     note(log,"exit=%d",result);if(log)fclose(log);
     if(mounted)WHBUnmountSdCard();
     WHBProcShutdown();return result;

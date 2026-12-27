@@ -52,7 +52,7 @@ bool xr_thunks_bind(XrMemory *m,uint32_t a,unsigned count){if(!a||!count||count>
 }
 bool xr_icall(XrIcallTable *t,XrImports *r,XrGuestThread *thread,uint32_t target){if(!thread||!r||thread->memory!=r->memory)return false;
     if(target>=TOKEN&&target<TOKEN_END&&!(target&3))return xr_import_dispatch_ecx(r,(target-TOKEN)/4,&thread->frame,thread->ecx);
-    Entry *e=find(t,target);if(!e)return false;
+    Entry *e=find(t,target);if(!e||!xr_memory_access(thread->memory,target,1,XR_ACCESS_EXECUTE))return false;
     if(e->manual){e->manual();return true;}
     return e->fn(thread,e->context);
 }

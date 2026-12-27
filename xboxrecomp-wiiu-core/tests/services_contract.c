@@ -1,5 +1,6 @@
 #include "recomp_types.h"
 #include "xr_nt_guest.h"
+#include "xr_io.h"
 #include "xr_kernel_data.h"
 #include <coreinit/time.h>
 #include <whb/proc.h>
@@ -62,14 +63,52 @@ static void manual_b(void){g_eax=42;g_esp+=4;}
 typedef struct {uint32_t port,width,value,reads,writes;} Port;
 static bool read_port(void *p,uint32_t a,unsigned n,uint64_t *v){Port *s=p;if(a!=0xcfc)return false;s->port=a;s->width=n;s->reads++;*v=s->value;return true;}
 static bool write_port(void *p,uint32_t a,unsigned n,uint64_t v){Port *s=p;if(a!=0xcf8)return false;s->port=a;s->width=n;s->writes++;s->value=(uint32_t)v;return true;}
+static void io_dispatch(void){
+    uint32_t dev=MEM32(g_esp+4),irp=MEM32(g_esp+8);
+    XrImports *r=xr_recomp_current()->imports;
+    g_eax=xr_io_import(r,83,(uint32_t[]){dev,irp,0,0})?XR_IO_INVALID_REQUEST:XR_IO_PENDING;
+    g_esp+=12;
+}
+static void io_start(void){MEM32(0x7e10)=MEM32(g_esp+8);g_esp+=12;}
+static void io_completion(void){MEM32(0x7e14)=MEM32(g_esp+12);g_eax=0;g_esp+=16;}
+static void io_tests(XrImports *r){
+    XrMemory *m=r->memory;
+    CHECK(xr_nt_device_create(r->nt,m,r->pages,0x7f00,0,0,7,0,0x7e00)==0);
+    uint32_t dev=MEM32(0x7e00);if(!dev)return;
+    MEM32(0x7f00)=0x11030;MEM32(0x7f00+12+8)=0x1102c;
+    CHECK(xr_ke_initialize_event(r->nt,0x7e20,true,false)==0);
+    CHECK(xr_ke_initialize_event(r->nt,0x7e40,true,false)==0);
+    uint32_t a=xr_io_import(r,62,(uint32_t[]){2,dev,0x7e80,4,0,0x7e20,0x7e60});
+    uint32_t b=xr_io_import(r,62,(uint32_t[]){2,dev,0x7e90,4,0,0x7e40,0x7e68});
+    CHECK(a&&b);if(!a||!b)return;
+    CHECK(xr_io_set_completion(r,a,0x11034,0xabcdef,0x40)==0);
+    uint32_t sp=g_esp;g_ecx=dev;g_edx=a;PUSH32(g_esp,0);
+    CHECK(xr_recomp_try_icall(0xfe000000u+86*4)&&g_eax==XR_IO_PENDING&&g_esp==sp&&MEM32(0x7e10)==a);
+    g_ecx=dev;g_edx=b;PUSH32(g_esp,0);
+    CHECK(xr_recomp_try_icall(0xfe000000u+86*4)&&g_eax==XR_IO_PENDING&&MEM32(0x7e10)==a);
+    CHECK(MEM32(dev+0x2c)==b+0x3c&&MEM32(dev+0x10)==a);
+    CHECK(xr_io_import(r,359,(uint32_t[]){b})==0);
+    MEM32(a+XR_IRP_STATUS)=0;MEM32(a+XR_IRP_STATUS+4)=4;g_ecx=a;g_edx=0;PUSH32(g_esp,0);
+    CHECK(xr_recomp_try_icall(0xfe000000u+87*4)&&g_eax==0&&g_esp==sp);
+    CHECK(MEM32(0x7e14)==0xabcdef&&MEM32(0x7e60)==0&&MEM32(0x7e64)==4);
+    int64_t poll=0;CHECK(xr_ke_wait_for_single_object(r->nt,0x7e20,&poll)==0);
+    CHECK(xr_io_import(r,81,(uint32_t[]){dev,0})==0&&MEM32(0x7e10)==b&&MEM32(dev+0x10)==b);
+    MEM32(b+XR_IRP_STATUS)=0;MEM32(b+XR_IRP_STATUS+4)=4;
+    g_ecx=b;g_edx=0;PUSH32(g_esp,0);CHECK(xr_recomp_try_icall(0xfe000000u+87*4)&&g_eax==0);
+    CHECK(xr_ke_wait_for_single_object(r->nt,0x7e40,&poll)==0);
+    CHECK(xr_io_import(r,81,(uint32_t[]){dev,0})==0&&MEM32(dev+0x10)==0);
+    CHECK(xr_ke_remove_event(r->nt,0x7e20)==0&&xr_ke_remove_event(r->nt,0x7e40)==0);
+    CHECK(xr_nt_device_delete(r->nt,m,r->pages,dev)==0);
+}
 static void run(XrMemory *m,const char *root){
     XrGuestPages *pages=xr_pages_create(m,0x200000,0x200000);XrMounts mounts={root,root,root,root};XrNt *nt=xr_nt_create(&mounts);
-    XrGuestThread t={0},other={0};CPUContext ctx={0};XrImports imports={m,nt,pages};XrIcallTable *calls=xr_icall_create(9);
+    XrGuestThread t={0},other={0};CPUContext ctx={0};XrImports imports={m,nt,pages};XrIcallTable *calls=xr_icall_create(12);
     CHECK(pages&&nt&&calls);if(!pages||!nt||!calls)goto done;
     CHECK(xr_thread_guest_init(&t,m,pages,65536,0,0,0));CHECK(xr_thread_guest_init(&other,m,pages,65536,0,0,0));
     CHECK(xr_icall_add_manual(calls,0x11000,manual_a));CHECK(xr_icall_add_manual(calls,0x11004,manual_b));
-    CHECK(xr_icall_add_manual(calls,0x1100c,manual_dpc));CHECK(xr_icall_add_manual(calls,0x11010,system_worker));CHECK(xr_icall_add_manual(calls,0x11018,firmware_exit));CHECK(!xr_icall_lookup_manual(calls,0x11000));CHECK(xr_icall_add_manual(calls,0x1101c,interrupt_sync));CHECK(xr_icall_add_manual(calls,0x11020,bugcheck_entry));CHECK(xr_icall_add_manual(calls,0x11024,shutdown_note));CHECK(xr_icall_add_manual(calls,0x11028,seh_handler));CHECK(xr_icall_seal(calls));
+    CHECK(xr_icall_add_manual(calls,0x1100c,manual_dpc));CHECK(xr_icall_add_manual(calls,0x11010,system_worker));CHECK(xr_icall_add_manual(calls,0x11018,firmware_exit));CHECK(!xr_icall_lookup_manual(calls,0x11000));CHECK(xr_icall_add_manual(calls,0x1101c,interrupt_sync));CHECK(xr_icall_add_manual(calls,0x11020,bugcheck_entry));CHECK(xr_icall_add_manual(calls,0x11024,shutdown_note));CHECK(xr_icall_add_manual(calls,0x11028,seh_handler));CHECK(xr_icall_add_manual(calls,0x1102c,io_dispatch));CHECK(xr_icall_add_manual(calls,0x11030,io_start));CHECK(xr_icall_add_manual(calls,0x11034,io_completion));CHECK(xr_icall_seal(calls));
     bool attached=xr_recomp_attach(&ctx,&t,&imports,calls);CHECK(attached);if(!attached)goto done;
+    io_tests(&imports);
     uint32_t sp=g_esp;set_regs(100);CHECK(regs_equal(100)&&g_fs_base==t.fs);
     PUSH32(g_esp,0x7b00);PUSH32(g_esp,0);CHECK(xr_recomp_try_icall(0xfe000000u+142*4)&&g_eax==0&&g_esp==sp&&g_fp_stack[0]==0&&MEM32(0x7b00)==0x37f);
     g_fp_stack[0]=72.5;g_fp_control_word=0x123;

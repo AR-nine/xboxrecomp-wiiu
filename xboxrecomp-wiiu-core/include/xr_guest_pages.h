@@ -10,6 +10,8 @@ typedef struct XrGuestPages XrGuestPages;
  * existing guest allocations and device scratch storage. Eager zeroed pages. */
 XrGuestPages *xr_pages_create(XrMemory *memory,uint32_t start,uint32_t length);
 void xr_pages_destroy(XrGuestPages *pages);
+bool xr_pages_mark_persistent(XrGuestPages *pages,uint32_t address,uint32_t bytes,bool persist);
+bool xr_pages_request_reboot(XrGuestPages *pages);
 /* requested=0 chooses a free range. alignment must be power of two >=4096.
  * Physical alias is returned for contiguous allocations, low VA otherwise. */
 bool xr_pages_alloc(XrGuestPages *pages,uint32_t requested,uint32_t bytes,uint32_t alignment,bool contiguous,uint32_t *address,uint32_t *actual_bytes);
@@ -27,6 +29,9 @@ bool xr_pages_alloc_stack(XrGuestPages *pages,uint32_t bytes,uint32_t *top);
 bool xr_pages_free_stack(XrGuestPages *pages,uint32_t top,uint32_t base);
 /* Pin tracked committed pages and prevent freeing pinned runs. */
 bool xr_pages_pin(XrGuestPages *pages,uint32_t address,uint32_t bytes,bool unlock);
+/* Page protection scoped to owned virtual/contiguous runs. */
+bool xr_pages_protect(XrGuestPages *pages,uint32_t address,uint32_t bytes,uint32_t protection);
+uint32_t xr_pages_protection(XrGuestPages *pages,uint32_t address);
 bool xr_pages_statistics(XrGuestPages *pages,uint32_t out[9]);
 bool xr_pages_allocation_info(XrGuestPages *pages,uint32_t address,uint32_t *size);
 /* Only the exclusive allocator arena is described; untracked memory fails. */

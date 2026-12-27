@@ -1,4 +1,5 @@
 #include "xr_imports.h"
+#include "xr_io.h"
 #include "xr_xbe_loader.h"
 #include <string.h>
 #include <coreinit/time.h>
@@ -36,6 +37,7 @@ static XrNtStatus many(XrImports *r,uint32_t count,uint32_t va,uint32_t type,uin
 static uint32_t invoke(XrImports *r,unsigned ord,const uint32_t *a){
     XrMemory *m=r->memory;XrNt *nt=r->nt;XrHandle h;uint32_t v,p,actual;bool prev;XrNtStatus st;
     switch(ord){
+    case 62:case 74:case 81:case 83:case 84:case 85:case 359:return xr_io_import(r,ord,a);
     case 47:return xr_recomp_shutdown_register(r,a[0],a[1]);
     case 139:case 142:return xr_recomp_fp_state(r,a[0],ord==142);
     case 168:
@@ -177,7 +179,9 @@ static uint32_t invoke(XrImports *r,unsigned ord,const uint32_t *a){
     case 175:if(a[2]>1)return XR_NT_INVALID_PARAMETER;return xr_pages_pin(r->pages,a[0],a[1],a[2]!=0)?XR_NT_OK:XR_NT_INVALID_PARAMETER;
     case 176:if(a[0]>=XR_RAM_BYTES||(a[0]&(XR_PAGE_SIZE-1))||a[1]>1)return XR_NT_INVALID_PARAMETER;return xr_pages_pin(r->pages,a[0],XR_PAGE_SIZE,a[1]!=0)?XR_NT_OK:XR_NT_INVALID_PARAMETER;
     case 181:{uint32_t stats[9];if(!ptr(m,a[0],36)||!get32(m,a[0],&v)||v!=36||!xr_pages_statistics(r->pages,stats))return XR_NT_INVALID_PARAMETER;for(unsigned i=0;i<9;i++)put32(m,a[0]+4*i,stats[i]);return XR_NT_OK;}
-    case 179:return xr_pages_allocation_info(r->pages,a[0],&v)?4:1; /* tracked arena only */
+    case 182:return xr_pages_protect(r->pages,a[0],a[1],a[2])?XR_NT_OK:XR_NT_INVALID_PARAMETER;
+    case 178:return a[2]<=1&&xr_pages_mark_persistent(r->pages,a[0],a[1],a[2]!=0)?XR_NT_OK:XR_NT_INVALID_PARAMETER;
+    case 179:return xr_pages_protection(r->pages,a[0]); /* tracked arena only */
     case 180:return xr_pages_allocation_info(r->pages,a[0],&v)?v:0;
     case 171:return xr_pages_free(r->pages,a[0],true)?XR_NT_OK:XR_NT_INVALID_PARAMETER;
     case 184:
@@ -191,7 +195,7 @@ static uint32_t invoke(XrImports *r,unsigned ord,const uint32_t *a){
         put32(m,a[0],0);put32(m,a[1],0);return XR_NT_OK;
     case 217:{uint32_t base,allocation,bytes;bool committed;if(!ptr(m,a[1],28))return XR_NT_INVALID_PARAMETER;
         if(!xr_pages_query(r->pages,a[0],&base,&allocation,&bytes,&committed))return XR_NT_NOT_SUPPORTED;
-        uint32_t out[]={base,allocation,committed?4u:0u,bytes,committed?0x1000u:0x10000u,committed?4u:0u,committed?0x20000u:0u};
+        uint32_t out[]={base,allocation,committed?4u:0u,bytes,committed?0x1000u:0x10000u,committed?xr_pages_protection(r->pages,a[0]):0u,committed?0x20000u:0u};
         for(unsigned i=0;i<7;i++)put32(m,a[1]+4*i,out[i]);
         return XR_NT_OK;}
     case 289:{if(!ptr(m,a[0],8))return XR_NT_INVALID_PARAMETER;unsigned len=0;
@@ -300,6 +304,7 @@ bool xr_import_dispatch_ecx(XrImports *r,unsigned ordinal,XrImportFrame *f,uint3
     if(ordinal==126||ordinal==127){uint64_t t=ordinal==126?(uint64_t)OSGetSystemTime():OSTimerClockSpeed;f->eax=(uint32_t)t;f->edx=(uint32_t)(t>>32);return true;}
     if(ordinal==8){f->eax=xr_recomp_dbgprint(r,f->esp);return true;} /* cdecl variadic: caller pops args */
     if(ordinal==160||ordinal==161){f->eax=xr_recomp_irql(r,ecx&255u,ordinal==160);return true;}
+    if(ordinal==86||ordinal==87){uint32_t args[]={ecx,ordinal==87?f->edx&255u:f->edx};f->eax=xr_io_import(r,ordinal,args);return true;}
     if(ordinal==250||ordinal==251){f->eax=ordinal==250?xr_nt_dereference_object(r->nt,r->memory,ecx):xr_nt_reference_pointer(r->nt,r->memory,ecx);return true;}
     uint32_t a[10];for(unsigned i=0;i<e->argc;i++)if(!get32(r->memory,f->esp+i*4,&a[i]))return false;
     f->eax=invoke(r,ordinal,a);f->esp+=e->argc*4;return true;
