@@ -21,8 +21,8 @@ static XrNtStatus object_path(XrNt *nt,XrMemory *m,uint32_t attrs,char path[1024
 }
 XrNtStatus xr_nt_guest_open_shared(XrNt *nt,XrMemory *m,uint32_t out,uint32_t attrs,uint32_t io,unsigned access,unsigned disposition,unsigned share,unsigned kind){
     if(!out||!io||!attrs||!xr_ram_span(m,out,4)||!xr_ram_span(m,io,8)||!xr_ram_span(m,attrs,12))return XR_NT_INVALID_PARAMETER;
-    XrNtStatus r=XR_NT_INVALID_PARAMETER;char path[1024];
-    if(disposition!=XR_FILE_OPEN){r=XR_NT_NOT_SUPPORTED;goto finish;}
+    XrNtStatus r=XR_NT_INVALID_PARAMETER;char path[1024];uint32_t info=0;
+    if(disposition!=XR_FILE_OPEN&&(kind!=1||(disposition!=XR_FILE_CREATE&&disposition!=XR_FILE_OPEN_IF))){r=XR_NT_NOT_SUPPORTED;goto finish;}
     r=object_path(nt,m,attrs,path,false);if(r)goto finish;
     if(!kind){
         XrFileAttributes info;r=xr_nt_query_attributes(nt,path,&info);
@@ -32,10 +32,12 @@ XrNtStatus xr_nt_guest_open_shared(XrNt *nt,XrMemory *m,uint32_t out,uint32_t at
         else if(r)goto finish;
         else kind=(info.attributes&0x10)?1:2;
     }
-    XrHandle h;r=kind==1?xr_nt_open_directory_shared(nt,path,access,share,&h):xr_nt_create_file_shared(nt,path,access,disposition,share,&h);
+    XrHandle h;
+    if(kind==1)r=xr_nt_create_directory_shared(nt,path,access,disposition,share,&h,&info);
+    else{r=xr_nt_create_file_shared(nt,path,access,disposition,share,&h);if(!r)info=XR_FILE_OPENED;}
     if(!r)xr_guest_store(m,out,4,h);
 finish:
-    iosb(m,io,r,r==XR_NT_OK?1u:0u);return r;
+    iosb(m,io,r,r==XR_NT_OK?info:0u);return r;
 }
 XrNtStatus xr_nt_guest_open_kind(XrNt *nt,XrMemory *m,uint32_t out,uint32_t attrs,uint32_t io,unsigned access,unsigned disposition,bool directory){return xr_nt_guest_open_shared(nt,m,out,attrs,io,access,disposition,3,directory?1:2);}
 XrNtStatus xr_nt_guest_open(XrNt *nt,XrMemory *m,uint32_t out,uint32_t attrs,uint32_t io,unsigned access,unsigned disposition){return xr_nt_guest_open_kind(nt,m,out,attrs,io,access,disposition,false);}

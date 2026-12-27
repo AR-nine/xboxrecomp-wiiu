@@ -144,9 +144,10 @@ static int base_target(const char *name){
     if(!p[0]||p[1]!=':'||(p[2]&&!sep(p[2])))return -1;
     return fixed_drive(drive_letter(p[0]));
 }
-/* Return the actual resolved mount for root opens, not a host-path prefix
+/* Return the actual fixed mount and root flag, not a host-path prefix
  * guess (mount strings may overlap or even be identical). */
-static XrNtStatus resolve_path(XrNt *nt,const char *guest,char *host,size_t cap,bool write,int *root_mount,bool follow_link){
+typedef struct {unsigned drive;bool root;} ResolvedMount;
+static XrNtStatus resolve_path(XrNt *nt,const char *guest,char *host,size_t cap,bool write,ResolvedMount *mount,bool follow_link){
     if(!nt||!guest||!host||!cap)return XR_NT_INVALID_PARAMETER;
     const char *p=guest;unsigned drive;
     if(!strncasecmp(p,"\\??\\",4))p+=4;else if(!strncasecmp(p,"\\DosDevices\\",12))p+=12;
@@ -162,7 +163,7 @@ static XrNtStatus resolve_path(XrNt *nt,const char *guest,char *host,size_t cap,
                 if(n<0||(size_t)n>=sizeof expanded)return XR_NT_INVALID_PARAMETER;
                 /* Targets refer to the fixed mount layer, never another
                  * guest link; even same-letter registrations cannot recurse. */
-                return resolve_path(nt,expanded,host,cap,write,root_mount,false);
+                return resolve_path(nt,expanded,host,cap,write,mount,false);
             }
         }
         int fixed=fixed_drive(idx);if(fixed<0)return XR_NT_INVALID_PARAMETER;
@@ -177,7 +178,7 @@ static XrNtStatus resolve_path(XrNt *nt,const char *guest,char *host,size_t cap,
         if(slash)host[used++]='/';
         memcpy(host+used,start,len);used+=len;host[used]=0;
     }
-    if(root_mount)*root_mount=used==base?(int)drive:-1;
+    if(mount)*mount=(ResolvedMount){drive,used==base};
     return XR_NT_OK;
 }
 XrNtStatus xr_nt_path(XrNt *nt,const char *guest,char *host,size_t cap,bool write){
@@ -538,24 +539,89 @@ XrNtStatus xr_nt_handle_attributes(XrNt *nt,XrHandle h,XrFileAttributes *out){
     XrNtStatus status=rc?from_errno(errno):file_attributes(&st,out,o->read_only_volume);
     OSUnlockMutex(&o->lock);release(nt,o);return status;
 }
-XrNtStatus xr_nt_open_directory_shared(XrNt *nt,const char *guest,unsigned access,unsigned share,XrHandle *out){
-    if(!nt||!out||!access||(access&~3u)||(share&~3u))return XR_NT_INVALID_PARAMETER;
-    char path[PATH_CAP];int root_mount=-1;
-    XrNtStatus st=resolve_path(nt,guest,path,sizeof path,(access&XR_FILE_WRITE)!=0,&root_mount,true);if(st)return st;
-    Object *o=make_object(DIRECTORY_OBJECT);if(!o)return XR_NT_NO_MEMORY;
-    char probe[PATH_CAP];o->read_only_volume=xr_nt_path(nt,guest,probe,sizeof probe,true)==XR_NT_ACCESS_DENIED;
-    OSLockMutex(&nt->lock);
-    if(!compatible_share(nt,path,access,share)){OSUnlockMutex(&nt->lock);free(o);return XR_NT_SHARING_VIOLATION;}
-    DIR *dir=opendir(path);
-    if(!dir&&errno==ENOENT&&root_mount>0){
-        /* Create only the configured writable mount itself, never arbitrary
-         * child paths, parents, or the read-only D mount. Retry after EEXIST
-         * for concurrent creation; opendir still checks the actual type. */
-        if(!mkdir(path,0777)||errno==EEXIST)dir=opendir(path);
+/* Some CafeOS/emulator mkdir backends create missing ancestors. NT
+ * directory creation must be one component at a time, so check the parent
+ * explicitly instead of relying on mkdir to reject a missing parent. */
+static XrNtStatus directory_parent(const char *path){
+    char parent[PATH_CAP];size_t n=strlen(path);
+    while(n>1&&path[n-1]=='/')n--;
+    while(n&&path[n-1]!='/')n--;
+    if(!n)strcpy(parent,".");
+    else{
+        if(n>=sizeof parent)return XR_NT_INVALID_PARAMETER;
+        memcpy(parent,path,n);parent[n]=0;
     }
-    if(!dir){st=from_errno(errno);OSUnlockMutex(&nt->lock);free(o);return st;}
+    struct stat st;
+    if(stat(parent,&st))return errno==ENOENT?XR_NT_PATH_NOT_FOUND:from_errno(errno);
+    return S_ISDIR(st.st_mode)?XR_NT_OK:XR_NT_NOT_A_DIRECTORY;
+}
+/* Provision only the trusted configured mount root, not missing arbitrary
+ * ancestors. Explicit NT directory creation handles just the leaf. */
+static XrNtStatus ensure_mount_root(const char *path){
+    struct stat st;
+    if(stat(path,&st)){
+        if(errno!=ENOENT)return from_errno(errno);
+        XrNtStatus parent=directory_parent(path);if(parent)return parent;
+        if(mkdir(path,0777)&&errno!=EEXIST)return errno==ENOENT?XR_NT_PATH_NOT_FOUND:from_errno(errno);
+        if(stat(path,&st))return from_errno(errno);
+    }
+    return S_ISDIR(st.st_mode)?XR_NT_OK:XR_NT_NOT_A_DIRECTORY;
+}
+static XrNtStatus directory_open_error(const char *path,int error){
+    struct stat st;
+    if(error==ENOTDIR||(!stat(path,&st)&&!S_ISDIR(st.st_mode)))return XR_NT_NOT_A_DIRECTORY;
+    return from_errno(error);
+}
+XrNtStatus xr_nt_create_directory_shared(XrNt *nt,const char *guest,unsigned access,unsigned disp,unsigned share,XrHandle *out,uint32_t *information){
+    if(information)*information=0;
+    if(!nt||!out||!access||(access&~3u)||(share&~3u)||disp<XR_FILE_OPEN||disp>XR_FILE_OPEN_IF)return XR_NT_INVALID_PARAMETER;
+    bool create=disp!=XR_FILE_OPEN,created=false;
+    char path[PATH_CAP];ResolvedMount mount;
+    /* Creating a directory needs a writable namespace, not write access
+     * on the returned handle (FILE_LIST_DIRECTORY alone is valid). */
+    XrNtStatus st=resolve_path(nt,guest,path,sizeof path,create||(access&XR_FILE_WRITE)!=0,&mount,true);if(st)return st;
+    Object *o=make_object(DIRECTORY_OBJECT);if(!o)return XR_NT_NO_MEMORY;
+    o->read_only_volume=mount.drive==0;
+    OSLockMutex(&nt->lock);
+    DIR *dir=NULL;
+    if(!compatible_share(nt,path,access,share)){st=XR_NT_SHARING_VIOLATION;goto failed;}
+    /* Avoid mutation if no handle can be returned. Lock covers the full
+     * create/open decision and insertion against other guest callers. */
+    bool slot=false;for(unsigned i=0;i<SLOTS;i++)if(!nt->slot[i].obj&&nt->slot[i].generation!=0xffffffu){slot=true;break;}
+    if(!slot){st=XR_NT_NO_MEMORY;goto failed;}
+    if(create){
+        if(!mount.root&&(st=ensure_mount_root(nt->mount[mount.drive])))goto failed;
+        if((st=directory_parent(path)))goto failed;
+        if(!mkdir(path,0777))created=true;
+        else{
+            int error=errno;
+            if(error!=EEXIST){st=error==ENOENT?XR_NT_PATH_NOT_FOUND:directory_open_error(path,error);goto failed;}
+            if(disp==XR_FILE_CREATE){st=XR_NT_NAME_COLLISION;goto failed;}
+        }
+        dir=opendir(path);
+    }else{
+        dir=opendir(path);
+        if(!dir&&errno==ENOENT&&mount.root&&mount.drive!=0){
+            /* Preserve lazy volume-root opening; FILE_OPEN does not create
+             * arbitrary child paths, and reports FILE_OPENED on success. */
+            st=ensure_mount_root(path);if(st)goto failed;
+            dir=opendir(path);
+        }
+    }
+    if(!dir){st=directory_open_error(path,errno);goto failed;}
     o->u.directory.dir=dir;o->granted_access=access;o->share=share;strcpy(o->u.directory.path,path);
-    st=insert(nt,o,0,out);OSUnlockMutex(&nt->lock);if(st){closedir(dir);free(o);}return st;
+    st=insert(nt,o,0,out);
+    if(st)goto failed;
+    if(information)*information=created?XR_FILE_CREATED:XR_FILE_OPENED;
+    OSUnlockMutex(&nt->lock);return XR_NT_OK;
+failed:
+    if(dir)closedir(dir);
+    /* Do not remove an existing directory on failure. */
+    if(created)rmdir(path);
+    OSUnlockMutex(&nt->lock);free(o);return st;
+}
+XrNtStatus xr_nt_open_directory_shared(XrNt *nt,const char *guest,unsigned access,unsigned share,XrHandle *out){
+    return xr_nt_create_directory_shared(nt,guest,access,XR_FILE_OPEN,share,out,NULL);
 }
 XrNtStatus xr_nt_open_directory_access(XrNt *nt,const char *guest,unsigned access,XrHandle *out){return xr_nt_open_directory_shared(nt,guest,access,3,out);}
 XrNtStatus xr_nt_open_directory(XrNt *nt,const char *guest,XrHandle *out){return xr_nt_open_directory_access(nt,guest,XR_FILE_READ,out);}

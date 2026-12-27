@@ -23,6 +23,8 @@ typedef struct XrNt XrNt;
 #define XR_NT_ACCESS_DENIED UINT32_C(0xc0000022)
 #define XR_NT_NAME_NOT_FOUND UINT32_C(0xc0000034)
 #define XR_NT_NAME_COLLISION UINT32_C(0xc0000035)
+#define XR_NT_PATH_NOT_FOUND UINT32_C(0xc000003a)
+#define XR_NT_NOT_A_DIRECTORY UINT32_C(0xc0000103)
 #define XR_NT_NO_MORE_FILES UINT32_C(0x80000006)
 #define XR_NT_EOF UINT32_C(0xc0000011)
 #define XR_NT_IO_ERROR UINT32_C(0xc0000185)
@@ -31,12 +33,13 @@ typedef struct XrNt XrNt;
 #define XR_NT_MAX_WAIT 64u
 enum { XR_FILE_READ=1, XR_FILE_WRITE=2 };
 enum { XR_FILE_OPEN=1, XR_FILE_CREATE=2, XR_FILE_OPEN_IF=3, XR_FILE_OVERWRITE=4, XR_FILE_OVERWRITE_IF=5 };
+enum { XR_FILE_OPENED=1, XR_FILE_CREATED=2 };
 typedef struct { const char *d, *t, *u, *z; } XrMounts;
 /* Host-side interface only: bridge must marshal guest pointers and structures.
  * Destroy only after every user/waiter has stopped. Mount strings are copied. */
 XrNt *xr_nt_create(const XrMounts *mounts);
 /* app_root is an existing mounted host directory; maps game/T/U/Z subdirs.
- * Caller provisions writable directories and owns the SD mount. */
+ * Writable roots are provisioned lazily; caller owns the SD mount. */
 XrNt *xr_nt_create_app_mounts(const char *app_root);
 void xr_nt_destroy(XrNt *nt);
 XrNtStatus xr_nt_path(XrNt *nt,const char *guest,char *host,size_t capacity,bool write);
@@ -112,6 +115,9 @@ XrNtStatus xr_nt_query_attributes(XrNt *nt,const char *path,XrFileAttributes *ou
 XrNtStatus xr_nt_delete_file(XrNt *nt,const char *path);
 typedef struct {uint64_t size,allocation,position;uint32_t links;} XrFileInfo;
 typedef struct {uint64_t total,available;} XrVolumeInfo;
+/* Directory dispositions: OPEN, CREATE, OPEN_IF. Creation permission
+ * is checked on the mount independently of requested handle access. */
+XrNtStatus xr_nt_create_directory_shared(XrNt *nt,const char *guest,unsigned access,unsigned disposition,unsigned share,XrHandle *out,uint32_t *information);
 XrNtStatus xr_nt_open_directory_shared(XrNt *nt,const char *guest,unsigned access,unsigned share,XrHandle *out);
 XrNtStatus xr_nt_open_directory_access(XrNt *nt,const char *guest,unsigned access,XrHandle *out);
 XrNtStatus xr_nt_open_directory(XrNt *nt,const char *guest,XrHandle *out);

@@ -35,16 +35,20 @@ static XrNtStatus many(XrImports *r,uint32_t count,uint32_t va,uint32_t type,uin
     int64_t t;uint64_t raw;if(timeout){if(!ptr(r->memory,timeout,8)||!xr_guest_load(r->memory,timeout,8,&raw))return XR_NT_INVALID_PARAMETER;memcpy(&t,&raw,8);}
     return xr_nt_wait_many_ex(r->nt,ids,count,keyed,type==0,timeout?&t:NULL,mode,alert!=0);
 }
-static uint32_t open_file(XrImports *r,uint32_t out,uint32_t desired,uint32_t attrs,uint32_t io,uint32_t share,uint32_t options){
-    /* Open-existing synchronous host subset. Sequential/random access and
+static uint32_t open_error(XrImports *r,uint32_t io,uint32_t status){
+    if(ptr(r->memory,io,8)){put32(r->memory,io,status);put32(r->memory,io+4,0);}
+    return status;
+}
+static uint32_t open_file(XrImports *r,uint32_t out,uint32_t desired,uint32_t attrs,uint32_t io,uint32_t share,uint32_t options,uint32_t disposition){
+    /* Synchronous open and explicit directory-create subset. Sequential/random access and
      * backup intent (also used for Xbox volume-space queries) are hints,
      * not privileges. No delete access, APC, write-through or unbuffered IO. */
     const uint32_t read_mask=0x80000089u,write_mask=0x40000116u,extra=0x00120000u;
     const uint32_t supported_options=0x71u|0x4u|0x800u|0x00800000u;
     unsigned access=(desired&read_mask?XR_FILE_READ:0)|(desired&write_mask?XR_FILE_WRITE:0);
     if((desired&~(read_mask|write_mask|extra))||!access||(share&~3u)||(options&~supported_options)||
-       (options&0x41u)==0x41u||(options&0x30u)==0x30u)return XR_NT_NOT_SUPPORTED;
-    return xr_nt_guest_open_shared(r->nt,r->memory,out,attrs,io,access,XR_FILE_OPEN,share,(options&1)?1:(options&0x40)?2:0);
+       (options&0x41u)==0x41u||(options&0x30u)==0x30u)return open_error(r,io,XR_NT_NOT_SUPPORTED);
+    return xr_nt_guest_open_shared(r->nt,r->memory,out,attrs,io,access,disposition,share,(options&1)?1:(options&0x40)?2:0);
 }
 static uint32_t invoke(XrImports *r,unsigned ord,const uint32_t *a){
     XrMemory *m=r->memory;XrNt *nt=r->nt;XrHandle h;uint32_t v,p;bool prev;XrNtStatus st;
@@ -230,8 +234,10 @@ static uint32_t invoke(XrImports *r,unsigned ord,const uint32_t *a){
         if(!st)put32(m,a[0],h);
         return st;
     case 190:
-        if(a[4]||a[7]!=XR_FILE_OPEN)return XR_NT_NOT_SUPPORTED;
-        return open_file(r,a[0],a[1],a[2],a[3],a[6],a[8]);
+        if(a[4])return open_error(r,a[3],XR_NT_NOT_SUPPORTED);
+        if(a[7]!=XR_FILE_OPEN&&(!(a[8]&1u)||(a[7]!=XR_FILE_CREATE&&a[7]!=XR_FILE_OPEN_IF)||(a[5]&~0x90u)))
+            return open_error(r,a[3],XR_NT_NOT_SUPPORTED);
+        return open_file(r,a[0],a[1],a[2],a[3],a[6],a[8],a[7]);
     case 195:return xr_nt_guest_delete(nt,m,a[0]);
     case 210:return xr_nt_guest_attributes(nt,m,a[0],a[1]);
     case 197:
@@ -243,7 +249,7 @@ static uint32_t invoke(XrImports *r,unsigned ord,const uint32_t *a){
     case 201:
         if(a[1]&~0x0012000fu)return XR_NT_NOT_SUPPORTED;
         return xr_nt_guest_open_object_directory(nt,m,a[0],a[2]);
-    case 202:return open_file(r,a[0],a[1],a[2],a[3],a[4],a[5]);
+    case 202:return open_file(r,a[0],a[1],a[2],a[3],a[4],a[5],XR_FILE_OPEN);
     case 207:return xr_nt_guest_query_directory(nt,m,a);
     case 218:{
         if(!ptr(m,a[1],8))return XR_NT_INVALID_PARAMETER;
@@ -349,7 +355,7 @@ bool xr_import_dispatch_ecx(XrImports *r,unsigned ordinal,XrImportFrame *f,uint3
     XrKernelArgs in={.ecx=ecx};if(f){in.esp=f->esp;in.edx=f->edx;}
     unsigned count=0;for(unsigned i=0;i<sizeof entries/sizeof *entries;i++)if(entries[i].ordinal==ordinal){count=entries[i].argc;break;}
     if(r&&r->memory&&f){
-        for(unsigned i=0;i<count&&i<6;i++)if(in.esp<=UINT32_MAX-4*i&&get32(r->memory,in.esp+4*i,&in.args[i]))in.valid|=1u<<i;
+        for(unsigned i=0;i<count&&i<sizeof in.args/sizeof in.args[0];i++)if(in.esp<=UINT32_MAX-4*i&&get32(r->memory,in.esp+4*i,&in.args[i]))in.valid|=1u<<i;
         if(ordinal==184){if((in.valid&1)&&get32(r->memory,in.args[0],&in.vm_base))in.vm_valid|=1;if((in.valid&4)&&get32(r->memory,in.args[2],&in.vm_size))in.vm_valid|=2;}
     }
     char path[1024];bool open=ordinal==190||ordinal==202;

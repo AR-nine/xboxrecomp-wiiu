@@ -184,3 +184,9 @@ and explicit bounded D/T/U/Z mappings without host links or alias chains.
 See the core README for mount restrictions and fallback semantics.
 Cemu 2.6 independent regression: **2674/2674**, including 275 XBE
 checks; the independent default-main smoke exited normally.
+
+NtCreateFile now supports explicit directory CREATE/OPEN_IF on writable
+mounts with real directory handles and FILE_CREATED/FILE_OPENED results.
+Kernel error telemetry captures arg0 through arg8. Cemu 2.6 regression:
+**3065/3065**, including 2052 kernel-data checks. The independent
+default-main smoke exited normally.

@@ -149,7 +149,7 @@ are per-runtime state only; no physical encoder or SMC manipulation. PCI
 configuration access is restricted to the explicitly bound guest port bus and
 does not reach host hardware.
 
-Directory handles support existing synchronous read-only opens, ANSI
+Directory handles support synchronous opens and explicit directory creation (see below), ANSI
 case-insensitive wildcard enumeration (one entry per query, cursor shared by
 duplicates, restart and retry on short output). NtQueryInformationFile basic
 and network-open classes are added. NtQueryVolumeInformationFile supports
@@ -401,8 +401,8 @@ exit=0. No production-title boot was used to validate these changes.
   Missing T/U/Z mount roots are created on directory open (see below).
   NtOpenFile/NtCreateFile can open existing read/write files or directories, with read/write
   share compatibility within this NT instance; delete sharing, arbitrary
-  relative file-directory handles, async and create dispositions remain
-  outside the guest subset. No host links are created.
+  relative file-directory handles, async and regular-file create dispositions remain
+  outside the guest subset. Directory creation is described below. No host links are created.
 - OBJECT_ATTRIBUTES root -2 selects the DOS namespace and -3 selects
   the Win32 named-object namespace. NtOpenDirectoryObject (201) returns
   a real table handle for either namespace; NtOpenSymbolicLinkObject
@@ -449,11 +449,12 @@ synthetic program, not a verified commercial title boot.
   (backup-intent/volume-query hint) and sequential/random-access hints
   (0x00000004/0x00000800). These do not grant additional access or change
   host buffering. Unsupported flags, conflicting directory/synchronous
-  bits, delete sharing and non-open dispositions are still rejected.
+  bits, delete sharing and unsupported dispositions are still rejected (see
+  explicit directory creation below).
 - A directory open of a missing configured writable T/U/Z root creates
   that single directory then obtains a real directory handle, including
-  via native Harddisk0 names and inferred directory type. No parent or
-  child directories, read-only D roots, or arbitrary paths are created.
+  via native Harddisk0 names and inferred directory type. FILE_OPEN does
+  not create parent/child directories, read-only D roots, or arbitrary paths.
   The normal share and access checks still apply.
 - ExQueryNonVolatileSetting (24) supplies two read-only virtual factory
   REG_DWORDs: 0x103 = 0x00400100 (NTSC-M/60 Hz, without AV pack bits),
@@ -495,4 +496,39 @@ Cemu 2.6 independent regression: 2674/2674, including XBE 275/275
 (+138), kernel data 1661/1661, services 348/348, imports 231/231,
 NT 75/75, core 25/25, vector 43/43 and portable codegen 16/16.
 The separately linked default-main smoke reached guest_thread=started,
+guest_workers=drained and exit=0. No production-title run was performed.
+
+
+### NtCreateFile directory dispositions and extended telemetry
+
+The guest ordinal 190 accepts FILE_DIRECTORY_FILE with FILE_CREATE and
+FILE_OPEN_IF on writable U/T/Z mounts (including native partition names
+and registered drive links). It accepts zero/NORMAL/DIRECTORY file attributes
+as hints, with no host attribute emulation or allocation-size reservation.
+The real directory handle retains the requested read/write access and share
+mode; requesting only FILE_LIST_DIRECTORY does not block creation on a
+writable mount. FILE_CREATE on an existing name reports NAME_COLLISION;
+FILE_OPEN_IF reports FILE_CREATED (2) for a new directory and FILE_OPENED
+(1) for an existing directory in the little-endian IO_STATUS_BLOCK.
+Errors clear Information and do not return a new handle.
+
+Only the configured writable mount root may be provisioned implicitly.
+Explicit creation operates on a single leaf; missing intermediate parent
+directories return PATH_NOT_FOUND, even if an emulator mkdir backend would
+otherwise create parents recursively. Existing files are not converted into
+directories. D remains read-only, including for create-capable dispositions
+with read-only handle access. Regular-file creation through the guest
+dispatcher, nonzero AllocationSize pointers, and overwrite/supersede
+dispositions remain unsupported in this increment.
+
+The bounded kernel-error telemetry captures nine pre-call stack DWORDs
+(arg0 through arg8), with a bitmask of readable arguments. NtCreateFile
+errors now expose ShareAccess, CreateDisposition and CreateOptions
+(`arg_valid=1ff` when all nine are readable). The existing rate limit and
+line flushing are retained.
+
+Cemu 2.6 independent regression: 3065/3065, including kernel data
+2052/2052 (+391), XBE 275/275, services 348/348, imports 231/231,
+NT 75/75, vector 43/43, core 25/25 and portable codegen 16/16.
+The independent default-main smoke reached guest_thread=started,
 guest_workers=drained and exit=0. No production-title run was performed.
