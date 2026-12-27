@@ -1,0 +1,61 @@
+#include "recomp_types.h"
+#include <whb/proc.h>
+#include <whb/sdcard.h>
+static FILE *report;static unsigned checks,fail;
+#define CHECK(x) do{checks++;if(!(x)){fail++;if(report)fprintf(report,"FAIL %d: %s\n",__LINE__,#x);}}while(0)
+typedef struct {XrGuestThread *thread;XrImports *imports;} Work;
+static int increment(void *p){
+    Work *w=p;CPUContext c={0};if(!xr_recomp_attach(&c,w->thread,w->imports,NULL))return 0;
+    for(unsigned i=0;i<1000;i++)(void)RECOMP_ATOMIC_ADD32(XBOX_PTR(0x2000),1);
+    return xr_recomp_detach(&c);
+}
+static void test(XrMemory *m,const char *root){
+    XrGuestPages *pages=xr_pages_create(m,0x200000,0x200000);XrMounts mounts={root,root,root,root};XrNt *nt=xr_nt_create(&mounts);
+    XrGuestThread t={0},worker={0};CPUContext c={0};XrImports imports={m,nt,pages};
+    CHECK(pages&&nt);if(!pages||!nt)goto done;
+    CHECK(xr_thread_guest_init(&t,m,pages,65536,0,0,0));CHECK(xr_thread_guest_init(&worker,m,pages,65536,0,0,0));
+    bool attached=xr_recomp_attach(&c,&t,&imports,NULL);CHECK(attached);if(!attached)goto done;
+    g_xmm0=XMM_SCALAR_BITS(0x3f800000);CHECK(g_xmm0.f[0]==1&&g_xmm0.q[0]==0x3f800000&&g_xmm0.ub[3]==0x3f);
+    g_xmm1=_mm_set_ps(4,3,2,1);__m128 a=_mm_add_ps(g_xmm1,_mm_set1_ps(2));CHECK(a.f[0]==3&&a.f[3]==6);
+    a=_mm_mul_ps(a,g_xmm1);CHECK(a.f[0]==3&&a.f[1]==8&&a.f[2]==15&&a.f[3]==24);
+    a=_mm_shuffle_ps(a,a,_MM_SHUFFLE(0,1,2,3));CHECK(a.f[0]==24&&a.f[3]==3);
+    XMM_STORE(0x1001,a);__m128 b=XMM_MEM(0x1001);CHECK(b.f[0]==24&&b.f[3]==3&&MEM32(0x1001)==0x41c00000u);
+    _mm_storeu_ps(XBOX_PTR_BYTES(0x1033,16),g_xmm1);b=_mm_loadu_ps(XBOX_PTR_BYTES(0x1033,16));CHECK(b.f[1]==2&&b.f[3]==4);
+    CHECK(XMM_MOVEMASK(_mm_set_ps(-0.f,1,-1,0))==10);
+    b=_mm_min_ps(_mm_set1_ps(NAN),_mm_set1_ps(-0.f));CHECK(b.u[0]==0x80000000u);
+    b=XMM_CMP_PRED(_mm_set1_ps(NAN),a,3);CHECK(b.u[0]==UINT32_MAX&&b.u[3]==UINT32_MAX);
+    __m128i i=_mm_add_epi32(_mm_set1_epi32(-1),_mm_set1_epi32(2));CHECK(i.u[0]==1&&i.u[3]==1);
+    i=_mm_mullo_epi16(_mm_set1_epi32(-1),_mm_set1_epi32(-1));CHECK(i.uw[0]==1&&i.uw[7]==1);
+    i=_mm_shuffle_epi32(_mm_set_epi32(4,3,2,1),0x1b);CHECK(i.u[0]==4&&i.u[3]==1);
+    CHECK(_mm_slli_epi32(i,32).u[0]==0&&_mm_srli_epi32(i,1).u[0]==2);
+    __m128d d=XMM_ZERO();d.d[0]=1.5;d.d[1]=-2;d=_mm_mul_pd(d,d);CHECK(d.d[0]==2.25&&d.d[1]==4);
+    g_mm0=MMX_FROM32(0x12345678);CHECK(g_mm0.q==0x12345678&&g_mm0.ub[0]==0x78&&g_mm0.uw[1]==0x1234);
+    g_mm1=MMX_MEM(0x1033);CHECK(g_mm1.q==UINT64_C(0x400000003f800000));
+    RecompMmx k=MMX_ZERO();k.q=UINT64_C(0xffffffffffffffff);CHECK(MMX_PADDUSB(k,k).q==k.q&&MMX_PADDB(k,k).ub[0]==254);
+    k=MMX_ZERO();for(unsigned j=0;j<4;j++)k.w[j]=-32768;CHECK(MMX_PMADDWD(k,k).ud[0]==0x80000000u);
+    MMX_STORE(0x1051,g_mm0);CHECK(MEM64(0x1051)==g_mm0.q);
+    CHECK(MMX_PSHUFW(g_mm0,0x55).uw[3]==0x1234);
+    int top=g_fp_top;xr_fld(1.5);xr_fadd(2.5);xr_fmul(3);CHECK(xr_fstp()==12&&g_fp_top==top);
+    g_fp_control_word=0;xr_fld(16777216.);xr_fadd(1.0);CHECK(xr_fstp()==16777216.);
+    CHECK(recomp_frndint(2.5,0)==2&&recomp_frndint(3.5,0)==4&&recomp_frndint(-1.1,0x400)==-2);
+    CHECK(recomp_fist(NAN,0,32)==INT32_MIN&&RECOMP_FCMP_CC(2)==0x4500);
+    double sine=0;uint16_t cc=0;CHECK(recomp_x87_fsin(&sine,&cc)&&sine==0);
+    MEM32(0x2000)=0x12345678;CHECK(RECOMP_ATOMIC_ADD32(XBOX_PTR(0x2000),1)==0x12345678&&MEM32(0x2000)==0x12345679);
+    CHECK(RECOMP_ATOMIC_CAS32(XBOX_PTR(0x2000),42,0)==0x12345679&&MEM32(0x2000)==0x12345679);
+    CHECK(RECOMP_ATOMIC_CAS32(XBOX_PTR(0x2000),0x12345679,0)==0x12345679&&MEM32(0x2000)==0);
+    XBOX_PTR_TYPED(XrLEU32,0x2031)->value=0x01020304;CHECK(MEM32(0x2031)==0x01020304&&MEM8(0x2031)==4);
+    MEM32(0x2010)=0x12345678;CHECK(RECOMP_ATOMIC_ADD16(XBOX_PTR(0x2011),1)==0x3456&&MEM32(0x2010)==0x12345778);
+    CHECK(RECOMP_ATOMIC_XOR8(XBOX_PTR(0x2010),0xff)==0x78&&MEM8(0x2010)==0x87);
+    MEM16(0x2013)=0x1234;CHECK(RECOMP_ATOMIC_XCHG16(XBOX_PTR(0x2013),0xabcd)==0x1234&&MEM16(0x2013)==0xabcd);
+    MEM64(0x2021)=UINT64_C(0x123456789abcdef0);CHECK(RECOMP_ATOMIC_CAS64(XBOX_PTR(0x2021),UINT64_C(0x123456789abcdef0),1)==UINT64_C(0x123456789abcdef0)&&MEM64(0x2021)==1);
+    Work w={&worker,&imports};XrThread *host=xr_thread_start(increment,&w,65536,16);CHECK(host!=NULL);
+    for(unsigned j=0;j<1000;j++)(void)RECOMP_ATOMIC_ADD32(XBOX_PTR(0x2000),1);
+    int code=0;if(host)CHECK(xr_thread_join(&host,&code)&&code==1);
+    CHECK(MEM32(0x2000)==2000);CHECK(g_mm0.q==0x12345678);CHECK(xr_recomp_detach(&c));
+done:xr_thread_guest_destroy(&worker);xr_thread_guest_destroy(&t);xr_nt_destroy(nt);xr_pages_destroy(pages);
+}
+int main(void){WHBProcInit();if(!WHBMountSdCard()){WHBProcShutdown();return 2;}
+    const char *root=WHBGetSdCardMountPath();char path[512];snprintf(path,sizeof path,"%s/xr-vector-contract.txt",root);
+    report=fopen(path,"w");XrMemory mem={0};CHECK(xr_memory_init(&mem));if(mem.ram){test(&mem,root);xr_memory_shutdown(&mem);}
+    if(report){fprintf(report,"checks=%u\nfail=%u\n",checks,fail);fclose(report);}WHBUnmountSdCard();WHBProcShutdown();return fail?1:0;
+}

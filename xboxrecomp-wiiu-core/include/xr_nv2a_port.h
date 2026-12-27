@@ -1,0 +1,23 @@
+#ifndef XR_NV2A_PORT_H
+#define XR_NV2A_PORT_H
+#include "xr_cafe_platform.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
+typedef struct NV2AState NV2AState;
+typedef bool (*XrNv2aMethodSink)(void *,uint32_t,uint32_t,uint32_t);
+/* Single upstream register-model instance; owner serializes lifecycle/methods.
+ * No PFIFO DMA scheduling, interrupt injection or complete PGRAPH executor. */
+NV2AState *xr_nv2a_create(XrMemory *mem);
+void xr_nv2a_destroy(NV2AState *d);
+XrMmioDevice xr_nv2a_bus(NV2AState *d);
+void xr_nv2a_set_method_sink(NV2AState *d,XrNv2aMethodSink sink,void *ctx);
+bool xr_nv2a_method(NV2AState *d,uint32_t sub,uint32_t method,uint32_t param);
+typedef enum {XR_PB_DONE,XR_PB_BAD_ADDRESS,XR_PB_BAD_COMMAND,XR_PB_LIMIT,XR_PB_SINK_REJECTED} XrPbResult;
+/* Bounded DMA walk in a caller-owned physical RAM range [lo,hi). GET/PUT are
+ * physical byte addresses. Stops on rejected method; no automatic retry. */
+XrPbResult xr_nv2a_walk(NV2AState *d,XrMemory *mem,uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words);
+#ifdef __cplusplus
+}
+#endif
+#endif

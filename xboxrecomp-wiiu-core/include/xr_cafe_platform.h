@@ -1,0 +1,54 @@
+#ifndef XR_CAFE_PLATFORM_H
+#define XR_CAFE_PLATFORM_H
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <coreinit/mutex.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+#define XR_RAM_BYTES (64u*1024u*1024u)
+#define XR_NV2A_BASE UINT32_C(0xfd000000)
+#define XR_APU_BASE UINT32_C(0xfe800000)
+typedef bool (*XrMmioRead)(void *,uint32_t,unsigned,uint64_t *);
+typedef bool (*XrMmioWrite)(void *,uint32_t,unsigned,uint64_t);
+typedef struct {void *ctx;XrMmioRead read;XrMmioWrite write;} XrMmioDevice;
+/* x86 I/O ports are a different address space from MMIO. A device model
+ * (including PCI configuration, if implemented) may explicitly bind it. */
+typedef struct {void *ctx;XrMmioRead read;XrMmioWrite write;} XrPortBus;
+typedef struct {uint8_t *ram;XrMmioDevice nv2a,apu;XrPortBus ports;} XrMemory;
+/* Init/shutdown and device binding require quiescent guest threads. */
+bool xr_memory_init(XrMemory *m);
+void xr_memory_shutdown(XrMemory *m);
+void xr_memory_bind(XrMemory *m,XrMmioDevice nv2a,XrMmioDevice apu);
+void xr_memory_bind_ports(XrMemory *m,XrPortBus ports);
+bool xr_port_read(XrMemory *m,uint16_t port,unsigned width,uint32_t *value);
+bool xr_port_write(XrMemory *m,uint16_t port,unsigned width,uint32_t value);
+struct NV2AState;struct MCPXAPUState;
+void xr_memory_bind_upstream_devices(XrMemory *m,struct NV2AState *nv,struct MCPXAPUState *apu);
+/* RAM-only copy; allows low mirror wrap, not MMIO. No host pointer escapes. */
+bool xr_memory_read(void *m,uint32_t address,void *dst,size_t bytes);
+bool xr_memory_write(XrMemory *m,uint32_t address,const void *src,size_t bytes);
+/* Scalar guest access, unaligned RAM allowed; MMIO only aligned 1/2/4/8-byte
+ * transactions inside one device. Values are host-native integers. */
+bool xr_guest_load(XrMemory *m,uint32_t address,unsigned width,uint64_t *value);
+bool xr_guest_store(XrMemory *m,uint32_t address,unsigned width,uint64_t value);
+/* Contiguous RAM-only span for DMA. Does not cross a physical wrap. */
+void *xr_ram_span(XrMemory *m,uint32_t address,size_t bytes);
+typedef struct XrThread XrThread;
+typedef int (*XrThreadEntry)(void *);
+XrThread *xr_thread_start(XrThreadEntry entry,void *arg,size_t stack_bytes,int priority);
+bool xr_thread_join(XrThread **thread,int *result);
+void xr_mutex_init(OSMutex *m);void xr_mutex_lock(OSMutex *m);void xr_mutex_unlock(OSMutex *m);
+uint64_t xr_monotonic_ns(void);void xr_sleep_ns(uint64_t ns);
+/* Host paths only; guest path translation/mount policy is separate. */
+FILE *xr_file_open(const char *path,const char *mode);
+bool xr_file_read(FILE *f,void *data,size_t bytes,size_t *done);
+bool xr_file_write(FILE *f,const void *data,size_t bytes,size_t *done);
+bool xr_file_seek(FILE *f,int64_t offset,int origin);
+bool xr_file_close(FILE *f);
+#ifdef __cplusplus
+}
+#endif
+#endif

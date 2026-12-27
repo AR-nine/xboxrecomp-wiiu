@@ -1,0 +1,200 @@
+#include "recomp_types.h"
+#include <inttypes.h>
+#include <coreinit/time.h>
+#include <stdarg.h>
+
+ptrdiff_t g_xbox_mem_offset;
+uint32_t g_xbox_code_lo,g_xbox_code_hi;
+volatile uint32_t g_icall_trace[ICALL_TRACE_SIZE];
+volatile uint32_t g_icall_trace_idx;
+volatile uint64_t g_icall_count;
+static XrMemory *image_owner;
+static uint32_t trace_gate;
+/* A bounded number of unique diagnostic addresses per image avoids flooding
+ * the console. These helpers never change the guest stack or registers. */
+static uint32_t logged[2][32];
+static unsigned logged_count[2];
+static void trace_lock(void){
+    for(;;){uint32_t expected=0;if(__atomic_compare_exchange_n(&trace_gate,&expected,1,false,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED))return;xr_sleep_ns(1000);}
+}
+static void trace_unlock(void){__atomic_store_n(&trace_gate,0,__ATOMIC_RELEASE);}
+static void trace_reset(void){
+    trace_lock();g_icall_count=0;g_icall_trace_idx=0;
+    for(unsigned i=0;i<ICALL_TRACE_SIZE;i++)g_icall_trace[i]=0;
+    memset(logged_count,0,sizeof logged_count);trace_unlock();
+}
+bool xr_recomp_image_available(void){return image_owner==NULL;}
+bool xr_recomp_publish_image(XrMemory *mem,uint32_t lo,uint32_t hi){
+    if(image_owner||!mem||!mem->ram||!lo||lo>=hi||hi>XR_RAM_BYTES)return false;
+    trace_reset();image_owner=mem;g_xbox_mem_offset=(ptrdiff_t)(uintptr_t)mem->ram;
+    g_xbox_code_lo=lo;g_xbox_code_hi=hi;return true;
+}
+void xr_recomp_clear_image(XrMemory *mem){
+    if(!mem||image_owner!=mem)return;
+    g_xbox_code_hi=0;g_xbox_code_lo=0;g_xbox_mem_offset=0;image_owner=NULL;trace_reset();
+}
+static void trace_record(uint32_t va){
+    trace_lock();uint32_t i=g_icall_trace_idx;
+    g_icall_trace[i&(ICALL_TRACE_SIZE-1)]=va;g_icall_trace_idx=i+1;
+    g_icall_count=g_icall_count+1;trace_unlock();
+}
+void xr_recomp_trace_snapshot(XrIcallTrace *out){
+    if(!out)return;
+    trace_lock();out->count=g_icall_count;out->index=g_icall_trace_idx;
+    for(unsigned i=0;i<ICALL_TRACE_SIZE;i++)out->targets[i]=g_icall_trace[i];
+    trace_unlock();
+}
+static void trace_log(unsigned kind,uint32_t va){
+    bool emit=false;trace_lock();unsigned n=logged_count[kind];
+    if(n<32){unsigned i=0;while(i<n&&logged[kind][i]!=va)i++;
+        if(i==n){logged[kind][n]=va;logged_count[kind]=n+1;emit=true;}}
+    trace_unlock();
+    if(emit)fprintf(stderr,"ICALL %s: %08" PRIx32 "\n",kind?"unresolved":"not code",va);
+}
+void recomp_icall_not_code_log(uint32_t va){trace_log(0,va);}
+void recomp_icall_fail_log(uint32_t va){trace_log(1,va);}
+
+#define SLOT OS_THREAD_SPECIFIC_11
+bool xr_recomp_attach(CPUContext *c,XrGuestThread *t,XrImports *r,XrIcallTable *calls){
+    if(!c||!t||!t->fs||!r||r->memory!=t->memory||OSGetThreadSpecific(SLOT))return false;
+    memset(c,0,sizeof *c);c->thread=t;c->imports=r;c->calls=calls;c->fp_control_word=0x37f;
+    OSSetThreadSpecific(SLOT,c);return true;
+}
+bool xr_recomp_detach(CPUContext *c){if(!c||OSGetThreadSpecific(SLOT)!=c)return false;OSSetThreadSpecific(SLOT,NULL);return true;}
+CPUContext *xr_recomp_current(void){CPUContext *c=OSGetThreadSpecific(SLOT);if(!c)abort();return c;}
+uint32_t *xr_recomp_reg(unsigned reg){
+    XrGuestThread *t=xr_recomp_current()->thread;
+    switch(reg){case XR_REG_EAX:return &t->frame.eax;case XR_REG_ECX:return &t->ecx;case XR_REG_EDX:return &t->frame.edx;
+    case XR_REG_ESP:return &t->frame.esp;case XR_REG_EBX:return &t->ebx;case XR_REG_ESI:return &t->esi;
+    case XR_REG_EDI:return &t->edi;case XR_REG_EBP:return &t->ebp;case XR_REG_FS:return &t->fs;case XR_REG_EFLAGS:return &t->eflags;default:abort();}
+}
+void *xr_recomp_ram(uint32_t a,size_t n){void *p=xr_ram_span(xr_recomp_current()->thread->memory,a,n);if(!p)abort();return p;}
+void *xr_recomp_host_span(uintptr_t p,size_t n){
+    uintptr_t base=(uintptr_t)xr_recomp_current()->thread->memory->ram;
+    if(!base||p<base||p-base>=XR_RAM_BYTES||n>XR_RAM_BYTES-(p-base))abort();
+    return (void *)p;
+}
+/* Serialize explicit LOCK helpers including cross-word/64-bit cases.
+ * Aligned, single-word operations additionally use hardware CAS, so they
+ * are indivisible against native aligned word stores. Cross-word operations
+ * are atomic relative to other helpers only, not unsynchronized MEM stores. */
+static uint32_t atomic_gate;
+static uint64_t replacement(unsigned op,uint64_t old,uint64_t c,uint64_t v,uint64_t mask){
+    switch(op){case XR_AT_ADD:return (old+v)&mask;case XR_AT_OR:return (old|v)&mask;case XR_AT_AND:return old&v;
+    case XR_AT_XOR:return (old^v)&mask;case XR_AT_XCHG:return v;case XR_AT_CAS:return old==c?v:old;default:abort();}
+}
+uint64_t xr_recomp_atomic(uintptr_t p,unsigned n,unsigned op,uint64_t c,uint64_t v){
+    if(n!=1&&n!=2&&n!=4&&n!=8)abort();
+    uint8_t *bytes=xr_recomp_host_span(p,n);
+    uint64_t mask=n==8?UINT64_MAX:((UINT64_C(1)<<(8*n))-1);c&=mask;v&=mask;
+    for(;;){uint32_t expected=0;if(__atomic_compare_exchange_n(&atomic_gate,&expected,1,false,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED))break;xr_sleep_ns(1000);}
+    uint64_t old;
+    unsigned offset=(unsigned)(p&3);
+    if(n<=4&&offset+n<=4){
+        uint32_t *word=(uint32_t *)(p&~(uintptr_t)3);
+        uint32_t raw=__atomic_load_n(word,__ATOMIC_SEQ_CST);
+        unsigned shift=offset*8;uint32_t field_mask=(uint32_t)mask<<shift;
+        for(;;){uint32_t little=__builtin_bswap32(raw);old=(little>>shift)&mask;
+            uint32_t next=(little&~field_mask)|((uint32_t)replacement(op,old,c,v,mask)<<shift);
+            uint32_t desired=__builtin_bswap32(next);
+            if(__atomic_compare_exchange_n(word,&raw,desired,false,__ATOMIC_SEQ_CST,__ATOMIC_SEQ_CST))break;}
+    }else{
+        old=0;for(unsigned i=0;i<n;i++)old|=(uint64_t)bytes[i]<<(8*i);
+        uint64_t next=replacement(op,old,c,v,mask);
+        for(unsigned i=0;i<n;i++)bytes[i]=(uint8_t)(next>>(8*i));
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    }
+    __atomic_store_n(&atomic_gate,0,__ATOMIC_RELEASE);return old;
+}
+uint32_t xbox_MmioLoad(uint32_t a,int n){uint64_t v;if(n<=0||n>4||!xr_guest_load(xr_recomp_current()->thread->memory,a,(unsigned)n,&v))abort();return (uint32_t)v;}
+void xbox_MmioStore(uint32_t a,uint32_t v,int n){if(n<=0||n>4||!xr_guest_store(xr_recomp_current()->thread->memory,a,(unsigned)n,v))abort();}
+bool xr_recomp_try_icall(uint32_t a){
+    CPUContext *c=xr_recomp_current();XrGuestThread *t=c->thread;uint32_t sp=t->frame.esp;
+    trace_record(a);
+    /* Generated caller pushes guest return VA. Kernel dispatch expects arg0;
+       native translated callbacks receive the original stack and own their RET. */
+    if(!xr_ram_span(t->memory,sp,4)||sp>UINT32_MAX-4)return false;
+    bool kernel=a>=0xfe000000u&&a<0xfe004000u&&!(a&3);
+    if(image_owner==t->memory&&!kernel&&(a<g_xbox_code_lo||a>=g_xbox_code_hi)){
+        recomp_icall_not_code_log(a);return false;
+    }
+    if(kernel)t->frame.esp+=4;
+    if(xr_icall(c->calls,c->imports,t,a))return true;
+    if(kernel)t->frame.esp=sp;
+    recomp_icall_fail_log(a);
+    return false;
+}
+void xr_recomp_icall(uint32_t a){if(!xr_recomp_try_icall(a))abort();}
+
+/* Real, stable function pointers, one wrapper for each supported ordinal.
+ * No mutable pending-target slot that could be overwritten by another lookup. */
+#define XR_IMPORT(o,n,name) static void thunk_##o(void){xr_recomp_icall(0xfe000000u+4u*(o));}
+#include "xr_import_ordinals.inc"
+#undef XR_IMPORT
+recomp_func_t recomp_lookup_kernel(uint32_t a){
+    if(a<0xfe000000u||a>=0xfe004000u||(a&3))return NULL;
+    switch((a-0xfe000000u)/4){
+#define XR_IMPORT(o,n,name) case o:return thunk_##o;
+#include "xr_import_ordinals.inc"
+#undef XR_IMPORT
+    default:return NULL;}
+}
+recomp_func_t recomp_lookup_manual(uint32_t a){
+    CPUContext *c=OSGetThreadSpecific(SLOT);return c?xr_icall_lookup_manual(c->calls,a):NULL;
+}
+
+/* Timebase scaled in whole seconds and remainder to avoid overflow.
+ * Shared first-call origin, independent of scheduling or wall-clock changes. */
+static uint64_t tsc_origin;
+static bool tsc_started;
+uint64_t xbox_ReadTimeStampCounter(void){
+    trace_lock();uint64_t now=(uint64_t)OSGetSystemTime();
+    if(!tsc_started){tsc_origin=now;tsc_started=true;}
+    uint64_t ticks=now-tsc_origin;trace_unlock();uint64_t hz=OSTimerClockSpeed;
+    return (ticks/hz)*UINT64_C(733333333)+(ticks%hz)*UINT64_C(733333333)/hz;
+}
+volatile int g_xbox_spin_sleep=1,g_xbox_irq_pending=0;
+void xbox_SpinWait(uint32_t va){
+    (void)va;
+    /* No claim that a pending device interrupt has been delivered. */
+    if(__atomic_load_n(&g_xbox_spin_sleep,__ATOMIC_RELAXED))xr_sleep_ns(1000000);
+    else OSYieldThread();
+}
+void xbox_Cpuid(uint32_t leaf,uint32_t subleaf,uint32_t out[4]){
+    (void)subleaf;if(!out)return;
+    memset(out,0,4*sizeof *out);if(leaf>2)leaf=2;
+    if(leaf==0){out[0]=2;out[1]=0x756e6547u;out[2]=0x6c65746eu;out[3]=0x49656e69u;}
+    else if(leaf==1){out[0]=0x683u;/* conservative upstream default: MMX/FXSR/SSE not advertised */out[3]=0x0003f9ffu;}
+    else{out[0]=0x03020101u;out[3]=0x0c040841u;}
+}
+static void diagnostic(const char *format,...){
+    CPUContext *c=OSGetThreadSpecific(SLOT);char local[256];char *buffer=c?c->diagnostic:local;
+    va_list ap;va_start(ap,format);vsnprintf(buffer,sizeof local,format,ap);va_end(ap);
+    if(c)c->diagnostic_count++;
+    fprintf(stderr,"%s\n",buffer);
+}
+unsigned xr_recomp_last_diagnostic(char *out,size_t size){
+    CPUContext *c=OSGetThreadSpecific(SLOT);if(out&&size)snprintf(out,size,"%s",c?c->diagnostic:"");return c?c->diagnostic_count:0;
+}
+uint32_t xbox_PortIn(uint32_t port,int n){
+    CPUContext *c=xr_recomp_current();uint32_t v;
+    if(n!=1&&n!=2&&n!=4){diagnostic("invalid port width: %d",n);return UINT32_MAX;}
+    if(xr_port_read(c->thread->memory,(uint16_t)port,(unsigned)n,&v))return v;
+    diagnostic("unmapped port IN: %04" PRIx32 " width=%d",port&0xffffu,n);
+    return UINT32_MAX>>(32-8*n); /* unmapped bus, not a successful device read */
+}
+void xbox_PortOut(uint32_t port,uint32_t v,int n){
+    CPUContext *c=xr_recomp_current();
+    if(n>0&&xr_port_write(c->thread->memory,(uint16_t)port,(unsigned)n,v))return;
+    diagnostic("unmapped/invalid port OUT: %04" PRIx32 " width=%d",port&0xffffu,n);
+}
+void recomp_debug_service(uint32_t service,uint32_t a){
+    CPUContext *c=xr_recomp_current();XrMemory *m=c->thread->memory;uint64_t n,max,ptr;
+    if(service!=1){diagnostic("unsupported DebugService %" PRIu32,service);return;}
+    if(!a||!xr_ram_span(m,a,8)||!xr_guest_load(m,a,2,&n)||!xr_guest_load(m,a+2,2,&max)||!xr_guest_load(m,a+4,4,&ptr)||n>max||
+       (n&&(!ptr||!xr_ram_span(m,(uint32_t)ptr,(size_t)n)))){diagnostic("invalid DebugService ANSI_STRING: %08" PRIx32,a);return;}
+    char message[200];size_t count=n<sizeof message-1?(size_t)n:sizeof message-1;
+    if(count&&!xr_memory_read(m,(uint32_t)ptr,message,count)){diagnostic("invalid DebugService data");return;}
+    message[count]=0;diagnostic("[GUEST] %s",message);
+}
+void recomp_unimpl(const char *text,uint32_t va){diagnostic("untranslated instruction at %08" PRIx32 ": %.160s",va,text?text:"(unknown)");}

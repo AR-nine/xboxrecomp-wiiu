@@ -1,0 +1,30 @@
+#ifndef HAL_XBOXRECOMP_ADAPTER_H
+#define HAL_XBOXRECOMP_ADAPTER_H
+#include "hal/nv2a_gx2.h"
+#include "hal/media_controls.h"
+/* Guest reader copies bytes (not native words) and checks the complete span. */
+typedef bool (*HalGuestRead)(void *context,uint32_t address,void *dst,size_t count);
+typedef struct {
+    void *context;
+    HalGuestRead read;
+    unsigned width,height; /* source viewport, screen-space input */
+    const WHBGfxShaderGroup *shader; /* borrowed, owner thread */
+} HalXrNvConfig;
+typedef struct {uint32_t accepted,rejected,frames,dropped,render_errors;} HalXrNvStats;
+/* Start/stop only with executor stopped. Pump on GX2 owner thread. */
+bool hal_xr_shader_load(WHBGfxShaderGroup *out);
+void hal_xr_shader_free(WHBGfxShaderGroup *group);
+bool hal_xr_nv2a_register(const HalXrNvConfig *config);
+void hal_xr_nv2a_unregister(void);
+bool hal_xr_nv2a_present(HalFramePlan plan,HalDrawView additional,HalDrawOverlay overlay,void *context);
+HalXrNvStats hal_xr_nv2a_stats(void);
+/* Set once before APU startup. Mutex serialises APU and host callers. */
+void hal_xr_audio_prepare(void);
+void hal_xr_audio_pump(void);
+/* Transport belongs to the external title; soundtrack.h only manages the
+ * library and stream handles. Callbacks are invoked on UI/owner thread. */
+void hal_xr_audio_set_transport(const HalMediaCallbacks *transport);
+HalMediaCallbacks hal_xr_audio_media_callbacks(void);
+/* Real soundtrack metadata API; no implicit scan or music playback. */
+bool hal_xr_soundtrack_info(char *dir,size_t cap,int *soundtracks,int *songs);
+#endif

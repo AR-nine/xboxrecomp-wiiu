@@ -1,0 +1,117 @@
+#include "xr_pb_exec.h"
+#include "xr_apu_port.h"
+#include "xr_icall.h"
+#include "hal/xboxrecomp_adapter.h"
+#include "apu_xaudio2.h"
+#include <whb/proc.h>
+#include <whb/sdcard.h>
+#include <string.h>
+static FILE *report;static unsigned checks,fail;
+#define CHECK(x) do{checks++;if(!(x)){fail++;if(report)fprintf(report,"FAIL %d: %s\n",__LINE__,#x);}}while(0)
+static XrMemory mem;static uint32_t pos;
+static uint32_t word(float f){uint32_t u;memcpy(&u,&f,4);return u;}
+static void push(uint32_t w){if(!xr_guest_store(&mem,pos,4,w))fail++;pos+=4;}
+static void cmd(uint32_t m,uint32_t p){push((1u<<18)|m);push(p);}
+static bool run(void){uint32_t words;return xr_pb_execute(0x4000,0x6000,0x4000,pos,4096,&words)==XR_PB_DONE&&words==(pos-0x4000)/4;}
+static int16_t last_pcm[64];static unsigned received;
+static int capture(const int16_t *p,int n){memcpy(last_pcm,p,(size_t)n*4);received+=(unsigned)n;return 1;}
+static int reject_pcm(const int16_t *p,int n){(void)p;(void)n;return 0;}
+static bool guest_fn(XrGuestThread *t,void *ctx){uint64_t a;if(!xr_fs_load(t,0x28,4,&a)||a!=t->kthread)return false;t->frame.eax=*(uint32_t *)ctx;return true;}
+static int guest_thread_probe(void *arg){XrGuestThread *t=arg;if(!xr_guest_attach(t,OS_THREAD_SPECIFIC_10))return 0;bool ok=xr_guest_current(OS_THREAD_SPECIFIC_10)==t&&xr_guest_detach(t,OS_THREAD_SPECIFIC_10);return ok;}
+static void render_test(void){
+    NV2AState *gpu=xr_nv2a_create(&mem);CHECK(gpu!=NULL);if(!gpu)return;
+    bool gx=hal_gx2_init();CHECK(gx);WHBGfxShaderGroup shader={0};bool loaded=gx&&hal_xr_shader_load(&shader);CHECK(loaded);
+    bool exec=xr_pb_init(&mem,gpu);CHECK(exec);bool reg=false;
+    if(loaded&&exec){HalXrNvConfig cfg={.context=&mem,.read=xr_memory_read,.width=640,.height=480,.shader=&shader};reg=hal_xr_nv2a_register(&cfg);CHECK(reg);}
+    if(reg){
+        const float verts[3][4]={{60,60,0,1},{540,80,0,1},{160,400,0,1}};
+        for(unsigned i=0;i<3;i++)for(unsigned j=0;j<4;j++)CHECK(xr_guest_store(&mem,0x8000+16*i+4*j,4,word(verts[i][j])));
+        const uint32_t colors[]={0xffff8080,0xff80ff80,0xff8080ff};
+        for(unsigned i=0;i<3;i++){CHECK(xr_guest_store(&mem,0x8100+4*i,4,colors[i]));CHECK(xr_guest_store(&mem,0x8200+8*i,4,word(.5f)));CHECK(xr_guest_store(&mem,0x8204+8*i,4,word(.5f)));}
+        CHECK(xr_guest_store(&mem,0x8300,4,0xffffffff));
+        pos=0x4000;cmd(0x200,640u<<16);cmd(0x204,480u<<16);cmd(0x208,0x20);cmd(0x20c,2560);cmd(0x210,0x10000);cmd(0x1d90,0xff123456);cmd(0x1d94,0xf0);
+        cmd(0x1720,0x8000);cmd(0x1760,0x1042);cmd(0x172c,0x8100);cmd(0x176c,0x440);cmd(0x1744,0x8200);cmd(0x1784,0x822);
+        cmd(0x1b00,0x8300);cmd(0x1b04,0x1200);cmd(0x1b08,0x101);cmd(0x1b0c,0x40000000);cmd(0x1b10,4u<<16);cmd(0x1b1c,0x10001);
+        cmd(0x17fc,5);cmd(0x1810,0x02000000);cmd(0x17fc,0);cmd(0x12c,0);cmd(0x130,0);
+        CHECK(run());HalXrNvStats s=hal_xr_nv2a_stats();CHECK(s.accepted==1&&s.frames==1&&s.rejected==0);
+        HalDisplayState state=hal_display_init();CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));CHECK(hal_xr_nv2a_stats().render_errors==0);
+        pos=0x4000;cmd(0x1b0c,0);cmd(0x1784,0);cmd(0x30c,1);cmd(0x35c,1);cmd(0x354,0x207);
+        /* Complete nonidentity composite, screen-space translation. */
+        for(unsigned i=0;i<16;i++)cmd(0x680+4*i,word(i%5==0?1.f:i==3?20.f:0.f));
+        cmd(0x1d90,0xff222244);cmd(0x1d94,0xf0);cmd(0x17fc,5);push(0x40000000u|(15u<<18)|0x1818);
+        for(unsigned i=0;i<3;i++){for(unsigned j=0;j<4;j++)push(word(verts[i][j]));push(colors[i]);}
+        cmd(0x17fc,0);cmd(0x12c,0);cmd(0x130,0);CHECK(run());s=hal_xr_nv2a_stats();CHECK(s.accepted==2&&s.frames==2&&s.rejected==0);CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+        pos=0x4000;cmd(0x1e94,2);CHECK(!run()&&xr_pb_faulted());
+        hal_xr_nv2a_unregister();
+    }
+    if(exec)xr_pb_shutdown();if(loaded)hal_xr_shader_free(&shader);if(gx)hal_gx2_shutdown();xr_nv2a_destroy(gpu);
+}
+static void audio_test(void){
+    XrApuVoices *v=xr_apu_voices_create(&mem);CHECK(v!=NULL);if(!v)return;
+    /* Numeric PCM test pattern, not a musical recording. */
+    uint8_t pcm[]={0x00,0x10,0x00,0x20,0x00,0x30,0x00,0x40};CHECK(xr_apu_dma_write(&mem,0x9001,pcm,sizeof pcm));
+    XrApuVoiceConfig c={.address=0x9001,.frames=4,.channels=1,.step_q16=65536,.gain_l=.5f,.gain_r=.5f};
+    CHECK(xr_apu_voice_start(v,0,&c));CHECK(!xr_apu_voice_mix(v,2,reject_pcm));CHECK(xr_apu_voice_mix(v,2,capture)&&received==2&&last_pcm[0]>2000&&last_pcm[0]<2100&&last_pcm[1]==last_pcm[0]&&last_pcm[2]>4000);
+    CHECK(xr_apu_voice_mix(v,2,capture)&&!xr_apu_voice_active(v,0));c.loop=true;c.loop_start=1;c.loop_end=4;c.step_q16=32768;CHECK(xr_apu_voice_start(v,0,&c));CHECK(xr_apu_voice_start(v,1,&c));CHECK(xr_apu_voice_mix(v,32,capture)&&xr_apu_voice_active(v,0)&&xr_apu_voice_active(v,1));
+    c.address=XR_APU_BASE;CHECK(!xr_apu_voice_start(v,2,&c));
+    hal_xr_audio_prepare();bool ax=xa2_init()!=0;CHECK(ax);if(ax){for(unsigned i=0;i<16;i++)CHECK(xr_apu_voice_mix(v,32,xa2_submit_samples));xa2_expect_drain();for(unsigned i=0;i<30;i++){hal_xr_audio_pump();xr_sleep_ns(2000000);}CHECK(xa2_samples_played()>0);xa2_shutdown();}
+    xr_apu_voices_destroy(v);
+}
+static void adpcm_test(void){
+    uint8_t mono[36]={0},stereo[72]={0};int16_t decoded[128];
+    mono[0]=0x34;mono[1]=0x12;mono[3]=0x77; /* reserved is ignored */
+    CHECK(xr_apu_decode_adpcm(mono,sizeof mono,1,decoded,64));
+    CHECK(decoded[0]==0x1234&&decoded[63]==0x1234);
+    mono[0]=0;mono[1]=0;mono[4]=0x71;
+    CHECK(xr_apu_decode_adpcm(mono,sizeof mono,1,decoded,64)&&decoded[0]==0&&decoded[1]==1&&decoded[2]==12);
+    mono[0]=0xfe;mono[1]=0x7f;mono[2]=88;mono[4]=0x07;
+    CHECK(xr_apu_decode_adpcm(mono,sizeof mono,1,decoded,64)&&decoded[1]==32767);
+    stereo[1]=0x10;stereo[5]=0xf0;stereo[8]=1;stereo[12]=9;
+    CHECK(xr_apu_decode_adpcm(stereo,sizeof stereo,2,decoded,128)&&decoded[0]==4096&&decoded[1]==-4096&&decoded[2]==4097&&decoded[3]==-4097);
+    CHECK(!xr_apu_decode_adpcm(stereo,71,2,decoded,128));
+    CHECK(!xr_apu_decode_adpcm(stereo,72,2,decoded,127));
+    CHECK(!xr_apu_decode_adpcm(stereo,72,3,decoded,128));
+    uint8_t blocks[72]={0};blocks[1]=0x20;blocks[37]=0x40;
+    CHECK(xr_apu_dma_write(&mem,0xd001,blocks,sizeof blocks));
+    XrApuVoices *v=xr_apu_voices_create(&mem);CHECK(v!=NULL);if(!v)return;
+    XrApuVoiceConfig c={.address=0xd001,.frames=128,.channels=1,.step_q16=65536,.gain_l=.5f,.gain_r=.5f,.format=XR_APU_XBOX_ADPCM};
+    CHECK(xr_apu_voice_start(v,0,&c));
+    CHECK(xr_apu_voice_mix(v,32,capture)&&last_pcm[0]>4000&&last_pcm[0]<4200);
+    CHECK(xr_apu_voice_mix(v,32,capture));
+    CHECK(xr_apu_voice_mix(v,32,capture)&&last_pcm[0]>8100&&last_pcm[0]<8300);
+    CHECK(xr_apu_voice_mix(v,32,capture)&&!xr_apu_voice_active(v,0));
+    c.loop=true;c.loop_start=0;c.loop_end=128;
+    CHECK(xr_apu_voice_start(v,0,&c));
+    hal_xr_audio_prepare();bool ax=xa2_init()!=0;CHECK(ax);
+    if(ax){for(unsigned i=0;i<16;i++)CHECK(xr_apu_voice_mix(v,32,xa2_submit_samples));xa2_expect_drain();for(unsigned i=0;i<30;i++){hal_xr_audio_pump();xr_sleep_ns(2000000);}CHECK(xa2_samples_played()>0);xa2_shutdown();}
+    c.address=XR_RAM_BYTES-35;CHECK(!xr_apu_voice_start(v,0,&c));
+    xr_apu_voices_destroy(v);
+}
+static void icall_test(const char *root){
+    XrGuestPages *pages=xr_pages_create(&mem,0x200000,0x200000);XrMounts mounts={root,root,root,root};XrNt *nt=xr_nt_create(&mounts);CHECK(pages&&nt);XrGuestThread a={0},b={0};XrIcallTable *table=xr_icall_create(4);CHECK(table!=NULL);
+    if(!pages||!nt||!table)goto done;
+    CHECK(xr_guest_store(&mem,0xa000,4,0x12345678));CHECK(xr_thread_guest_init(&a,&mem,pages,65536,0xa000,4,12));CHECK(xr_thread_guest_init_xbe(&b,&mem,pages,65536,0xa000,4,12));
+    if(!a.fs||!b.fs)goto done;uint64_t u=0;CHECK(a.fs!=b.fs&&a.tls!=b.tls);CHECK(xr_guest_load(&mem,a.tls,4,&u)&&u==0x12345678);CHECK(xr_guest_load(&mem,a.tls+4,8,&u)&&u==0);CHECK(xr_fs_load(&a,0x18,4,&u)&&u==a.fs);CHECK(xr_fs_store(&a,0x100,4,99));CHECK(xr_fs_load(&b,0x100,4,&u)&&u==0);
+    CHECK(xr_guest_load(&mem,b.tls,4,&u)&&u==b.pcr+0xc00);CHECK(xr_fs_load(&b,4,4,&u)&&u-b.tls==20);CHECK(xr_guest_load(&mem,b.kthread+0x28,4,&u)&&u==b.tls);
+    CHECK(xr_guest_attach(&a,OS_THREAD_SPECIFIC_10));CHECK(xr_guest_current(OS_THREAD_SPECIFIC_10)==&a);CHECK(!xr_guest_attach(&b,OS_THREAD_SPECIFIC_10));
+    XrThread *worker=xr_thread_start(guest_thread_probe,&b,65536,16);int code=0;CHECK(worker!=NULL);if(worker)CHECK(xr_thread_join(&worker,&code)&&code==1);CHECK(xr_guest_current(OS_THREAD_SPECIFIC_10)==&a);CHECK(xr_guest_detach(&a,OS_THREAD_SPECIFIC_10));
+    XrImports r={&mem,nt,pages};uint32_t value=0xc001cafe;CHECK(xr_icall_add(table,0x12000,guest_fn,&value));CHECK(xr_icall_seal(table));CHECK(xr_icall(table,&r,&a,0x12000)&&a.frame.eax==value);CHECK(!xr_icall(table,&r,&a,0x12004));
+    CHECK(xr_guest_store(&mem,0xb000,4,0x8000007e));CHECK(xr_guest_store(&mem,0xb004,4,0x8000007f));CHECK(xr_guest_store(&mem,0xb008,4,0x80000121));CHECK(xr_guest_store(&mem,0xb00c,4,0x80000fff));
+    CHECK(!xr_thunks_bind(&mem,0xb000,4));CHECK(xr_guest_load(&mem,0xb000,4,&u)&&u==0x8000007e);CHECK(xr_thunks_bind(&mem,0xb000,3));
+    CHECK(xr_guest_load(&mem,0xb000,4,&u)&&xr_icall(table,&r,&a,(uint32_t)u));uint64_t counter=(uint64_t)a.frame.edx<<32|a.frame.eax;
+    CHECK(xr_guest_load(&mem,0xb004,4,&u)&&xr_icall(table,&r,&a,(uint32_t)u)&&a.frame.eax>0&&a.frame.edx==0);xr_sleep_ns(2000000);CHECK(xr_guest_load(&mem,0xb000,4,&u)&&xr_icall(table,&r,&a,(uint32_t)u)&&(((uint64_t)a.frame.edx<<32)|a.frame.eax)>counter);
+    CHECK(xr_memory_write(&mem,0xc000,"sample",7));a.frame.esp-=8;CHECK(xr_guest_store(&mem,a.frame.esp,4,0xc100)&&xr_guest_store(&mem,a.frame.esp+4,4,0xc000));CHECK(xr_guest_load(&mem,0xb008,4,&u)&&xr_icall(table,&r,&a,(uint32_t)u)&&a.frame.eax==0&&a.frame.esp==a.tls);CHECK(xr_guest_load(&mem,0xc100,2,&u)&&u==6);
+    a.frame.esp-=8;CHECK(xr_guest_store(&mem,a.frame.esp,4,a.stack)&&xr_guest_store(&mem,a.frame.esp+4,4,0xc200));CHECK(xr_import_dispatch(&r,217,&a.frame)&&a.frame.eax==0);CHECK(xr_guest_load(&mem,0xc210,4,&u)&&u==0x1000);
+    a.frame.esp-=4;CHECK(xr_guest_store(&mem,a.frame.esp,4,0xc300));CHECK(xr_import_dispatch(&r,128,&a.frame)&&a.frame.eax==0);CHECK(xr_guest_load(&mem,0xc300,8,&u)&&u>UINT64_C(125911584000000000));
+    XrGuestThread tls={0};uint32_t dir[]={0xa000,0xa008,0xc400,0xc500,12,0};
+    for(unsigned i=0;i<6;i++)CHECK(xr_guest_store(&mem,0xc600+4*i,4,dir[i]));
+    CHECK(xr_guest_store(&mem,0xc500,4,0x12000));
+    CHECK(!xr_thread_guest_init_tls_directory(&tls,&mem,pages,65536,0xc600)&&tls.fs==0);
+    CHECK(xr_guest_store(&mem,0xc500,4,0)&&xr_guest_store(&mem,0xa004,4,0xabcdef01));
+    CHECK(xr_thread_guest_init_tls_directory(&tls,&mem,pages,65536,0xc600));
+    CHECK(xr_guest_load(&mem,tls.tls+4,4,&u)&&u==0xabcdef01);
+    CHECK(xr_guest_load(&mem,0xc400,4,&u)&&u==0);
+    xr_thread_guest_destroy(&tls);
+done:xr_thread_guest_destroy(&a);xr_thread_guest_destroy(&b);xr_icall_destroy(table);xr_nt_destroy(nt);xr_pages_destroy(pages);
+}
+int main(void){WHBProcInit();if(!WHBMountSdCard()){WHBProcShutdown();return 2;}const char *root=WHBGetSdCardMountPath();char path[512];snprintf(path,sizeof path,"%s/xr-connected-subset.txt",root);report=fopen(path,"w");CHECK(xr_memory_init(&mem));if(mem.ram){render_test();audio_test();adpcm_test();icall_test(root);xr_memory_shutdown(&mem);}if(report){fprintf(report,"checks=%u\nfail=%u\n",checks,fail);fclose(report);}WHBUnmountSdCard();WHBProcShutdown();return fail?1:0;}

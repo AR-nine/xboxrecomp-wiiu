@@ -1,0 +1,22 @@
+#ifndef HAL_GX2_MATERIAL_H
+#define HAL_GX2_MATERIAL_H
+#include <gx2/texture.h>
+#include <gx2/sampler.h>
+#include <gx2/shaders.h>
+#include "hal/texture_bytes.h"
+#include "hal/scene3d.h"
+typedef struct { GX2Texture texture; GX2Sampler sampler; bool valid; } HalGX2Texture;
+typedef struct { HalTexImage image; bool morton; } HalTexMipLevel;
+bool hal_gx2_texture_create_mips(HalGX2Texture *out,const HalTexMipLevel *levels,unsigned count,bool linear_filter);
+bool hal_gx2_texture_create(HalGX2Texture *out,const HalTexImage *src,bool linear_filter);
+void hal_gx2_texture_bind(const HalGX2Texture *texture,unsigned unit);
+void hal_gx2_texture_destroy(HalGX2Texture *texture);
+void hal_gx2_blend(bool enabled);
+/* Column-major matrices. GX2SetVertexUniformReg offset is in 32-bit words. */
+void hal_mvp_camera(float out[16],SceneCamera c,float aspect);
+void hal_mvp_identity(float out[16]);
+bool hal_gx2_mvp_bind(const GX2VertexShader *shader,const char *name,const float mvp[16]);
+bool hal_gx2_clip_shader(const GX2VertexShader *shader);
+void hal_mvp_transform(float out[4],const float matrix[16],const float position[4]);
+void hal_gx2_fix_vertex_semantics(GX2VertexShader *shader);
+#endif

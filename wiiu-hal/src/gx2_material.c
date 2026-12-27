@@ -1,0 +1,146 @@
+#include "hal/gx2_material.h"
+#include <gx2/mem.h>
+#include <gx2/event.h>
+#include <coreinit/cache.h>
+#include <gx2/registers.h>
+#include <gx2/utils.h>
+#include <gx2r/surface.h>
+#include <string.h>
+#include <math.h>
+
+/* Exported by gx2 and present in wut's import archive, missing from this
+ * installed wut header. Pitch is in block units for BC formats. */
+extern uint32_t GX2GetSurfaceMipPitch(GX2Surface *surface,uint32_t level);
+bool hal_gx2_texture_create_mips(HalGX2Texture *out,const HalTexMipLevel *levels,unsigned count,bool filter){
+    if(!out||out->valid||!levels||!count||count>13)return false;
+    const HalTexImage *src=&levels[0].image;
+    HalTexLayout l;
+    if(!hal_tex_layout(src->format,src->width,src->height,&l))return false;
+    GX2SurfaceFormat fmt;
+    switch(src->format){
+        case HAL_TEX_BGRA8:case HAL_TEX_RGBA8:fmt=GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8;break;
+        case HAL_TEX_BC1:fmt=GX2_SURFACE_FORMAT_UNORM_BC1;break;
+        case HAL_TEX_BC2:fmt=GX2_SURFACE_FORMAT_UNORM_BC2;break;
+        case HAL_TEX_BC3:fmt=GX2_SURFACE_FORMAT_UNORM_BC3;break;
+        default:return false;
+    }
+    unsigned w=src->width,h=src->height;
+    for(unsigned i=0;i<count;i++){
+        const HalTexImage *m=&levels[i].image;
+        if(m->width!=w||m->height!=h||m->format!=src->format||!m->data)return false;
+        if(i+1<count&&w==1&&h==1)return false;
+        w=w>1?w/2:1;h=h>1?h/2:1;
+    }
+    memset(out,0,sizeof *out);
+    GX2Surface *s=&out->texture.surface;
+    s->dim=GX2_SURFACE_DIM_TEXTURE_2D;s->width=src->width;s->height=src->height;
+    s->depth=1;s->mipLevels=count;s->aa=GX2_AA_MODE1X;s->format=fmt;
+    s->tileMode=GX2_TILE_MODE_LINEAR_ALIGNED;
+    if(!GX2RCreateSurface(s,GX2R_RESOURCE_BIND_TEXTURE|GX2R_RESOURCE_USAGE_CPU_WRITE|GX2R_RESOURCE_USAGE_GPU_READ|GX2R_RESOURCE_USAGE_FORCE_MEM2))return false;
+    out->valid=true;
+    if(s->mipLevels!=count||!s->image||(count>1&&(!s->mipmaps||!s->mipmapSize)))goto fail;
+    memset(s->image,0,s->imageSize);
+    if(count>1)memset(s->mipmaps,0,s->mipmapSize);
+    for(unsigned i=0;i<count;i++){
+        const HalTexImage *m=&levels[i].image;
+        if(!hal_tex_layout(m->format,m->width,m->height,&l))goto fail;
+        uint8_t *target=s->image;size_t available=s->imageSize;
+        uint32_t pitch=i?GX2GetSurfaceMipPitch(s,i):s->pitch;
+        if(i){
+            /* Level 1 starts at mipmaps; subsequent offsets are relative to it. */
+            size_t offset=i==1?0:s->mipLevelOffset[i-1];
+            size_t end=i+1<count?s->mipLevelOffset[i]:s->mipmapSize;
+            if(offset>=end||end>s->mipmapSize)goto fail;
+            target=(uint8_t *)s->mipmaps+offset;available=end-offset;
+        }
+        if(!pitch||pitch>SIZE_MAX/l.bytes_per_unit)goto fail;
+        size_t row_bytes=(size_t)pitch*l.bytes_per_unit;
+        bool ok=levels[i].morton?hal_tex_copy_morton(m,target,available,row_bytes):
+                                hal_tex_copy_linear(m,target,available,row_bytes);
+        if(!ok)goto fail;
+    }
+    GX2Invalidate(GX2_INVALIDATE_MODE_CPU_TEXTURE,s->image,s->imageSize);
+    if(count>1)GX2Invalidate(GX2_INVALIDATE_MODE_CPU_TEXTURE,s->mipmaps,s->mipmapSize);
+    out->texture.viewNumMips=count;out->texture.viewNumSlices=1;
+    out->texture.compMap=GX2_COMP_MAP(0,1,2,3);
+    GX2InitTextureRegs(&out->texture);
+    GX2InitSampler(&out->sampler,GX2_TEX_CLAMP_MODE_WRAP,filter?GX2_TEX_XY_FILTER_MODE_LINEAR:GX2_TEX_XY_FILTER_MODE_POINT);
+    GX2InitSamplerZMFilter(&out->sampler,GX2_TEX_Z_FILTER_MODE_NONE,count>1?(filter?GX2_TEX_MIP_FILTER_MODE_LINEAR:GX2_TEX_MIP_FILTER_MODE_POINT):GX2_TEX_MIP_FILTER_MODE_NONE);
+    GX2InitSamplerLOD(&out->sampler,0,(float)(count-1),0);
+    return true;
+fail:
+    hal_gx2_texture_destroy(out);return false;
+}
+bool hal_gx2_texture_create(HalGX2Texture *out,const HalTexImage *src,bool filter){
+    if(!src)return false;
+    HalTexMipLevel level={*src,false};return hal_gx2_texture_create_mips(out,&level,1,filter);
+}
+void hal_gx2_texture_bind(const HalGX2Texture *t,unsigned unit){
+    if(t&&t->valid){GX2SetPixelTexture(&t->texture,unit);GX2SetPixelSampler(&t->sampler,unit);}
+}
+void hal_gx2_texture_destroy(HalGX2Texture *t){
+    if(t&&t->valid)GX2RDestroySurfaceEx(&t->texture.surface,GX2R_RESOURCE_BIND_NONE);
+    if(t)memset(t,0,sizeof *t);
+}
+void hal_gx2_blend(bool enabled){
+    GX2SetColorControl(GX2_LOGIC_OP_COPY,enabled?1:0,FALSE,TRUE);
+    if(enabled)GX2SetBlendControl(GX2_RENDER_TARGET_0,GX2_BLEND_MODE_SRC_ALPHA,GX2_BLEND_MODE_INV_SRC_ALPHA,
+        GX2_BLEND_COMBINE_MODE_ADD,TRUE,GX2_BLEND_MODE_ONE,GX2_BLEND_MODE_INV_SRC_ALPHA,GX2_BLEND_COMBINE_MODE_ADD);
+}
+void hal_mvp_identity(float m[16]){
+    memset(m,0,16*sizeof *m);m[0]=m[5]=m[10]=m[15]=1;
+}
+void hal_mvp_camera(float m[16],SceneCamera c,float aspect){
+    float sy=sinf(c.yaw),cy=cosf(c.yaw),sp=sinf(c.pitch),cp=cosf(c.pitch),f=1/tanf(c.fov*.5f);
+    float right[4]={cy,0,-sy,0},up[4]={-sy*sp,cp,-cy*sp,0},forward[4]={sy*cp,sp,cy*cp,0};
+    right[3]=-(right[0]*c.pos.x+right[1]*c.pos.y+right[2]*c.pos.z);
+    up[3]=-(up[0]*c.pos.x+up[1]*c.pos.y+up[2]*c.pos.z);
+    forward[3]=-(forward[0]*c.pos.x+forward[1]*c.pos.y+forward[2]*c.pos.z);
+    const float n=.25f,far=80.0f,a=far/(far-n);
+    for(unsigned i=0;i<4;i++){
+        m[i*4]=right[i]*f/aspect;
+        m[i*4+1]=up[i]*f;
+        m[i*4+2]=forward[i]*a-(i==3?n*a:0);
+        m[i*4+3]=forward[i];
+    }
+}
+bool hal_gx2_mvp_bind(const GX2VertexShader *s,const char *name,const float m[16]){
+    if(!s||!name||!m)return false;
+    if(s->mode==GX2_SHADER_MODE_UNIFORM_BLOCK){
+        /* MatrixBlock is the explicit std140 interface of scene.vert. Each
+         * draw retains unique storage until the GX2 command stream is done. */
+        static float slots[64][64] __attribute__((aligned(256)));
+        static unsigned next;
+        if(strcmp(name,"uModelViewProj"))return false;
+        for(unsigned i=0;i<s->uniformBlockCount;i++){
+            const GX2UniformBlock *b=&s->uniformBlocks[i];
+            if(!b->name||strcmp(b->name,"MatrixBlock")||b->size!=64)continue;
+            if(next==64){GX2DrawDone();next=0;}
+            float *dst=slots[next++];memcpy(dst,m,64);
+            DCFlushRange(dst,64);GX2Invalidate(GX2_INVALIDATE_MODE_UNIFORM_BLOCK,dst,64);
+            GX2SetVertexUniformBlock(b->offset,b->size,dst);return true;
+        }
+        return false;
+    }
+    if(s->mode!=GX2_SHADER_MODE_UNIFORM_REGISTER)return false;
+    for(unsigned i=0;i<s->uniformVarCount;i++){
+        const GX2UniformVar *u=&s->uniformVars[i];
+        if(u->name&&!strcmp(u->name,name)&&u->type==GX2_SHADER_VAR_TYPE_FLOAT4X4&&u->count==1&&u->block==-1){
+            GX2SetVertexUniformReg(u->offset,16,m);return true;
+        }
+    }
+    return false;
+}
+
+/* CafeGLSL v0.2.0 emits all semantic slots marked clear, even though
+ * the reflection declares live input slots. Match GX2's active-slot mask. */
+void hal_gx2_fix_vertex_semantics(GX2VertexShader *s){
+    if(!s||s->regs.sq_vtx_semantic_clear!=UINT32_MAX||!s->regs.num_sq_vtx_semantic||s->regs.num_sq_vtx_semantic>32)return;
+    uint32_t active=0;for(unsigned i=0;i<s->regs.num_sq_vtx_semantic;i++)if(s->regs.sq_vtx_semantic[i]!=0xff)active|=UINT32_C(1)<<i;
+    s->regs.sq_vtx_semantic_clear=~active;
+}
+bool hal_gx2_clip_shader(const GX2VertexShader *s){
+    if(!s||s->uniformBlockCount||s->uniformVarCount||s->attribVarCount!=3)return false;
+    bool uv=false,col=false,pos=false;for(unsigned i=0;i<s->attribVarCount;i++){const char *n=s->attribVars[i].name;if(!n)continue;uv|=!strcmp(n,"aTexCoord");col|=!strcmp(n,"aColour");pos|=!strcmp(n,"aPosition");}return uv&&col&&pos;
+}
+void hal_mvp_transform(float out[4],const float m[16],const float p[4]){float q[4];for(unsigned i=0;i<4;i++)q[i]=m[i]*p[0]+m[4+i]*p[1]+m[8+i]*p[2]+m[12+i]*p[3];memcpy(out,q,sizeof q);}

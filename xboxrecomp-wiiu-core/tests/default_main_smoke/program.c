@@ -1,0 +1,47 @@
+#include "xr_default_main.h"
+#include "xr_pb_exec.h"
+#include "recomp_types.h"
+#include "apu_xaudio2.h"
+#include <stdatomic.h>
+/* Original contract fixture. No main, no generated game code, no game assets. */
+static atomic_uint samples,mode_checks;
+static HalMode mode(void *unused){
+    (void)unused;unsigned n=atomic_load(&samples);return n==1?HAL_TWO_PLAYER:HAL_SINGLE;
+}
+static void input(const HalInputSnapshot *snapshot,HalFramePlan plan,HalTouchEvent touch,void *unused){
+    (void)snapshot;(void)unused;
+    unsigned n=atomic_fetch_add(&samples,1);
+    if(n==1&&plan.tv_view==HAL_VIEW_PRIMARY&&plan.drc_view==HAL_VIEW_SECOND_PLAYER&&plan.player1==HAL_PAD_KPAD&&plan.player2==HAL_PAD_VPAD&&
+       !plan.overlay&&!plan.overlay_touch&&!plan.auxiliary_view&&!touch.active)atomic_fetch_or(&mode_checks,1u);
+    if(n>=2&&plan.drc_view==HAL_VIEW_AUXILIARY&&plan.overlay&&plan.overlay_touch&&plan.player1==HAL_PAD_VPAD)atomic_fetch_or(&mode_checks,2u);
+}
+static bool entry(XrGuestThread *thread,void *unused){
+    (void)unused;uint64_t token=0;
+    if(!xr_guest_load(thread->memory,0x12000,4,&token)||token!=0xfe0001fcu)return false;
+    uint64_t tls=0;if(!xr_guest_load(thread->memory,thread->tls+4,4,&tls)||tls!=0xabcdef01u)return false;
+    PUSH32(g_esp,0x11004);RECOMP_ICALL((uint32_t)token);
+    if(!g_eax&&!g_edx)return false;
+    uint32_t dma=0;if(!xr_pages_alloc(thread->pages,0,4096,4096,false,&dma,NULL))return false;
+    const uint32_t commands[]={
+        (1u<<18)|0x200,640u<<16,(1u<<18)|0x204,480u<<16,(1u<<18)|0x208,0x20,
+        (1u<<18)|0x20c,2560,(1u<<18)|0x210,0x10000,
+        (1u<<18)|0x1d90,0xff28506f,(1u<<18)|0x1d94,0xf0,
+        (1u<<18)|0x12c,0,(1u<<18)|0x130,0};
+    bool ok=true;for(unsigned i=0;i<sizeof commands/sizeof commands[0];i++)ok=ok&&xr_guest_store(thread->memory,dma+4*i,4,commands[i]);
+    uint32_t words=0;ok=ok&&xr_pb_execute(dma,dma+4096,dma,dma+sizeof commands,128,&words)==XR_PB_DONE&&words==sizeof commands/4;
+    xr_pages_free(thread->pages,dma,false);
+    int16_t silence[64]={0};ok=ok&&xa2_submit_samples(silence,32);
+    uint64_t start=xr_monotonic_ns();
+    while(atomic_load(&mode_checks)!=3&&!xr_default_stop_requested()&&xr_monotonic_ns()-start<UINT64_C(2000000000))xr_sleep_ns(1000000);
+    ok=ok&&atomic_load(&mode_checks)==3;
+    g_esp+=4;return ok;
+}
+static bool register_functions(const XrXbeImage *image,XrIcallTable *table){
+    return image->entry==0x11000&&xr_icall_add(table,0x11000,entry,NULL);
+}
+const XrDefaultProgram xr_default_program={
+    .app_relative="wiiu/apps/xr-default-smoke",
+    .xbe_path="D:\\default.xbe",
+    .function_capacity=1,.viewport_width=640,.viewport_height=480,
+    .register_functions=register_functions,.mode=mode,.input=input
+};

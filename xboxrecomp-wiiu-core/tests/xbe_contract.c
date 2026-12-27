@@ -1,0 +1,113 @@
+#include "xr_xbe_loader.h"
+#include "recomp_types.h"
+#include <whb/proc.h>
+#include <whb/sdcard.h>
+static FILE *report;static unsigned checks,fail;
+#define CHECK(x) do{checks++;if(!(x)){fail++;if(report)fprintf(report,"FAIL %d: %s\n",__LINE__,#x);}}while(0)
+extern void xr_test_generated_entry(void);
+extern void xr_test_generated_callee(void);
+static void le32(uint8_t *p,uint32_t v){for(unsigned i=0;i<4;i++)p[i]=(uint8_t)(v>>(8*i));}
+static uint8_t fixture[0x600];
+static void build(bool debug){
+    memset(fixture,0,sizeof fixture);memcpy(fixture,"XBEH",4);
+    le32(fixture+0x104,0x10000);le32(fixture+0x108,0x400);le32(fixture+0x10c,0x4000);
+    le32(fixture+0x110,0x178);le32(fixture+0x11c,3);le32(fixture+0x120,0x10200);
+    le32(fixture+0x128,0x11000^(debug?0x94859d4bu:0xa8fc57abu));
+    le32(fixture+0x12c,0x120a0);le32(fixture+0x130,65536);
+    le32(fixture+0x154,0x12080^(debug?0xefb1f152u:0x5b6d40b6u));
+    uint32_t s[3][5]={{4,0x11000,0x100,0x400,0x100},{1,0x12000,0x1000,0x500,0x100},{1,0x13000,0x1000,0,0}};
+    for(unsigned i=0;i<3;i++)for(unsigned j=0;j<5;j++)le32(fixture+0x200+56*i+4*j,s[i][j]);
+    fixture[0x400]=0x90; /* arbitrary test data; never executed as machine code */
+    le32(fixture+0x501,0x12345678);le32(fixture+0x580,0x8000007f);
+    le32(fixture+0x5a0,0x120c0);le32(fixture+0x5a4,0x120c8);le32(fixture+0x5a8,0x120d0);
+    le32(fixture+0x5b0,16);le32(fixture+0x5c4,0xabcdef01);le32(fixture+0x5d0,0xffffffff);
+}
+static XrXbeStatus load(const char *path,XrMemory *mem,XrXbeImage *img,XrXbeDiagnostic *d){
+    FILE *f=fopen(path,"wb");if(!f)return XR_XBE_IO;
+    bool ok=fwrite(fixture,1,sizeof fixture,f)==sizeof fixture;if(fclose(f)||!ok)return XR_XBE_IO;
+    f=fopen(path,"rb");if(!f)return XR_XBE_IO;XrXbeStatus st=xr_xbe_load(f,mem,img,d);fclose(f);return st;
+}
+static bool callee(XrGuestThread *t,void *ctx){(void)t;(void)ctx;xr_test_generated_callee();return true;}
+static bool entry(XrGuestThread *t,void *ctx){(void)t;(void)ctx;xr_test_generated_entry();return true;}
+static void good(const char *path,XrMemory *mem,const char *root,bool debug){
+    build(debug);XrXbeImage img={0};XrXbeDiagnostic d={0};
+    XrXbeStatus st=load(path,mem,&img,&d);CHECK(st==XR_XBE_OK);
+    if(st!=XR_XBE_OK){if(report)fprintf(report,"load=%s detail=%08x\n",xr_xbe_status_name(st),d.detail);return;}
+    CHECK(img.debug==debug&&img.entry==0x11000&&img.thunks==0x12080&&img.thunk_count==1&&img.tls==0x120a0);
+    CHECK(g_xbox_mem_offset==(ptrdiff_t)(uintptr_t)mem->ram);
+    CHECK((uintptr_t)g_xbox_mem_offset+img.entry==(uintptr_t)xr_ram_span(mem,img.entry,1));
+    CHECK(g_xbox_code_lo==0x11000&&g_xbox_code_hi==0x11100);
+    CHECK(g_icall_count==0&&g_icall_trace_idx==0&&!xr_recomp_image_available());
+    XrIcallTrace trace;xr_recomp_trace_snapshot(&trace);CHECK(trace.count==0&&trace.index==0&&trace.targets[0]==0);
+    XrXbeImage other={0};CHECK(load(path,mem,&other,&d)==XR_XBE_ARGUMENT&&!other.memory);
+    CHECK(g_xbox_code_lo==0x11000&&g_xbox_code_hi==0x11100);
+    uint64_t u=0;CHECK(xr_guest_load(mem,0x11000,1,&u)&&u==0x90);
+    CHECK(xr_guest_load(mem,0x13000,8,&u)&&u==0);
+    CHECK(xr_guest_load(mem,0x120fc,8,&u)&&u==0);
+    CHECK(xr_guest_load(mem,img.thunks,4,&u)&&u==0xfe0001fc);
+    CHECK(xr_guest_load(mem,0x120d0,4,&u)&&u==0);
+    CHECK(xr_guest_load(mem,img.initial_thread.tls+4,4,&u)&&u==0xabcdef01);
+    CHECK(xr_guest_load(mem,img.initial_thread.tls+8,8,&u)&&u==0);
+    XrMounts mounts={root,root,root,root};XrNt *nt=xr_nt_create(&mounts);XrIcallTable *calls=xr_icall_create(2);
+    CHECK(nt&&calls);if(nt&&calls){
+        XrImports imports={mem,nt,img.pages};CPUContext c={0};
+        CHECK(xr_icall_add(calls,img.entry,entry,NULL)&&xr_icall_add(calls,0x11004,callee,NULL)&&xr_icall_seal(calls));
+        bool attached=xr_recomp_attach(&c,&img.initial_thread,&imports,calls);CHECK(attached);
+        if(attached){
+            uint32_t sp=g_esp;PUSH32(g_esp,0x123456u);RECOMP_ICALL(img.entry);
+            CHECK(g_esp==sp&&g_eax==0x13579bdf&&g_ebx==255&&g_esi==0x12345678&&g_edi>0&&g_ecx==img.initial_thread.fs);
+            CHECK(MEM32(0x12001)==0x12345778&&MEM32(0x12007)==0x12345768);
+            CHECK(MEMF(0x12013)==2.5f&&MEMD(0x12023)==3.5&&MEM64(0x12019)==UINT64_C(0x0102030405060708));
+            CHECK(MEM8(0x12010)==0);
+            unsigned char bytes[4];CHECK(xr_memory_read(mem,0x12001,bytes,4)&&bytes[0]==0x78&&bytes[1]==0x57&&bytes[2]==0x34&&bytes[3]==0x12);
+            xr_recomp_trace_snapshot(&trace);
+            CHECK(trace.count==3&&trace.index==3&&trace.targets[0]==img.entry&&trace.targets[1]==0xfe0001fc&&trace.targets[2]==0x11004);
+            PUSH32(g_esp,0x1234);CHECK(!xr_recomp_try_icall(0xfe003ffcu)&&g_esp==sp-4);g_esp=sp;
+            PUSH32(g_esp,0x1234);CHECK(!xr_recomp_try_icall(0x11100)&&g_esp==sp-4);g_esp=sp;
+            for(unsigned i=0;i<20;i++){PUSH32(g_esp,0x1234);RECOMP_ICALL(0x11004);}
+            xr_recomp_trace_snapshot(&trace);
+            CHECK(trace.count==25&&trace.index==25&&g_icall_count==25&&g_icall_trace_idx==25);
+            for(unsigned i=0;i<ICALL_TRACE_SIZE;i++)CHECK(trace.targets[i]==0x11004&&g_icall_trace[i]==0x11004);
+            CHECK(g_esp==sp);
+            CHECK(xr_recomp_detach(&c));
+        }
+    }xr_icall_destroy(calls);xr_nt_destroy(nt);
+    xr_xbe_unload(&img);CHECK(!img.memory&&xr_guest_load(mem,0x12001,4,&u)&&u==0);
+    CHECK(!g_xbox_mem_offset&&!g_xbox_code_lo&&!g_xbox_code_hi&&xr_recomp_image_available());
+    xr_recomp_trace_snapshot(&trace);CHECK(!trace.count&&!trace.index&&!trace.targets[0]);
+}
+static void bad(const char *path,XrMemory *mem){
+    XrXbeImage x={0};XrXbeDiagnostic d;uint64_t u;
+    build(false);fixture[0]='?';CHECK(load(path,mem,&x,&d)==XR_XBE_HEADER&&!x.memory);
+    build(false);le32(fixture+0x104,0x20000);CHECK(load(path,mem,&x,&d)==XR_XBE_HEADER);
+    build(false);le32(fixture+0x11c,0xffffffff);CHECK(load(path,mem,&x,&d)==XR_XBE_HEADER);
+    build(false);le32(fixture+0x10c,0xffffffff);CHECK(load(path,mem,&x,&d)==XR_XBE_HEADER);
+    build(false);le32(fixture+0x200+56+4,0x11080);CHECK(load(path,mem,&x,&d)==XR_XBE_SECTION&&d.detail==1);
+    build(false);le32(fixture+0x200+12,0xffffff00);CHECK(load(path,mem,&x,&d)==XR_XBE_SECTION);
+    build(false);le32(fixture+0x128,0x12000^0xa8fc57ab);CHECK(load(path,mem,&x,&d)==XR_XBE_ENTRY);
+    build(false);le32(fixture+0x154,0x12081^0x5b6d40b6);CHECK(load(path,mem,&x,&d)==XR_XBE_THUNK);
+    build(false);le32(fixture+0x580,0x80000fff);CHECK(load(path,mem,&x,&d)==XR_XBE_IMPORT&&d.detail==4095);
+    build(false);le32(fixture+0x154,0x120fc^0x5b6d40b6);le32(fixture+0x5fc,0x8000007f);CHECK(load(path,mem,&x,&d)==XR_XBE_THUNK);
+    build(false);le32(fixture+0x5a4,0x13004);CHECK(load(path,mem,&x,&d)==XR_XBE_TLS);
+    build(false);le32(fixture+0x5ac,0x120e0);le32(fixture+0x5e0,0x11000);CHECK(load(path,mem,&x,&d)==XR_XBE_TLS);
+    CHECK(!x.memory&&xr_guest_load(mem,0x12080,4,&u)&&u==0);
+    CHECK(!g_xbox_mem_offset&&!g_xbox_code_lo&&!g_xbox_code_hi&&xr_recomp_image_available());
+}
+static void minimal(const char *path,XrMemory *mem){
+    build(false);le32(fixture+0x12c,0);le32(fixture+0x154,0x5b6d40b6u);
+    le32(fixture+0x200+56*2,4); /* a second executable section, virtual/BSS only */
+    XrXbeImage x={0};XrXbeDiagnostic d;
+    CHECK(load(path,mem,&x,&d)==XR_XBE_OK);
+    CHECK(x.memory&&x.initial_thread.fs&&x.tls==0&&x.thunks==0&&x.thunk_count==0);
+    CHECK(g_xbox_code_lo==0x11000&&g_xbox_code_hi==0x14000);
+    xr_xbe_unload(&x);
+}
+int main(void){
+    WHBProcInit();if(!WHBMountSdCard()){WHBProcShutdown();return 2;}
+    const char *root=WHBGetSdCardMountPath();char path[512],file[512];
+    snprintf(path,sizeof path,"%s/xr-xbe-contract.txt",root);snprintf(file,sizeof file,"%s/xr-synthetic-fixture.xbe",root);
+    report=fopen(path,"w");XrMemory mem={0};CHECK(xr_memory_init(&mem));
+    if(mem.ram){good(file,&mem,root,false);good(file,&mem,root,true);bad(file,&mem);minimal(file,&mem);xr_memory_shutdown(&mem);}
+    remove(file);if(report){fprintf(report,"checks=%u\nfail=%u\n",checks,fail);fclose(report);}
+    WHBUnmountSdCard();WHBProcShutdown();return fail?1:0;
+}

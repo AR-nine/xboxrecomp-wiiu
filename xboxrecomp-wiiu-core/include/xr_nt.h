@@ -1,0 +1,63 @@
+#ifndef XR_NT_H
+#define XR_NT_H
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+typedef uint32_t XrNtStatus;
+typedef uint32_t XrHandle;
+typedef struct XrNt XrNt;
+#define XR_NT_OK UINT32_C(0)
+#define XR_NT_TIMEOUT UINT32_C(0x102)
+#define XR_NT_INVALID_HANDLE UINT32_C(0xc0000008)
+#define XR_NT_INVALID_PARAMETER UINT32_C(0xc000000d)
+#define XR_NT_NO_MEMORY UINT32_C(0xc0000017)
+#define XR_NT_ACCESS_DENIED UINT32_C(0xc0000022)
+#define XR_NT_NAME_NOT_FOUND UINT32_C(0xc0000034)
+#define XR_NT_NAME_COLLISION UINT32_C(0xc0000035)
+#define XR_NT_EOF UINT32_C(0xc0000011)
+#define XR_NT_IO_ERROR UINT32_C(0xc0000185)
+#define XR_NT_NOT_SUPPORTED UINT32_C(0xc00000bb)
+#define XR_NT_SEMAPHORE_LIMIT UINT32_C(0xc0000047)
+#define XR_NT_MAX_WAIT 64u
+enum { XR_FILE_READ=1, XR_FILE_WRITE=2 };
+enum { XR_FILE_OPEN=1, XR_FILE_CREATE=2, XR_FILE_OPEN_IF=3, XR_FILE_OVERWRITE=4, XR_FILE_OVERWRITE_IF=5 };
+typedef struct { const char *d, *t, *u, *z; } XrMounts;
+/* Host-side interface only: bridge must marshal guest pointers and structures.
+ * Destroy only after every user/waiter has stopped. Mount strings are copied. */
+XrNt *xr_nt_create(const XrMounts *mounts);
+/* app_root is an existing mounted host directory; maps game/T/U/Z subdirs.
+ * Caller provisions writable directories and owns the SD mount. */
+XrNt *xr_nt_create_app_mounts(const char *app_root);
+void xr_nt_destroy(XrNt *nt);
+XrNtStatus xr_nt_path(XrNt *nt,const char *guest,char *host,size_t capacity,bool write);
+XrNtStatus xr_nt_close(XrNt *nt,XrHandle handle);
+XrNtStatus xr_nt_create_event(XrNt *nt,bool manual,bool initial,XrHandle *out);
+XrNtStatus xr_nt_set_event(XrNt *nt,XrHandle handle,bool *previous);
+XrNtStatus xr_nt_reset_event(XrNt *nt,XrHandle handle,bool *previous);
+/* NULL = infinite; negative NT 100ns relative, zero poll. Positive absolute
+ * deadlines intentionally unsupported until guest wall clock is provided. */
+XrNtStatus xr_nt_wait(XrNt *nt,XrHandle handle,const int64_t *timeout);
+XrNtStatus xr_nt_create_semaphore(XrNt *nt,uint32_t initial,uint32_t maximum,XrHandle *out);
+XrNtStatus xr_nt_release_semaphore(XrNt *nt,XrHandle handle,uint32_t count,uint32_t *previous);
+/* WaitAny returns index (0..count-1); WaitAll returns zero. No partial consume. */
+XrNtStatus xr_nt_wait_many(XrNt *nt,const uint32_t *ids,unsigned count,bool keyed,bool all,const int64_t *timeout);
+XrNtStatus xr_ke_initialize_semaphore(XrNt *nt,uint32_t guest_address,uint32_t initial,uint32_t maximum);
+XrNtStatus xr_ke_release_semaphore(XrNt *nt,uint32_t guest_address,uint32_t count,uint32_t *previous);
+/* Ke-style address-keyed event registry; does not modify guest dispatcher header. */
+XrNtStatus xr_ke_initialize_event(XrNt *nt,uint32_t guest_address,bool manual,bool initial);
+XrNtStatus xr_ke_set_event(XrNt *nt,uint32_t guest_address,bool *previous);
+XrNtStatus xr_ke_reset_event(XrNt *nt,uint32_t guest_address,bool *previous);
+XrNtStatus xr_ke_wait_for_single_object(XrNt *nt,uint32_t guest_address,const int64_t *timeout);
+XrNtStatus xr_ke_remove_event(XrNt *nt,uint32_t guest_address);
+/* Synchronous regular files only. offset NULL uses per-object file cursor. */
+XrNtStatus xr_nt_create_file(XrNt *nt,const char *guest,unsigned access,unsigned disposition,XrHandle *out);
+XrNtStatus xr_nt_read_file(XrNt *nt,XrHandle handle,void *buffer,size_t bytes,const int64_t *offset,size_t *done);
+XrNtStatus xr_nt_write_file(XrNt *nt,XrHandle handle,const void *buffer,size_t bytes,const int64_t *offset,size_t *done);
+XrNtStatus xr_nt_flush_file(XrNt *nt,XrHandle handle);
+#ifdef __cplusplus
+}
+#endif
+#endif

@@ -1,0 +1,94 @@
+#include "hal/nv2a_gx2.h"
+#include <gx2/draw.h>
+#include <gx2/clear.h>
+#include <gx2/registers.h>
+#include <gx2/event.h>
+#include <gx2r/draw.h>
+#include <string.h>
+#include <math.h>
+static uint32_t le32(const uint8_t *p){return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;}
+static uint16_t le16(const uint8_t *p){return (uint16_t)(p[0]|(uint16_t)p[1]<<8);}
+static bool buffer_create(GX2RBuffer *b,uint32_t count,uint32_t size,GX2RResourceFlags bind){
+    b->flags=bind|GX2R_RESOURCE_USAGE_CPU_WRITE|GX2R_RESOURCE_USAGE_GPU_READ|GX2R_RESOURCE_USAGE_FORCE_MEM2;
+    b->elemSize=size;b->elemCount=count;
+    return GX2RCreateBuffer(b)!=0;
+}
+bool hal_nv2a_mesh_upload(HalNvMesh *o,const void *verts,size_t bytes,uint32_t vc,
+                         const void *indices,size_t ib,uint32_t ic,unsigned is){
+    if(!o||o->vertices.buffer||o->indices.buffer||!verts||!vc||vc>262144||bytes<(size_t)vc*40||
+       (ic&&(!indices||ic>1048576||(is!=2&&is!=4)||ib<(size_t)ic*is)))return false;
+    /* Check all index values before GPU allocation. */
+    const uint8_t *ix=indices;
+    for(uint32_t i=0;i<ic;i++){uint32_t v=is==2?le16(ix+i*2):le32(ix+i*4);if(v>=vc)return false;}
+    memset(o,0,sizeof *o);
+    if(!buffer_create(&o->vertices,vc,sizeof(HalNvVertex),GX2R_RESOURCE_BIND_VERTEX_BUFFER))goto fail;
+    HalNvVertex *v=GX2RLockBufferEx(&o->vertices,GX2R_RESOURCE_BIND_NONE);
+    if(!v)goto fail;
+    const uint8_t *src=verts;bool valid=true;
+    for(uint32_t i=0;i<vc;i++){
+        float values[10];
+        for(unsigned j=0;j<10;j++){
+            uint32_t bits=le32(src+(size_t)i*40+j*4);memcpy(&values[j],&bits,4);
+            if(!isfinite(values[j]))valid=false;
+        }
+        memcpy(v[i].pos,values,16);memcpy(v[i].uv,values+4,8);memcpy(v[i].color,values+6,16);
+    }
+    GX2RUnlockBufferEx(&o->vertices,GX2R_RESOURCE_BIND_NONE);
+    if(!valid)goto fail;
+    if(ic){
+        if(!buffer_create(&o->indices,ic,is,GX2R_RESOURCE_BIND_INDEX_BUFFER))goto fail;
+        void *p=GX2RLockBufferEx(&o->indices,GX2R_RESOURCE_BIND_NONE);if(!p)goto fail;
+        if(is==2){uint16_t *d=p;for(uint32_t i=0;i<ic;i++)d[i]=le16(ix+i*2);}
+        else{uint32_t *d=p;for(uint32_t i=0;i<ic;i++)d[i]=le32(ix+i*4);}
+        GX2RUnlockBufferEx(&o->indices,GX2R_RESOURCE_BIND_NONE);
+    }
+    o->vertex_count=vc;o->index_count=ic;o->index_size=is;return true;
+fail:
+    hal_nv2a_mesh_destroy(o);return false;
+}
+void hal_nv2a_mesh_destroy(HalNvMesh *m){
+    if(!m)return;
+    /* Safe when a queued GPU command still references the resource. */
+    if(m->vertices.buffer||m->indices.buffer)GX2DrawDone();
+    if(m->vertices.buffer)GX2RDestroyBufferEx(&m->vertices,GX2R_RESOURCE_BIND_NONE);
+    if(m->indices.buffer)GX2RDestroyBufferEx(&m->indices,GX2R_RESOURCE_BIND_NONE);
+    memset(m,0,sizeof *m);
+}
+bool hal_nv2a_draw(const HalNvMesh *m,const WHBGfxShaderGroup *shader,const HalNvDrawState *s,const float mvp[16]){
+    if(!m||!m->vertices.buffer||!shader||!shader->vertexShader||!shader->pixelShader||!s||!mvp||
+       s->primitive>HAL_NV_TRIANGLE_STRIP||(unsigned)s->depth_compare>7||(unsigned)s->alpha_compare>7||
+       (s->texture&&!s->texture->valid)||s->sampler_slot>15)return false;
+    uint32_t count=m->index_count?m->index_count:m->vertex_count;
+    if(count<3||(s->primitive==HAL_NV_TRIANGLES&&count%3))return false;
+    if(shader->vertexShader->mode!=shader->pixelShader->mode)return false;
+    GX2SetShaderMode(shader->vertexShader->mode);
+    GX2SetFetchShader(&shader->fetchShader);GX2SetVertexShader(shader->vertexShader);GX2SetPixelShader(shader->pixelShader);
+    GX2RBuffer transformed={0};bool clip=hal_gx2_clip_shader(shader->vertexShader);
+    if(clip){
+        if(!buffer_create(&transformed,m->vertex_count,sizeof(HalNvVertex),GX2R_RESOURCE_BIND_VERTEX_BUFFER))return false;
+        HalNvVertex *dest=GX2RLockBufferEx(&transformed,GX2R_RESOURCE_BIND_NONE);
+        if(!dest){GX2RDestroyBufferEx(&transformed,GX2R_RESOURCE_BIND_NONE);return false;}
+        const HalNvVertex *src=m->vertices.buffer;
+        for(unsigned i=0;i<m->vertex_count;i++){dest[i]=src[i];hal_mvp_transform(dest[i].pos,mvp,src[i].pos);}
+        GX2RUnlockBufferEx(&transformed,GX2R_RESOURCE_BIND_NONE);
+    }else if(!hal_gx2_mvp_bind(shader->vertexShader,"uModelViewProj",mvp))return false;
+    GX2SetCullOnlyControl(GX2_FRONT_FACE_CCW,FALSE,FALSE);
+    GX2SetDepthOnlyControl(s->depth_test,s->depth_write,s->depth_compare);
+    GX2SetAlphaTest(s->alpha_test,s->alpha_compare,s->alpha_ref);
+    hal_gx2_blend(s->blend);
+    if(s->texture)hal_gx2_texture_bind(s->texture,s->sampler_slot);
+    GX2RSetAttributeBuffer(clip?&transformed:(GX2RBuffer *)&m->vertices,0,sizeof(HalNvVertex),0);
+    GX2PrimitiveMode mode=s->primitive==HAL_NV_TRIANGLE_STRIP?GX2_PRIMITIVE_MODE_TRIANGLE_STRIP:GX2_PRIMITIVE_MODE_TRIANGLES;
+    if(m->index_count)GX2DrawIndexedEx(mode,count,m->index_size==2?GX2_INDEX_TYPE_U16:GX2_INDEX_TYPE_U32,m->indices.buffer,0,1);
+    else GX2DrawEx(mode,count,0,1);
+    if(clip){GX2DrawDone();GX2RDestroyBufferEx(&transformed,GX2R_RESOURCE_BIND_NONE);}
+    return true;
+}
+void hal_nv2a_clear(HalView view,bool color,bool depth,const float c[4],float d){
+    if(color&&c)WHBGfxClearColor(c[0],c[1],c[2],c[3]);
+    if(depth){GX2DepthBuffer *b=view==HAL_VIEW_PRIMARY?WHBGfxGetTVDepthBuffer():WHBGfxGetDRCDepthBuffer();
+        if(b)GX2ClearDepthStencilEx(b,d,0,GX2_CLEAR_FLAGS_DEPTH);}
+}
+void hal_nv2a_frame(HalFramePlan plan,HalDrawView draw,HalDrawOverlay overlay,void *ctx){
+    hal_gx2_frame(plan,draw,overlay,ctx);
+}

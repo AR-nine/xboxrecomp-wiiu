@@ -1,0 +1,126 @@
+#include "xr_default_main.h"
+#include "recomp_types.h"
+#include "xr_pb_exec.h"
+#include "hal/xboxrecomp_adapter.h"
+#include "apu_xaudio2.h"
+#include <whb/proc.h>
+#include <whb/sdcard.h>
+#include <stdarg.h>
+#include <stdatomic.h>
+
+static atomic_bool stop_requested,guest_done;
+bool xr_default_stop_requested(void){return atomic_load_explicit(&stop_requested,memory_order_acquire);}
+typedef struct {XrXbeImage *image;XrImports *imports;XrIcallTable *calls;} GuestJob;
+static int guest_run(void *arg){
+    GuestJob *j=arg;CPUContext cpu={0};XrGuestThread *t=&j->image->initial_thread;
+    int status=1;
+    if(xr_recomp_attach(&cpu,t,j->imports,j->calls)){
+        uint32_t sp=g_esp;
+        if(sp>=4&&xr_guest_store(t->memory,sp-4,4,0)){
+            g_esp=sp-4;
+            if(xr_recomp_try_icall(j->image->entry)&&g_esp==sp)status=0;
+        }
+        if(!xr_recomp_detach(&cpu))status=1;
+    }
+    atomic_store_explicit(&guest_done,true,memory_order_release);return status;
+}
+static void note(FILE *f,const char *format,...){
+    if(!f)return;
+    va_list args;va_start(args,format);vfprintf(f,format,args);va_end(args);fputc('\n',f);fflush(f);
+}
+static bool join_path(char *out,size_t cap,const char *a,const char *b){
+    if(!a||!*a||!b||!*b)return false;
+    int n=snprintf(out,cap,"%s%s%s",a,a[strlen(a)-1]=='/'?"":"/",b);
+    return n>=0&&(size_t)n<cap;
+}
+static bool relative(const char *p){
+    if(!p||!*p||*p=='/'||strchr(p,'\\')||strchr(p,':'))return false;
+    while(*p){size_t n=strcspn(p,"/");if(!n||(n==1&&p[0]=='.')||(n==2&&p[0]=='.'&&p[1]=='.'))return false;p+=n;if(*p)p++;}
+    return true;
+}
+int main(int argc,char **argv){
+    (void)argc;(void)argv;const XrDefaultProgram *p=&xr_default_program;
+    XrMemory memory={0};XrXbeImage image={0};XrNt *nt=NULL;XrIcallTable *calls=NULL;NV2AState *gpu=NULL;XrThread *worker=NULL;
+    WHBGfxShaderGroup shader={0};bool mounted=false,gx=false,input=false,ax=false,shader_ok=false,exec=false,backend=false;
+    FILE *log=NULL,*file=NULL;int result=1,guest_status=1;unsigned frames=0,presented=0;
+    char root[512],path[512],log_path[512];
+    atomic_store(&stop_requested,false);atomic_store(&guest_done,false);
+    WHBProcInit();
+    if(!WHBMountSdCard())goto cleanup;
+    mounted=true;
+    const char *sd=WHBGetSdCardMountPath();
+    if(!relative(p->app_relative)||!join_path(root,sizeof root,sd,p->app_relative)||!join_path(log_path,sizeof log_path,root,"xr-default-main.log"))goto cleanup;
+    log=fopen(log_path,"w");if(!log)goto cleanup;
+    note(log,"sd=1 app=%s",root);
+    if(!p->register_functions||!p->function_capacity||!p->xbe_path||!p->viewport_width||!p->viewport_height){note(log,"error=program_contract");goto cleanup;}
+    nt=xr_nt_create_app_mounts(root);
+    if(!nt||xr_nt_path(nt,p->xbe_path,path,sizeof path,false)!=XR_NT_OK){note(log,"error=vfs");goto cleanup;}
+    if(!xr_memory_init(&memory)){note(log,"error=mem2");goto cleanup;}note(log,"ram=64MiB");
+    file=fopen(path,"rb");if(!file){note(log,"error=xbe_open");goto cleanup;}
+    XrXbeDiagnostic d;XrXbeStatus st=xr_xbe_load(file,&memory,&image,&d);fclose(file);file=NULL;
+    note(log,"xbe=%s detail=%08x",xr_xbe_status_name(st),d.detail);
+    if(st!=XR_XBE_OK)goto cleanup;
+    note(log,"entry=%08x thunks=%u tls=%08x",image.entry,image.thunk_count,image.tls);
+    calls=xr_icall_create(p->function_capacity);
+    if(!calls||!p->register_functions(&image,calls)||!xr_icall_seal(calls)){note(log,"error=dispatch_registration");goto cleanup;}
+    note(log,"dispatch=sealed");
+    gx=hal_gx2_init();if(!gx){note(log,"error=gx2");goto cleanup;}
+    hal_input_init();input=true;
+    hal_xr_audio_prepare();ax=xa2_init()!=0;if(!ax){note(log,"error=ax");goto cleanup;}
+    shader_ok=hal_xr_shader_load(&shader);gpu=xr_nv2a_create(&memory);
+    if(!shader_ok||!gpu){note(log,"error=nv2a_init");goto cleanup;}
+    exec=xr_pb_init(&memory,gpu);if(!exec){note(log,"error=nv2a_executor");goto cleanup;}
+    HalXrNvConfig cfg={.context=&memory,.read=xr_memory_read,.width=p->viewport_width,.height=p->viewport_height,.shader=&shader};
+    backend=hal_xr_nv2a_register(&cfg);if(!backend){note(log,"error=nv2a_backend");goto cleanup;}
+    xr_memory_bind(&memory,xr_nv2a_bus(gpu),(XrMmioDevice){0});
+    note(log,"gx2=1 input=1 ax=1 nv2a_subset=1");
+    XrImports imports={&memory,nt,image.pages};GuestJob job={&image,&imports,calls};
+    worker=xr_thread_start(guest_run,&job,512*1024,16);
+    if(!worker){note(log,"error=thread_create");goto cleanup;}
+    note(log,"guest_thread=started");HalDisplayState state=hal_display_init();
+    for(;;){
+        bool running=WHBProcIsRunning()!=0;
+        if(!running){atomic_store_explicit(&stop_requested,true,memory_order_release);}
+        uint64_t start=xr_monotonic_ns();
+        if(running){
+            HalMode mode=p->mode?p->mode(p->context):HAL_SINGLE;
+            hal_display_mode(&state,mode==HAL_TWO_PLAYER?HAL_TWO_PLAYER:HAL_SINGLE);
+            HalInputSnapshot snapshot=hal_input_poll(0);
+            HalFramePlan plan=hal_display_plan(&state);HalTouchEvent touch=hal_input_touch(&state,&snapshot);
+            if(p->input)p->input(&snapshot,plan,touch,p->context);
+            hal_xr_audio_pump();
+            if(hal_xr_nv2a_present(plan,p->draw_extra,p->overlay,p->context))presented++;
+            else if(!frames)hal_gx2_frame(plan,p->draw_extra,p->overlay,p->context);
+            frames++;
+        }
+        if(atomic_load_explicit(&guest_done,memory_order_acquire))break;
+        uint64_t elapsed=xr_monotonic_ns()-start;
+        if(elapsed<16666667u)xr_sleep_ns(16666667u-elapsed);
+    }
+    if(!xr_thread_join(&worker,&guest_status)){note(log,"error=thread_join");goto cleanup;}
+    /* Guest may publish a final frame just after the preceding poll. */
+    if(!xr_default_stop_requested()&&hal_xr_nv2a_present(hal_display_plan(&state),p->draw_extra,p->overlay,p->context))presented++;
+    HalXrNvStats stats=hal_xr_nv2a_stats();
+    note(log,"guest_return=%d frames=%u presented=%u accepted=%u rejected=%u render_errors=%u",
+         guest_status,frames,presented,stats.accepted,stats.rejected,stats.render_errors);
+    result=guest_status||stats.rejected||stats.render_errors||xr_pb_faulted()?1:0;
+cleanup:
+    atomic_store_explicit(&stop_requested,true,memory_order_release);
+    if(worker&&!xr_thread_join(&worker,&guest_status)){
+        /* No safe way to reclaim live guest objects. Stop rather than UAF. */
+        note(log,"fatal=guest_join_failed");abort();
+    }
+    if(file)fclose(file);
+    if(memory.ram)xr_memory_bind(&memory,(XrMmioDevice){0},(XrMmioDevice){0});
+    if(backend)hal_xr_nv2a_unregister();
+    if(exec)xr_pb_shutdown();
+    if(gpu)xr_nv2a_destroy(gpu);
+    if(shader_ok)hal_xr_shader_free(&shader);
+    if(ax)xa2_shutdown();
+    if(input)hal_input_shutdown();
+    if(gx)hal_gx2_shutdown();
+    xr_icall_destroy(calls);xr_xbe_unload(&image);xr_nt_destroy(nt);xr_memory_shutdown(&memory);
+    note(log,"exit=%d",result);if(log)fclose(log);
+    if(mounted)WHBUnmountSdCard();
+    WHBProcShutdown();return result;
+}

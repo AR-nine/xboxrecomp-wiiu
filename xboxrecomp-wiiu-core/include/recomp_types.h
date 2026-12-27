@@ -1,0 +1,157 @@
+#ifndef RECOMP_TYPES_H
+#define RECOMP_TYPES_H
+#define XR_CAFEOS_REGISTER_ABI 1
+/* Generated-C ABI subset for devkitPPC GCC.
+ * GCC reverse scalar storage order supplies real C lvalues for RAM only. */
+#include "xr_icall.h"
+#include "xr_recomp_diagnostics.h"
+#include "xr_recomp_services.h"
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#ifdef __cplusplus
+#error "Use the C ABI with GCC C; for C++ use xr_guest_ref.hpp"
+#endif
+#if !defined(__GNUC__) || defined(__clang__)
+#error "The Wii U C ABI requires GCC scalar_storage_order"
+#endif
+/* Register byte representation is x86 little endian, including cross-width
+ * aliases (q[0], u[0], f[0], byte[0]). Do not take scalar field addresses. */
+typedef union __attribute__((scalar_storage_order("little-endian"))) {
+    float f[4];double d[2];uint32_t u[4];int32_t i[4];uint64_t q[2];
+    uint8_t ub[16];int8_t b[16];uint16_t uw[8];int16_t w[8];int64_t sq[2];
+} RecompXmm;
+typedef union __attribute__((scalar_storage_order("little-endian"))) {
+    int8_t b[8];uint8_t ub[8];int16_t w[4];uint16_t uw[4];int32_t d[2];uint32_t ud[2];uint64_t q;
+} RecompMmx;
+typedef struct {
+    XrGuestThread *thread;XrImports *imports;XrIcallTable *calls;
+    double fp_stack[8];int fp_top,df,fp_cmp;uint32_t seh_ebp;
+    uint16_t fp_control_word,fp_cc;
+    RecompXmm xmm[8];RecompMmx mm[8];
+    unsigned diagnostic_count;char diagnostic[256];
+} CPUContext;
+/* Dedicated application thread-specific slot; attach/detach on same thread. */
+bool xr_recomp_attach(CPUContext *context,XrGuestThread *thread,XrImports *imports,XrIcallTable *calls);
+bool xr_recomp_detach(CPUContext *context);
+CPUContext *xr_recomp_current(void);
+enum {XR_REG_EAX,XR_REG_ECX,XR_REG_EDX,XR_REG_ESP,XR_REG_EBX,XR_REG_ESI,XR_REG_EDI,XR_REG_EBP,XR_REG_FS,XR_REG_EFLAGS};
+uint32_t *xr_recomp_reg(unsigned reg);
+void *xr_recomp_ram(uint32_t address,size_t size);
+void *xr_recomp_host_span(uintptr_t pointer,size_t size);
+/* Byte spans only; casting a returned address to a native multibyte scalar
+ * pointer does not reverse endianness. Typed helpers require full extent. */
+#define XBOX_PTR(a) ((uintptr_t)xr_recomp_ram((uint32_t)(a),1))
+#define XBOX_PTR_BYTES(a,n) xr_recomp_ram((uint32_t)(a),(size_t)(n))
+enum {XR_AT_ADD,XR_AT_OR,XR_AT_AND,XR_AT_XOR,XR_AT_XCHG,XR_AT_CAS};
+uint64_t xr_recomp_atomic(uintptr_t p,unsigned width,unsigned op,uint64_t compare,uint64_t value);
+bool xr_recomp_try_icall(uint32_t target);
+void xr_recomp_icall(uint32_t target);
+uint32_t xbox_MmioLoad(uint32_t va,int size);
+void xbox_MmioStore(uint32_t va,uint32_t value,int size);
+#define XR_LE_FIELD(name,type) typedef struct __attribute__((packed,may_alias,scalar_storage_order("little-endian"))) {type value;} name
+XR_LE_FIELD(XrLEU8,uint8_t);XR_LE_FIELD(XrLEU16,uint16_t);XR_LE_FIELD(XrLEU32,uint32_t);XR_LE_FIELD(XrLEU64,uint64_t);
+XR_LE_FIELD(XrLES8,int8_t);XR_LE_FIELD(XrLES16,int16_t);XR_LE_FIELD(XrLES32,int32_t);XR_LE_FIELD(XrLES64,int64_t);
+XR_LE_FIELD(XrLEFloat,float);XR_LE_FIELD(XrLEDouble,double);
+#undef XR_LE_FIELD
+#define XBOX_PTR_TYPED(t,a) ((volatile t *)xr_recomp_ram((uint32_t)(a),sizeof(t)))
+#define XR_MEM_FIELD(t,a) (XBOX_PTR_TYPED(t,a)->value)
+#define MEM8(a) XR_MEM_FIELD(XrLEU8,a)
+#define MEM16(a) XR_MEM_FIELD(XrLEU16,a)
+#define MEM32(a) XR_MEM_FIELD(XrLEU32,a)
+#define MEM64(a) XR_MEM_FIELD(XrLEU64,a)
+#define SMEM8(a) XR_MEM_FIELD(XrLES8,a)
+#define SMEM16(a) XR_MEM_FIELD(XrLES16,a)
+#define SMEM32(a) XR_MEM_FIELD(XrLES32,a)
+#define SMEM64(a) XR_MEM_FIELD(XrLES64,a)
+#define MEMF(a) XR_MEM_FIELD(XrLEFloat,a)
+#define MEMD(a) XR_MEM_FIELD(XrLEDouble,a)
+#define MMIO_RD8(a) ((uint8_t)xbox_MmioLoad((uint32_t)(a),1))
+#define MMIO_RD16(a) ((uint16_t)xbox_MmioLoad((uint32_t)(a),2))
+#define MMIO_RD32(a) xbox_MmioLoad((uint32_t)(a),4)
+#define MMIO_WR8(a,v) xbox_MmioStore((uint32_t)(a),(uint8_t)(v),1)
+#define MMIO_WR16(a,v) xbox_MmioStore((uint32_t)(a),(uint16_t)(v),2)
+#define MMIO_WR32(a,v) xbox_MmioStore((uint32_t)(a),(uint32_t)(v),4)
+#define g_eax (*xr_recomp_reg(XR_REG_EAX))
+#define g_ecx (*xr_recomp_reg(XR_REG_ECX))
+#define g_edx (*xr_recomp_reg(XR_REG_EDX))
+#define g_esp (*xr_recomp_reg(XR_REG_ESP))
+#define g_ebx (*xr_recomp_reg(XR_REG_EBX))
+#define g_esi (*xr_recomp_reg(XR_REG_ESI))
+#define g_edi (*xr_recomp_reg(XR_REG_EDI))
+#define g_ebp (*xr_recomp_reg(XR_REG_EBP))
+#define g_fs_base (*xr_recomp_reg(XR_REG_FS))
+#define XBOX_FS_BASE g_fs_base
+#define g_eflags (*xr_recomp_reg(XR_REG_EFLAGS))
+#define g_fp_stack (xr_recomp_current()->fp_stack)
+#define g_fp_top (xr_recomp_current()->fp_top)
+#define g_df (xr_recomp_current()->df)
+#define g_seh_ebp (xr_recomp_current()->seh_ebp)
+#define g_fp_cmp (xr_recomp_current()->fp_cmp)
+#define g_fp_control_word (xr_recomp_current()->fp_control_word)
+#define g_fp_cc (xr_recomp_current()->fp_cc)
+#define g_xmm0 (xr_recomp_current()->xmm[0])
+#define g_xmm1 (xr_recomp_current()->xmm[1])
+#define g_xmm2 (xr_recomp_current()->xmm[2])
+#define g_xmm3 (xr_recomp_current()->xmm[3])
+#define g_xmm4 (xr_recomp_current()->xmm[4])
+#define g_xmm5 (xr_recomp_current()->xmm[5])
+#define g_xmm6 (xr_recomp_current()->xmm[6])
+#define g_xmm7 (xr_recomp_current()->xmm[7])
+#define g_mm0 (xr_recomp_current()->mm[0])
+#define g_mm1 (xr_recomp_current()->mm[1])
+#define g_mm2 (xr_recomp_current()->mm[2])
+#define g_mm3 (xr_recomp_current()->mm[3])
+#define g_mm4 (xr_recomp_current()->mm[4])
+#define g_mm5 (xr_recomp_current()->mm[5])
+#define g_mm6 (xr_recomp_current()->mm[6])
+#define g_mm7 (xr_recomp_current()->mm[7])
+#define PUSH32(sp,val) do {uint32_t _xr_v=(uint32_t)(val);(sp)-=4;MEM32(sp)=_xr_v;}while(0)
+#define POP32(sp,dst) do {(dst)=MEM32(sp);(sp)+=4;}while(0)
+#define BSWAP16(v) __builtin_bswap16((uint16_t)(v))
+#define BSWAP32(v) __builtin_bswap32((uint32_t)(v))
+#define RECOMP_PARITY8(v) (!__builtin_parity((uint8_t)(v)))
+#define RECOMP_DF_STEP(n) (g_df?-(int32_t)(n):(int32_t)(n))
+#define RECOMP_EFL_WRITABLE 0x00247fd5u
+static inline uint32_t recomp_pushfd(uint32_t known,uint32_t bits){return (g_eflags&~(known|0x400u))|(bits&known)|2u|(g_df?0x400u:0u);}
+static inline void recomp_popfd(uint32_t v){g_eflags=(v&RECOMP_EFL_WRITABLE)|2u;g_df=(v>>10)&1u;}
+#define RECOMP_ICALL(v) xr_recomp_icall((uint32_t)(v))
+#define ICALL(v) RECOMP_ICALL(v)
+/* A direct translated call already has its guest return address on the stack.
+ * The callee owns RET, just as in the uninstrumented desktop ABI. */
+#define RECOMP_ABI_CALL(va,fn) do {(void)(va);(fn)();}while(0)
+#define RECOMP_ITAIL(v) RECOMP_ICALL(v)
+#define RECOMP_SPIN_WAIT(va) do {if(__atomic_load_n(&g_xbox_spin_sleep,__ATOMIC_RELAXED)||__atomic_load_n(&g_xbox_irq_pending,__ATOMIC_RELAXED))xbox_SpinWait((uint32_t)(va));}while(0)
+#define RECOMP_UNIMPL(text,va) recomp_unimpl((text),(uint32_t)(va))
+/* Unknown targets are fatal, never a fabricated success. */
+#define RECOMP_ICALL_SAFE(v,sp) do {(void)(sp);RECOMP_ICALL(v);}while(0)
+#define RECOMP_ICALL_SAFE_AT(v,sp,site) do {(void)(site);RECOMP_ICALL_SAFE(v,sp);}while(0)
+#include "xr_recomp_math.h"
+#include "xr_recomp_intrinsics.h"
+#include "xr_recomp_atomic.h"
+#ifdef RECOMP_GENERATED_CODE
+#define eax g_eax
+#define ecx g_ecx
+#define edx g_edx
+#define esp g_esp
+#define ebx g_ebx
+#define esi g_esi
+#define edi g_edi
+#define xmm0 g_xmm0
+#define xmm1 g_xmm1
+#define xmm2 g_xmm2
+#define xmm3 g_xmm3
+#define xmm4 g_xmm4
+#define xmm5 g_xmm5
+#define xmm6 g_xmm6
+#define xmm7 g_xmm7
+#define mm0 g_mm0
+#define mm1 g_mm1
+#define mm2 g_mm2
+#define mm3 g_mm3
+#define mm4 g_mm4
+#define mm5 g_mm5
+#define mm6 g_mm6
+#define mm7 g_mm7
+#endif
+#endif

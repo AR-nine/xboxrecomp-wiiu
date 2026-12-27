@@ -1,0 +1,82 @@
+#include "xr_imports.h"
+#include "xr_nv2a_port.h"
+#include "xr_apu_port.h"
+#include "xr_device_sync.h"
+#include "hal/xboxrecomp_adapter.h"
+#include "apu_xaudio2.h"
+#include <whb/proc.h>
+#include <whb/sdcard.h>
+#include <coreinit/event.h>
+#include <string.h>
+static FILE *report;static unsigned checks,fail;
+#define CHECK(x) do{checks++;if(!(x)){fail++;if(report)fprintf(report,"FAIL %d: %s\n",__LINE__,#x);}}while(0)
+static unsigned methods;static uint32_t last_method,last_param;
+static bool method(void *ctx,uint32_t sub,uint32_t m,uint32_t p){if(ctx!=&methods||sub!=2||m==0x100)return false;methods++;last_method=m;last_param=p;return true;}
+static int samples;static int16_t left,right;
+static int pcm(const int16_t *p,int n){samples+=n;left=p[0];right=p[1];return 1;}
+static bool invoke(XrImports *r,unsigned ord,const uint32_t *a,unsigned n,uint32_t *result){
+    XrImportFrame f={0,0x1000};for(unsigned i=0;i<n;i++)if(!xr_guest_store(r->memory,f.esp+4*i,4,a[i]))return false;
+    if(!xr_import_dispatch(r,ord,&f)||f.esp!=0x1000+4*n)return false;*result=f.eax;return true;
+}
+typedef struct {XrNt *nt;uint32_t ids[2];OSEvent ready;XrNtStatus result;} WaitJob;
+static int wait_job(void *arg){WaitJob *j=arg;int64_t timeout=-10000000;OSSignalEvent(&j->ready);j->result=xr_nt_wait_many(j->nt,j->ids,2,false,true,&timeout);return 0;}
+typedef struct {XrDeviceCond cond;OSMutex mutex;OSEvent ready;bool result;} CondJob;
+static int cond_job(void *arg){CondJob *j=arg;uint32_t ms=500;OSLockMutex(&j->mutex);OSSignalEvent(&j->ready);j->result=xr_device_cond_wait(&j->cond,&j->mutex,&ms);OSUnlockMutex(&j->mutex);return 0;}
+int main(void){WHBProcInit();if(!WHBMountSdCard()){WHBProcShutdown();return 2;}
+    char path[512];const char *root=WHBGetSdCardMountPath();snprintf(path,sizeof path,"%s/xr-runtime-subset.txt",root);report=fopen(path,"w");
+    XrMemory mem={0};CHECK(xr_memory_init(&mem));XrMounts mounts={root,root,root,root};XrNt *nt=xr_nt_create(&mounts);CHECK(nt!=NULL);
+    XrGuestPages *pages=xr_pages_create(&mem,0x200000,0x200000);CHECK(pages!=NULL);
+    if(!mem.ram||!nt||!pages)goto finish;
+    uint32_t a=0,b=0,n=0;uint64_t v=0;
+    CHECK(xr_pages_alloc(pages,0,4097,65536,true,&a,&n)&&a==0x80200000&&n==8192);
+    CHECK(xr_pages_alloc(pages,0,4096,4096,false,&b,&n)&&b==0x202000&&n==4096);
+    CHECK(xr_guest_store(&mem,a,4,0xdeadbeef)&&xr_guest_load(&mem,a&0x7fffffff,4,&v)&&v==0xdeadbeef);
+    CHECK(!xr_pages_free(pages,a+4096,true));CHECK(!xr_pages_free(pages,a,false));CHECK(xr_pages_free(pages,a,true));
+    CHECK(!xr_pages_free(pages,a,true));CHECK(xr_pages_alloc(pages,0,4096,4096,true,&a,NULL));CHECK(xr_guest_load(&mem,a,4,&v)&&v==0);CHECK(xr_pages_free(pages,a,true));CHECK(xr_pages_free(pages,b,false));
+    CHECK(!xr_pages_alloc(pages,0,0x201000,4096,false,&a,NULL));
+    XrHandle sem=0,ev=0;int64_t poll=0;uint32_t prev=0;
+    CHECK(xr_nt_create_semaphore(nt,1,2,&sem)==XR_NT_OK);CHECK(xr_nt_create_event(nt,false,false,&ev)==XR_NT_OK);
+    uint32_t ids[]={sem,ev};CHECK(xr_nt_wait_many(nt,ids,2,false,true,&poll)==XR_NT_TIMEOUT);
+    CHECK(xr_nt_wait(nt,sem,&poll)==XR_NT_OK);CHECK(xr_nt_wait(nt,sem,&poll)==XR_NT_TIMEOUT);
+    CHECK(xr_nt_release_semaphore(nt,sem,2,&prev)==XR_NT_OK&&prev==0);CHECK(xr_nt_release_semaphore(nt,sem,1,&prev)==XR_NT_SEMAPHORE_LIMIT);
+    CHECK(xr_nt_set_event(nt,ev,NULL)==XR_NT_OK);CHECK(xr_nt_wait_many(nt,ids,2,false,true,&poll)==XR_NT_OK);
+    CHECK(xr_nt_set_event(nt,ev,NULL)==XR_NT_OK);CHECK(xr_nt_wait_many(nt,ids,2,false,false,&poll)==0);CHECK(xr_nt_wait_many(nt,ids,2,false,false,&poll)==1);
+    CHECK(xr_nt_wait_many(nt,ids,2,false,false,&poll)==XR_NT_TIMEOUT);
+    uint32_t dup[]={sem,sem};CHECK(xr_nt_wait_many(nt,dup,2,false,true,&poll)==XR_NT_INVALID_PARAMETER);
+    WaitJob w={.nt=nt,.ids={sem,ev}};OSInitEvent(&w.ready,false,OS_EVENT_MODE_MANUAL);XrThread *t=xr_thread_start(wait_job,&w,65536,16);CHECK(t!=NULL);
+    if(t){OSWaitEvent(&w.ready);CHECK(xr_nt_set_event(nt,ev,NULL)==XR_NT_OK);CHECK(xr_nt_release_semaphore(nt,sem,1,NULL)==XR_NT_OK);CHECK(xr_thread_join(&t,NULL)&&w.result==XR_NT_OK);}
+    CHECK(xr_nt_close(nt,sem)==XR_NT_OK);CHECK(xr_nt_close(nt,ev)==XR_NT_OK);
+    CondJob cj={0};xr_device_cond_init(&cj.cond);OSInitMutex(&cj.mutex);OSInitEvent(&cj.ready,false,OS_EVENT_MODE_MANUAL);
+    OSLockMutex(&cj.mutex);uint32_t ms=2;uint64_t before=xr_monotonic_ns();CHECK(!xr_device_cond_wait(&cj.cond,&cj.mutex,&ms));CHECK(xr_monotonic_ns()>=before+1000000);OSUnlockMutex(&cj.mutex);
+    t=xr_thread_start(cond_job,&cj,65536,16);CHECK(t!=NULL);if(t){OSWaitEvent(&cj.ready);OSLockMutex(&cj.mutex);xr_device_cond_signal(&cj.cond,false);OSUnlockMutex(&cj.mutex);CHECK(xr_thread_join(&t,NULL)&&cj.result);}
+    XrImports r={&mem,nt,pages};uint32_t res=0;CHECK(xr_import_ordinal("NtClose")==187&&xr_import_ordinal("NoSuchImport")==0);
+    CHECK(invoke(&r,165,(uint32_t[]){4096},1,&res)&&res==0x80200000);CHECK(invoke(&r,171,(uint32_t[]){res},1,&res)&&res==0);
+    CHECK(xr_guest_store(&mem,0x1200,4,0)&&xr_guest_store(&mem,0x1204,4,6000));
+    CHECK(invoke(&r,184,(uint32_t[]){0x1200,0,0x1204,0x3000,4},5,&res)&&res==0);CHECK(xr_guest_load(&mem,0x1204,4,&v)&&v==8192);
+    CHECK(xr_guest_store(&mem,0x1204,4,0));CHECK(invoke(&r,199,(uint32_t[]){0x1200,0x1204,0x8000},3,&res)&&res==0);
+    CHECK(invoke(&r,189,(uint32_t[]){0x1220,0,1,1},4,&res)&&res==0);CHECK(xr_guest_load(&mem,0x1220,4,&v));ev=(XrHandle)v;
+    CHECK(xr_guest_store(&mem,0x1230,8,0));CHECK(invoke(&r,233,(uint32_t[]){ev,0,0x1230},3,&res)&&res==0);
+    CHECK(invoke(&r,233,(uint32_t[]){ev,0,0x1230},3,&res)&&res==XR_NT_TIMEOUT);CHECK(invoke(&r,187,(uint32_t[]){ev},1,&res)&&res==0);
+    XrImportFrame unknown={0x12345678,0x1000};CHECK(!xr_import_dispatch(&r,65535,&unknown)&&unknown.esp==0x1000&&unknown.eax==0x12345678);
+    NV2AState *gpu=xr_nv2a_create(&mem);CHECK(gpu!=NULL);
+    if(gpu){xr_memory_bind(&mem,xr_nv2a_bus(gpu),(XrMmioDevice){0});
+        CHECK(xr_guest_load(&mem,XR_NV2A_BASE,4,&v)&&v==0x02a000a3);CHECK(xr_guest_load(&mem,XR_NV2A_BASE+0x1800,4,&v)&&v==0x02a010de);
+        CHECK(xr_guest_store(&mem,XR_NV2A_BASE+0x2140,4,0x123));CHECK(xr_guest_load(&mem,XR_NV2A_BASE+0x2140,4,&v)&&v==0x123);
+        CHECK(!xr_guest_load(&mem,XR_NV2A_BASE+1,4,&v));CHECK(!xr_guest_load(&mem,XR_NV2A_BASE+0x800000,4,&v));
+        xr_nv2a_set_method_sink(gpu,method,&methods);uint32_t words=0;
+        CHECK(xr_guest_store(&mem,0x4000,4,(2u<<18)|(2u<<13)|0x200));CHECK(xr_guest_store(&mem,0x4004,4,0x12345678));CHECK(xr_guest_store(&mem,0x4008,4,0xaabbccdd));
+        CHECK(xr_nv2a_walk(gpu,&mem,0x4000,0x4100,0x4000,0x400c,16,&words)==XR_PB_DONE&&words==3&&methods==2&&last_method==0x204&&last_param==0xaabbccdd);
+        CHECK(xr_guest_store(&mem,0x4000,4,0x4001));CHECK(xr_nv2a_walk(gpu,&mem,0x4000,0x4100,0x4000,0x400c,8,&words)==XR_PB_LIMIT&&words==8);
+        CHECK(xr_guest_store(&mem,0x4000,4,0x4201));CHECK(xr_nv2a_walk(gpu,&mem,0x4000,0x4100,0x4000,0x400c,8,&words)==XR_PB_BAD_ADDRESS);
+        CHECK(xr_guest_store(&mem,0x4000,4,(1u<<18)|(2u<<13)|0x100));CHECK(xr_nv2a_walk(gpu,&mem,0x4000,0x4100,0x4000,0x4008,8,&words)==XR_PB_SINK_REJECTED);
+        xr_memory_bind(&mem,(XrMmioDevice){0},(XrMmioDevice){0});xr_nv2a_destroy(gpu);
+    }
+    uint8_t sample[]={0x34,0x12,0x00,0x80};CHECK(xr_apu_dma_write(&mem,0x80005001,sample,sizeof sample));
+    CHECK(xr_apu_submit_pcm(&mem,0x5001,1,pcm)&&samples==1&&left==0x1234&&right==-32768);
+    CHECK(!xr_apu_dma_write(&mem,XR_APU_BASE,sample,4));CHECK(!xr_apu_dma_read(&mem,XR_RAM_BYTES-1,sample,4));
+    float bins[32][32]={{0}};CHECK(xr_apu_submit_bins(&bins[0][0],32,32,pcm)&&samples==33&&left==0&&right==0);
+    hal_xr_audio_prepare();bool audio=xa2_init()!=0;CHECK(audio);if(audio){for(unsigned i=0;i<16;i++)CHECK(xr_apu_submit_bins(&bins[0][0],32,32,xa2_submit_samples));
+        CHECK(xa2_queued_samples()>0);xa2_expect_drain();for(unsigned i=0;i<30;i++){hal_xr_audio_pump();xr_sleep_ns(2000000);}CHECK(xa2_samples_played()>0);xa2_shutdown();}
+finish:
+    xr_pages_destroy(pages);xr_nt_destroy(nt);xr_memory_shutdown(&mem);if(report){fprintf(report,"checks=%u\nfail=%u\n",checks,fail);fclose(report);}WHBUnmountSdCard();WHBProcShutdown();return fail?1:0;
+}

@@ -1,0 +1,56 @@
+#include "xr_icall.h"
+#include <stdlib.h>
+#include <string.h>
+#define TOKEN UINT32_C(0xfe000000)
+#define TOKEN_END UINT32_C(0xfe004000)
+static bool valid_slot(OSThreadSpecificID s){return s>=OS_THREAD_SPECIFIC_0&&s<=OS_THREAD_SPECIFIC_13;}
+bool xr_guest_attach(XrGuestThread *t,OSThreadSpecificID s){if(!t||!t->fs||!valid_slot(s)||OSGetThreadSpecific(s))return false;OSSetThreadSpecific(s,t);return true;}
+bool xr_guest_detach(XrGuestThread *t,OSThreadSpecificID s){if(!t||!valid_slot(s)||OSGetThreadSpecific(s)!=t)return false;OSSetThreadSpecific(s,NULL);return true;}
+XrGuestThread *xr_guest_current(OSThreadSpecificID s){return valid_slot(s)?OSGetThreadSpecific(s):NULL;}
+static bool init_thread(XrGuestThread *t,XrMemory *m,XrGuestPages *pages,uint32_t stack_bytes,uint32_t src,uint32_t bytes,uint32_t zeros,bool xbe){
+    if(!t||t->fs||!m||!pages||bytes>65536||zeros>65536-bytes||stack_bytes<32768||stack_bytes>8*1024*1024||bytes+zeros>stack_bytes-16384)return false;
+    void *from=bytes?xr_ram_span(m,src,bytes):NULL;if(bytes&&(!src||!from))return false;
+    uint32_t stack=0,actual=0,pcr=0;if(!xr_pages_alloc(pages,0,stack_bytes,4096,false,&stack,&actual))return false;
+    if(!xr_pages_alloc(pages,0,4096,4096,false,&pcr,NULL)){xr_pages_free(pages,stack,false);return false;}
+    uint32_t top=stack+actual,tls=top-(((bytes+zeros+15)&~15u)+(xbe?4:0)),prcb=pcr+0x400,kthread=pcr+0x800;
+    if(bytes)memmove(xr_ram_span(m,tls,bytes),from,bytes);
+    memset(t,0,sizeof *t);t->memory=m;t->pages=pages;t->stack=stack;t->stack_size=actual;t->fs=t->pcr=pcr;t->prcb=prcb;t->kthread=kthread;t->tls=tls;t->frame.esp=tls;t->eflags=0x202;
+    xr_guest_store(m,pcr,4,0xffffffffu);xr_guest_store(m,pcr+4,4,top);xr_guest_store(m,pcr+8,4,stack);
+    xr_guest_store(m,pcr+0x18,4,pcr);xr_guest_store(m,pcr+0x20,4,prcb);xr_guest_store(m,pcr+0x28,4,kthread);
+    xr_guest_store(m,kthread+0x28,4,tls);if(xbe)xr_guest_store(m,tls,4,pcr+0xc00);return true;
+}
+bool xr_thread_guest_init(XrGuestThread *t,XrMemory *m,XrGuestPages *pages,uint32_t stack,uint32_t src,uint32_t n,uint32_t z){return init_thread(t,m,pages,stack,src,n,z,false);}
+bool xr_thread_guest_init_xbe(XrGuestThread *t,XrMemory *m,XrGuestPages *pages,uint32_t stack,uint32_t src,uint32_t n,uint32_t z){return init_thread(t,m,pages,stack,src,n,z,true);}
+bool xr_thread_guest_init_tls_directory(XrGuestThread *t,XrMemory *m,XrGuestPages *pages,uint32_t stack,uint32_t dir){
+    if(!dir||dir>=XR_RAM_BYTES||24>XR_RAM_BYTES-dir||!xr_ram_span(m,dir,24))return false;
+    uint64_t d[6];for(unsigned i=0;i<6;i++)if(!xr_guest_load(m,dir+4*i,4,&d[i]))return false;
+    if(d[1]<d[0]||d[1]>XR_RAM_BYTES||d[2]==0||d[2]>XR_RAM_BYTES-4||!xr_ram_span(m,(uint32_t)d[2],4))return false;
+    if(d[3]){uint64_t callback;if(d[3]>XR_RAM_BYTES-4||!xr_guest_load(m,(uint32_t)d[3],4,&callback)||callback)return false;}
+    if(!xr_thread_guest_init_xbe(t,m,pages,stack,(uint32_t)d[0],(uint32_t)(d[1]-d[0]),(uint32_t)d[4]))return false;
+    if(!xr_guest_store(m,(uint32_t)d[2],4,0)){xr_thread_guest_destroy(t);return false;}
+    return true;
+}
+void xr_thread_guest_destroy(XrGuestThread *t){if(t&&t->fs){xr_pages_free(t->pages,t->pcr,false);xr_pages_free(t->pages,t->stack,false);memset(t,0,sizeof *t);}}
+static bool fs_ok(XrGuestThread *t,uint32_t o,unsigned n){return t&&t->fs&&(n==1||n==2||n==4||n==8)&&o<=0x400-n;}
+bool xr_fs_load(XrGuestThread *t,uint32_t o,unsigned n,uint64_t *v){return fs_ok(t,o,n)&&xr_guest_load(t->memory,t->fs+o,n,v);}
+bool xr_fs_store(XrGuestThread *t,uint32_t o,unsigned n,uint64_t v){return fs_ok(t,o,n)&&xr_guest_store(t->memory,t->fs+o,n,v);}
+typedef struct {uint32_t address;XrNativeGuestFn fn;void *context;XrManualGuestFn manual;} Entry;
+struct XrIcallTable{unsigned capacity,count;bool sealed;Entry *entries;};
+XrIcallTable *xr_icall_create(unsigned cap){if(!cap||cap>1000000)return NULL;XrIcallTable *t=calloc(1,sizeof *t);if(!t)return NULL;t->entries=calloc(cap,sizeof *t->entries);if(!t->entries){free(t);return NULL;}t->capacity=cap;return t;}
+void xr_icall_destroy(XrIcallTable *t){if(t){free(t->entries);free(t);}}
+bool xr_icall_add(XrIcallTable *t,uint32_t a,XrNativeGuestFn f,void *ctx){if(!t||t->sealed||!f||!a||a>=TOKEN||t->count==t->capacity)return false;t->entries[t->count++]=(Entry){.address=a,.fn=f,.context=ctx};return true;}
+bool xr_icall_add_manual(XrIcallTable *t,uint32_t a,XrManualGuestFn f){if(!t||t->sealed||!f||!a||a>=TOKEN||t->count==t->capacity)return false;t->entries[t->count++]=(Entry){.address=a,.manual=f};return true;}
+static int cmp(const void *a,const void *b){uint32_t x=((const Entry *)a)->address,y=((const Entry *)b)->address;return x<y?-1:x!=y;}
+bool xr_icall_seal(XrIcallTable *t){if(!t||t->sealed)return false;qsort(t->entries,t->count,sizeof *t->entries,cmp);for(unsigned i=1;i<t->count;i++)if(t->entries[i-1].address==t->entries[i].address)return false;t->sealed=true;return true;}
+static Entry *find(XrIcallTable *t,uint32_t a){if(!t||!t->sealed)return NULL;Entry key={.address=a};return bsearch(&key,t->entries,t->count,sizeof *t->entries,cmp);}
+XrManualGuestFn xr_icall_lookup_manual(XrIcallTable *t,uint32_t a){Entry *e=find(t,a);return e?e->manual:NULL;}
+bool xr_thunks_bind(XrMemory *m,uint32_t a,unsigned count){if(!a||!count||count>4096||!xr_ram_span(m,a,count*4))return false;
+    for(unsigned i=0;i<count;i++){uint64_t u;if(!xr_guest_load(m,a+4*i,4,&u)||(u&0xfffff000u)!=0x80000000u||!xr_import_supported((unsigned)u&4095))return false;}
+    for(unsigned i=0;i<count;i++){uint64_t u;xr_guest_load(m,a+4*i,4,&u);xr_guest_store(m,a+4*i,4,TOKEN+4*((unsigned)u&4095));}return true;
+}
+bool xr_icall(XrIcallTable *t,XrImports *r,XrGuestThread *thread,uint32_t target){if(!thread||!r||thread->memory!=r->memory)return false;
+    if(target>=TOKEN&&target<TOKEN_END&&!(target&3))return xr_import_dispatch(r,(target-TOKEN)/4,&thread->frame);
+    Entry *e=find(t,target);if(!e)return false;
+    if(e->manual){e->manual();return true;}
+    return e->fn(thread,e->context);
+}

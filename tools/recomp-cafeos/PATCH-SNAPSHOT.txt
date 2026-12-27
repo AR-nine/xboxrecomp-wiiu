@@ -1,0 +1,6 @@
+tools/recomp/__main__.py
+  before (LF-normalized): 1cbed1d07cba0b6f09ad04d3852269fb64d6b290b22184c9696085ea066c7071
+  after (LF-normalized): 2c488fb875eb574cad8629b6591ddd16201ad6235f2f1d98a6ed77922708e4e7
+tools/recomp/translator.py
+  before (LF-normalized): 0ea4e4882a7120ccf734e21a8431835267213475f5ad0fd00bf47c12d38fb712
+  after (LF-normalized): 015c760bacd35eb3e784c50aa9c2a423e79f0a15b306244ded5b0f3643b626c6

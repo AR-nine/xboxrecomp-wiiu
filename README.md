@@ -1,0 +1,128 @@
+# xboxrecomp-wiiu — Static Recompilation Runtime & Dual-Screen HAL for Nintendo Wii U
+
+**Experimental, source-level porting toolkit.** xboxrecomp-wiiu is an open infrastructure project for independently authorized original Xbox software. It combines a static-recompiler-compatible CafeOS runtime with a native Wii U graphics, input and audio HAL. It does not contain commercial games, XBE images, generated title source code, game assets, proprietary soundtracks, firmware or SDK binaries.
+
+## Architecture
+
+```
+Independent x86 XBE / analysis              (external, not included)
+             |
+       xboxrecomp --cafeos-tls              (external generator + patch)
+             |
+      generated C + explicit native hooks  (external)
+             |
+   PowerPC compiled application (RPX/WUHB)
+             |
+   CafeOS guest ABI / NT subset / XBE loader
+          |             |             |
+      MEM2 RAM       NV2A subset     PCM / ADPCM
+      LE access      GX2 adapter     AX adapter
+                       |             |
+                    TV + DRC      sndcore2/AX
+                        \         /
+                         VPAD/KPAD
+```
+
+The original Xbox CPU code is translated **ahead of time** to C and compiled to the Wii U's big-endian PowerPC 750CL ISA. There is no runtime x86 interpreter/JIT in this project. Xbox memory, selected kernel services and selected device behavior still have to be modeled: the project is *not* an emulator-free implementation of the entire console. GX2, AX and CafeOS are used directly for native output and platform services.
+
+### Scope/status
+
+| Layer | Available | Important limits |
+| --- | --- | --- |
+| CPU ABI, memory | checked LE scalar lvalues, 64 MiB MEM2, mirrors, SSE/MMX/x87 subset, atomic helpers, CafeOS thread-specific contexts | not a complete x86 instruction/FP/atomic-order implementation; no desktop TLS binary ABI |
+| XBE / imports | checked section mapping, BSS, entry decoding, thunk binding, initial TLS, sealed native dispatch, 27 kernel import ordinals | one loaded image, no TLS callbacks, no arbitrary dynamically loaded code, no full Xbox kernel |
+| Kernel / VFS | handles, events, semaphores, wait, allocation, regular synchronous file IO, D/T/U/Z mappings | unsupported NT options and services rejected; caller owns process/thread policy |
+| NV2A | ported register handlers, bounded pushbuffer walker/executor subset, decoded draw bridge, textures/BC1-3/Morton/mips, simple combiners | no full PFIFO scheduler, complete shader/combiner translation, IRQ delivery or arbitrary render state support |
+| Audio | stereo PCM16 queue and AX, bounded voice mix/ADPCM decode helpers, media callback interface | no complete MCPX DSP/APU model; no built-in music library implementation or title soundtrack hooks |
+| Input/display | native TV + DRC, VPAD/KPAD, dual-display state, touch routing | second camera/semantic split-screen and media transport require explicit application integration; not inferred from guest data |
+
+`XR_FULL_KERNEL` is explicitly `FALSE`; `-DXR_REQUIRE_FULL_KERNEL=ON` rejects the bundled partial core. No claim that arbitrary Xbox programs, production titles, or all commercial games boot. Real Wii U hardware testing is still needed.
+
+## Repository layout
+
+- `xboxrecomp-wiiu-core/`: CafeOS runtime, explicit guest ABI, starter and independent contracts.
+- `wiiu-hal/`: portable HAL and Wii U GX2/AX adapters; original GLSL plus one compiled vertex/pixel shader container.
+- `tools/recomp-cafeos/`: patch and wrapper for a compatible external xboxrecomp checkout, not a second engine distribution.
+- `third_party/xboxrecomp-runtime/`: minimal open upstream headers and portable C sources required to build, with original license texts and a checksum manifest. No generated programs or model assets.
+- `build_port.ps1`: Windows PowerShell/MSYS2 build driver for independent compatible source projects.
+
+## Prerequisites
+
+Install [devkitPro](https://devkitpro.org/wiki/Getting_Started) and its stable [wut](https://github.com/devkitPro/wut) packages. From the devkitPro shell, use its package manager (on Windows `pacman`, on supported Linux distributions `dkp-pacman`):
+
+```sh
+pacman -Syu --needed wiiu-dev
+```
+
+Ensure CMake, Ninja and `powerpc-eabi-cmake` are on PATH. For the code generator, install Python 3 and its upstream Python requirements (including Capstone). Git is required to apply the patch. Cemu is optional for testing; no emulator binary is bundled.
+
+## Build the runtime and contracts (no XBE required)
+
+```sh
+powerpc-eabi-cmake -S . -B build-contract -G Ninja \
+  -DCMAKE_TOOLCHAIN_FILE="$DEVKITPRO/cmake/WiiU.cmake" \
+  -DXR_CAFE_CORE_TEST=ON -DHAL_ADAPTER_CONTRACT_TEST=ON
+cmake --build build-contract
+```
+
+The bundled minimal runtime sources are the default dependency. For a compatible custom source tree, `-DXBOXRECOMP_DIR=/absolute/path/to/runtime` overrides them. Do not configure an unrelated full desktop runtime as a replacement for the CafeOS core. A local installation with a broken nested Ninja compiler probe may need `-DCMAKE_C_COMPILER_FORCED=TRUE` (and CXX equivalent for external builds); this does not bypass actual compilation and linking.
+
+The RPX contracts are named `xr_*_contract.rpx` or `xr_*_subset.rpx`. Launch with Cemu, with an isolated writable SD mount. Each writes a small text report to SD. None uses protected game content; tests generate their own synthetic data. Portable HAL host tests can be configured independently via `cmake -S wiiu-hal -B build-host -DHAL_HOST_TESTS=ON` and run with `ctest --test-dir build-host --output-on-failure` after building.
+
+## Optional AOT generator mode
+
+Use the patch in `tools/recomp-cafeos/upstream.patch` against a compatible external xboxrecomp checkout. See [patch notes](tools/recomp-cafeos/README.md) for provenance, version limitations and commands. The new `--cafeos-tls` option emits a small header shim importing `xr_cafe_recomp_types.h` rather than native `__thread` globals. The existing desktop mode is unchanged. Generated files must be compiled using the portable header (do not reuse desktop objects).
+
+For the included independently authored contract, run the fixture generator and the wrapper with the synthetic analysis directory:
+
+```sh
+python xboxrecomp-wiiu-core/tests/portable_codegen/make_fixture.py build-fixture
+python tools/recomp-cafeos/recomp_cafeos.py /path/to/patched-xboxrecomp \
+  "$(pwd)/build-fixture/fixture.xbe" --split 1 --all \
+  --gen-dir "$(pwd)/build-fixture/gen" --disasm-dir "$(pwd)/build-fixture" \
+  --func-id-dir "$(pwd)/build-fixture" --abi-dir "$(pwd)/build-fixture" \
+  -o "$(pwd)/build-fixture/report"
+```
+
+The wrapper passes `--cafeos-tls` to upstream `tools.recomp`. Configure the optional generated-code contract with `-DXR_PORTABLE_CODEGEN_DIR=/absolute/path/to/build-fixture/gen`, then build `xr_portable_codegen_contract`. The fixture verifies direct call/RET, register aliases, endian-safe memory access, two independent thread contexts, and ELF-to-RPX conversion. It is not a title conversion pipeline or a complete recompiler distribution.
+
+## Integrating an external independent program
+
+For compatible, independently authored or authorized source projects, specify a directory outside this repository. It must contain C/C++ sources that obey the portable generated-C ABI; alternatively it can contain a CMakeLists.txt defining a `game_recomp` STATIC or OBJECT library. The source tree must supply its own application entry point or an explicit `xr_default_program` descriptor (see `xboxrecomp-wiiu-core/include/xr_default_main.h`). The optional default entry point mounts SD, loads a supplied XBE data image, registers callback functions, starts a guest worker and keeps GX2/input/audio presentation on the owner thread. No image or app data is bundled. Unresolved imports, unsupported helper operations and hardware state are not automatically fixed.
+
+```sh
+powerpc-eabi-cmake -S . -B build-external -G Ninja \
+  -DGAME_RECOMP_DIR=/path/to/independent-sources \
+  -DGAME_RECOMP_EXTRA_DIR=/path/to/independent-adapter \
+  -DXR_ENABLE_DEFAULT_XBE_MAIN=ON
+cmake --build build-external --target xboxrecomp_wiiu_app
+```
+
+The target produces `xboxrecomp_wiiu.elf`, `.rpx` and `.wuhb`. If your application has its own `main`, omit the starter option. For CMake-based external projects, `GAME_RECOMP_ENTRY` can specify an explicit entry source. `GAME_RECOMP_EXTRA_DIR` is optional, and its adapter objects link directly into the application rather than being skipped in an archive. Use an application-specific mount root and explicit `xr_default_program` callbacks; no data is copied to SD by the build.
+
+### Windows
+
+From PowerShell in this repository:
+
+```powershell
+.\build_port.ps1 -UseDefaultMain
+```
+
+Without external paths it builds the included independent default-main smoke project. For a compatible external project use:
+
+```powershell
+.\build_port.ps1 -SourceDir C:\path\to\sources -ExtraSourceDir C:\path\to\adapter `
+  -UseDefaultMain -BuildDir .\build-external
+```
+
+Optional `-DevkitPro` overrides the default `C:\devkitPro`. `-SkipCompilerProbe` is a workaround for the local MSYS2 probe issue only. The UTF-8 `build_port.log` captures native output and exit status; warnings do not abort the build. A nonzero native exit status does. The script does not generate source or copy XBE/game assets.
+
+## Verification
+
+Previous independent Cemu regression: 575/575 core/NT/device/services/XBE/vector checks; a separate actual generated-C contract passed 15/15. These are historical results from the source modules, not a claim of arbitrary program compatibility. See `TESTING.md` for this cleaned repository's separate build and runtime results.
+
+The cleaned publication candidate independently passed **607/607 checks** in Cemu 2.6, including the adapter and generated-code fixtures. See [TESTING.md](TESTING.md) for details and limitations.
+
+## Licensing and contributions
+
+New universal glue is prepared under MIT, with upstream MIT copyright notices preserved. The NV2A extraction retains its original LGPL notices and the upstream LGPL-2.1 license text; review `NOTICE.md` and `third_party/xboxrecomp-runtime/NOTICE`. Do not assume that the entire tree is MIT. When distributing binaries, review all applicable third-party terms and provide the relevant source/material needed for compliance. Only the original diagnostic GLSL/GSH is packaged; no sample shader with unclear redistribution terms is included. Review provenance and rights before publication. Contributions should be original or appropriately licensed and must not include commercial game assets, extracted code, credentials, firmware, or proprietary SDK components.
