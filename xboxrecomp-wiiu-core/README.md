@@ -74,8 +74,9 @@ Symbolic link names are bounded, case-insensitive non-reserved drive aliases
 onto fixed D/T/U/Z or CD mount paths. They cannot replace built-in drives,
 chain aliases, bypass read-only mounts or create host symlinks. Deleting the
 name does not invalidate opened link handles. ExQueryNonVolatileSetting serves
-a read-only virtual profile for language, video/audio, timezone bias and misc;
-other values return not-found, including policy/region/password settings.
+a read-only virtual profile for language, video/audio, timezone bias, misc
+and two factory DWORDs (see below); other values return not-found, including
+policy/password settings.
 EEPROM writeback, registry callbacks, complete device object types and guest SEH
 unwinding remain incomplete. `XR_FULL_KERNEL` is still FALSE.
 
@@ -396,8 +397,8 @@ exit=0. No production-title boot was used to validate these changes.
 - Native device aliases are matched case-insensitively at a component
   boundary: Harddisk0 partition1 maps to U, partitions2–5 to Z, CdRom0
   to read-only D. The original path traversal checks remain in effect.
-  Existing T/U/Z mount directories are required. NtOpenFile/NtCreateFile
-  can open existing read/write files or directories, with read/write
+  Missing T/U/Z mount roots are created on directory open (see below).
+  NtOpenFile/NtCreateFile can open existing read/write files or directories, with read/write
   share compatibility within this NT instance; delete sharing, arbitrary
   relative file-directory handles, async and create dispositions remain
   outside the guest subset. No host links are created.
@@ -439,3 +440,28 @@ The separate default-main smoke passed xbe=ok, guest_thread=started,
 guest_root=returned, guest_workers=drained and exit=0, with nine accepted
 NV2A methods, one presented frame and 32 played PCM frames. This is a
 synthetic program, not a verified commercial title boot.
+
+
+### Backup-intent opens and virtual EEPROM factory settings
+
+- NtOpenFile (202) and NtCreateFile (190, FILE_OPEN) accept 0x00800000
+  (backup-intent/volume-query hint) and sequential/random-access hints
+  (0x00000004/0x00000800). These do not grant additional access or change
+  host buffering. Unsupported flags, conflicting directory/synchronous
+  bits, delete sharing and non-open dispositions are still rejected.
+- A directory open of a missing configured writable T/U/Z root creates
+  that single directory then obtains a real directory handle, including
+  via native Harddisk0 names and inferred directory type. No parent or
+  child directories, read-only D roots, or arbitrary paths are created.
+  The normal share and access checks still apply.
+- ExQueryNonVolatileSetting (24) supplies two read-only virtual factory
+  REG_DWORDs: 0x103 = 0x00400100 (NTSC-M/60 Hz, without AV pack bits),
+  0x104 = 1 (North American virtual console). Both use LE guest stores
+  and a four-byte result length. These are explicit virtual defaults,
+  not retrieved console EEPROM values; unknown indices remain not-found.
+
+Cemu 2.6 independent regression: 2536/2536 (kernel data 1661/1661,
+services 348/348, imports 231/231, XBE 137/137, NT 75/75, vector 43/43,
+CafeOS core 25/25, portable generated C 16/16). The independent
+default-main smoke reached guest_thread=started, guest_workers=drained
+and exit=0. No production-title run was part of this validation.

@@ -25,8 +25,12 @@ XrNtStatus xr_nt_guest_open_shared(XrNt *nt,XrMemory *m,uint32_t out,uint32_t at
     if(disposition!=XR_FILE_OPEN){r=XR_NT_NOT_SUPPORTED;goto finish;}
     r=object_path(nt,m,attrs,path,false);if(r)goto finish;
     if(!kind){
-        XrFileAttributes info;r=xr_nt_query_attributes(nt,path,&info);if(r)goto finish;
-        kind=(info.attributes&0x10)?1:2;
+        XrFileAttributes info;r=xr_nt_query_attributes(nt,path,&info);
+        /* A missing writable mount root is a directory even before it has
+         * been materialized. The directory opener alone may create it. */
+        if(r==XR_NT_NAME_NOT_FOUND)kind=1;
+        else if(r)goto finish;
+        else kind=(info.attributes&0x10)?1:2;
     }
     XrHandle h;r=kind==1?xr_nt_open_directory_shared(nt,path,access,share,&h):xr_nt_create_file_shared(nt,path,access,disposition,share,&h);
     if(!r)xr_guest_store(m,out,4,h);

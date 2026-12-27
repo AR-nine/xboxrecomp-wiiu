@@ -172,3 +172,9 @@ See the core README and tools/recomp-cafeos/mxcsr.patch for limits.
 Eight independent Cemu 2.6 suites passed **2269/2269**; the original
 default-main smoke also exited normally. No production-title boot
 was verified in this update.
+
+Backup-intent directory opens (NtOpenFile/NtCreateFile) now lazily
+materialize writable mount roots; the virtual EEPROM profile provides
+factory AV and game-region DWORDs 0x103/0x104. Cemu 2.6 regression:
+**2536/2536**, including 1661 kernel-data checks. The independent
+default-main smoke exited normally. Registered ordinal counts are unchanged.

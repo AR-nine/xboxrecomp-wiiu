@@ -7,6 +7,9 @@
 #include <whb/sdcard.h>
 #include <string.h>
 #include <stdatomic.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <errno.h>
 static FILE *report;static unsigned checks,failed;
 #define CHECK(x) do{checks++;if(!(x)){failed++;if(report)fprintf(report,"FAIL %d: %s\n",__LINE__,#x);}}while(0)
 static uint32_t call(XrImports *r,unsigned ord,unsigned argc,const uint32_t *a){
@@ -95,6 +98,19 @@ static void reference_tests(XrImports *r){
     CHECK(xr_guest_store(m,val,4,0xaabbccdd));CHECK(call(r,24,5,(uint32_t[]){8,ts,val,3,len})==XR_NT_BUFFER_TOO_SMALL&&load(m,val,4)==0xaabbccdd);
     CHECK(call(r,24,5,(uint32_t[]){0xff,ts,val,4,len})==XR_NT_NAME_NOT_FOUND&&load(m,val,4)==0xaabbccdd);
     CHECK(call(r,24,5,(uint32_t[]){7,0xffffffff,val,4,len})==XR_NT_INVALID_PARAMETER);
+    const uint32_t factory[]={0x00400100,1};
+    for(unsigned i=0;i<2;i++){
+        CHECK(xr_guest_store(m,val,4,0xaabbccdd));
+        CHECK(call(r,24,5,(uint32_t[]){0x103+i,ts,val,4,len})==0&&load(m,ts,4)==4&&load(m,val,4)==factory[i]&&load(m,len,4)==4);
+        const uint8_t *bytes=xr_ram_span(m,val,4);
+        CHECK(bytes&&bytes[0]==(factory[i]&255)&&bytes[1]==((factory[i]>>8)&255)&&bytes[2]==((factory[i]>>16)&255)&&bytes[3]==(factory[i]>>24));
+        CHECK(call(r,24,5,(uint32_t[]){0x103+i,0,val,4,0})==0&&load(m,val,4)==factory[i]);
+        CHECK(xr_guest_store(m,val,4,0xaabbccdd));
+        CHECK(call(r,24,5,(uint32_t[]){0x103+i,ts,val,3,len})==XR_NT_BUFFER_TOO_SMALL&&load(m,len,4)==4&&load(m,val,4)==0xaabbccdd);
+        CHECK(call(r,24,5,(uint32_t[]){0x103+i,ts,0xffffffff,4,len})==XR_NT_INVALID_PARAMETER);
+    }
+    CHECK(call(r,24,5,(uint32_t[]){0x105,ts,val,4,len})==XR_NT_NAME_NOT_FOUND);
+
     uint32_t pool=call(r,14,1,(uint32_t[]){19});CHECK(pool&&call(r,23,1,(uint32_t[]){pool})==19&&call(r,17,1,(uint32_t[]){pool})==0);
 }
 static void link_tests(XrImports *r){
@@ -159,6 +175,53 @@ static void namespace_tests(XrImports *r){
     CHECK(xr_nt_delete_file(r->nt,name)==0);
     CHECK(xr_guest_store(m,attrs,4,0x12345678));
     CHECK(call(r,202,6,(uint32_t[]){out,0x80000000,attrs,io,3,0x60})==XR_NT_INVALID_HANDLE);
+}
+static void backup_root_tests(XrImports *r,const char *root){
+    /* Use distinct, independently owned nonexistent directories. */
+    XrMemory *m=r->memory;char dirs[4][512];struct stat st;
+    for(unsigned i=0;i<4;i++){
+        snprintf(dirs[i],sizeof dirs[i],"%s/xr-backup-root-contract-%u",root,i);
+        /* Never remove nonempty directories or anything outside this fixture. */
+        CHECK(rmdir(dirs[i])==0||errno==ENOENT);
+        CHECK(stat(dirs[i],&st)!=0);
+    }
+    XrMounts mounts={dirs[0],dirs[1],dirs[2],dirs[3]};XrNt *nt=xr_nt_create(&mounts);
+    CHECK(nt);if(!nt)return;
+    XrImports tmp={m,nt,r->pages};uint32_t attrs=0x6a50,desc=0x6a40,buf=0x6a00,out=0x6a60,io=0x6a90;
+    CHECK(xr_guest_store(m,attrs,4,0)&&xr_guest_store(m,attrs+4,4,desc));
+    const char *paths[]={"\\Device\\Harddisk0\\partition1\\","T:\\","\\Device\\Harddisk0\\PARTITION5","Z:\\","\\Device\\CdRom0\\","U:\\missing-child","U:\\..\\escape"};
+    for(unsigned i=0;i<7;i++){
+        const char *name=paths[i];
+        CHECK(xr_memory_write(m,buf,name,strlen(name)));string_desc(m,desc,buf,strlen(name),strlen(name));
+        const uint32_t desired=0x00100001u;
+        if(i<4){
+            /* Both ordinals, explicit directory and inferred kind. */
+            uint32_t opts=i==1?0x00800020u:0x00800021u;
+            uint32_t status=i==2?call(&tmp,190,9,(uint32_t[]){out,desired,attrs,io,0,0,3,XR_FILE_OPEN,opts}):call(&tmp,202,6,(uint32_t[]){out,desired,attrs,io,3,opts});
+            CHECK(status==0&&load(m,io,4)==0&&load(m,io+4,4)==1);
+            uint32_t h=load(m,out,4);XrFileAttributes info;
+            CHECK(h&&xr_nt_handle_attributes(nt,h,&info)==0&&(info.attributes&0x10));
+            CHECK(xr_nt_close(nt,h)==0);
+            CHECK(stat(dirs[i==0?2:i==1?1:3],&st)==0&&S_ISDIR(st.st_mode));
+        }else{
+            uint32_t expected=i==6?XR_NT_ACCESS_DENIED:XR_NT_NAME_NOT_FOUND;
+            CHECK(call(&tmp,202,6,(uint32_t[]){out,desired,attrs,io,3,0x00800021})==expected);
+        }
+    }
+    CHECK(stat(dirs[0],&st)!=0); /* no CD creation */
+    char child[1024];snprintf(child,sizeof child,"%s/missing-child",dirs[2]);CHECK(stat(child,&st)!=0);
+    const char *name="U:\\";CHECK(xr_memory_write(m,buf,name,strlen(name)));string_desc(m,desc,buf,strlen(name),strlen(name));
+    CHECK(call(&tmp,202,6,(uint32_t[]){out,0xc0000000,attrs,io,3,0x00800825})==0);
+    uint32_t h=load(m,out,4);CHECK(h&&xr_nt_close(nt,h)==0);
+    /* Backup intent is not permission escalation, deletion or async IO. */
+    const uint32_t bad[]={0x00800029,0x00801021,0x00800061,0x00800031,0x80800021};
+    for(unsigned i=0;i<sizeof bad/sizeof bad[0];i++)CHECK(call(&tmp,202,6,(uint32_t[]){out,0x00100001,attrs,io,3,bad[i]})==XR_NT_NOT_SUPPORTED);
+    CHECK(call(&tmp,190,9,(uint32_t[]){out,0x00100001,attrs,io,0,0,3,XR_FILE_CREATE,0x00800021})==XR_NT_NOT_SUPPORTED);
+    name="D:\\";CHECK(xr_memory_write(m,buf,name,strlen(name)));string_desc(m,desc,buf,strlen(name),strlen(name));
+    CHECK(call(&tmp,202,6,(uint32_t[]){out,0xc0000000,attrs,io,3,0x00800021})==XR_NT_ACCESS_DENIED);
+    CHECK(stat(dirs[0],&st)!=0);
+    xr_nt_destroy(nt);
+    for(unsigned i=1;i<4;i++)CHECK(rmdir(dirs[i])==0);
 }
 static void page_tests(XrImports *r){
     XrMemory *m=r->memory;
@@ -481,7 +544,7 @@ int main(void){
     const char *root=WHBGetSdCardMountPath();char path[512];snprintf(path,sizeof path,"%s/xr-kernel-data-contract.txt",root);report=fopen(path,"w");
     XrMemory m={0};CHECK(xr_memory_init(&m));
     if(m.ram){data_tests(&m);XrGuestPages *pages=xr_pages_create(&m,0x200000,0x200000);XrMounts mounts={root,root,root,root};XrNt *nt=xr_nt_create(&mounts);
-        CHECK(nt&&pages);if(nt&&pages){XrImports r={&m,nt,pages};key_file_tests(&r,root);reference_tests(&r);link_tests(&r);namespace_tests(&r);page_tests(&r);protection_tests(&r);vm_tests(&r);gpu_tests(&r);rtl_tests(&r);critical_tests(&r);timer_tests(&r);device_tests(&r);nt_tests(&r,root);error_telemetry_tests(&r,root);}
+        CHECK(nt&&pages);if(nt&&pages){XrImports r={&m,nt,pages};key_file_tests(&r,root);reference_tests(&r);link_tests(&r);namespace_tests(&r);backup_root_tests(&r,root);page_tests(&r);protection_tests(&r);vm_tests(&r);gpu_tests(&r);rtl_tests(&r);critical_tests(&r);timer_tests(&r);device_tests(&r);nt_tests(&r,root);error_telemetry_tests(&r,root);}
         xr_nt_destroy(nt);xr_pages_destroy(pages);persist_tests(&m);xr_memory_shutdown(&m);}
     if(report){fprintf(report,"checks=%u\nfail=%u\n",checks,failed);fclose(report);}WHBUnmountSdCard();WHBProcShutdown();return failed?1:0;
 }

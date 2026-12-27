@@ -36,10 +36,13 @@ static XrNtStatus many(XrImports *r,uint32_t count,uint32_t va,uint32_t type,uin
     return xr_nt_wait_many_ex(r->nt,ids,count,keyed,type==0,timeout?&t:NULL,mode,alert!=0);
 }
 static uint32_t open_file(XrImports *r,uint32_t out,uint32_t desired,uint32_t attrs,uint32_t io,uint32_t share,uint32_t options){
-    /* Open-existing synchronous host subset. No delete access, APC or unbuffered flags. */
+    /* Open-existing synchronous host subset. Sequential/random access and
+     * backup intent (also used for Xbox volume-space queries) are hints,
+     * not privileges. No delete access, APC, write-through or unbuffered IO. */
     const uint32_t read_mask=0x80000089u,write_mask=0x40000116u,extra=0x00120000u;
+    const uint32_t supported_options=0x71u|0x4u|0x800u|0x00800000u;
     unsigned access=(desired&read_mask?XR_FILE_READ:0)|(desired&write_mask?XR_FILE_WRITE:0);
-    if((desired&~(read_mask|write_mask|extra))||!access||(share&~3u)||(options&~0x71u)||
+    if((desired&~(read_mask|write_mask|extra))||!access||(share&~3u)||(options&~supported_options)||
        (options&0x41u)==0x41u||(options&0x30u)==0x30u)return XR_NT_NOT_SUPPORTED;
     return xr_nt_guest_open_shared(r->nt,r->memory,out,attrs,io,access,XR_FILE_OPEN,share,(options&1)?1:(options&0x40)?2:0);
 }

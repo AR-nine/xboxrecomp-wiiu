@@ -137,7 +137,9 @@ static bool base_target(const char *name){
     if(device_mount(p,&drive,&tail))return true;
     int i=drive_letter(p[0]);return (i==3||i==19||i==20||i==25)&&p[1]==':'&&sep(p[2]);
 }
-XrNtStatus xr_nt_path(XrNt *nt,const char *guest,char *host,size_t cap,bool write){
+/* Return the actual resolved mount for root opens, not a host-path prefix
+ * guess (mount strings may overlap or even be identical). */
+static XrNtStatus resolve_path(XrNt *nt,const char *guest,char *host,size_t cap,bool write,int *root_mount){
     if(!nt||!guest||!host||!cap)return XR_NT_INVALID_PARAMETER;
     const char *p=guest;unsigned drive;
     if(!strncasecmp(p,"\\??\\",4))p+=4;else if(!strncasecmp(p,"\\DosDevices\\",12))p+=12;
@@ -149,17 +151,22 @@ XrNtStatus xr_nt_path(XrNt *nt,const char *guest,char *host,size_t cap,bool writ
             if(!link){OSUnlockMutex(&nt->lock);return XR_NT_INVALID_PARAMETER;}
             int n=snprintf(expanded,sizeof expanded,"%s%s",link->u.target,p+2);OSUnlockMutex(&nt->lock);
             if(n<0||(size_t)n>=sizeof expanded)return XR_NT_INVALID_PARAMETER;
-            return xr_nt_path(nt,expanded,host,cap,write);
+            return resolve_path(nt,expanded,host,cap,write,root_mount);
         }}p+=2;}
     if(write&&drive==0)return XR_NT_ACCESS_DENIED;
-    size_t used=strlen(nt->mount[drive]);if(used>=cap)return XR_NT_INVALID_PARAMETER;memcpy(host,nt->mount[drive],used+1);
+    size_t used=strlen(nt->mount[drive]),base=used;if(used>=cap)return XR_NT_INVALID_PARAMETER;memcpy(host,nt->mount[drive],used+1);
     while(*p){while(sep(*p))p++;if(!*p)break;const char *start=p;while(*p&&!sep(*p)){
         unsigned char c=(unsigned char)*p;if(c<32||strchr(":*?\"<>|",c))return XR_NT_INVALID_PARAMETER;p++;}
         size_t len=(size_t)(p-start);if((len==1&&start[0]=='.')||(len==2&&start[0]=='.'&&start[1]=='.')||start[len-1]=='.'||start[len-1]==' ')return XR_NT_ACCESS_DENIED;
         bool slash=used&&host[used-1]!='/';if(len>=cap-used||(slash&&len>=cap-used-1))return XR_NT_INVALID_PARAMETER;
         if(slash)host[used++]='/';
         memcpy(host+used,start,len);used+=len;host[used]=0;
-    }return XR_NT_OK;
+    }
+    if(root_mount)*root_mount=used==base?(int)drive:-1;
+    return XR_NT_OK;
+}
+XrNtStatus xr_nt_path(XrNt *nt,const char *guest,char *host,size_t cap,bool write){
+    return resolve_path(nt,guest,host,cap,write,NULL);
 }
 
 static XrNtStatus create_event(XrNt *nt,uint32_t key,bool manual,bool initial,XrHandle *out){
@@ -518,12 +525,20 @@ XrNtStatus xr_nt_handle_attributes(XrNt *nt,XrHandle h,XrFileAttributes *out){
 }
 XrNtStatus xr_nt_open_directory_shared(XrNt *nt,const char *guest,unsigned access,unsigned share,XrHandle *out){
     if(!nt||!out||!access||(access&~3u)||(share&~3u))return XR_NT_INVALID_PARAMETER;
-    char path[PATH_CAP];XrNtStatus st=xr_nt_path(nt,guest,path,sizeof path,(access&XR_FILE_WRITE)!=0);if(st)return st;
+    char path[PATH_CAP];int root_mount=-1;
+    XrNtStatus st=resolve_path(nt,guest,path,sizeof path,(access&XR_FILE_WRITE)!=0,&root_mount);if(st)return st;
     Object *o=make_object(DIRECTORY_OBJECT);if(!o)return XR_NT_NO_MEMORY;
     char probe[PATH_CAP];o->read_only_volume=xr_nt_path(nt,guest,probe,sizeof probe,true)==XR_NT_ACCESS_DENIED;
     OSLockMutex(&nt->lock);
     if(!compatible_share(nt,path,access,share)){OSUnlockMutex(&nt->lock);free(o);return XR_NT_SHARING_VIOLATION;}
-    DIR *dir=opendir(path);if(!dir){st=from_errno(errno);OSUnlockMutex(&nt->lock);free(o);return st;}
+    DIR *dir=opendir(path);
+    if(!dir&&errno==ENOENT&&root_mount>0){
+        /* Create only the configured writable mount itself, never arbitrary
+         * child paths, parents, or the read-only D mount. Retry after EEXIST
+         * for concurrent creation; opendir still checks the actual type. */
+        if(!mkdir(path,0777)||errno==EEXIST)dir=opendir(path);
+    }
+    if(!dir){st=from_errno(errno);OSUnlockMutex(&nt->lock);free(o);return st;}
     o->u.directory.dir=dir;o->granted_access=access;o->share=share;strcpy(o->u.directory.path,path);
     st=insert(nt,o,0,out);OSUnlockMutex(&nt->lock);if(st){closedir(dir);free(o);}return st;
 }
@@ -621,11 +636,18 @@ XrNtStatus xr_nt_dereference_object(XrNt *nt,XrMemory *m,uint32_t va){
     }drop_locked(o);st=XR_NT_OK;}else for(unsigned i=0;i<32;i++){Device *d=&nt->devices[i];if(d->address==va&&d->memory==m&&d->refs){--d->refs;xr_guest_store(m,va+4,4,d->refs+1);st=XR_NT_OK;break;}}
     OSUnlockMutex(&nt->lock);return st;
 }
-/* Read-only virtual configuration, not console EEPROM decryption. No policy,
- * password, region or arbitrary setting silently returns a fake value. */
+/* Read-only virtual configuration, not console EEPROM decryption.
+ * Factory AV and game-region words describe the virtual North American
+ * console; no real EEPROM, policy/password or arbitrary index is exposed. */
 XrNtStatus xr_nt_query_setting(XrNt *nt,uint32_t index,uint32_t *value){
     if(!nt||!value)return XR_NT_INVALID_PARAMETER;
-    switch(index){case 0:case 8:case 9:case 0x11:*value=0;return XR_NT_OK;case 7:*value=1;return XR_NT_OK;default:return XR_NT_NAME_NOT_FOUND;}
+    switch(index){
+    case 0:case 8:case 9:case 0x11:*value=0;return XR_NT_OK;
+    case 7:*value=1;return XR_NT_OK;
+    case 0x103:*value=0x00400100u;return XR_NT_OK; /* factory AV: NTSC-M, 60Hz, no pack bits */
+    case 0x104:*value=1;return XR_NT_OK; /* factory game region: North America */
+    default:return XR_NT_NAME_NOT_FOUND;
+    }
 }
 XrNtStatus xr_nt_reference_pointer(XrNt *nt,XrMemory *m,uint32_t va){
     if(!nt||!m)return XR_NT_INVALID_PARAMETER;
