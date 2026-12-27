@@ -1,10 +1,13 @@
 #include "xr_nt_guest.h"
 #include "xr_kernel_data.h"
+#include "xr_guest_pages.h"
 #include <coreinit/event.h>
 #include <coreinit/mutex.h>
 #include <coreinit/time.h>
 #include <coreinit/thread.h>
 #include <errno.h>
+#include <dirent.h>
+#include <ctype.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
@@ -17,25 +20,26 @@
 
 #define SLOTS 128u
 #define PATH_CAP 1024u
-typedef enum { EVENT, SEMAPHORE, TIMER, FILE_OBJECT, LINK_OBJECT, THREAD_OBJECT } Kind;
+typedef enum { EVENT, SEMAPHORE, TIMER, FILE_OBJECT, LINK_OBJECT, THREAD_OBJECT, MUTANT, DIRECTORY_OBJECT } Kind;
 typedef struct Object {
-    Kind kind; unsigned refs; OSMutex lock; XrMemory *shadow_mem;uint32_t shadow_va;
+    Kind kind; unsigned refs;bool read_only_volume; OSMutex lock; XrMemory *shadow_mem;uint32_t shadow_va;
     union { struct { bool manual,signaled; } event;
             struct { uint32_t count,max; } sem;
             struct { bool manual,signaled,active;uint64_t due,period;uint32_t dpc; } timer;
-            struct { int fd; unsigned access; char path[PATH_CAP]; } file;char target[PATH_CAP];struct {OSThread *host;uint32_t key;int32_t base,increment;bool done;} thread; } u;
+            struct { int fd; unsigned access; char path[PATH_CAP]; } file;struct {DIR *dir;char path[PATH_CAP],pattern[256],pending[256];bool started,eof;uint32_t index;} directory;char target[PATH_CAP];struct {OSThread *host;uint32_t key;int32_t base,increment;bool done,alerted[2];OSEvent *start_gate;bool *start_cancel;} thread;struct {OSThread *owner;uint32_t owner_key,depth;bool abandoned;struct Object *next;} mutant; } u;
 } Object;
-typedef struct Waiter { struct Waiter *next; OSEvent wake; bool granted,all; unsigned count; Object *objects[XR_NT_MAX_WAIT]; XrNtStatus result; } Waiter;
+typedef struct Waiter { struct Waiter *next; OSEvent wake; bool granted,all,alertable; unsigned count,mode;OSThread *host; Object *objects[XR_NT_MAX_WAIT]; XrNtStatus result; } Waiter;
 typedef struct { Object *obj; uint32_t generation,key; } Slot;
 typedef struct {Object *obj;unsigned count;uint32_t address;} Ref;
+typedef struct {XrMemory *memory;XrGuestPages *pages;uint32_t address,size;char name[128];} Device;
 typedef struct {XrDpcCall call;bool queued,active;} Dpc;
 typedef struct Critical {struct Critical *next;uint32_t guest;OSMutex mutex;OSThread *owner;unsigned depth,entrants;} Critical;
-struct XrNt { OSMutex lock;uint32_t av_saved;Critical *critical;unsigned critical_count; Slot slot[SLOTS];Object *links[26];Object *running[SLOTS];Ref reference[SLOTS];uint32_t next_reference;XrMemory *reference_memory; char mount[4][PATH_CAP]; Waiter *first,*last; Dpc dpc[SLOTS];uint8_t dpc_queue[SLOTS];unsigned dpc_count;bool dpc_pumping;XrMemory *dpc_memory; };
+struct XrNt { OSMutex lock;uint32_t av_saved,av_mode,av_step,av_format,av_pitch,av_frame;bool shutdown_requested,clock_override;uint64_t clock_value,clock_anchor;uint8_t smc_led_override,smc_led_states,smc_scratch,smc_version_index;Device devices[32];Critical *critical;unsigned critical_count; Slot slot[SLOTS];Object *links[26];Object *running[SLOTS];Object *owned_mutants;Ref reference[SLOTS];uint32_t next_reference;XrMemory *reference_memory; char mount[4][PATH_CAP]; Waiter *first,*last; Dpc dpc[SLOTS];uint8_t dpc_queue[SLOTS];unsigned dpc_count;bool dpc_pumping;XrMemory *dpc_memory; };
 
 static Object *make_object(Kind kind){
     Object *o=calloc(1,sizeof *o);if(o){o->kind=kind;o->refs=1;OSInitMutex(&o->lock);}return o;
 }
-static void drop_locked(Object *o){if(--o->refs==0){if(o->kind==FILE_OBJECT)close(o->u.file.fd);free(o);}}
+static void drop_locked(Object *o){if(--o->refs==0){if(o->kind==FILE_OBJECT)close(o->u.file.fd);else if(o->kind==DIRECTORY_OBJECT&&o->u.directory.dir)closedir(o->u.directory.dir);free(o);}}
 static void release(XrNt *nt,Object *o){OSLockMutex(&nt->lock);drop_locked(o);OSUnlockMutex(&nt->lock);}
 static XrHandle handle_for(unsigned i,const Slot *s){return (s->generation<<8)|(i+1);}
 static Slot *find_handle(XrNt *nt,XrHandle h){unsigned i=h&255u;if(!i||i>SLOTS)return NULL;Slot *s=&nt->slot[i-1];return s->obj&&!s->key&&handle_for(i-1,s)==h?s:NULL;}
@@ -51,6 +55,7 @@ static Object *resolve_locked(XrNt *nt,uint32_t id,bool keyed){
     Ref *ref=keyed?find_reference(nt,id):NULL;return ref?ref->obj:NULL;
 }
 static void update_shadow(Object *o){
+    if(o->shadow_mem&&o->kind==MUTANT){xr_guest_store(o->shadow_mem,o->shadow_va+4,4,(uint32_t)(1-(int32_t)o->u.mutant.depth));xr_guest_store(o->shadow_mem,o->shadow_va+24,4,o->u.mutant.owner_key);xr_guest_store(o->shadow_mem,o->shadow_va+28,1,o->u.mutant.abandoned);}
     if(o->shadow_mem&&o->kind==EVENT)xr_guest_store(o->shadow_mem,o->shadow_va+4,4,o->u.event.signaled?1:0);
     if(o->shadow_mem&&o->kind==THREAD_OBJECT)xr_guest_store(o->shadow_mem,o->shadow_va+4,4,o->u.thread.done?1:0);
 }
@@ -65,6 +70,12 @@ static Object *acquire(XrNt *nt,uint32_t id,bool keyed,Kind kind){
     if(!nt)return NULL;
     OSLockMutex(&nt->lock);Slot *s=keyed?find_key(nt,id):find_handle(nt,id);
     Object *o=s&&s->obj->kind==kind?s->obj:NULL;if(o)++o->refs;OSUnlockMutex(&nt->lock);return o;
+}
+static Object *acquire_filelike(XrNt *nt,XrHandle h){
+    if(!nt)return NULL;
+    OSLockMutex(&nt->lock);Slot *s=find_handle(nt,h);Object *o=s?s->obj:NULL;
+    if(o&&(o->kind==FILE_OBJECT||o->kind==DIRECTORY_OBJECT)&&o->refs<UINT_MAX)o->refs++;else o=NULL;
+    OSUnlockMutex(&nt->lock);return o;
 }
 static XrNtStatus remove_id(XrNt *nt,uint32_t id,bool keyed){
     if(!nt)return XR_NT_INVALID_PARAMETER;
@@ -85,7 +96,7 @@ XrNt *xr_nt_create_app_mounts(const char *root){
     snprintf(u,sizeof u,"%s%sU",root,slash);snprintf(z,sizeof z,"%s%sZ",root,slash);
     XrMounts m={d,t,u,z};return xr_nt_create(&m);
 }
-void xr_nt_destroy(XrNt *nt){if(!nt)return;for(unsigned i=0;i<SLOTS;i++)if(nt->slot[i].obj)drop_locked(nt->slot[i].obj);for(unsigned i=0;i<26;i++)if(nt->links[i])drop_locked(nt->links[i]);for(unsigned i=0;i<SLOTS;i++)if(nt->running[i])drop_locked(nt->running[i]);for(unsigned i=0;i<SLOTS;i++){Ref *r=&nt->reference[i];if(r->obj){Object *o=r->obj;if(o->shadow_mem)memset(xr_ram_span(o->shadow_mem,o->shadow_va,XR_OBJECT_REGION_STRIDE),0,XR_OBJECT_REGION_STRIDE);o->shadow_mem=NULL;o->shadow_va=0;while(r->count){r->count--;drop_locked(o);}}}while(nt->critical){Critical *next=nt->critical->next;free(nt->critical);nt->critical=next;}free(nt);}
+void xr_nt_destroy(XrNt *nt){if(!nt)return;while(nt->owned_mutants){Object *o=nt->owned_mutants;nt->owned_mutants=o->u.mutant.next;drop_locked(o);}for(unsigned i=0;i<SLOTS;i++)if(nt->slot[i].obj)drop_locked(nt->slot[i].obj);for(unsigned i=0;i<26;i++)if(nt->links[i])drop_locked(nt->links[i]);for(unsigned i=0;i<SLOTS;i++)if(nt->running[i])drop_locked(nt->running[i]);for(unsigned i=0;i<SLOTS;i++){Ref *r=&nt->reference[i];if(r->obj){Object *o=r->obj;if(o->shadow_mem)memset(xr_ram_span(o->shadow_mem,o->shadow_va,XR_OBJECT_REGION_STRIDE),0,XR_OBJECT_REGION_STRIDE);o->shadow_mem=NULL;o->shadow_va=0;while(r->count){r->count--;drop_locked(o);}}}while(nt->critical){Critical *next=nt->critical->next;free(nt->critical);nt->critical=next;}free(nt);}
 XrNtStatus xr_nt_close(XrNt *nt,XrHandle h){return remove_id(nt,h,false);}
 XrNtStatus xr_nt_duplicate(XrNt *nt,XrHandle h,uint32_t options,XrHandle *out){
     if(!nt||!out||(options&~3u))return XR_NT_INVALID_PARAMETER;
@@ -149,16 +160,52 @@ static void timer_refresh(XrNt *nt,Object *o){
         if(steps>(UINT64_MAX-o->u.timer.due)/period)o->u.timer.active=false;
         else o->u.timer.due+=steps*period;}
 }
-static bool signaled(XrNt *nt,Object *o){
+static Object *thread_for_host(XrNt *nt,OSThread *host){
+    for(unsigned i=0;i<SLOTS;i++)if(nt->running[i]&&nt->running[i]->u.thread.host==host)return nt->running[i];
+    return NULL;
+}
+static bool take_alert(XrNt *nt,OSThread *host,unsigned mode){
+    Object *thread=thread_for_host(nt,host);if(!thread)return false;
+    for(unsigned i=0;i<=mode;i++)if(thread->u.thread.alerted[i]){thread->u.thread.alerted[i]=false;return true;}
+    return false;
+}
+static void mutant_take(XrNt *nt,Object *o,OSThread *host){
+    if(!o->u.mutant.depth){
+        Object *thread=thread_for_host(nt,host);o->u.mutant.owner=host;o->u.mutant.owner_key=thread?thread->u.thread.key:0;
+        o->u.mutant.next=nt->owned_mutants;nt->owned_mutants=o;o->refs++;
+    }
+    ++o->u.mutant.depth;o->u.mutant.abandoned=false;update_shadow(o);
+}
+static void mutant_unlock_all(XrNt *nt,Object *o,bool abandoned){
+    Object **link=&nt->owned_mutants;while(*link&&*link!=o)link=&(*link)->u.mutant.next;
+    if(*link!=o)abort();
+    *link=o->u.mutant.next;o->u.mutant.next=NULL;o->u.mutant.owner=NULL;o->u.mutant.owner_key=0;o->u.mutant.depth=0;o->u.mutant.abandoned=abandoned;
+    update_shadow(o);drop_locked(o);
+}
+static bool signaled(XrNt *nt,Object *o,OSThread *host){
+    if(o->kind==MUTANT)return !o->u.mutant.depth||(o->u.mutant.owner==host&&o->u.mutant.depth<INT32_MAX);
     if(o->kind==TIMER){timer_refresh(nt,o);return o->u.timer.signaled;}
     return o->kind==THREAD_OBJECT?o->u.thread.done:o->kind==EVENT?o->u.event.signaled:o->u.sem.count!=0;
 }
-static void consume(Object *o){if(o->kind==THREAD_OBJECT)return;if(o->kind==SEMAPHORE)--o->u.sem.count;else if(o->kind==TIMER){if(!o->u.timer.manual)o->u.timer.signaled=false;}else if(!o->u.event.manual){o->u.event.signaled=false;update_shadow(o);}}
+static void consume(XrNt *nt,Object *o,OSThread *host){
+    if(o->kind==THREAD_OBJECT)return;
+    if(o->kind==MUTANT){mutant_take(nt,o,host);return;}
+    if(o->kind==SEMAPHORE)--o->u.sem.count;else if(o->kind==TIMER){if(!o->u.timer.manual)o->u.timer.signaled=false;}else if(!o->u.event.manual){o->u.event.signaled=false;update_shadow(o);}
+}
 static bool grant(XrNt *nt,Waiter *w){
-    if(w->all){for(unsigned i=0;i<w->count;i++)if(!signaled(nt,w->objects[i]))return false;
-        for(unsigned i=0;i<w->count;i++)consume(w->objects[i]);
-        w->result=XR_NT_OK;}
-    else{unsigned i=0;while(i<w->count&&!signaled(nt,w->objects[i]))i++;if(i==w->count)return false;consume(w->objects[i]);w->result=i;}
+    if(w->alertable&&take_alert(nt,w->host,w->mode)){w->result=XR_NT_ALERTED;return w->granted=true;}
+    if(!w->count)return false; /* alertable delay, not an empty successful WaitAll */
+    if(w->all){
+        for(unsigned i=0;i<w->count;i++)if(!signaled(nt,w->objects[i],w->host))return false;
+        w->result=XR_NT_OK;
+        for(unsigned i=0;i<w->count;i++){
+            Object *o=w->objects[i];if(o->kind==MUTANT&&o->u.mutant.abandoned&&!w->result)w->result=XR_NT_ABANDONED+i;
+            consume(nt,o,w->host);
+        }
+    }else{
+        unsigned i=0;while(i<w->count&&!signaled(nt,w->objects[i],w->host))i++;if(i==w->count)return false;
+        Object *o=w->objects[i];w->result=(o->kind==MUTANT&&o->u.mutant.abandoned?XR_NT_ABANDONED:0)+i;consume(nt,o,w->host);
+    }
     return w->granted=true;
 }
 static void dispatch_locked(XrNt *nt){for(Waiter *w=nt->first;w;w=w->next)if(!w->granted&&grant(nt,w))OSSignalEvent(&w->wake);}
@@ -223,13 +270,14 @@ XrNtStatus xr_ke_timer_cancel(XrNt *nt,uint32_t key,bool *previous){
     timer_refresh(nt,o);if(previous)*previous=o->u.timer.active;o->u.timer.active=false;
     OSUnlockMutex(&nt->lock);return XR_NT_OK;
 }
-XrNtStatus xr_nt_wait_many(XrNt *nt,const uint32_t *ids,unsigned count,bool keyed,bool all,const int64_t *timeout){
-    if(!nt||!ids||!count||count>XR_NT_MAX_WAIT)return XR_NT_INVALID_PARAMETER;
+static XrNtStatus wait_impl(XrNt *nt,const uint32_t *ids,unsigned count,bool keyed,bool all,const int64_t *timeout,unsigned mode,bool alertable,bool delay){
+    if(!nt||(!delay&&(!ids||!count))||count>XR_NT_MAX_WAIT||mode>1)return XR_NT_INVALID_PARAMETER;
     if(timeout&&*timeout>0)return XR_NT_NOT_SUPPORTED;
-    Waiter w={.count=count,.all=all};bool timer_wait=false;OSLockMutex(&nt->lock);XrNtStatus r=XR_NT_OK;
+    Waiter w={.count=count,.all=all,.host=OSGetCurrentThread(),.mode=mode,.alertable=alertable};bool timer_wait=false;OSLockMutex(&nt->lock);XrNtStatus r=XR_NT_OK;
+    if(alertable&&!thread_for_host(nt,w.host)){r=XR_NT_NOT_SUPPORTED;goto done;}
     for(unsigned i=0;i<count;i++){
         Object *o=resolve_locked(nt,ids[i],keyed);
-        if(!o||(o->kind!=EVENT&&o->kind!=SEMAPHORE&&o->kind!=TIMER&&o->kind!=THREAD_OBJECT)){r=XR_NT_INVALID_HANDLE;goto done;}
+        if(!o||(o->kind!=EVENT&&o->kind!=SEMAPHORE&&o->kind!=TIMER&&o->kind!=THREAD_OBJECT&&o->kind!=MUTANT)){r=XR_NT_INVALID_HANDLE;goto done;}
         for(unsigned j=0;j<i;j++)if(w.objects[j]==o){r=XR_NT_INVALID_PARAMETER;goto done;}
         w.objects[i]=o;++o->refs;if(o->kind==TIMER)timer_wait=true;
     }
@@ -264,6 +312,17 @@ done:
     for(unsigned i=0;i<count;i++)if(w.objects[i])drop_locked(w.objects[i]);
     OSUnlockMutex(&nt->lock);return r;
 }
+XrNtStatus xr_nt_wait_many_ex(XrNt *nt,const uint32_t *ids,unsigned count,bool keyed,bool all,const int64_t *timeout,unsigned mode,bool alertable){
+    return wait_impl(nt,ids,count,keyed,all,timeout,mode,alertable,false);
+}
+XrNtStatus xr_nt_wait_many(XrNt *nt,const uint32_t *ids,unsigned count,bool keyed,bool all,const int64_t *timeout){
+    return xr_nt_wait_many_ex(nt,ids,count,keyed,all,timeout,0,false);
+}
+XrNtStatus xr_nt_delay(XrNt *nt,int64_t timeout,unsigned mode,bool alertable){
+    XrNtStatus r=wait_impl(nt,NULL,0,false,false,&timeout,mode,alertable,true);
+    if(!timeout&&r==XR_NT_TIMEOUT)OSYieldThread();
+    return r==XR_NT_TIMEOUT?XR_NT_OK:r;
+}
 XrNtStatus xr_nt_wait(XrNt *nt,XrHandle h,const int64_t *t){return xr_nt_wait_many(nt,&h,1,false,false,t);}
 XrNtStatus xr_ke_wait_for_single_object(XrNt *nt,uint32_t k,const int64_t *t){return xr_nt_wait_many(nt,&k,1,true,false,t);}
 
@@ -276,6 +335,7 @@ XrNtStatus xr_nt_create_file(XrNt *nt,const char *guest,unsigned access,unsigned
     if(disp==XR_FILE_CREATE)flags|=O_CREAT|O_EXCL;else if(disp==XR_FILE_OPEN_IF)flags|=O_CREAT;else if(disp==XR_FILE_OVERWRITE)flags|=O_TRUNC;else if(disp==XR_FILE_OVERWRITE_IF)flags|=O_CREAT|O_TRUNC;
     Object *o=make_object(FILE_OBJECT);if(!o)return XR_NT_NO_MEMORY;int fd=open(path,flags,0666);if(fd<0){r=from_errno(errno);free(o);return r;}
     struct stat st;if(fstat(fd,&st)||!S_ISREG(st.st_mode)){close(fd);free(o);return XR_NT_NOT_SUPPORTED;}
+    char probe[PATH_CAP];o->read_only_volume=xr_nt_path(nt,guest,probe,sizeof probe,true)==XR_NT_ACCESS_DENIED;
     o->u.file.fd=fd;o->u.file.access=access;memcpy(o->u.file.path,path,strlen(path)+1);r=insert(nt,o,0,out);if(r){close(fd);free(o);}return r;
 }
 static XrNtStatus transfer(XrNt *nt,XrHandle h,void *buf,size_t n,const int64_t *off,size_t *done,bool writing){
@@ -322,13 +382,30 @@ XrNtStatus xr_nt_file_set_size(XrNt *nt,XrHandle h,uint64_t size){
 }
 XrNtStatus xr_nt_volume_info(XrNt *nt,XrHandle h,XrVolumeInfo *out){
     if(!out)return XR_NT_INVALID_PARAMETER;
-    Object *o=acquire(nt,h,false,FILE_OBJECT);if(!o)return XR_NT_INVALID_HANDLE;
+    Object *o=acquire_filelike(nt,h);if(!o)return XR_NT_INVALID_HANDLE;
     struct statvfs st;OSLockMutex(&o->lock);
+    const char *path=o->kind==FILE_OBJECT?o->u.file.path:o->u.directory.path;
     XrNtStatus r=XR_NT_OK;
-    if(statvfs(o->u.file.path,&st))r=from_errno(errno);
+    if(statvfs(path,&st))r=from_errno(errno);
     else{uint64_t block=st.f_frsize?st.f_frsize:st.f_bsize;if(!block||st.f_blocks>UINT64_MAX/block||st.f_bavail>UINT64_MAX/block)r=XR_NT_IO_ERROR;
-        else{out->total=(uint64_t)st.f_blocks*block/16384;out->available=(uint64_t)st.f_bavail*block/16384;}}
+        else{out->total=(uint64_t)st.f_blocks*block/16384;out->available=o->read_only_volume?0:(uint64_t)st.f_bavail*block/16384;}}
     OSUnlockMutex(&o->lock);release(nt,o);return r;
+}
+XrNtStatus xr_nt_volume_device(XrNt *nt,XrHandle h,uint32_t *type,uint32_t *characteristics){
+    if(!type||!characteristics)return XR_NT_INVALID_PARAMETER;
+    Object *o=acquire_filelike(nt,h);if(!o)return XR_NT_INVALID_HANDLE;
+    *type=o->read_only_volume?2u:7u; /* virtual CD-ROM view or disk view */
+    *characteristics=o->read_only_volume?3u:0u;
+    release(nt,o);return XR_NT_OK;
+}
+XrNtStatus xr_nt_media_verify(XrNt *nt,XrHandle h){
+    Object *o=acquire_filelike(nt,h);if(!o)return XR_NT_INVALID_HANDLE;
+    XrNtStatus st=XR_NT_NOT_SUPPORTED;struct stat info;
+    if(o->read_only_volume){
+        OSLockMutex(&o->lock);int rc=o->kind==FILE_OBJECT?fstat(o->u.file.fd,&info):stat(o->u.directory.path,&info);
+        st=rc?from_errno(errno):XR_NT_OK;OSUnlockMutex(&o->lock);
+    }
+    release(nt,o);return st;
 }
 /* Guest critical section bodies cannot contain native OSMutex structures or
  * host pointers. Shadows belong to this NT instance and survive until its
@@ -364,17 +441,82 @@ XrNtStatus xr_nt_critical_leave(XrNt *nt,uint32_t guest){
 void xr_nt_set_av_saved(XrNt *nt,uint32_t guest){if(nt){OSLockMutex(&nt->lock);nt->av_saved=guest;OSUnlockMutex(&nt->lock);}}
 /* POSIX ctime is the closest available creation surrogate on CafeOS SD. */
 static uint64_t unix_filetime(time_t t){int64_t s=(int64_t)t;return s < -INT64_C(11644473600)||s > INT64_C(1833029931770)?0:(uint64_t)(s+INT64_C(11644473600))*10000000u;}
+static XrNtStatus file_attributes(const struct stat *st,XrFileAttributes *out,bool ro){
+    if(!S_ISREG(st->st_mode)&&!S_ISDIR(st->st_mode))return XR_NT_NOT_SUPPORTED;
+    if(st->st_size<0)return XR_NT_IO_ERROR;
+    out->creation=unix_filetime(st->st_ctime);out->access=unix_filetime(st->st_atime);out->write=unix_filetime(st->st_mtime);out->change=out->write;
+    out->size=S_ISDIR(st->st_mode)?0:(uint64_t)st->st_size;out->allocation=(out->size+4095u)&~UINT64_C(4095);
+    out->attributes=S_ISDIR(st->st_mode)?0x10u:0x80u;
+    if(ro||!(st->st_mode&S_IWUSR))out->attributes=(out->attributes&~0x80u)|1u;
+    return XR_NT_OK;
+}
 XrNtStatus xr_nt_query_attributes(XrNt *nt,const char *guest,XrFileAttributes *out){
     if(!out)return XR_NT_INVALID_PARAMETER;
     char host[PATH_CAP];XrNtStatus r=xr_nt_path(nt,guest,host,sizeof host,false);if(r)return r;
     struct stat st;if(stat(host,&st))return from_errno(errno);
-    if(!S_ISREG(st.st_mode)&&!S_ISDIR(st.st_mode))return XR_NT_NOT_SUPPORTED;
-    if(st.st_size<0)return XR_NT_IO_ERROR;
-    out->creation=unix_filetime(st.st_ctime);out->access=unix_filetime(st.st_atime);out->write=unix_filetime(st.st_mtime);out->change=out->write;
-    out->size=S_ISDIR(st.st_mode)?0:(uint64_t)st.st_size;out->allocation=(out->size+4095u)&~UINT64_C(4095);
-    out->attributes=S_ISDIR(st.st_mode)?0x10u:0x80u;
-    if(!(st.st_mode&S_IWUSR))out->attributes=(out->attributes&~0x80u)|1u;
-    return XR_NT_OK;
+    return file_attributes(&st,out,false);
+}
+XrNtStatus xr_nt_handle_attributes(XrNt *nt,XrHandle h,XrFileAttributes *out){
+    if(!out)return XR_NT_INVALID_PARAMETER;
+    Object *o=acquire_filelike(nt,h);if(!o)return XR_NT_INVALID_HANDLE;
+    OSLockMutex(&o->lock);struct stat st;int rc=o->kind==FILE_OBJECT?fstat(o->u.file.fd,&st):stat(o->u.directory.path,&st);
+    XrNtStatus status=rc?from_errno(errno):file_attributes(&st,out,o->read_only_volume);
+    OSUnlockMutex(&o->lock);release(nt,o);return status;
+}
+XrNtStatus xr_nt_open_directory(XrNt *nt,const char *guest,XrHandle *out){
+    if(!nt||!out)return XR_NT_INVALID_PARAMETER;
+    char path[PATH_CAP];XrNtStatus st=xr_nt_path(nt,guest,path,sizeof path,false);if(st)return st;
+    DIR *dir=opendir(path);if(!dir)return from_errno(errno);
+    Object *o=make_object(DIRECTORY_OBJECT);if(!o){closedir(dir);return XR_NT_NO_MEMORY;}
+    o->u.directory.dir=dir;strcpy(o->u.directory.path,path);
+    char probe[PATH_CAP];o->read_only_volume=xr_nt_path(nt,guest,probe,sizeof probe,true)==XR_NT_ACCESS_DENIED;
+    st=insert(nt,o,0,out);if(st){closedir(dir);free(o);}return st;
+}
+static bool valid_pattern(const char *p){
+    if(!p)return true;
+    size_t n=strlen(p);if(n>=256)return false;
+    for(unsigned i=0;i<n;i++)if((unsigned char)p[i]<32||strchr("\\/:<>|\"",p[i]))return false;
+    return true;
+}
+static bool match_pattern(const char *p,const char *n){
+    const char *star=NULL,*retry=NULL;
+    while(*n){
+        if(*p=='?'||(*p&&tolower((unsigned char)*p)==tolower((unsigned char)*n))){p++;n++;}
+        else if(*p=='*'){star=p++;retry=n;}
+        else if(star){p=star+1;n=++retry;}
+        else return false;
+    }
+    while(*p=='*')p++;
+    return !*p;
+}
+XrNtStatus xr_nt_query_directory(XrNt *nt,XrHandle h,const char *pattern,bool restart,size_t capacity,char name[256],XrFileAttributes *attr,size_t *length){
+    if(!name||!attr||!length||!valid_pattern(pattern))return XR_NT_INVALID_PARAMETER;
+    *length=0;Object *o=acquire(nt,h,false,DIRECTORY_OBJECT);if(!o)return XR_NT_INVALID_HANDLE;
+    OSLockMutex(&o->lock);XrNtStatus st=XR_NT_NO_MORE_FILES;
+    if(restart||!o->u.directory.started){
+        if(restart){DIR *fresh=opendir(o->u.directory.path);if(!fresh){st=from_errno(errno);goto done;}closedir(o->u.directory.dir);o->u.directory.dir=fresh;}
+        o->u.directory.pending[0]=0;o->u.directory.eof=false;o->u.directory.started=true;o->u.directory.index=0;
+        strcpy(o->u.directory.pattern,(!pattern||!*pattern||!strcmp(pattern,"*.*"))?"*":pattern);
+    }
+    if(o->u.directory.eof)goto done;
+    for(;;){
+        if(!*o->u.directory.pending){
+            errno=0;struct dirent *de=readdir(o->u.directory.dir);
+            if(!de){if(errno)st=from_errno(errno);else o->u.directory.eof=true;break;}
+            if(!strcmp(de->d_name,".")||!strcmp(de->d_name,"..")||!valid_pattern(de->d_name)||strlen(de->d_name)>=sizeof o->u.directory.pending||!match_pattern(o->u.directory.pattern,de->d_name))continue;
+            strcpy(o->u.directory.pending,de->d_name);
+        }
+        size_t n=strlen(o->u.directory.pending);
+        if(n>capacity){st=XR_NT_BUFFER_TOO_SMALL;break;} /* entry not lost */
+        char path[PATH_CAP];int k=snprintf(path,sizeof path,"%s%s%s",o->u.directory.path,o->u.directory.path[strlen(o->u.directory.path)-1]=='/'?"":"/",o->u.directory.pending);
+        if(k<0||(size_t)k>=sizeof path){st=XR_NT_INVALID_PARAMETER;break;}
+        struct stat info;if(stat(path,&info)){st=from_errno(errno);o->u.directory.pending[0]=0;break;}
+        st=file_attributes(&info,attr,o->read_only_volume);
+        if(st==XR_NT_NOT_SUPPORTED){o->u.directory.pending[0]=0;continue;}
+        if(!st){memcpy(name,o->u.directory.pending,n+1);*length=n;o->u.directory.pending[0]=0;o->u.directory.index++;}
+        break;
+    }
+done:OSUnlockMutex(&o->lock);release(nt,o);return st;
 }
 XrNtStatus xr_nt_delete_file(XrNt *nt,const char *guest){
     char host[PATH_CAP];XrNtStatus r=xr_nt_path(nt,guest,host,sizeof host,true);if(r)return r;
@@ -389,7 +531,7 @@ XrNtStatus xr_nt_reference_object(XrNt *nt,XrMemory *m,XrHandle h,uint32_t type,
     if(!nt||!m||!m->ram||!guest)return XR_NT_INVALID_PARAMETER;
     OSLockMutex(&nt->lock);XrNtStatus st=XR_NT_INVALID_HANDLE;Slot *s=find_handle(nt,h);
     if(!s)goto done;
-    Object *o=s->obj;unsigned ordinal=o->kind==EVENT?16:o->kind==FILE_OBJECT?71:o->kind==THREAD_OBJECT?259:0;
+    Object *o=s->obj;unsigned ordinal=o->kind==EVENT?16:(o->kind==FILE_OBJECT||o->kind==DIRECTORY_OBJECT)?71:o->kind==THREAD_OBJECT?259:0;
     if(!ordinal){st=XR_NT_NOT_SUPPORTED;goto done;}
     if(type&&type!=xr_kernel_data_type(m,ordinal)){st=XR_NT_OBJECT_TYPE_MISMATCH;goto done;}
     if(nt->reference_memory&&nt->reference_memory!=m){st=XR_NT_INVALID_PARAMETER;goto done;}
@@ -478,6 +620,7 @@ XrNtStatus xr_nt_thread_unregister(XrNt *nt,uint32_t key){
     for(unsigned i=0;i<SLOTS;i++){Object *o=nt->running[i];if(o&&o->u.thread.key==key){
         if(o->u.thread.host!=OSGetCurrentThread()){st=XR_NT_ACCESS_DENIED;break;}
         if(o->u.thread.increment)OSSetThreadPriority(o->u.thread.host,o->u.thread.base);
+        Object *mut=nt->owned_mutants;while(mut){Object *next=mut->u.mutant.next;if(mut->u.mutant.owner==o->u.thread.host)mutant_unlock_all(nt,mut,true);mut=next;}
         o->u.thread.done=true;o->u.thread.host=NULL;nt->running[i]=NULL;update_shadow(o);dispatch_locked(nt);drop_locked(o);st=XR_NT_OK;break;
     }}OSUnlockMutex(&nt->lock);return st;
 }
@@ -555,3 +698,204 @@ void xr_nt_dpc_finish(XrNt *nt,uint32_t va){
     OSLockMutex(&nt->lock);Dpc *d=find_dpc(nt,va);if(d)d->active=false;OSUnlockMutex(&nt->lock);
 }
 void xr_nt_dpc_end(XrNt *nt){OSLockMutex(&nt->lock);nt->dpc_pumping=false;OSUnlockMutex(&nt->lock);}
+XrNtStatus xr_nt_thread_alert(XrNt *nt,uint32_t key,unsigned mode,bool *previous){
+    if(!nt||mode>1)return XR_NT_INVALID_PARAMETER;
+    OSLockMutex(&nt->lock);Object *o=thread_by_key(nt,key);XrNtStatus st=XR_NT_INVALID_HANDLE;
+    if(o&&!o->u.thread.done){
+        if(previous)*previous=o->u.thread.alerted[mode];
+        o->u.thread.alerted[mode]=true;dispatch_locked(nt);st=XR_NT_OK;
+    }
+    OSUnlockMutex(&nt->lock);return st;
+}
+XrNtStatus xr_nt_thread_hold_start(XrNt *nt,uint32_t key,void *gate,bool *cancel){
+    if(!nt||!gate||!cancel)return XR_NT_INVALID_PARAMETER;
+    OSLockMutex(&nt->lock);Object *o=thread_by_key(nt,key);XrNtStatus st=XR_NT_INVALID_HANDLE;
+    if(o&&!o->u.thread.done&&!o->u.thread.start_gate){o->u.thread.start_gate=gate;o->u.thread.start_cancel=cancel;st=XR_NT_OK;}
+    OSUnlockMutex(&nt->lock);return st;
+}
+void xr_nt_thread_cancel_start(XrNt *nt,uint32_t key,void *gate){
+    if(!nt||!gate)return;
+    OSLockMutex(&nt->lock);Object *o=thread_by_key(nt,key);
+    if(o&&o->u.thread.start_gate==gate){
+        __atomic_store_n(o->u.thread.start_cancel,true,__ATOMIC_RELEASE);
+        o->u.thread.start_gate=NULL;o->u.thread.start_cancel=NULL;OSSignalEvent(gate);
+    }
+    OSUnlockMutex(&nt->lock);
+}
+XrNtStatus xr_nt_thread_resume(XrNt *nt,uint32_t id,bool keyed,bool alert,uint32_t *previous){
+    if(!nt||!previous)return XR_NT_INVALID_PARAMETER;
+    OSLockMutex(&nt->lock);Object *o=resolve_locked(nt,id,keyed);XrNtStatus st=XR_NT_INVALID_HANDLE;
+    if(o&&o->kind==THREAD_OBJECT&&!o->u.thread.done){
+        *previous=o->u.thread.start_gate?1:0;
+        if(alert){o->u.thread.alerted[0]=true;dispatch_locked(nt);}
+        if(o->u.thread.start_gate){OSEvent *gate=o->u.thread.start_gate;o->u.thread.start_gate=NULL;o->u.thread.start_cancel=NULL;OSSignalEvent(gate);}
+        st=XR_NT_OK;
+    }
+    OSUnlockMutex(&nt->lock);return st;
+}
+static XrNtStatus create_mutant(XrNt *nt,uint32_t key,bool initial,XrHandle *out,XrMemory *m){
+    if(!nt||(!key&&!out))return XR_NT_INVALID_PARAMETER;
+    Object *o=make_object(MUTANT);if(!o)return XR_NT_NO_MEMORY;
+    /* Publish and initialize under the same recursive registry lock. */
+    OSLockMutex(&nt->lock);XrNtStatus st=insert(nt,o,key,out);
+    if(!st){
+        if(m){o->shadow_mem=m;o->shadow_va=key;memset(xr_ram_span(m,key,32),0,32);xr_guest_store(m,key,1,2);xr_guest_store(m,key+2,1,8);xr_guest_store(m,key+8,4,key+8);xr_guest_store(m,key+12,4,key+8);xr_guest_store(m,key+16,4,key+16);xr_guest_store(m,key+20,4,key+16);}
+        if(initial)mutant_take(nt,o,OSGetCurrentThread());else update_shadow(o);
+    }else free(o);
+    OSUnlockMutex(&nt->lock);return st;
+}
+XrNtStatus xr_nt_create_mutant(XrNt *nt,bool initial,XrHandle *out){return create_mutant(nt,0,initial,out,NULL);}
+XrNtStatus xr_ke_initialize_mutant(XrNt *nt,uint32_t key,bool initial){return !key||(key&3)?XR_NT_INVALID_PARAMETER:create_mutant(nt,key,initial,NULL,NULL);}
+XrNtStatus xr_ke_initialize_mutant_guest(XrNt *nt,XrMemory *m,uint32_t key,bool initial){
+    if(!m||!key||(key&3)||key>XR_KERNEL_DATA_BASE-32||!xr_ram_span(m,key,32))return XR_NT_INVALID_PARAMETER;
+    return create_mutant(nt,key,initial,NULL,m);
+}
+XrNtStatus xr_nt_mutant_release(XrNt *nt,uint32_t id,bool keyed,bool abandoned,int32_t *previous){
+    if(!nt)return XR_NT_INVALID_PARAMETER;
+    OSLockMutex(&nt->lock);Object *o=resolve_locked(nt,id,keyed);XrNtStatus st=XR_NT_INVALID_HANDLE;
+    if(o&&o->kind==MUTANT){
+        if(o->u.mutant.owner!=OSGetCurrentThread())st=XR_NT_MUTANT_NOT_OWNED;
+        else{
+            if(previous)*previous=1-(int32_t)o->u.mutant.depth;
+            if(abandoned||o->u.mutant.depth==1){mutant_unlock_all(nt,o,abandoned);dispatch_locked(nt);}
+            else{--o->u.mutant.depth;update_shadow(o);}
+            st=XR_NT_OK;
+        }
+    }
+    OSUnlockMutex(&nt->lock);return st;
+}
+XrNtStatus xr_nt_pulse_event(XrNt *nt,uint32_t id,bool keyed,bool *previous){
+    if(!nt)return XR_NT_INVALID_PARAMETER;
+    OSLockMutex(&nt->lock);Object *o=resolve_locked(nt,id,keyed);XrNtStatus st=XR_NT_INVALID_HANDLE;
+    if(o&&o->kind==EVENT){
+        if(previous)*previous=o->u.event.signaled;
+        o->u.event.signaled=true;dispatch_locked(nt);o->u.event.signaled=false;update_shadow(o);st=XR_NT_OK;
+    }
+    OSUnlockMutex(&nt->lock);return st;
+}
+/* DEVICE_OBJECT subset, independent of host pointers and guest pool frees.
+ * No IRP dispatch or driver list ownership is inferred from an arbitrary
+ * DRIVER_OBJECT pointer. Named devices are reserved in this local registry. */
+XrNtStatus xr_nt_device_create(XrNt *nt,XrMemory *m,XrGuestPages *pages,uint32_t driver,uint32_t extension,uint32_t name,uint32_t type,uint32_t exclusive,uint32_t output){
+    if(!nt||!m||!pages||!output||(output&3)||output>XR_KERNEL_DATA_BASE-4||!xr_ram_span(m,output,4)||extension>65536||type>255||exclusive>1||(driver&&(!xr_ram_span(m,driver,4)||driver>=XR_KERNEL_DATA_BASE)))return XR_NT_INVALID_PARAMETER;
+    char text[128]={0};
+    if(name){
+        uint64_t len,cap,buf;
+        if(!xr_ram_span(m,name,8)||!xr_guest_load(m,name,2,&len)||!xr_guest_load(m,name+2,2,&cap)||!xr_guest_load(m,name+4,4,&buf)||!len||len>cap||len>=sizeof text||!buf||!xr_ram_span(m,(uint32_t)buf,(size_t)len)||!xr_memory_read(m,(uint32_t)buf,text,(size_t)len)||memchr(text,0,(size_t)len))return XR_NT_INVALID_PARAMETER;
+        if(strncasecmp(text,"\\Device\\",8)||!text[8])return XR_NT_NOT_SUPPORTED;
+        for(unsigned i=8;i<len;i++)if((unsigned char)text[i]<32||strchr("/\\:*?<>|\"",text[i]))return XR_NT_INVALID_PARAMETER;
+    }
+    OSLockMutex(&nt->lock);Device *free_slot=NULL;XrNtStatus st=XR_NT_NO_MEMORY;
+    for(unsigned i=0;i<32;i++){
+        Device *d=&nt->devices[i];if(!d->address){if(!free_slot)free_slot=d;}
+        else if(*text&&!strcasecmp(text,d->name)){st=XR_NT_NAME_COLLISION;goto done;}
+    }
+    uint32_t address=0,bytes=0x38+extension;
+    if(free_slot&&xr_pages_alloc_device(pages,bytes,&address)){
+        if(output>=address&&output<address+bytes){xr_pages_free_device(pages,address);st=XR_NT_INVALID_PARAMETER;goto done;}
+        *free_slot=(Device){.memory=m,.pages=pages,.address=address,.size=bytes};strcpy(free_slot->name,text);
+        xr_guest_store(m,address,2,3);xr_guest_store(m,address+2,2,0x38);xr_guest_store(m,address+4,4,1);
+        xr_guest_store(m,address+8,4,driver);xr_guest_store(m,address+0x14,4,0x80u|(exclusive?8u:0u));
+        xr_guest_store(m,address+0x18,4,extension?address+0x38:0);xr_guest_store(m,address+0x1c,1,type);xr_guest_store(m,address+0x1d,1,1);
+        xr_guest_store(m,address+0x28,4,address+0x28);xr_guest_store(m,address+0x2c,4,address+0x28);
+        xr_guest_store(m,output,4,address);st=XR_NT_OK;
+    }
+done:OSUnlockMutex(&nt->lock);return st;
+}
+XrNtStatus xr_nt_device_delete(XrNt *nt,XrMemory *m,XrGuestPages *pages,uint32_t address){
+    if(!nt||!m||!pages||!address)return XR_NT_INVALID_PARAMETER;
+    OSLockMutex(&nt->lock);XrNtStatus st=XR_NT_INVALID_HANDLE;
+    for(unsigned i=0;i<32;i++){Device *d=&nt->devices[i];if(d->address==address&&d->memory==m&&d->pages==pages){
+        if(xr_pages_free_device(pages,address)){memset(d,0,sizeof *d);st=XR_NT_OK;}
+        else st=XR_NT_ACCESS_DENIED;
+        break;
+    }}
+    OSUnlockMutex(&nt->lock);return st;
+}
+XrNtStatus xr_nt_av_set_mode(XrNt *nt,uint32_t step,uint32_t mode,uint32_t format,uint32_t pitch,uint32_t frame){
+    if(!nt)return XR_NT_INVALID_PARAMETER;
+    OSLockMutex(&nt->lock);nt->av_step=step;nt->av_mode=mode;nt->av_format=format;nt->av_pitch=pitch;nt->av_frame=frame;OSUnlockMutex(&nt->lock);
+    return XR_NT_OK;
+}
+XrNtStatus xr_nt_av_option(XrNt *nt,uint32_t option,uint32_t param,uint32_t *value){
+    if(!nt||!value)return XR_NT_INVALID_PARAMETER;
+    OSLockMutex(&nt->lock);XrNtStatus st=XR_NT_OK;
+    switch(option){
+        case 1:*value=nt->av_mode;break;
+        case 2:nt->av_mode=param;*value=0;break;
+        case 6:*value=0x00400101;break; /* virtual standard pack, NTSC-M, 60Hz */
+        case 9:case 14:*value=0x41;break; /* conservative 480i and 60Hz profile */
+        case 13:nt->av_mode=0;*value=0;break;
+        default:st=XR_NT_NOT_SUPPORTED;break;
+    }
+    OSUnlockMutex(&nt->lock);return st;
+}
+XrNtStatus xr_nt_smbus(XrNt *nt,uint32_t slave,uint32_t command,bool word,bool write,uint32_t *value){
+    if(!nt||!value||slave>255||command>255)return XR_NT_INVALID_PARAMETER;
+    if(word||slave!=0x20||(*value>255&&write))return XR_NT_NOT_SUPPORTED;
+    OSLockMutex(&nt->lock);XrNtStatus st=XR_NT_OK;
+    if(write){
+        switch(command){case 7:nt->smc_led_override=(uint8_t)*value;break;case 8:nt->smc_led_states=(uint8_t)*value;break;case 0x1b:nt->smc_scratch=(uint8_t)*value;break;default:st=XR_NT_NOT_SUPPORTED;break;}
+    }else{
+        switch(command){
+            case 1:{static const uint8_t version[]={'P','0','1'};*value=version[nt->smc_version_index++%3];nt->smc_version_index%=3;break;}
+            case 3:{struct stat info;*value=!stat(nt->mount[0],&info)&&S_ISDIR(info.st_mode)?0x60:0x10;break;}
+            case 4:*value=1;break;
+            case 7:*value=nt->smc_led_override;break;
+            case 8:*value=nt->smc_led_states;break;
+            case 0x1b:*value=nt->smc_scratch;break;
+            default:st=XR_NT_NOT_SUPPORTED;break;
+        }
+    }
+    OSUnlockMutex(&nt->lock);return st;
+}
+void xr_nt_request_shutdown(XrNt *nt){if(nt){OSLockMutex(&nt->lock);nt->shutdown_requested=true;OSUnlockMutex(&nt->lock);}}
+bool xr_nt_shutdown_pending(XrNt *nt){if(!nt)return false;OSLockMutex(&nt->lock);bool pending=nt->shutdown_requested;OSUnlockMutex(&nt->lock);return pending;}
+/* Adjust guest wall time only. Relative timers, TSC and host filesystem
+ * timestamps deliberately remain independent of this virtual offset. */
+static uint64_t clock_locked(XrNt *nt){
+    uint64_t hz=OSTimerClockSpeed;
+    if(!nt->clock_override){
+        uint64_t ticks=(uint64_t)OSGetTime();
+        return (UINT64_C(12591158400)+ticks/hz)*10000000u+(ticks%hz)*10000000u/hz;
+    }
+    uint64_t ticks=(uint64_t)OSGetSystemTime()-nt->clock_anchor;
+    uint64_t elapsed=(ticks/hz)*10000000u+(ticks%hz)*10000000u/hz;
+    return elapsed>(uint64_t)INT64_MAX-nt->clock_value?(uint64_t)INT64_MAX:nt->clock_value+elapsed;
+}
+uint64_t xr_nt_system_time(XrNt *nt){
+    if(!nt)return 0;
+    OSLockMutex(&nt->lock);uint64_t v=clock_locked(nt);OSUnlockMutex(&nt->lock);return v;
+}
+XrNtStatus xr_nt_set_system_time(XrNt *nt,uint64_t v,uint64_t *previous){
+    if(!nt||v>INT64_MAX)return XR_NT_INVALID_PARAMETER;
+    OSLockMutex(&nt->lock);if(previous)*previous=clock_locked(nt);
+    nt->clock_value=v;nt->clock_anchor=(uint64_t)OSGetSystemTime();nt->clock_override=true;
+    OSUnlockMutex(&nt->lock);return XR_NT_OK;
+}
+/* Configuration mechanism #1 on the explicitly bound guest port bus.
+ * Never reaches host PCI hardware. Reads publish only after every access
+ * succeeds; writes may be partial if a device rejects a later transaction. */
+XrNtStatus xr_nt_pci_access(XrNt *nt,XrMemory *m,uint32_t bus,uint32_t slot,uint32_t reg,uint32_t buffer,uint32_t bytes,bool write){
+    if(!nt||!m||bus>255||slot>255||reg>=256||!bytes||bytes>256-reg||!buffer||!xr_ram_span(m,buffer,bytes))return XR_NT_INVALID_PARAMETER;
+    uint8_t data[256];if(write&&!xr_memory_read(m,buffer,data,bytes))return XR_NT_INVALID_PARAMETER;
+    if(!m->ports.write||(!write&&!m->ports.read))return XR_NT_NOT_SUPPORTED;
+    OSLockMutex(&nt->lock);XrNtStatus st=XR_NT_OK;
+    for(uint32_t i=0;i<bytes;){
+        uint32_t offset=reg+i,width=1;
+        if(!(offset&3)&&bytes-i>=4)width=4;else if(!(offset&1)&&bytes-i>=2)width=2;
+        uint32_t selector=0x80000000u|(bus<<16)|((slot&31u)<<11)|((slot>>5)<<8)|(offset&0xfcu);
+        uint32_t value=0;uint16_t port=(uint16_t)(0xcfc+(offset&3));
+        if(!xr_port_write(m,0xcf8,4,selector)){st=XR_NT_IO_ERROR;break;}
+        if(write){
+            for(unsigned j=0;j<width;j++)value|=(uint32_t)data[i+j]<<(8*j);
+            if(!xr_port_write(m,port,width,value)){st=XR_NT_IO_ERROR;break;}
+        }else{
+            if(!xr_port_read(m,port,width,&value)){st=XR_NT_IO_ERROR;break;}
+            for(unsigned j=0;j<width;j++)data[i+j]=(uint8_t)(value>>(8*j));
+        }
+        i+=width;
+    }
+    if(!write&&!st&&!xr_memory_write(m,buffer,data,bytes))st=XR_NT_INVALID_PARAMETER;
+    OSUnlockMutex(&nt->lock);return st;
+}

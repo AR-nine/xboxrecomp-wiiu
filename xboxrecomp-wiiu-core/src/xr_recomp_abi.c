@@ -3,6 +3,9 @@
 #include <inttypes.h>
 #include <coreinit/time.h>
 #include <stdarg.h>
+#include <setjmp.h>
+#include <coreinit/event.h>
+#include <coreinit/mutex.h>
 
 ptrdiff_t g_xbox_mem_offset;
 uint32_t g_xbox_code_lo,g_xbox_code_hi;
@@ -56,13 +59,31 @@ void recomp_icall_not_code_log(uint32_t va){trace_log(0,va);}
 void recomp_icall_fail_log(uint32_t va){trace_log(1,va);}
 
 #define SLOT OS_THREAD_SPECIFIC_11
+#define XR_WORKERS 32u
+typedef struct XrWorkerJob XrWorkerJob;
+struct XrWorkerGroup {OSMutex lock;bool closing;XrWorkerJob *jobs[XR_WORKERS];};
+struct XrWorkerJob {
+    struct XrWorkerGroup *group;XrThread *host;XrGuestThread guest;XrImports *imports;XrIcallTable *calls;
+    uint32_t routine,args[2],key;OSEvent ready,go;bool attached,run,ended,canceled;
+};
+static void join_workers(struct XrWorkerGroup *g){
+    if(!g)return;
+    OSLockMutex(&g->lock);g->closing=true;OSUnlockMutex(&g->lock);
+    for(unsigned i=0;i<XR_WORKERS;i++)if(g->jobs[i]){
+        XrWorkerJob *j=g->jobs[i];xr_nt_thread_cancel_start(j->imports->nt,j->key,&j->go);
+    }
+    for(unsigned i=0;i<XR_WORKERS;i++)if(g->jobs[i]){
+        XrWorkerJob *j=g->jobs[i];if(!xr_thread_join(&j->host,NULL))abort();free(j);
+    }
+    free(g);
+}
 bool xr_recomp_attach(CPUContext *c,XrGuestThread *t,XrImports *r,XrIcallTable *calls){
     if(!c||!t||!t->fs||!r||r->memory!=t->memory||OSGetThreadSpecific(SLOT))return false;
     if(!r->nt||xr_nt_thread_register(r->nt,t->kthread)!=XR_NT_OK)return false;
     memset(c,0,sizeof *c);c->thread=t;c->imports=r;c->calls=calls;c->fp_control_word=0x37f;
     OSSetThreadSpecific(SLOT,c);return true;
 }
-bool xr_recomp_detach(CPUContext *c){if(!c||OSGetThreadSpecific(SLOT)!=c)return false;if(xr_nt_thread_unregister(c->imports->nt,c->thread->kthread)!=XR_NT_OK)return false;OSSetThreadSpecific(SLOT,NULL);return true;}
+bool xr_recomp_detach(CPUContext *c){if(!c||OSGetThreadSpecific(SLOT)!=c)return false;if(xr_nt_thread_unregister(c->imports->nt,c->thread->kthread)!=XR_NT_OK)return false;OSSetThreadSpecific(SLOT,NULL);if(!c->worker_child)join_workers(c->workers);c->workers=NULL;return true;}
 CPUContext *xr_recomp_current(void){CPUContext *c=OSGetThreadSpecific(SLOT);if(!c)abort();return c;}
 uint32_t *xr_recomp_reg(unsigned reg){
     XrGuestThread *t=xr_recomp_current()->thread;
@@ -135,7 +156,7 @@ bool xr_recomp_pump_dpcs(void){
     XrNt *nt=c->imports->nt;if(!xr_nt_dpc_begin(nt))return true;
     XrDpcCall call;bool ok=true;
     for(unsigned i=0;i<32&&xr_nt_dpc_next(nt,&call);i++){
-        CPUContext saved=*c;XrGuestThread original=*t;uint32_t sp=t->frame.esp;
+        CPUContext saved=*c;XrGuestThread original=*t;c->in_dpc=true;uint32_t sp=t->frame.esp;
         if(sp<20||sp-20<t->stack||sp>t->stack+t->stack_size||!xr_ram_span(t->memory,sp-20,20))ok=false;
         else{
             const uint32_t args[]={0,call.address,call.context,call.arg1,call.arg2};
@@ -147,6 +168,87 @@ bool xr_recomp_pump_dpcs(void){
         if(!ok)break;
     }
     xr_nt_dpc_end(nt);return ok;
+}
+/* An explicit entry boundary owns the non-returning system-thread exit.
+ * No OSExitThread is performed until C-side ownership has been unwound. */
+bool xr_recomp_run_entry(uint32_t target,const uint32_t *args,unsigned count,uint32_t *status){
+    CPUContext *c=xr_recomp_current();XrGuestThread *t=c->thread;
+    if(c->termination||c->in_dpc||count>16||(count&&!args)||!xr_icall_has_target(c->calls,target))return false;
+    uint32_t sp=t->frame.esp,bytes=(count+1)*4;
+    if(sp<bytes||sp-bytes<t->stack||sp>t->stack+t->stack_size||!xr_ram_span(t->memory,sp-bytes,bytes))return false;
+    jmp_buf exit_frame;c->termination=&exit_frame;c->exit_status=0;
+    bool ok=true;
+    if(setjmp(exit_frame)==0){
+        xr_guest_store(t->memory,sp-bytes,4,0);
+        for(unsigned i=0;i<count;i++)xr_guest_store(t->memory,sp-bytes+4+4*i,4,args[i]);
+        t->frame.esp=sp-bytes;
+        ok=xr_recomp_try_icall(target)&&t->frame.esp==sp;
+    }
+    c->termination=NULL;t->frame.esp=sp;if(status)*status=c->exit_status;return ok;
+}
+static int managed_worker(void *p){
+    XrWorkerJob *j=p;CPUContext c={0};
+    j->attached=xr_recomp_attach(&c,&j->guest,j->imports,j->calls);
+    if(j->attached){c.workers=j->group;c.worker_child=true;}
+    OSSignalEvent(&j->ready);OSWaitEvent(&j->go);
+    uint32_t code=XR_NT_INVALID_PARAMETER;
+    if(j->attached){
+        if(__atomic_load_n(&j->run,__ATOMIC_ACQUIRE)&&!__atomic_load_n(&j->canceled,__ATOMIC_ACQUIRE)&&!xr_recomp_run_entry(j->routine,j->args,2,&code))code=XR_NT_INVALID_PARAMETER;
+        if(!xr_recomp_detach(&c))abort();
+    }
+    xr_thread_guest_destroy(&j->guest);__atomic_store_n(&j->ended,true,__ATOMIC_RELEASE);
+    return (int)code;
+}
+static bool output_word(XrMemory *m,uint32_t a){return a&&!(a&3)&&a<=XR_KERNEL_DATA_BASE-4&&xr_ram_span(m,a,4);}
+uint32_t xr_recomp_system_thread_create(XrImports *r,const uint32_t *a){
+    CPUContext *c=OSGetThreadSpecific(SLOT);
+    if(!c||c->imports!=r||c->in_dpc)return XR_NT_NOT_SUPPORTED;
+    if(!output_word(r->memory,a[0])||(a[4]&&(!output_word(r->memory,a[4])||a[4]==a[0]))||!xr_icall_has_target(c->calls,a[9]))return XR_NT_INVALID_PARAMETER;
+    if(a[1]||a[8]||a[7]>1)return XR_NT_NOT_SUPPORTED; /* extra KTHREAD, debug stack */
+    XrGuestThread *parent=c->thread;
+    uint32_t tls=parent->tls_bytes+parent->tls_zero;
+    if(a[3]>65536)return XR_NT_INVALID_PARAMETER;
+    uint32_t zeros=parent->tls_zero+(a[3]>tls?a[3]-tls:0);
+    uint32_t stack=a[2]?a[2]:65536;if(stack<32768||stack>8*1024*1024)return XR_NT_INVALID_PARAMETER;
+    if(!c->workers){
+        c->workers=calloc(1,sizeof *c->workers);if(!c->workers)return XR_NT_NO_MEMORY;OSInitMutex(&c->workers->lock);
+    }
+    struct XrWorkerGroup *g=c->workers;OSLockMutex(&g->lock);
+    if(g->closing){OSUnlockMutex(&g->lock);return XR_NT_NOT_SUPPORTED;}
+    unsigned slot=XR_WORKERS;
+    for(unsigned i=0;i<XR_WORKERS;i++){
+        XrWorkerJob *j=g->jobs[i];
+        if(j&&__atomic_load_n(&j->ended,__ATOMIC_ACQUIRE)){if(!xr_thread_join(&j->host,NULL))abort();free(j);g->jobs[i]=NULL;}
+        if(!g->jobs[i]&&slot==XR_WORKERS)slot=i;
+    }
+    if(slot==XR_WORKERS){OSUnlockMutex(&g->lock);return XR_NT_NO_MEMORY;}
+    XrWorkerJob *j=calloc(1,sizeof *j);if(!j){OSUnlockMutex(&g->lock);return XR_NT_NO_MEMORY;}
+    j->group=g;j->imports=r;j->calls=c->calls;j->routine=a[9];j->args[0]=a[5];j->args[1]=a[6];
+    bool init=parent->tls_xbe?xr_thread_guest_init_xbe(&j->guest,r->memory,r->pages,stack,parent->tls_source,parent->tls_bytes,zeros):
+                            xr_thread_guest_init(&j->guest,r->memory,r->pages,stack,parent->tls_source,parent->tls_bytes,zeros);
+    if(!init){free(j);OSUnlockMutex(&g->lock);return XR_NT_NO_MEMORY;}
+    j->key=j->guest.kthread;OSInitEvent(&j->ready,false,OS_EVENT_MODE_MANUAL);OSInitEvent(&j->go,false,OS_EVENT_MODE_MANUAL);
+    j->host=xr_thread_start(managed_worker,j,256*1024,16);
+    if(!j->host){xr_thread_guest_destroy(&j->guest);free(j);OSUnlockMutex(&g->lock);return XR_NT_NO_MEMORY;}
+    g->jobs[slot]=j;OSWaitEvent(&j->ready);
+    XrHandle h=0;XrNtStatus st=j->attached?xr_nt_thread_open(r->nt,j->guest.kthread,&h):XR_NT_NO_MEMORY;
+    if(!st&&a[7]){st=xr_nt_thread_hold_start(r->nt,j->key,&j->go,&j->canceled);if(st)xr_nt_close(r->nt,h);}
+    if(!st){
+        __atomic_store_n(&j->run,true,__ATOMIC_RELEASE);
+        xr_guest_store(r->memory,a[0],4,h);if(a[4])xr_guest_store(r->memory,a[4],4,h);
+    }
+    if(st||!a[7])OSSignalEvent(&j->go);
+    OSUnlockMutex(&g->lock);return st;
+}
+uint32_t xr_recomp_system_thread_terminate(XrImports *r,uint32_t status){
+    CPUContext *c=OSGetThreadSpecific(SLOT);
+    if(!c||c->imports!=r||!c->termination||c->in_dpc)return XR_NT_NOT_SUPPORTED;
+    c->exit_status=status;longjmp(*(jmp_buf *)c->termination,1);
+}
+uint32_t xr_recomp_firmware_return(XrImports *r,uint32_t routine){
+    CPUContext *c=OSGetThreadSpecific(SLOT);
+    if(!c||c->imports!=r||!c->termination||c->in_dpc||routine!=0)return XR_NT_NOT_SUPPORTED;
+    xr_nt_request_shutdown(r->nt);return xr_recomp_system_thread_terminate(r,0);
 }
 void xr_recomp_icall(uint32_t a){if(!xr_recomp_try_icall(a))abort();}
 

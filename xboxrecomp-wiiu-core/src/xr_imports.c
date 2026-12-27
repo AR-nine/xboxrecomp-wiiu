@@ -2,6 +2,9 @@
 #include <string.h>
 #include <coreinit/time.h>
 #include <coreinit/thread.h>
+uint32_t xr_recomp_firmware_return(XrImports *r,uint32_t routine);
+uint32_t xr_recomp_system_thread_create(XrImports *r,const uint32_t *a);
+uint32_t xr_recomp_system_thread_terminate(XrImports *r,uint32_t status);
 uint32_t xr_rtl_import(XrImports *r,unsigned ord,const uint32_t *a);
 uint32_t xr_crypto_import(XrMemory *m,unsigned ord,const uint32_t *a);
 typedef struct {unsigned ordinal,argc;const char *name;} Entry;
@@ -15,17 +18,35 @@ unsigned xr_import_ordinal(const char *name){if(!name)return 0;for(unsigned i=0;
 static bool ptr(XrMemory *m,uint32_t a,unsigned n){return a&&xr_ram_span(m,a,n);}
 static bool get32(XrMemory *m,uint32_t a,uint32_t *v){uint64_t x;if(!ptr(m,a,4)||!xr_guest_load(m,a,4,&x))return false;*v=(uint32_t)x;return true;}
 static void put32(XrMemory *m,uint32_t a,uint32_t v){xr_guest_store(m,a,4,v);}
-static XrNtStatus many(XrImports *r,uint32_t count,uint32_t va,uint32_t type,uint32_t alert,uint32_t timeout,bool keyed){
-    if(alert||type>1)return XR_NT_NOT_SUPPORTED;
+static XrNtStatus many(XrImports *r,uint32_t count,uint32_t va,uint32_t type,uint32_t mode,uint32_t alert,uint32_t timeout,bool keyed){
+    if(mode>1||alert>1||type>1)return XR_NT_INVALID_PARAMETER;
     if(!count||count>XR_NT_MAX_WAIT||!ptr(r->memory,va,count*4))return XR_NT_INVALID_PARAMETER;
     uint32_t ids[XR_NT_MAX_WAIT];for(unsigned i=0;i<count;i++)if(!get32(r->memory,va+4*i,&ids[i]))return XR_NT_INVALID_PARAMETER;
     int64_t t;uint64_t raw;if(timeout){if(!ptr(r->memory,timeout,8)||!xr_guest_load(r->memory,timeout,8,&raw))return XR_NT_INVALID_PARAMETER;memcpy(&t,&raw,8);}
-    return xr_nt_wait_many(r->nt,ids,count,keyed,type==0,timeout?&t:NULL);
+    return xr_nt_wait_many_ex(r->nt,ids,count,keyed,type==0,timeout?&t:NULL,mode,alert!=0);
 }
 static uint32_t invoke(XrImports *r,unsigned ord,const uint32_t *a){
     XrMemory *m=r->memory;XrNt *nt=r->nt;XrHandle h;uint32_t v,p,actual;bool prev;XrNtStatus st;
     switch(ord){
     case 1:return xr_nt_av_saved(nt);
+    case 2:
+        if(a[3]&&!ptr(m,a[3],4))return XR_NT_INVALID_PARAMETER;
+        if(!a[3]&&a[1]!=2&&a[1]!=13)return XR_NT_INVALID_PARAMETER;
+        st=xr_nt_av_option(nt,a[1],a[2],&v);if(!st&&a[3])put32(m,a[3],v);return st;
+    case 3:
+        if(a[5]&&!xr_ram_span(m,a[5],1))return XR_NT_INVALID_PARAMETER;
+        return xr_nt_av_set_mode(nt,a[1],a[2],a[3],a[4],a[5]);
+    case 45:case 50:
+        if(a[2]>1||(ord==45&&!ptr(m,a[3],4)))return XR_NT_INVALID_PARAMETER;
+        v=ord==50?a[3]:0;st=xr_nt_smbus(nt,a[0],a[1],a[2]!=0,ord==50,&v);
+        if(!st&&ord==45)put32(m,a[3],v);
+        return st;
+    case 46:if(a[5]>1)return XR_NT_INVALID_PARAMETER;return xr_nt_pci_access(nt,m,a[0],a[1],a[2],a[3],a[4],a[5]!=0);
+    case 49:return xr_recomp_firmware_return(r,a[0]);
+    case 358:return xr_nt_shutdown_pending(nt);
+    case 360:return xr_recomp_firmware_return(r,0);
+    case 65:return xr_nt_device_create(nt,m,r->pages,a[0],a[1],a[2],a[3],a[4],a[5]);
+    case 68:return xr_nt_device_delete(nt,m,r->pages,a[0]);
     case 4:if(a[0]&&!ptr(m,a[0],1))return XR_NT_INVALID_PARAMETER;xr_nt_set_av_saved(nt,a[0]);return XR_NT_OK;
     case 14:case 15:return xr_pages_alloc_pool(r->pages,a[0],&v)?v:0;
     case 17:return xr_pages_free_pool(r->pages,a[0])?XR_NT_OK:XR_NT_INVALID_PARAMETER;
@@ -39,6 +60,8 @@ static uint32_t invoke(XrImports *r,unsigned ord,const uint32_t *a){
         if(!ptr(m,a[2],4))return XR_NT_INVALID_PARAMETER;
         if(a[1])put32(m,a[1],4);
         put32(m,a[2],v);return XR_NT_OK;
+    case 255:return xr_recomp_system_thread_create(r,a);
+    case 258:return xr_recomp_system_thread_terminate(r,a[0]);
     case 248:return xr_nt_reference_pointer(nt,m,a[0]);
     case 246:
         if(!ptr(m,a[2],4))return XR_NT_INVALID_PARAMETER;
@@ -47,6 +70,30 @@ static uint32_t invoke(XrImports *r,unsigned ord,const uint32_t *a){
     case 69:return xr_nt_guest_link_delete(nt,m,a[0]);
     case 203:return xr_nt_guest_link_open(nt,m,a[0],a[1]);
     case 215:return xr_nt_guest_link_query(nt,m,a[0],a[1],a[2]);
+    case 92:case 140:st=xr_nt_thread_resume(nt,a[0],true,ord==92,&v);return st?st:v;
+    case 93:st=xr_nt_thread_alert(nt,a[0],a[1],&prev);return st?st:prev;
+    case 110:
+        if(a[1]>1)return XR_NT_INVALID_PARAMETER;
+        return xr_ke_initialize_mutant_guest(nt,m,a[0],a[1]!=0);
+    case 131:{
+        if(a[2]>1||a[3])return XR_NT_NOT_SUPPORTED;
+        int32_t prior;st=xr_nt_mutant_release(nt,a[0],true,a[2]!=0,&prior);return st?st:(uint32_t)prior;}
+    case 123:
+        if(a[2])return XR_NT_NOT_SUPPORTED;
+        st=xr_nt_pulse_event(nt,a[0],true,&prev);return st?st:prev;
+    case 192:
+        if(!ptr(m,a[0],4)||a[2]>1)return XR_NT_INVALID_PARAMETER;
+        if(a[1])return XR_NT_NOT_SUPPORTED;
+        st=xr_nt_create_mutant(nt,a[2]!=0,&h);if(!st)put32(m,a[0],h);return st;
+    case 221:{
+        if(a[1]&&!ptr(m,a[1],4))return XR_NT_INVALID_PARAMETER;
+        int32_t prior;st=xr_nt_mutant_release(nt,a[0],false,false,&prior);if(!st&&a[1])put32(m,a[1],(uint32_t)prior);return st;}
+    case 205:
+        if(a[1]&&!ptr(m,a[1],4))return XR_NT_INVALID_PARAMETER;
+        st=xr_nt_pulse_event(nt,a[0],false,&prev);if(!st&&a[1])put32(m,a[1],prev);return st;
+    case 224:
+        if(a[1]&&!ptr(m,a[1],4))return XR_NT_INVALID_PARAMETER;
+        st=xr_nt_thread_resume(nt,a[0],false,false,&v);if(!st&&a[1])put32(m,a[1],v);return st;
     case 107:return xr_nt_dpc_init(nt,m,a[0],a[1],a[2]);
     case 119:return xr_nt_dpc_insert(nt,a[0],a[1],a[2]);
     case 137:return xr_nt_dpc_remove(nt,a[0]);
@@ -61,19 +108,18 @@ static uint32_t invoke(XrImports *r,unsigned ord,const uint32_t *a){
 
         uint64_t raw=(uint64_t)a[1]|(uint64_t)a[2]<<32;int64_t due;memcpy(&due,&raw,sizeof due);
         st=xr_ke_timer_set_dpc(nt,a[0],due,ord==149?0:(int32_t)a[3],a[ord==149?3:4],&prev);return st?st:prev;}
-    case 99:{ /* nonalertable relative waits; positive deadlines remain unsupported */
+    case 99:{
         uint64_t raw;int64_t t;
-        if(a[0]>1||a[1])return XR_NT_NOT_SUPPORTED;
+        if(a[0]>1||a[1]>1)return XR_NT_INVALID_PARAMETER;
         if(!ptr(m,a[2],8)||!xr_guest_load(m,a[2],8,&raw))return XR_NT_INVALID_PARAMETER;
         memcpy(&t,&raw,sizeof t);
-        if(t>0||t<-(INT64_MAX/100))return XR_NT_NOT_SUPPORTED;
-        if(t<0)xr_sleep_ns((uint64_t)(-t)*100);else OSYieldThread();
-        return XR_NT_OK;}
+        return xr_nt_delay(nt,t,a[0],a[1]!=0);}
     case 108: if(a[1]>1||!ptr(m,a[0],16))return XR_NT_INVALID_PARAMETER;return xr_ke_initialize_event(nt,a[0],a[1]==0,a[2]!=0);
     case 112:if(!ptr(m,a[0],20))return XR_NT_INVALID_PARAMETER;return xr_ke_initialize_semaphore(nt,a[0],a[1],a[2]);
-    case 128:{if(!ptr(m,a[0],8))return XR_NT_INVALID_PARAMETER;uint64_t ticks=(uint64_t)OSGetTime(),hz=OSTimerClockSpeed;
-        uint64_t filetime=(UINT64_C(12591158400)+ticks/hz)*10000000u+(ticks%hz)*10000000u/hz;
-        xr_guest_store(m,a[0],8,filetime);return XR_NT_OK;}
+    case 128:if(!ptr(m,a[0],8))return XR_NT_INVALID_PARAMETER;xr_guest_store(m,a[0],8,xr_nt_system_time(nt));return XR_NT_OK;
+    case 228:{
+        uint64_t when,previous;if(!ptr(m,a[0],8)||!xr_guest_load(m,a[0],8,&when)||(a[1]&&!ptr(m,a[1],8)))return XR_NT_INVALID_PARAMETER;
+        st=xr_nt_set_system_time(nt,when,&previous);if(!st&&a[1])xr_guest_store(m,a[1],8,previous);return st;}
     case 132:if(a[3])return XR_NT_NOT_SUPPORTED;st=xr_ke_release_semaphore(nt,a[0],a[2],&v);return st?st:v;
     case 138:st=xr_ke_reset_event(nt,a[0],&prev);return st?st:prev;
     case 145:if(a[2])return XR_NT_NOT_SUPPORTED;st=xr_ke_set_event(nt,a[0],&prev);return st?st:prev;
@@ -81,8 +127,8 @@ static uint32_t invoke(XrImports *r,unsigned ord,const uint32_t *a){
         uint64_t start=(uint64_t)OSGetSystemTime(),ticks=((uint64_t)a[0]*OSTimerClockSpeed+999999u)/1000000u;
         while((uint64_t)OSGetSystemTime()-start<ticks){}
         return XR_NT_OK;}
-    case 158:return many(r,a[0],a[1],a[2],a[5],a[6],true);
-    case 159:if(a[3])return XR_NT_NOT_SUPPORTED;return xr_nt_guest_wait(nt,m,a[0],true,a[4]);
+    case 158:return many(r,a[0],a[1],a[2],a[4],a[5],a[6],true);
+    case 159:if(a[2]>1||a[3]>1)return XR_NT_INVALID_PARAMETER;return xr_nt_guest_wait_ex(nt,m,a[0],true,a[4],a[2],a[3]!=0);
     case 165:return xr_pages_alloc(r->pages,0,a[0],XR_PAGE_SIZE,true,&v,NULL)?v:0;
     case 166:
         if(a[4]!=4)return 0; /* only read/write cache policy is modeled */
@@ -124,8 +170,8 @@ static uint32_t invoke(XrImports *r,unsigned ord,const uint32_t *a){
         return st;
     case 190:
         /* Read-only existing synchronous files; no exclusive sharing or APC. */
-        if(a[4]||a[6]!=1||a[7]!=XR_FILE_OPEN||!(a[8]&0x20u)||(a[8]&~0x60u)||(a[1]&~0x80120081u)||!(a[1]&0x80000001u))return XR_NT_NOT_SUPPORTED;
-        return xr_nt_guest_open(nt,m,a[0],a[2],a[3],XR_FILE_READ,XR_FILE_OPEN);
+        if(a[4]||a[6]!=1||a[7]!=XR_FILE_OPEN||!(a[8]&0x20u)||(a[8]&~0x61u)||((a[8]&0x41u)==0x41u)||(a[1]&~0x80120081u)||!(a[1]&0x80000001u))return XR_NT_NOT_SUPPORTED;
+        return xr_nt_guest_open_kind(nt,m,a[0],a[2],a[3],XR_FILE_READ,XR_FILE_OPEN,(a[8]&1)!=0);
     case 195:return xr_nt_guest_delete(nt,m,a[0]);
     case 210:return xr_nt_guest_attributes(nt,m,a[0],a[1]);
     case 197:
@@ -136,14 +182,42 @@ static uint32_t invoke(XrImports *r,unsigned ord,const uint32_t *a){
         st=xr_nt_flush_file(nt,a[0]);put32(m,a[1],st);put32(m,a[1]+4,0);return st;
     case 202:
         /* Same existing, read-only, synchronous subset as NtCreateFile. */
-        if(a[4]!=1||!(a[5]&0x20u)||(a[5]&~0x60u)||(a[1]&~0x80120081u)||!(a[1]&0x80000001u))return XR_NT_NOT_SUPPORTED;
-        return xr_nt_guest_open(nt,m,a[0],a[2],a[3],XR_FILE_READ,XR_FILE_OPEN);
+        if(a[4]!=1||!(a[5]&0x20u)||(a[5]&~0x61u)||((a[5]&0x41u)==0x41u)||(a[1]&~0x80120081u)||!(a[1]&0x80000001u))return XR_NT_NOT_SUPPORTED;
+        return xr_nt_guest_open_kind(nt,m,a[0],a[2],a[3],XR_FILE_READ,XR_FILE_OPEN,(a[5]&1)!=0);
+    case 207:return xr_nt_guest_query_directory(nt,m,a);
+    case 218:{
+        if(!ptr(m,a[1],8))return XR_NT_INVALID_PARAMETER;
+        uint32_t need=a[4]==3?24u:a[4]==4?8u:0u;
+        if(!need)st=XR_NT_NOT_SUPPORTED;
+        else if(a[3]<need||!ptr(m,a[2],need))st=XR_NT_BUFFER_TOO_SMALL;
+        else if(a[4]==3){
+            XrVolumeInfo volume;st=xr_nt_volume_info(nt,a[0],&volume);
+            if(!st){xr_guest_store(m,a[2],8,volume.total);xr_guest_store(m,a[2]+8,8,volume.available);put32(m,a[2]+16,32);put32(m,a[2]+20,512);}
+        }else{uint32_t type,flags;st=xr_nt_volume_device(nt,a[0],&type,&flags);if(!st){put32(m,a[2],type);put32(m,a[2]+4,flags);}}
+        put32(m,a[1],st);put32(m,a[1]+4,st?0:need);return st;}
+    case 196:{
+        if(!ptr(m,a[4],8))return XR_NT_INVALID_PARAMETER;
+        uint32_t n=0;
+        if(a[1]||a[2]||a[3]||a[6]||a[7])st=XR_NT_NOT_SUPPORTED;
+        else if(a[5]!=0x002d4800u&&a[5]!=0x00024800u)st=XR_NT_NOT_SUPPORTED;
+        else if(a[9]&&(a[9]<4||!ptr(m,a[8],4)))st=XR_NT_BUFFER_TOO_SMALL;
+        else if(!(st=xr_nt_media_verify(nt,a[0]))&&a[9]){put32(m,a[8],1);n=4;}
+        put32(m,a[4],st);put32(m,a[4]+4,n);return st;}
     case 211:{
         if(!ptr(m,a[1],8))return XR_NT_INVALID_PARAMETER;
-        uint32_t need=a[4]==5?24u:a[4]==14?8u:0u;XrFileInfo info;
+        uint32_t need=a[4]==5?24u:a[4]==14?8u:a[4]==4?40u:a[4]==34?56u:0u;XrFileInfo info;
         if(!need)st=XR_NT_NOT_SUPPORTED;
         else if(a[3]<need||!ptr(m,a[2],need))st=XR_NT_INVALID_PARAMETER;
-        else if(!(st=xr_nt_file_info(nt,a[0],&info))){
+        else if(a[4]==4||a[4]==34){
+            XrFileAttributes attrs;st=xr_nt_handle_attributes(nt,a[0],&attrs);
+            if(!st){
+                memset(xr_ram_span(m,a[2],need),0,need);
+                const uint64_t fields[]={attrs.creation,attrs.access,attrs.write,attrs.change};
+                for(unsigned i=0;i<4;i++)xr_guest_store(m,a[2]+i*8,8,fields[i]);
+                if(a[4]==4)put32(m,a[2]+32,attrs.attributes);
+                else{xr_guest_store(m,a[2]+32,8,attrs.allocation);xr_guest_store(m,a[2]+40,8,attrs.size);put32(m,a[2]+48,attrs.attributes);}
+            }
+        }else if(!(st=xr_nt_file_info(nt,a[0],&info))){
             if(a[4]==5){xr_guest_store(m,a[2],8,info.allocation);xr_guest_store(m,a[2]+8,8,info.size);put32(m,a[2]+16,info.links);put32(m,a[2]+20,0);}
             else xr_guest_store(m,a[2],8,info.position);
         }
@@ -164,9 +238,9 @@ static uint32_t invoke(XrImports *r,unsigned ord,const uint32_t *a){
         else{st=xr_nt_set_event(nt,a[0],&prev);v=st?0:prev;p=a[1];}
         if(!st&&p)put32(m,p,v);
         return st;
-    case 233:if(a[1])return XR_NT_NOT_SUPPORTED;return xr_nt_guest_wait(nt,m,a[0],false,a[2]);
-    case 234:if(a[1]>1||a[2])return XR_NT_NOT_SUPPORTED;return xr_nt_guest_wait(nt,m,a[0],false,a[3]);
-    case 235:return many(r,a[0],a[1],a[2],a[4],a[5],false);
+    case 233:if(a[1]>1)return XR_NT_INVALID_PARAMETER;return xr_nt_guest_wait_ex(nt,m,a[0],false,a[2],1,a[1]!=0);
+    case 234:if(a[1]>1||a[2]>1)return XR_NT_INVALID_PARAMETER;return xr_nt_guest_wait_ex(nt,m,a[0],false,a[3],a[1],a[2]!=0);
+    case 235:return many(r,a[0],a[1],a[2],a[3],a[4],a[5],false);
     case 238:OSYieldThread();return XR_NT_OK;
     case 269:{
         uint32_t bytes=a[1]&~3u;
@@ -187,7 +261,7 @@ bool xr_import_dispatch_ecx(XrImports *r,unsigned ordinal,XrImportFrame *f,uint3
     if(!e||(e->argc&&!ptr(r->memory,f->esp,e->argc*4))||f->esp>UINT32_MAX-e->argc*4)return false;
     if(ordinal==126||ordinal==127){uint64_t t=ordinal==126?(uint64_t)OSGetSystemTime():OSTimerClockSpeed;f->eax=(uint32_t)t;f->edx=(uint32_t)(t>>32);return true;}
     if(ordinal==250||ordinal==251){f->eax=ordinal==250?xr_nt_dereference_object(r->nt,r->memory,ecx):xr_nt_reference_pointer(r->nt,r->memory,ecx);return true;}
-    uint32_t a[9];for(unsigned i=0;i<e->argc;i++)if(!get32(r->memory,f->esp+i*4,&a[i]))return false;
+    uint32_t a[10];for(unsigned i=0;i<e->argc;i++)if(!get32(r->memory,f->esp+i*4,&a[i]))return false;
     f->eax=invoke(r,ordinal,a);f->esp+=e->argc*4;return true;
 }
 bool xr_import_dispatch(XrImports *r,unsigned ordinal,XrImportFrame *f){return xr_import_dispatch_ecx(r,ordinal,f,0);}

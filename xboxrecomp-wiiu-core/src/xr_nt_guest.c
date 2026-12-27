@@ -7,7 +7,7 @@ static bool le(XrMemory *m,uint32_t a,unsigned n,uint64_t *v){
 static void iosb(XrMemory *m,uint32_t a,XrNtStatus status,uint32_t info){
     xr_guest_store(m,a,4,status);xr_guest_store(m,a+4,4,info);
 }
-XrNtStatus xr_nt_guest_open(XrNt *nt,XrMemory *m,uint32_t out,uint32_t attrs,uint32_t io,unsigned access,unsigned disposition){
+XrNtStatus xr_nt_guest_open_kind(XrNt *nt,XrMemory *m,uint32_t out,uint32_t attrs,uint32_t io,unsigned access,unsigned disposition,bool directory){
     if(!out||!io||!attrs||!xr_ram_span(m,out,4)||!xr_ram_span(m,io,8)||!xr_ram_span(m,attrs,12))return XR_NT_INVALID_PARAMETER;
     uint64_t root,name,len,max,buffer;
     XrNtStatus r=XR_NT_INVALID_PARAMETER;
@@ -16,13 +16,14 @@ XrNtStatus xr_nt_guest_open(XrNt *nt,XrMemory *m,uint32_t out,uint32_t attrs,uin
     if(root){r=XR_NT_NOT_SUPPORTED;goto finish;}
     if(!le(m,(uint32_t)name,2,&len)||!le(m,(uint32_t)name+2,2,&max)||!le(m,(uint32_t)name+4,4,&buffer)||!buffer||!len||len>max||len>=1024)goto finish;
     char path[1024];if(!xr_memory_read(m,(uint32_t)buffer,path,(size_t)len)||memchr(path,0,(size_t)len))goto finish;
-    path[len]=0;XrHandle h;r=xr_nt_create_file(nt,path,access,disposition,&h);
+    path[len]=0;XrHandle h;r=directory?(access==XR_FILE_READ?xr_nt_open_directory(nt,path,&h):XR_NT_NOT_SUPPORTED):xr_nt_create_file(nt,path,access,disposition,&h);
     if(r==XR_NT_OK)xr_guest_store(m,out,4,h);
 finish:
     /* Information (FILE_OPENED/CREATED etc.) is not inferred from disposition;
      * this reduced bridge supports open-existing only. */
     iosb(m,io,r,r==XR_NT_OK?1u:0u);return r;
 }
+XrNtStatus xr_nt_guest_open(XrNt *nt,XrMemory *m,uint32_t out,uint32_t attrs,uint32_t io,unsigned access,unsigned disposition){return xr_nt_guest_open_kind(nt,m,out,attrs,io,access,disposition,false);}
 XrNtStatus xr_nt_guest_transfer(XrNt *nt,XrMemory *m,XrHandle h,uint32_t io,uint32_t buffer,uint32_t n,uint32_t offset,bool write){
     if(!io||!xr_ram_span(m,io,8))return XR_NT_INVALID_PARAMETER;
     void *p=n&&buffer?xr_ram_span(m,buffer,n):NULL;uint64_t raw;int64_t off;size_t done=0;XrNtStatus r;
@@ -30,10 +31,11 @@ XrNtStatus xr_nt_guest_transfer(XrNt *nt,XrMemory *m,XrHandle h,uint32_t io,uint
     else {if(offset)memcpy(&off,&raw,sizeof off);r=write?xr_nt_write_file(nt,h,p,n,offset?&off:NULL,&done):xr_nt_read_file(nt,h,p,n,offset?&off:NULL,&done);}
     iosb(m,io,r,(uint32_t)done);return r;
 }
-XrNtStatus xr_nt_guest_wait(XrNt *nt,XrMemory *m,uint32_t object,bool keyed,uint32_t timeout){
+XrNtStatus xr_nt_guest_wait_ex(XrNt *nt,XrMemory *m,uint32_t object,bool keyed,uint32_t timeout,unsigned mode,bool alertable){
     uint64_t raw;int64_t t;if(timeout){if(!le(m,timeout,8,&raw))return XR_NT_INVALID_PARAMETER;memcpy(&t,&raw,sizeof t);}
-    return keyed?xr_ke_wait_for_single_object(nt,object,timeout?&t:NULL):xr_nt_wait(nt,object,timeout?&t:NULL);
+    return xr_nt_wait_many_ex(nt,&object,1,keyed,false,timeout?&t:NULL,mode,alertable);
 }
+XrNtStatus xr_nt_guest_wait(XrNt *nt,XrMemory *m,uint32_t object,bool keyed,uint32_t timeout){return xr_nt_guest_wait_ex(nt,m,object,keyed,timeout,0,false);}
 static XrNtStatus object_path(XrMemory *m,uint32_t attrs,char path[1024]){
     uint64_t root,name,len,max,buffer;
     if(!attrs||!xr_ram_span(m,attrs,12)||!le(m,attrs,4,&root)||!le(m,attrs+4,4,&name))return XR_NT_INVALID_PARAMETER;
@@ -75,4 +77,21 @@ XrNtStatus xr_nt_guest_link_query(XrNt *nt,XrMemory *m,uint32_t h,uint32_t targe
     size_t n=0;XrNtStatus st=xr_nt_link_query(nt,h,span,(size_t)cap,&n);
     if(st==XR_NT_OK||st==XR_NT_BUFFER_TOO_SMALL){if(len)xr_guest_store(m,len,4,n);if(!st)xr_guest_store(m,target,2,n);}
     return st;
+}
+
+XrNtStatus xr_nt_guest_query_directory(XrNt *nt,XrMemory *m,const uint32_t *a){
+    if(!a[4]||!xr_ram_span(m,a[4],8))return XR_NT_INVALID_PARAMETER;
+    XrNtStatus st=XR_NT_INVALID_PARAMETER;uint32_t info=0;char pattern[1024],name[256];size_t n=0;XrFileAttributes attrs;
+    if(a[1]||a[2]||a[3]||a[7]!=1){st=XR_NT_NOT_SUPPORTED;goto done;}
+    if(a[9]>1||!a[5]||!xr_ram_span(m,a[5],a[6]))goto done;
+    if(a[6]<64){st=XR_NT_BUFFER_TOO_SMALL;goto done;}
+    if(a[8]){st=ansi_path(m,a[8],pattern);if(st)goto done;}
+    st=xr_nt_query_directory(nt,a[0],a[8]?pattern:NULL,a[9]!=0,a[6]-64,name,&attrs,&n);
+    if(!st){
+        const uint64_t fields[]={attrs.creation,attrs.access,attrs.write,attrs.change,attrs.size,attrs.allocation};
+        xr_guest_store(m,a[5],4,0);xr_guest_store(m,a[5]+4,4,0);
+        for(unsigned i=0;i<6;i++)xr_guest_store(m,a[5]+8+i*8,8,fields[i]);
+        xr_guest_store(m,a[5]+56,4,attrs.attributes);xr_guest_store(m,a[5]+60,4,n);xr_memory_write(m,a[5]+64,name,n);info=(uint32_t)(64+n);
+    }
+done:iosb(m,a[4],st,info);return st;
 }

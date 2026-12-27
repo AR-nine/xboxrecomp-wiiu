@@ -5,6 +5,10 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+struct XrGuestPages;
+XrNtStatus xr_nt_pci_access(XrNt *nt,XrMemory *m,uint32_t bus,uint32_t slot,uint32_t reg,uint32_t buffer,uint32_t bytes,bool write);
+XrNtStatus xr_nt_device_create(XrNt *nt,XrMemory *m,struct XrGuestPages *pages,uint32_t driver,uint32_t extension,uint32_t name,uint32_t type,uint32_t exclusive,uint32_t output);
+XrNtStatus xr_nt_device_delete(XrNt *nt,XrMemory *m,struct XrGuestPages *pages,uint32_t device);
 /* Marshals 32-bit LE guest OBJECT_ATTRIBUTES, ANSI_STRING and IO_STATUS_BLOCK.
  * These helpers are for a guest-call dispatcher, not native xbox_* imports.
  * Guest open currently supports only XR_FILE_OPEN. Caller maps access/options,
@@ -20,8 +24,12 @@ XrNtStatus xr_nt_guest_link_create(XrNt *nt,XrMemory *m,uint32_t name,uint32_t t
 XrNtStatus xr_nt_guest_link_delete(XrNt *nt,XrMemory *m,uint32_t name);
 XrNtStatus xr_nt_guest_link_open(XrNt *nt,XrMemory *m,uint32_t out,uint32_t attrs);
 XrNtStatus xr_nt_guest_link_query(XrNt *nt,XrMemory *m,uint32_t handle,uint32_t target,uint32_t length);
+XrNtStatus xr_nt_guest_open_kind(XrNt *nt,XrMemory *mem,uint32_t handle_va,uint32_t attrs_va,uint32_t iosb_va,unsigned access,unsigned disposition,bool directory);
+XrNtStatus xr_nt_guest_query_directory(XrNt *nt,XrMemory *m,const uint32_t *a);
 XrNtStatus xr_nt_guest_open(XrNt *nt,XrMemory *mem,uint32_t handle_va,uint32_t attrs_va,uint32_t iosb_va,unsigned access,unsigned disposition);
 XrNtStatus xr_nt_guest_transfer(XrNt *nt,XrMemory *mem,XrHandle handle,uint32_t iosb_va,uint32_t buffer_va,uint32_t bytes,uint32_t offset_va,bool write);
+XrNtStatus xr_ke_initialize_mutant_guest(XrNt *nt,XrMemory *m,uint32_t key,bool initial);
+XrNtStatus xr_nt_guest_wait_ex(XrNt *nt,XrMemory *mem,uint32_t object,bool keyed,uint32_t timeout_va,unsigned mode,bool alertable);
 XrNtStatus xr_nt_guest_wait(XrNt *nt,XrMemory *mem,uint32_t object,bool keyed,uint32_t timeout_va);
 typedef struct {uint32_t address,routine,context,arg1,arg2;} XrDpcCall;
 XrNtStatus xr_nt_dpc_init(XrNt *nt,XrMemory *m,uint32_t va,uint32_t routine,uint32_t context);

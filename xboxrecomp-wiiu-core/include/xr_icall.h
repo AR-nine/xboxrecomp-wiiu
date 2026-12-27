@@ -5,7 +5,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-typedef struct {XrMemory *memory;XrGuestPages *pages;XrImportFrame frame;uint32_t ebx,ecx,esi,edi,ebp,eflags;uint32_t fs,pcr,prcb,kthread,tls,stack,stack_size;} XrGuestThread;
+typedef struct {XrMemory *memory;XrGuestPages *pages;XrImportFrame frame;uint32_t ebx,ecx,esi,edi,ebp,eflags;uint32_t fs,pcr,prcb,kthread,tls,stack,stack_size;uint32_t tls_source,tls_bytes,tls_zero;bool tls_xbe;} XrGuestThread;
 /* Caller supplies checked TLS template/zero-fill, no image-specific addresses. */
 bool xr_thread_guest_init(XrGuestThread *t,XrMemory *mem,XrGuestPages *pages,uint32_t stack_bytes,uint32_t template_va,uint32_t template_bytes,uint32_t zero_bytes);
 /* XBE-loader convention used by upstream: align data+zero to 16, add 4-byte
@@ -33,6 +33,7 @@ bool xr_icall_add(XrIcallTable *table,uint32_t guest_va,XrNativeGuestFn function
 bool xr_icall_add_manual(XrIcallTable *table,uint32_t guest_va,XrManualGuestFn function);
 XrManualGuestFn xr_icall_lookup_manual(XrIcallTable *table,uint32_t guest_va);
 bool xr_icall_seal(XrIcallTable *table);
+bool xr_icall_has_target(XrIcallTable *table,uint32_t address);
 /* Count excludes terminator; every entry must be an accepted kernel ordinal.
  * Validation is atomic before any guest writes; caller quiesces guest threads. */
 bool xr_thunks_bind(XrMemory *mem,uint32_t table_va,unsigned count);

@@ -50,6 +50,9 @@ void xr_kernel_data_init(XrMemory *m){
     put16(p+0x0b0,1);put16(p+0x0b2,0);put16(p+0x0b4,5849);put16(p+0x0b6,0);
     xr_kernel_data_set_image_path(m,"\\Device\\CdRom0\\default.xbe");
     put32(p+0x340,0);
+    /* Synchronous host VFS never queues guest ATA IRPs. The embedded
+       DeviceQueue list is empty and circular, as in the upstream bridge. */
+    put32(p+0x428,XR_KERNEL_DATA_BASE+0x428);put32(p+0x42c,XR_KERNEL_DATA_BASE+0x428);
 }
 uint32_t xr_kernel_data_address(const XrMemory *m,unsigned ordinal){
     if(!m||!m->ram)return 0;

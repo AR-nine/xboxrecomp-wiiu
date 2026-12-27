@@ -10,7 +10,7 @@ XrGuestPages *xr_pages_create(XrMemory *m,uint32_t start,uint32_t length){
     p->run=calloc(p->count,sizeof *p->run);p->pins=calloc(p->count,sizeof *p->pins);p->kind=calloc(p->count,1);p->requested=calloc(p->count,sizeof *p->requested);if(!p->run||!p->pins||!p->kind||!p->requested){xr_pages_destroy(p);return NULL;}OSInitMutex(&p->lock);return p;
 }
 void xr_pages_destroy(XrGuestPages *p){if(p){free(p->run);free(p->pins);free(p->kind);free(p->requested);free(p);}}
-enum { VIRTUAL=1,CONTIGUOUS=2,POOL=3,KSTACK=4 };
+enum { VIRTUAL=1,CONTIGUOUS=2,POOL=3,KSTACK=4,DEVICE=5 };
 static bool alloc_kind(XrGuestPages *p,uint32_t requested,uint32_t bytes,uint32_t align,unsigned kind,uint32_t low,uint32_t high,uint32_t *out,uint32_t *actual){
     if(!p||!out||!bytes||bytes>XR_RAM_BYTES||align<XR_PAGE_SIZE||(align&(align-1))||align>XR_RAM_BYTES||low>high)return false;
     uint32_t count=(bytes+XR_PAGE_SIZE-1)/XR_PAGE_SIZE;if(count>p->count)return false;
@@ -53,6 +53,8 @@ uint32_t xr_pages_pool_size(XrGuestPages *p,uint32_t a){
     uint32_t i=(a-p->start)/XR_PAGE_SIZE;OSLockMutex(&p->lock);
     uint32_t n=p->kind[i]==POOL?p->requested[i]:0;OSUnlockMutex(&p->lock);return n;
 }
+bool xr_pages_alloc_device(XrGuestPages *p,uint32_t n,uint32_t *a){return alloc_kind(p,0,n,XR_PAGE_SIZE,DEVICE,0,UINT32_MAX,a,NULL);}
+bool xr_pages_free_device(XrGuestPages *p,uint32_t a){return free_kind(p,a,DEVICE,0);}
 bool xr_pages_alloc_stack(XrGuestPages *p,uint32_t bytes,uint32_t *top){
     uint32_t base,actual;if(!top||!alloc_kind(p,0,bytes,XR_PAGE_SIZE,KSTACK,0,UINT32_MAX,&base,&actual))return false;
     *top=base+actual;return true;
@@ -92,7 +94,7 @@ bool xr_pages_statistics(XrGuestPages *p,uint32_t out[9]){
         if(p->run[i]==CONT)continue;
         uint32_t n=p->run[i];
         if(p->kind[i]==VIRTUAL){out[3]+=n*XR_PAGE_SIZE;out[4]+=n*XR_PAGE_SIZE;}
-        else if(p->kind[i]==POOL)out[6]+=n;
+        else if((p->kind[i]==POOL||p->kind[i]==DEVICE))out[6]+=n;
         else if(p->kind[i]==KSTACK)out[7]+=n;
     }
     OSUnlockMutex(&p->lock);return true;

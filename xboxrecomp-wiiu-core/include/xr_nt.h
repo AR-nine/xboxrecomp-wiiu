@@ -10,6 +10,9 @@ typedef uint32_t XrNtStatus;
 typedef uint32_t XrHandle;
 typedef struct XrNt XrNt;
 #define XR_NT_OK UINT32_C(0)
+#define XR_NT_ALERTED UINT32_C(0x101)
+#define XR_NT_ABANDONED UINT32_C(0x80)
+#define XR_NT_MUTANT_NOT_OWNED UINT32_C(0xc0000046)
 #define XR_NT_TIMEOUT UINT32_C(0x102)
 #define XR_NT_INVALID_HANDLE UINT32_C(0xc0000008)
 #define XR_NT_OBJECT_TYPE_MISMATCH UINT32_C(0xc0000024)
@@ -19,6 +22,7 @@ typedef struct XrNt XrNt;
 #define XR_NT_ACCESS_DENIED UINT32_C(0xc0000022)
 #define XR_NT_NAME_NOT_FOUND UINT32_C(0xc0000034)
 #define XR_NT_NAME_COLLISION UINT32_C(0xc0000035)
+#define XR_NT_NO_MORE_FILES UINT32_C(0x80000006)
 #define XR_NT_EOF UINT32_C(0xc0000011)
 #define XR_NT_IO_ERROR UINT32_C(0xc0000185)
 #define XR_NT_NOT_SUPPORTED UINT32_C(0xc00000bb)
@@ -35,6 +39,13 @@ XrNt *xr_nt_create(const XrMounts *mounts);
 XrNt *xr_nt_create_app_mounts(const char *app_root);
 void xr_nt_destroy(XrNt *nt);
 XrNtStatus xr_nt_path(XrNt *nt,const char *guest,char *host,size_t capacity,bool write);
+uint64_t xr_nt_system_time(XrNt *nt);
+XrNtStatus xr_nt_set_system_time(XrNt *nt,uint64_t value,uint64_t *previous);
+XrNtStatus xr_nt_av_set_mode(XrNt *nt,uint32_t step,uint32_t mode,uint32_t format,uint32_t pitch,uint32_t frame);
+XrNtStatus xr_nt_av_option(XrNt *nt,uint32_t option,uint32_t param,uint32_t *result);
+XrNtStatus xr_nt_smbus(XrNt *nt,uint32_t slave,uint32_t command,bool word,bool write,uint32_t *value);
+void xr_nt_request_shutdown(XrNt *nt);
+bool xr_nt_shutdown_pending(XrNt *nt);
 uint32_t xr_nt_av_saved(XrNt *nt);
 void xr_nt_set_av_saved(XrNt *nt,uint32_t guest);
 XrNtStatus xr_nt_query_setting(XrNt *nt,uint32_t index,uint32_t *value);
@@ -48,6 +59,16 @@ XrNtStatus xr_nt_thread_register(XrNt *nt,uint32_t key);
 XrNtStatus xr_nt_thread_unregister(XrNt *nt,uint32_t key);
 XrNtStatus xr_nt_thread_open(XrNt *nt,uint32_t key,XrHandle *out);
 XrNtStatus xr_nt_thread_priority(XrNt *nt,uint32_t key,bool set,int32_t increment,int32_t *previous);
+XrNtStatus xr_nt_thread_alert(XrNt *nt,uint32_t key,unsigned mode,bool *previous);
+XrNtStatus xr_nt_thread_hold_start(XrNt *nt,uint32_t key,void *gate,bool *cancel);
+void xr_nt_thread_cancel_start(XrNt *nt,uint32_t key,void *gate);
+XrNtStatus xr_nt_thread_resume(XrNt *nt,uint32_t id,bool keyed,bool alert,uint32_t *previous);
+XrNtStatus xr_nt_create_mutant(XrNt *nt,bool initial,XrHandle *out);
+XrNtStatus xr_ke_initialize_mutant(XrNt *nt,uint32_t key,bool initial);
+XrNtStatus xr_nt_mutant_release(XrNt *nt,uint32_t id,bool keyed,bool abandoned,int32_t *previous);
+XrNtStatus xr_nt_pulse_event(XrNt *nt,uint32_t id,bool keyed,bool *previous);
+XrNtStatus xr_nt_wait_many_ex(XrNt *nt,const uint32_t *ids,unsigned count,bool keyed,bool all,const int64_t *timeout,unsigned mode,bool alertable);
+XrNtStatus xr_nt_delay(XrNt *nt,int64_t timeout,unsigned mode,bool alertable);
 XrNtStatus xr_nt_close(XrNt *nt,XrHandle handle);
 XrNtStatus xr_nt_create_event(XrNt *nt,bool manual,bool initial,XrHandle *out);
 XrNtStatus xr_nt_set_event(XrNt *nt,XrHandle handle,bool *previous);
@@ -86,6 +107,11 @@ XrNtStatus xr_nt_query_attributes(XrNt *nt,const char *path,XrFileAttributes *ou
 XrNtStatus xr_nt_delete_file(XrNt *nt,const char *path);
 typedef struct {uint64_t size,allocation,position;uint32_t links;} XrFileInfo;
 typedef struct {uint64_t total,available;} XrVolumeInfo;
+XrNtStatus xr_nt_open_directory(XrNt *nt,const char *guest,XrHandle *out);
+XrNtStatus xr_nt_query_directory(XrNt *nt,XrHandle handle,const char *pattern,bool restart,size_t capacity,char name[256],XrFileAttributes *attributes,size_t *length);
+XrNtStatus xr_nt_handle_attributes(XrNt *nt,XrHandle handle,XrFileAttributes *out);
+XrNtStatus xr_nt_volume_device(XrNt *nt,XrHandle handle,uint32_t *type,uint32_t *characteristics);
+XrNtStatus xr_nt_media_verify(XrNt *nt,XrHandle handle);
 XrNtStatus xr_nt_file_info(XrNt *nt,XrHandle handle,XrFileInfo *out);
 XrNtStatus xr_nt_file_set_position(XrNt *nt,XrHandle handle,uint64_t position);
 XrNtStatus xr_nt_file_set_size(XrNt *nt,XrHandle handle,uint64_t size);

@@ -16,11 +16,8 @@ static int guest_run(void *arg){
     GuestJob *j=arg;CPUContext cpu={0};XrGuestThread *t=&j->image->initial_thread;
     int status=1;
     if(xr_recomp_attach(&cpu,t,j->imports,j->calls)){
-        uint32_t sp=g_esp;
-        if(sp>=4&&xr_guest_store(t->memory,sp-4,4,0)){
-            g_esp=sp-4;
-            if(xr_recomp_try_icall(j->image->entry)&&g_esp==sp)status=0;
-        }
+        uint32_t exit_status=0;
+        if(xr_recomp_run_entry(j->image->entry,NULL,0,&exit_status))status=(int)exit_status;
         if(!xr_recomp_detach(&cpu))status=1;
     }
     atomic_store_explicit(&guest_done,true,memory_order_release);return status;
@@ -91,7 +88,7 @@ int main(int argc,char **argv){
     note(log,"guest_thread=started");HalDisplayState state=hal_display_init();
     for(;;){
         bool running=WHBProcIsRunning()!=0;
-        if(!running){atomic_store_explicit(&stop_requested,true,memory_order_release);}
+        if(!running||xr_nt_shutdown_pending(nt)){atomic_store_explicit(&stop_requested,true,memory_order_release);}
         uint64_t start=xr_monotonic_ns();
         if(running){
             HalMode mode=p->mode?p->mode(p->context):HAL_SINGLE;

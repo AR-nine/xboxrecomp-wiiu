@@ -19,6 +19,8 @@ bool xr_pages_alloc_contiguous_range(XrGuestPages *pages,uint32_t bytes,uint32_t
 bool xr_pages_alloc_pool(XrGuestPages *pages,uint32_t bytes,uint32_t *address);
 bool xr_pages_free_pool(XrGuestPages *pages,uint32_t address);
 uint32_t xr_pages_pool_size(XrGuestPages *pages,uint32_t address);
+bool xr_pages_alloc_device(XrGuestPages *pages,uint32_t bytes,uint32_t *address);
+bool xr_pages_free_device(XrGuestPages *pages,uint32_t address);
 bool xr_pages_alloc_stack(XrGuestPages *pages,uint32_t bytes,uint32_t *top);
 bool xr_pages_free_stack(XrGuestPages *pages,uint32_t top,uint32_t base);
 /* Pin tracked committed pages and prevent freeing pinned runs. */

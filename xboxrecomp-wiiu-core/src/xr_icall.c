@@ -15,7 +15,7 @@ static bool init_thread(XrGuestThread *t,XrMemory *m,XrGuestPages *pages,uint32_
     if(!xr_pages_alloc(pages,0,4096,4096,false,&pcr,NULL)){xr_pages_free(pages,stack,false);return false;}
     uint32_t top=stack+actual,tls=top-(((bytes+zeros+15)&~15u)+(xbe?4:0)),prcb=pcr+0x400,kthread=pcr+0x800;
     if(bytes)memmove(xr_ram_span(m,tls,bytes),from,bytes);
-    memset(t,0,sizeof *t);t->memory=m;t->pages=pages;t->stack=stack;t->stack_size=actual;t->fs=t->pcr=pcr;t->prcb=prcb;t->kthread=kthread;t->tls=tls;t->frame.esp=tls;t->eflags=0x202;
+    memset(t,0,sizeof *t);t->memory=m;t->pages=pages;t->stack=stack;t->stack_size=actual;t->fs=t->pcr=pcr;t->prcb=prcb;t->kthread=kthread;t->tls=tls;t->frame.esp=tls;t->eflags=0x202;t->tls_source=src;t->tls_bytes=bytes;t->tls_zero=zeros;t->tls_xbe=xbe;
     xr_guest_store(m,pcr,4,0xffffffffu);xr_guest_store(m,pcr+4,4,top);xr_guest_store(m,pcr+8,4,stack);
     xr_guest_store(m,pcr+0x18,4,pcr);xr_guest_store(m,pcr+0x20,4,prcb);xr_guest_store(m,pcr+0x28,4,kthread);
     xr_guest_store(m,kthread+0x28,4,tls);if(xbe)xr_guest_store(m,tls,4,pcr+0xc00);return true;
@@ -44,6 +44,7 @@ bool xr_icall_add_manual(XrIcallTable *t,uint32_t a,XrManualGuestFn f){if(!t||t-
 static int cmp(const void *a,const void *b){uint32_t x=((const Entry *)a)->address,y=((const Entry *)b)->address;return x<y?-1:x!=y;}
 bool xr_icall_seal(XrIcallTable *t){if(!t||t->sealed)return false;qsort(t->entries,t->count,sizeof *t->entries,cmp);for(unsigned i=1;i<t->count;i++)if(t->entries[i-1].address==t->entries[i].address)return false;t->sealed=true;return true;}
 static Entry *find(XrIcallTable *t,uint32_t a){if(!t||!t->sealed)return NULL;Entry key={.address=a};return bsearch(&key,t->entries,t->count,sizeof *t->entries,cmp);}
+bool xr_icall_has_target(XrIcallTable *t,uint32_t a){return find(t,a)!=NULL;}
 XrManualGuestFn xr_icall_lookup_manual(XrIcallTable *t,uint32_t a){Entry *e=find(t,a);return e?e->manual:NULL;}
 bool xr_thunks_bind(XrMemory *m,uint32_t a,unsigned count){if(!a||!count||count>4096||!xr_ram_span(m,a,count*4))return false;
     for(unsigned i=0;i<count;i++){uint64_t u;if(!xr_guest_load(m,a+4*i,4,&u)||(u&0xfffff000u)!=0x80000000u||(!xr_import_supported((unsigned)u&4095)&&!xr_kernel_data_address(m,(unsigned)u&4095)))return false;}
