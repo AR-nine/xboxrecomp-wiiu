@@ -1,5 +1,6 @@
 #include "recomp_types.h"
 #include "xr_nt_guest.h"
+#include "xr_telemetry.h"
 #include <inttypes.h>
 #include <coreinit/time.h>
 #include <stdarg.h>
@@ -40,7 +41,7 @@ void xr_recomp_clear_image(XrMemory *mem){
 static void trace_record(uint32_t va){
     trace_lock();uint32_t i=g_icall_trace_idx;
     g_icall_trace[i&(ICALL_TRACE_SIZE-1)]=va;g_icall_trace_idx=i+1;
-    g_icall_count=g_icall_count+1;trace_unlock();
+    g_icall_count=g_icall_count+1;trace_unlock();xr_telemetry_icall(va);
 }
 void xr_recomp_trace_snapshot(XrIcallTrace *out){
     if(!out)return;
@@ -59,6 +60,7 @@ void recomp_icall_not_code_log(uint32_t va){trace_log(0,va);}
 void recomp_icall_fail_log(uint32_t va){trace_log(1,va);}
 
 #define SLOT OS_THREAD_SPECIFIC_11
+#define GUEST_SLOT OS_THREAD_SPECIFIC_10
 #define XR_WORKERS 32u
 typedef struct XrWorkerJob XrWorkerJob;
 struct XrWorkerGroup {OSMutex lock;bool closing;XrWorkerJob *jobs[XR_WORKERS];};
@@ -79,11 +81,12 @@ static void join_workers(struct XrWorkerGroup *g){
 }
 bool xr_recomp_attach(CPUContext *c,XrGuestThread *t,XrImports *r,XrIcallTable *calls){
     if(!c||!t||!t->fs||!r||r->memory!=t->memory||OSGetThreadSpecific(SLOT))return false;
-    if(!r->nt||xr_nt_thread_register(r->nt,t->kthread)!=XR_NT_OK)return false;
+    if(!r->nt||!xr_guest_attach(t,GUEST_SLOT))return false;
+    if(xr_nt_thread_register(r->nt,t->kthread)!=XR_NT_OK){xr_guest_detach(t,GUEST_SLOT);return false;}
     memset(c,0,sizeof *c);c->thread=t;c->imports=r;c->calls=calls;c->fp_control_word=0x37f;
     OSSetThreadSpecific(SLOT,c);return true;
 }
-bool xr_recomp_detach(CPUContext *c){if(!c||OSGetThreadSpecific(SLOT)!=c)return false;if(xr_nt_thread_unregister(c->imports->nt,c->thread->kthread)!=XR_NT_OK)return false;OSSetThreadSpecific(SLOT,NULL);if(!c->worker_child)join_workers(c->workers);c->workers=NULL;return true;}
+bool xr_recomp_detach(CPUContext *c){if(!c||OSGetThreadSpecific(SLOT)!=c||xr_guest_current(GUEST_SLOT)!=c->thread)return false;if(xr_nt_thread_unregister(c->imports->nt,c->thread->kthread)!=XR_NT_OK)return false;OSSetThreadSpecific(SLOT,NULL);xr_guest_detach(c->thread,GUEST_SLOT);if(!c->worker_child)join_workers(c->workers);c->workers=NULL;return true;}
 CPUContext *xr_recomp_current(void){CPUContext *c=OSGetThreadSpecific(SLOT);if(!c)abort();return c;}
 uint32_t *xr_recomp_reg(unsigned reg){
     XrGuestThread *t=xr_recomp_current()->thread;
@@ -134,6 +137,14 @@ void xbox_MmioStore(uint32_t a,uint32_t v,int n){if(n<=0||n>4||!xr_guest_store(x
 bool xr_recomp_try_icall(uint32_t a){
     CPUContext *c=xr_recomp_current();XrGuestThread *t=c->thread;uint32_t sp=t->frame.esp;
     trace_record(a);
+    /* A translated indirect RET may explicitly dispatch the sentinel after
+       consuming the stack word. It is never a real guest executable address. */
+    if(a==XR_ENTRY_RETURN_SENTINEL){
+        uint64_t word;
+        if(!c->termination||c->in_dpc||sp!=c->entry_return_sp||!c->entry_return_slot||
+           !xr_guest_load(t->memory,c->entry_return_slot,4,&word)||word!=a)return false;
+        c->exit_status=0;longjmp(*(jmp_buf *)c->termination,1);
+    }
     /* Generated caller pushes guest return VA. Kernel dispatch expects arg0;
        native translated callbacks receive the original stack and own their RET. */
     if(!xr_ram_span(t->memory,sp,4)||sp>UINT32_MAX-4)return false;
@@ -174,18 +185,21 @@ bool xr_recomp_pump_dpcs(void){
  * No OSExitThread is performed until C-side ownership has been unwound. */
 bool xr_recomp_run_entry(uint32_t target,const uint32_t *args,unsigned count,uint32_t *status){
     CPUContext *c=xr_recomp_current();XrGuestThread *t=c->thread;
-    if(c->termination||c->in_dpc||count>16||(count&&!args)||!xr_icall_has_target(c->calls,target))return false;
+    if(xr_guest_current(GUEST_SLOT)!=t||c->termination||c->in_dpc||count>16||(count&&!args)||!xr_icall_has_target(c->calls,target))return false;
     uint32_t sp=t->frame.esp,bytes=(count+1)*4;
     if(sp<bytes||sp-bytes<t->stack||sp>t->stack+t->stack_size||!xr_ram_span(t->memory,sp-bytes,bytes))return false;
-    jmp_buf exit_frame;c->termination=&exit_frame;c->exit_status=0;
+    jmp_buf exit_frame;c->termination=&exit_frame;c->exit_status=0;c->entry_return_sp=sp;c->entry_return_slot=sp-bytes;
     bool ok=true;
     if(setjmp(exit_frame)==0){
-        xr_guest_store(t->memory,sp-bytes,4,0);
+        xr_guest_store(t->memory,sp-bytes,4,XR_ENTRY_RETURN_SENTINEL);
         for(unsigned i=0;i<count;i++)xr_guest_store(t->memory,sp-bytes+4+4*i,4,args[i]);
-        t->frame.esp=sp-bytes;
-        ok=xr_recomp_try_icall(target)&&t->frame.esp==sp;
+        t->frame.esp=sp-bytes;t->ebp=sp;
+        if(!c->worker_child)xr_telemetry_note("guest_entry=dispatch target=%08" PRIx32 " attached=1 esp=%08" PRIx32 " ebp=%08" PRIx32 " stack_base=%08" PRIx32 " stack_top=%08" PRIx32 " tls=%08" PRIx32 " sentinel=%08" PRIx32,
+            target,t->frame.esp,t->ebp,t->stack,t->stack+t->stack_size,t->tls,XR_ENTRY_RETURN_SENTINEL);
+        uint64_t sentinel=0;
+        ok=xr_recomp_try_icall(target)&&t->frame.esp==sp&&xr_guest_load(t->memory,sp-bytes,4,&sentinel)&&sentinel==XR_ENTRY_RETURN_SENTINEL;
     }
-    c->termination=NULL;t->frame.esp=sp;if(status)*status=c->exit_status;return ok;
+    c->termination=NULL;c->entry_return_sp=c->entry_return_slot=0;t->frame.esp=sp;if(status)*status=c->exit_status;return ok;
 }
 static int managed_worker(void *p){
     XrWorkerJob *j=p;CPUContext c={0};
@@ -505,4 +519,4 @@ void recomp_debug_service(uint32_t service,uint32_t a){
     if(count&&!xr_memory_read(m,(uint32_t)ptr,message,count)){diagnostic("invalid DebugService data");return;}
     message[count]=0;diagnostic("[GUEST] %s",message);
 }
-void recomp_unimpl(const char *text,uint32_t va){diagnostic("untranslated instruction at %08" PRIx32 ": %.160s",va,text?text:"(unknown)");}
+void recomp_unimpl(const char *text,uint32_t va){xr_telemetry_unimpl(va,text);diagnostic("untranslated instruction at %08" PRIx32 ": %.160s",va,text?text:"(unknown)");}

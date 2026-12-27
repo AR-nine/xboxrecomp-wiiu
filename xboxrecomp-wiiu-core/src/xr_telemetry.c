@@ -1,0 +1,131 @@
+#include "xr_telemetry.h"
+#include "xr_recomp_diagnostics.h"
+#include <inttypes.h>
+#include <stdarg.h>
+#include <stdatomic.h>
+#include <string.h>
+
+enum { ICALL,KBEGIN,KEND,VBEGIN,VEND,UNIMPL,NV_OK,NV_FAIL,WALK_FAIL,KINDS,LIMIT=20 };
+typedef struct { unsigned count;uint64_t values[LIMIT]; } Seen;
+typedef struct {
+    FILE *log;uint64_t start,last_beat;
+    uint64_t kernel_calls,kernel_returns,vfs_calls,vfs_returns,unimpl,nv_ok,nv_fail,pb_ok,pb_fail;
+    uint32_t kernel_last,kernel_return,eax,unimpl_last,first_rejected,first_unknown,first_sub,first_data,walk_result;
+    bool dispatched,has_rejected,has_unknown;
+    char vfs_path[1024],vfs_return_path[1024];uint32_t vfs_status;
+    Seen seen[KINDS];
+} Telemetry;
+static Telemetry s;
+static OSMutex lock;
+static atomic_bool enabled;
+bool xr_telemetry_active(void){return atomic_load_explicit(&enabled,memory_order_acquire);}
+bool xr_telemetry_begin(FILE *log){
+    if(!log||xr_telemetry_active())return false;
+    memset(&s,0,sizeof s);OSInitMutex(&lock);s.log=log;s.start=xr_monotonic_ns();s.last_beat=s.start;
+    atomic_store_explicit(&enabled,true,memory_order_release);return true;
+}
+void xr_telemetry_end(void){
+    if(!xr_telemetry_active())return;
+    OSLockMutex(&lock);fflush(s.log);s.log=NULL;
+    atomic_store_explicit(&enabled,false,memory_order_release);OSUnlockMutex(&lock);
+}
+static void line(const char *fmt,...){
+    va_list args;va_start(args,fmt);vfprintf(s.log,fmt,args);va_end(args);fputc('\n',s.log);fflush(s.log);
+}
+void xr_telemetry_note(const char *fmt,...){
+    if(!xr_telemetry_active())return;
+    OSLockMutex(&lock);va_list args;va_start(args,fmt);vfprintf(s.log,fmt,args);va_end(args);
+    fputc('\n',s.log);fflush(s.log);OSUnlockMutex(&lock);
+}
+static bool first(unsigned kind,uint64_t key){
+    Seen *p=&s.seen[kind];if(p->count>=LIMIT)return false;
+    for(unsigned i=0;i<p->count;i++)if(p->values[i]==key)return false;
+    p->values[p->count++]=key;return true;
+}
+/* Guest paths/text are not log syntax or format strings. Escape controls,
+ * quotes and backslash, and retain bounded original ANSI bytes. */
+static void quote(const char *text){
+    fputc('"',s.log);
+    for(unsigned i=0;text&&text[i]&&i<1023;i++){
+        unsigned c=(unsigned char)text[i];
+        if(c=='"'||c=='\\')fprintf(s.log,"\\%c",c);
+        else if(c<32||c>=127)fprintf(s.log,"\\x%02x",c);
+        else fputc((int)c,s.log);
+    }
+    fputc('"',s.log);
+}
+static uint64_t path_key(unsigned ordinal,const char *path){
+    uint64_t h=UINT64_C(14695981039346656037)^ordinal;
+    for(unsigned i=0;path&&path[i]&&i<1023;i++){h^=(unsigned char)path[i];h*=UINT64_C(1099511628211);}
+    return h;
+}
+void xr_telemetry_icall(uint32_t a){
+    if(!xr_telemetry_active())return;
+    OSLockMutex(&lock);if(first(ICALL,a))line("telemetry=icall target=%08" PRIx32,a);OSUnlockMutex(&lock);
+}
+void xr_telemetry_kernel_begin(unsigned o){
+    if(!xr_telemetry_active())return;
+    OSLockMutex(&lock);s.kernel_calls++;s.kernel_last=o;
+    if(first(KBEGIN,o))line("telemetry=kernel_enter ordinal=%u",o);
+    OSUnlockMutex(&lock);
+}
+void xr_telemetry_kernel_end(unsigned o,bool dispatched,uint32_t eax){
+    if(!xr_telemetry_active())return;
+    OSLockMutex(&lock);s.kernel_returns++;s.kernel_return=o;s.dispatched=dispatched;s.eax=eax;
+    if(first(KEND,((uint64_t)o<<1)|dispatched))line("telemetry=kernel_return ordinal=%u dispatched=%u eax=%08" PRIx32,o,(unsigned)dispatched,eax);
+    OSUnlockMutex(&lock);
+}
+void xr_telemetry_vfs(bool returned,unsigned o,const char *path,uint32_t status){
+    if(!xr_telemetry_active())return;
+    if(!path)path="(unavailable)";
+    OSLockMutex(&lock);
+    char *dest=returned?s.vfs_return_path:s.vfs_path;snprintf(dest,1024,"%s",path);
+    if(returned){s.vfs_returns++;s.vfs_status=status;}else s.vfs_calls++;
+    if(first(returned?VEND:VBEGIN,path_key(o,path))){
+        fprintf(s.log,"telemetry=vfs_%s ordinal=%u path=",returned?"return":"open",o);quote(dest);
+        if(returned)fprintf(s.log," status=%08" PRIx32,status);
+        fputc('\n',s.log);fflush(s.log);
+    }
+    OSUnlockMutex(&lock);
+}
+void xr_telemetry_unimpl(uint32_t va,const char *text){
+    if(!xr_telemetry_active())return;
+    OSLockMutex(&lock);s.unimpl++;s.unimpl_last=va;
+    if(first(UNIMPL,va)){fprintf(s.log,"telemetry=unimpl va=%08" PRIx32 " text=",va);char b[161];snprintf(b,sizeof b,"%.160s",text?text:"(unknown)");quote(b);fputc('\n',s.log);fflush(s.log);}
+    OSUnlockMutex(&lock);
+}
+void xr_telemetry_nv_method(uint32_t sub,uint32_t method,uint32_t data,bool ok,bool unknown){
+    if(!xr_telemetry_active())return;
+    OSLockMutex(&lock);
+    if(ok)s.nv_ok++;else{
+        s.nv_fail++;
+        if(!s.has_rejected){s.has_rejected=true;s.first_rejected=method;s.first_sub=sub;s.first_data=data;}
+        if(unknown&&!s.has_unknown){s.has_unknown=true;s.first_unknown=method;line("telemetry=nv2a_first_unsupported sub=%u method=%04" PRIx32 " data=%08" PRIx32,sub,method,data);}
+    }
+    if(first(ok?NV_OK:NV_FAIL,((uint64_t)sub<<32)|method))line("telemetry=nv2a_method accepted=%u sub=%u method=%04" PRIx32 " data=%08" PRIx32 " unknown=%u",(unsigned)ok,sub,method,data,(unsigned)unknown);
+    OSUnlockMutex(&lock);
+}
+void xr_telemetry_nv_walk(unsigned result,uint32_t words){
+    if(!xr_telemetry_active())return;
+    OSLockMutex(&lock);s.walk_result=result;if(result){s.pb_fail++;if(first(WALK_FAIL,result))line("telemetry=nv2a_walk_rejected result=%u words=%u",result,words);}else s.pb_ok++;
+    OSUnlockMutex(&lock);
+}
+void xr_telemetry_heartbeat(uint64_t pcm,unsigned frames,unsigned presented,bool done,bool final){
+    if(!xr_telemetry_active())return;
+    uint64_t now=xr_monotonic_ns();if(!final&&now-s.last_beat<UINT64_C(1000000000))return;
+    XrIcallTrace trace;xr_recomp_trace_snapshot(&trace);
+    OSLockMutex(&lock);s.last_beat=now;
+    uint32_t last=trace.count?trace.targets[(trace.index-1)&(ICALL_TRACE_SIZE-1)]:0;
+    fprintf(s.log,"telemetry=%s elapsed_ms=%" PRIu64 " guest_done=%u frames=%u presented=%u g_icall_count=%" PRIu64 " icall_last=%08" PRIx32
+        " kernel_calls=%" PRIu64 " kernel_returns=%" PRIu64 " kernel_last=%u kernel_return_ordinal=%u kernel_dispatched=%u kernel_eax=%08" PRIx32
+        " vfs_calls=%" PRIu64 " vfs_returns=%" PRIu64 " vfs_last=",final?"final":"heartbeat",(now-s.start)/1000000,(unsigned)done,frames,presented,
+        trace.count,last,s.kernel_calls,s.kernel_returns,s.kernel_last,s.kernel_return,(unsigned)s.dispatched,s.eax,s.vfs_calls,s.vfs_returns);
+    quote(s.vfs_path);fputs(" vfs_return_path=",s.log);quote(s.vfs_return_path);
+    fprintf(s.log," vfs_status=%08" PRIx32 " unimpl_count=%" PRIu64 " unimpl_last=%08" PRIx32
+        " nv2a_accepted=%" PRIu64 " nv2a_rejected=%" PRIu64 " nv2a_has_rejected=%u nv2a_first_rejected=%04" PRIx32
+        " nv2a_first_sub=%u nv2a_first_data=%08" PRIx32 " nv2a_has_unsupported=%u nv2a_first_unsupported=%04" PRIx32
+        " pb_accepted=%" PRIu64 " pb_rejected=%" PRIu64 " pb_last_result=%u xa2_samples_played=%" PRIu64 "\n",
+        s.vfs_status,s.unimpl,s.unimpl_last,s.nv_ok,s.nv_fail,(unsigned)s.has_rejected,s.first_rejected,s.first_sub,s.first_data,
+        (unsigned)s.has_unknown,s.first_unknown,s.pb_ok,s.pb_fail,s.walk_result,pcm);fflush(s.log);
+    OSUnlockMutex(&lock);
+}

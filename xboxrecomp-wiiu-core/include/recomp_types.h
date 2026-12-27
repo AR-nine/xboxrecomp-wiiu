@@ -32,7 +32,7 @@ typedef struct {
     XrFpSave fp_saves[8];unsigned fp_depth;uint32_t fp_serial;
     RecompXmm xmm[8];RecompMmx mm[8];
     unsigned diagnostic_count;char diagnostic[256];
-    struct XrWorkerGroup *workers;bool worker_child,in_dpc;void *termination;uint32_t exit_status;
+    struct XrWorkerGroup *workers;bool worker_child,in_dpc;void *termination;uint32_t exit_status,entry_return_sp,entry_return_slot;
 } CPUContext;
 /* Dedicated application thread-specific slot; attach/detach on same thread. */
 bool xr_recomp_attach(CPUContext *context,XrGuestThread *thread,XrImports *imports,XrIcallTable *calls);
@@ -50,6 +50,7 @@ enum {XR_AT_ADD,XR_AT_OR,XR_AT_AND,XR_AT_XOR,XR_AT_XCHG,XR_AT_CAS};
 uint64_t xr_recomp_atomic(uintptr_t p,unsigned width,unsigned op,uint64_t compare,uint64_t value);
 bool xr_recomp_try_icall(uint32_t target);
 bool xr_recomp_pump_dpcs(void);
+#define XR_ENTRY_RETURN_SENTINEL UINT32_C(0xfffffff0)
 bool xr_recomp_run_entry(uint32_t target,const uint32_t *args,unsigned count,uint32_t *status);
 void xr_recomp_icall(uint32_t target);
 uint32_t xbox_MmioLoad(uint32_t va,int size);

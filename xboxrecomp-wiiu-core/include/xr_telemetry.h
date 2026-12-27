@@ -1,0 +1,24 @@
+#ifndef XR_TELEMETRY_H
+#define XR_TELEMETRY_H
+#include "xr_cafe_platform.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
+/* One default-main session, begin/end on the owner with producers quiescent.
+ * Disabled by default; FILE stays owned by caller. Every emitted line flushes. */
+bool xr_telemetry_begin(FILE *log);
+void xr_telemetry_end(void);
+bool xr_telemetry_active(void);
+void xr_telemetry_note(const char *format,...);
+void xr_telemetry_icall(uint32_t target);
+void xr_telemetry_kernel_begin(unsigned ordinal);
+void xr_telemetry_kernel_end(unsigned ordinal,bool dispatched,uint32_t eax);
+void xr_telemetry_vfs(bool returned,unsigned ordinal,const char *path,uint32_t status);
+void xr_telemetry_unimpl(uint32_t va,const char *text);
+void xr_telemetry_nv_method(uint32_t sub,uint32_t method,uint32_t data,bool accepted,bool unknown);
+void xr_telemetry_nv_walk(unsigned result,uint32_t words);
+void xr_telemetry_heartbeat(uint64_t pcm_frames,unsigned frames,unsigned presented,bool done,bool final);
+#ifdef __cplusplus
+}
+#endif
+#endif

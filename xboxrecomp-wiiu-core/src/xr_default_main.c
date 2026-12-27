@@ -1,5 +1,6 @@
 #include "xr_default_main.h"
 #include "xr_kernel_data.h"
+#include "xr_telemetry.h"
 #include "recomp_types.h"
 #include "xr_pb_exec.h"
 #include "hal/xboxrecomp_adapter.h"
@@ -16,15 +17,17 @@ static int guest_run(void *arg){
     GuestJob *j=arg;CPUContext cpu={0};XrGuestThread *t=&j->image->initial_thread;
     int status=1;
     if(xr_recomp_attach(&cpu,t,j->imports,j->calls)){
+        xr_telemetry_note("guest_thread=attached guest_slot=10 cpu_slot=11 fs=%08x",t->fs);
         uint32_t exit_status=0;
         if(xr_recomp_run_entry(j->image->entry,NULL,0,&exit_status)){status=(int)exit_status;if(!xr_nt_shutdown_pending(j->imports->nt)&&!xr_recomp_shutdown_notifications())status=1;}
         if(!xr_recomp_detach(&cpu))status=1;
-    }
+    }else xr_telemetry_note("error=guest_attach");
+    xr_telemetry_note("guest_thread=finished status=%d",status);
     atomic_store_explicit(&guest_done,true,memory_order_release);return status;
 }
 static void note(FILE *f,const char *format,...){
     if(!f)return;
-    va_list args;va_start(args,format);vfprintf(f,format,args);va_end(args);fputc('\n',f);fflush(f);
+    char line[2048];va_list args;va_start(args,format);vsnprintf(line,sizeof line,format,args);va_end(args);xr_telemetry_note("%s",line);
 }
 static bool join_path(char *out,size_t cap,const char *a,const char *b){
     if(!a||!*a||!b||!*b)return false;
@@ -48,7 +51,7 @@ int main(int argc,char **argv){
     mounted=true;
     const char *sd=WHBGetSdCardMountPath();
     if(!relative(p->app_relative)||!join_path(root,sizeof root,sd,p->app_relative)||!join_path(log_path,sizeof log_path,root,"xr-default-main.log"))goto cleanup;
-    log=fopen(log_path,"w");if(!log)goto cleanup;
+    log=fopen(log_path,"w");if(!log||!xr_telemetry_begin(log))goto cleanup;
     note(log,"sd=1 app=%s",root);
     if(!p->register_functions||!p->function_capacity||!p->xbe_path||!p->viewport_width||!p->viewport_height){note(log,"error=program_contract");goto cleanup;}
     nt=xr_nt_create_app_mounts(root);
@@ -85,7 +88,7 @@ int main(int argc,char **argv){
     XrImports imports={&memory,nt,image.pages};GuestJob job={&image,&imports,calls};
     worker=xr_thread_start(guest_run,&job,512*1024,16);
     if(!worker){note(log,"error=thread_create");goto cleanup;}
-    note(log,"guest_thread=started");HalDisplayState state=hal_display_init();
+    note(log,"guest_thread=started");HalDisplayState state=hal_display_init();uint64_t next_beat=xr_monotonic_ns()+UINT64_C(1000000000);
     for(;;){
         bool running=WHBProcIsRunning()!=0;
         if(!running||xr_nt_shutdown_pending(nt)){atomic_store_explicit(&stop_requested,true,memory_order_release);}
@@ -101,13 +104,16 @@ int main(int argc,char **argv){
             else if(!frames)hal_gx2_frame(plan,p->draw_extra,p->overlay,p->context);
             frames++;
         }
-        if(atomic_load_explicit(&guest_done,memory_order_acquire))break;
+        bool done=atomic_load_explicit(&guest_done,memory_order_acquire);
+        uint64_t now=xr_monotonic_ns();if(now>=next_beat){xr_telemetry_heartbeat(xa2_samples_played(),frames,presented,done,false);next_beat=now+UINT64_C(1000000000);}
+        if(done)break;
         uint64_t elapsed=xr_monotonic_ns()-start;
         if(elapsed<16666667u)xr_sleep_ns(16666667u-elapsed);
     }
     if(!xr_thread_join(&worker,&guest_status)){note(log,"error=thread_join");goto cleanup;}
     /* Guest may publish a final frame just after the preceding poll. */
     if(!xr_default_stop_requested()&&hal_xr_nv2a_present(hal_display_plan(&state),p->draw_extra,p->overlay,p->context))presented++;
+    xr_telemetry_heartbeat(xa2_samples_played(),frames,presented,true,true);
     HalXrNvStats stats=hal_xr_nv2a_stats();
     note(log,"guest_return=%d frames=%u presented=%u accepted=%u rejected=%u render_errors=%u",
          guest_status,frames,presented,stats.accepted,stats.rejected,stats.render_errors);
@@ -128,7 +134,7 @@ cleanup:
     if(input)hal_input_shutdown();
     if(gx)hal_gx2_shutdown();
     xr_icall_destroy(calls);xr_nt_destroy(nt);xr_xbe_unload(&image);xr_memory_shutdown(&memory);
-    note(log,"exit=%d",result);if(log)fclose(log);
+    note(log,"exit=%d",result);if(log){xr_telemetry_end();fclose(log);}
     if(mounted)WHBUnmountSdCard();
     WHBProcShutdown();return result;
 }

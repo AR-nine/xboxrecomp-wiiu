@@ -138,8 +138,18 @@ existing files unless `--force` is explicit. The fixed public test record
 is not a production trust anchor. Run `python tools/test_make_dev_keys.py -v`
 to check the generator and matching signature vector. See the core README
 for the XRK1 specification and cooperative DPC
-limitations. The current independent Cemu regression passes 1944/1944 checks; this is
+limitations. The current independent Cemu regression passes 1960/1960 checks; this is
 not verification of a production-title boot.
 Default-profile import audit: **142/147** registered subsets; **0 missing functions**, five optional external XRK1 data exports. Read-only Cemu preflight agrees with the CSV; it does not execute guest code. With the six-record developer fixture, a synthetic data-only XBE carrying the same 147 ordinal IDs binds 147/147 imports in Cemu 2.6 (zero missing). The independent import/crypto contract also passes 231/231 checks.
 
 Added bounded guest FPU snapshots, cooperative HAL shutdown callbacks, exclusive GPU RAM reservation, strict standard RSA verification and DES/EDE3 CBC, and returning-handler SEH subsets. See core README for exact limits; bounded IRP dispatch, device packet queues and checked page permissions are now implemented. Contiguous runs can survive allocator recreation within the same MEM2 mapping; automatic image relaunch, a physical MMU and full driver compatibility remain absent.
+
+
+The default starter now writes live, flushed bring-up telemetry to
+`xr-default-main.log`: ICALL and kernel thunk progress, VFS calls, untranslated
+instructions, NV2A methods/push-buffer walks, and AX PCM frames. It emits
+bounded first-occurrence events, periodic heartbeats and a final snapshot.
+The managed entry uses checked CafeOS slots 10/11 and a non-executable
+guest return sentinel below the TLS area. See the core README for exact
+counter semantics, stack and logging limits. A synthetic default-main
+smoke ran successfully in Cemu with a live heartbeat and normal exit.

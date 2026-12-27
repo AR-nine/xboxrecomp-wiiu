@@ -2,6 +2,7 @@
  * Registers/packet layout checked against upstream nv2a_pb_exec.c. This is
  * deliberately a subset, NOT a replacement for its complete semantics. */
 #include "xr_pb_exec.h"
+#include "xr_telemetry.h"
 #include "nv2a_pb_state.h"
 #include <math.h>
 #include <stdlib.h>
@@ -61,7 +62,7 @@ static bool emit(void){
     backend->on_draw(&d);g.draws++;return true;
 }
 static bool add_index(uint32_t i){if(!g.prim||g.inline_count||i>65535||g.idx_count>=NV_MAX_INDICES)return false;g.idx[g.idx_count++]=(uint16_t)i;return true;}
-static bool method(void *ctx,uint32_t sub,uint32_t m,uint32_t p){(void)ctx;if(fault||sub!=0)return false;
+static bool method_impl(uint32_t sub,uint32_t m,uint32_t p,bool *unknown){if(fault||sub!=0)return false;
     if(m>=0x1720&&m<0x1760){if(g.prim||!addr(p))return false;g.attr[(m-0x1720)/4].offset=p;return true;}
     if(m>=0x1760&&m<0x17a0){if(g.prim)return false;VertexAttr *a=&g.attr[(m-0x1760)/4];a->type=p&15;a->size=(p>>4)&15;a->stride=(p>>8)&255;return !a->size||attr_bytes(*a);}
     if(m>=0x680&&m<0x6c0){if(g.prim)return false;unsigned i=(m-0x680)/4;float f=as_float(p);if(!isfinite(f))return false;matrix[i/4][i%4]=f;matrix_mask|=1u<<i;return true;}
@@ -101,10 +102,11 @@ static bool method(void *ctx,uint32_t sub,uint32_t m,uint32_t p){(void)ctx;if(fa
     case 0x1818:if(!g.prim||g.idx_count||g.inline_count==NV_MAX_INLINE)return false;g.inline_buf[g.inline_count++]=p;return true;
     case 0x12c:if(flip_armed)return false;flip_armed=true;return true;
     case 0x130:if(!flip_armed||!backend||!backend->on_flip)return false;flip_armed=false;backend->on_flip(g.color_offset,g.pitch);return true;
-    default:return false;
+    default:*unknown=true;return false;
     }
 }
+static bool method(void *ctx,uint32_t sub,uint32_t m,uint32_t p){(void)ctx;bool unknown=false;bool ok=method_impl(sub,m,p,&unknown);xr_telemetry_nv_method(sub,m,p,ok,unknown);return ok;}
 bool xr_pb_init(XrMemory *m,NV2AState *gpu){if(mem||!m||!m->ram||!gpu)return false;mem=m;device=gpu;memset(&g,0,sizeof g);memset(&v,0,sizeof v);memset(matrix,0,sizeof matrix);for(unsigned i=0;i<4;i++)matrix[i][i]=1;matrix_mask=0;fault=texture_enabled=texture_offset_set=flip_armed=false;xr_nv2a_set_method_sink(gpu,method,NULL);return true;}
 void xr_pb_shutdown(void){if(device)xr_nv2a_set_method_sink(device,NULL,NULL);device=NULL;mem=NULL;backend=NULL;}
 bool xr_pb_faulted(void){return fault;}
-XrPbResult xr_pb_execute(uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words){if(!device||fault)return XR_PB_SINK_REJECTED;XrPbResult r=xr_nv2a_walk(device,mem,lo,hi,get,put,budget,words);if(r)fault=true;return r;}
+XrPbResult xr_pb_execute(uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words){if(!device||fault){xr_telemetry_nv_walk(XR_PB_SINK_REJECTED,0);return XR_PB_SINK_REJECTED;}uint32_t n=0;XrPbResult r=xr_nv2a_walk(device,mem,lo,hi,get,put,budget,&n);if(words)*words=n;if(r)fault=true;xr_telemetry_nv_walk(r,n);return r;}

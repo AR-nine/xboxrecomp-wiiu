@@ -1,6 +1,8 @@
 #include "recomp_types.h"
 #include "xr_nt_guest.h"
 #include "xr_io.h"
+#include "xr_telemetry.h"
+#include "xr_pb_exec.h"
 #include "xr_kernel_data.h"
 #include <coreinit/time.h>
 #include <whb/proc.h>
@@ -63,6 +65,11 @@ static void manual_b(void){g_eax=42;g_esp+=4;}
 typedef struct {uint32_t port,width,value,reads,writes;} Port;
 static bool read_port(void *p,uint32_t a,unsigned n,uint64_t *v){Port *s=p;if(a!=0xcfc)return false;s->port=a;s->width=n;s->reads++;*v=s->value;return true;}
 static bool write_port(void *p,uint32_t a,unsigned n,uint64_t v){Port *s=p;if(a!=0xcf8)return false;s->port=a;s->width=n;s->writes++;s->value=(uint32_t)v;return true;}
+static void sentinel_indirect(void){
+    uint32_t ret;CHECK(g_ebp==g_esp+4&&MEM32(g_esp)==XR_ENTRY_RETURN_SENTINEL);
+    POP32(g_esp,ret);RECOMP_ICALL(ret);CHECK(false);
+}
+static void sentinel_corrupt(void){MEM32(g_esp)=0;g_esp+=4;}
 static void io_dispatch(void){
     uint32_t dev=MEM32(g_esp+4),irp=MEM32(g_esp+8);
     XrImports *r=xr_recomp_current()->imports;
@@ -102,12 +109,17 @@ static void io_tests(XrImports *r){
 }
 static void run(XrMemory *m,const char *root){
     XrGuestPages *pages=xr_pages_create(m,0x200000,0x200000);XrMounts mounts={root,root,root,root};XrNt *nt=xr_nt_create(&mounts);
-    XrGuestThread t={0},other={0};CPUContext ctx={0};XrImports imports={m,nt,pages};XrIcallTable *calls=xr_icall_create(12);
+    XrGuestThread t={0},other={0};CPUContext ctx={0};XrImports imports={m,nt,pages};XrIcallTable *calls=xr_icall_create(14);
     CHECK(pages&&nt&&calls);if(!pages||!nt||!calls)goto done;
     CHECK(xr_thread_guest_init(&t,m,pages,65536,0,0,0));CHECK(xr_thread_guest_init(&other,m,pages,65536,0,0,0));
     CHECK(xr_icall_add_manual(calls,0x11000,manual_a));CHECK(xr_icall_add_manual(calls,0x11004,manual_b));
-    CHECK(xr_icall_add_manual(calls,0x1100c,manual_dpc));CHECK(xr_icall_add_manual(calls,0x11010,system_worker));CHECK(xr_icall_add_manual(calls,0x11018,firmware_exit));CHECK(!xr_icall_lookup_manual(calls,0x11000));CHECK(xr_icall_add_manual(calls,0x1101c,interrupt_sync));CHECK(xr_icall_add_manual(calls,0x11020,bugcheck_entry));CHECK(xr_icall_add_manual(calls,0x11024,shutdown_note));CHECK(xr_icall_add_manual(calls,0x11028,seh_handler));CHECK(xr_icall_add_manual(calls,0x1102c,io_dispatch));CHECK(xr_icall_add_manual(calls,0x11030,io_start));CHECK(xr_icall_add_manual(calls,0x11034,io_completion));CHECK(xr_icall_seal(calls));
+    CHECK(xr_icall_add_manual(calls,0x1100c,manual_dpc));CHECK(xr_icall_add_manual(calls,0x11010,system_worker));CHECK(xr_icall_add_manual(calls,0x11018,firmware_exit));CHECK(!xr_icall_lookup_manual(calls,0x11000));CHECK(xr_icall_add_manual(calls,0x1101c,interrupt_sync));CHECK(xr_icall_add_manual(calls,0x11020,bugcheck_entry));CHECK(xr_icall_add_manual(calls,0x11024,shutdown_note));CHECK(xr_icall_add_manual(calls,0x11028,seh_handler));CHECK(xr_icall_add_manual(calls,0x1102c,io_dispatch));CHECK(xr_icall_add_manual(calls,0x11030,io_start));CHECK(xr_icall_add_manual(calls,0x11034,io_completion));CHECK(xr_icall_add_manual(calls,0x11038,sentinel_indirect));CHECK(xr_icall_add_manual(calls,0x1103c,sentinel_corrupt));CHECK(xr_icall_seal(calls));
     bool attached=xr_recomp_attach(&ctx,&t,&imports,calls);CHECK(attached);if(!attached)goto done;
+    CHECK(xr_guest_current(OS_THREAD_SPECIFIC_10)==&t);
+    uint32_t initial_sp=g_esp,code=99;
+    CHECK(!xr_recomp_try_icall(XR_ENTRY_RETURN_SENTINEL));
+    CHECK(xr_recomp_run_entry(0x11038,NULL,0,&code)&&code==0&&g_esp==initial_sp);
+    CHECK(!xr_recomp_run_entry(0x1103c,NULL,0,&code)&&g_esp==initial_sp);
     io_tests(&imports);
     uint32_t sp=g_esp;set_regs(100);CHECK(regs_equal(100)&&g_fs_base==t.fs);
     PUSH32(g_esp,0x7b00);PUSH32(g_esp,0);CHECK(xr_recomp_try_icall(0xfe000000u+142*4)&&g_eax==0&&g_esp==sp&&g_fp_stack[0]==0&&MEM32(0x7b00)==0x37f);
@@ -268,14 +280,28 @@ static void run(XrMemory *m,const char *root){
     uint32_t shutdown_code=99;CHECK(!xr_nt_shutdown_pending(nt)&&xr_recomp_run_entry(0x11018,NULL,0,&shutdown_code)&&shutdown_code==0&&xr_nt_shutdown_pending(nt)&&MEM32(0x7500)==0&&g_esp==sp);
     CHECK(MEM32(0x7a00)==2&&MEM32(0x7a04)==0x7d10&&MEM32(0x7a08)==0x7d00);
     uint32_t bugcode=0;CHECK(xr_recomp_run_entry(0x11020,NULL,0,&bugcode)&&bugcode==0x1234&&MEM32(0x7688)==0&&g_esp==sp);
-    CHECK(xr_recomp_detach(&ctx));CHECK(!recomp_lookup_manual(0x11000));
+    CHECK(xr_recomp_detach(&ctx));CHECK(xr_guest_current(OS_THREAD_SPECIFIC_10)==NULL);CHECK(!recomp_lookup_manual(0x11000));
     uint64_t canceled_marker=1;CHECK(xr_nt_wait(nt,child,&zero)==0&&xr_guest_load(m,0x7540,4,&canceled_marker)&&canceled_marker==0&&xr_nt_close(nt,child)==0);
     CHECK(xr_nt_wait_many(nt,&self,1,false,true,&zero)==0);
     CHECK(xr_nt_dereference_object(nt,m,object)==0&&xr_nt_close(nt,self)==0);
 done:
     xr_icall_destroy(calls);xr_thread_guest_destroy(&other);xr_thread_guest_destroy(&t);xr_nt_destroy(nt);xr_pages_destroy(pages);
 }
+static void telemetry_nv_test(XrMemory *m,const char *root){
+    char path[512];snprintf(path,sizeof path,"%s/xr-telemetry-contract.log",root);
+    FILE *f=fopen(path,"w");CHECK(f!=NULL);if(!f)return;
+    CHECK(xr_telemetry_begin(f));NV2AState *gpu=xr_nv2a_create(m);CHECK(gpu!=NULL);
+    if(gpu){
+        CHECK(xr_pb_init(m,gpu));CHECK(xr_nv2a_method(gpu,0,0x200,640u<<16));
+        CHECK(!xr_nv2a_method(gpu,0,0x1ffc,0x1234));
+        CHECK(!xr_nv2a_method(gpu,0,0x1ffc,0x5678));
+        xr_pb_shutdown();xr_nv2a_destroy(gpu);
+    }
+    for(unsigned i=0;i<25;i++)xr_telemetry_unimpl(0x1000+i,"synthetic");
+    xr_telemetry_heartbeat(0,0,0,true,true);xr_telemetry_end();fclose(f);
+    CHECK(!xr_telemetry_active());
+}
 int main(void){WHBProcInit();if(!WHBMountSdCard()){WHBProcShutdown();return 2;}
     const char *root=WHBGetSdCardMountPath();char path[512];snprintf(path,sizeof path,"%s/xr-services-contract.txt",root);report=fopen(path,"w");
-    XrMemory m={0};CHECK(xr_memory_init(&m));if(m.ram){run(&m,root);xr_memory_shutdown(&m);}
+    XrMemory m={0};CHECK(xr_memory_init(&m));if(m.ram){run(&m,root);telemetry_nv_test(&m,root);xr_memory_shutdown(&m);}
     if(report){fprintf(report,"checks=%u\nfail=%u\n",checks,failed);fclose(report);}WHBUnmountSdCard();WHBProcShutdown();return failed?1:0;}

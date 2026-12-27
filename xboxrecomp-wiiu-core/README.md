@@ -304,3 +304,56 @@ Cemu 2.6 regression: **1944/1944** checks passed (kernel data 1112,
 services 321, imports 231, XBE 137, CafeOS core 25, NT 75, vector 43).
 Offline CSV and Cemu preflight both report five missing external exports,
 with zero differences.
+
+### Live bring-up telemetry and guest entry boundary
+
+The optional default starter enables a session in `xr-default-main.log`.
+Each complete line is serialized across guest/main threads and flushed with
+`fflush`. Normal runtime library clients have telemetry disabled by default.
+The main-loop heartbeat is emitted approximately once per second, and an
+additional final snapshot is emitted before normal teardown. Up to 20 unique
+events per category are written immediately; repeated events still contribute
+to the counters. Paths and diagnostic strings are bounded and escaped.
+No guest data buffers, file contents or key bytes are logged.
+
+* `g_icall_count` and `icall_last` come from the synchronized ICALL ring.
+  Inline/direct translated calls are not ICALLs.
+* `kernel_calls`, `kernel_returns`, `kernel_last`, and
+  `kernel_return_ordinal` distinguish entered from returned thunks, including
+  a call that blocks or exits nonlocally. `kernel_eax` is the actual raw
+  return register (NTSTATUS only for status-returning APIs);
+  `kernel_dispatched=0` means dispatch failed, not a successful status.
+* `vfs_last`, `vfs_return_path`, and `vfs_status` show the most recent
+  NtCreateFile/NtOpenFile attempt and completion, including validation failures.
+* `unimpl_count` and `unimpl_last` count every recomp_unimpl call.
+* `nv2a_accepted/rejected` count subset method sink invocations, not rendered
+  frames. First rejected method/subchannel/data are preserved. First unknown
+  method is tracked separately from a known method with unsupported parameters.
+  `pb_accepted/rejected` count completed/failed xr_pb_execute walks.
+* `xa2_samples_played` reads the AX adapter's played PCM frame count. It
+  is not a count of samples merely submitted or queued.
+
+The managed guest attach binds XrGuestThread in CafeOS slot 10 and CPUContext
+in slot 11, rolls back on registration failure, and clears both on detach.
+The entry boundary validates its stack span below TLS and initializes EBP to
+the pre-entry stack pointer and ESP to the sentinel/argument frame. The
+reserved non-executable guest address 0xfffffff0 is never a native function
+pointer; normal translated RET must balance ESP and retain the sentinel
+word. An explicit indirect return to it is accepted only inside the owned
+entry boundary, with the expected ESP and intact sentinel. Corrupt returns
+are rejected; ordinary thread termination retains its previous nonlocal
+cleanup semantics. No arbitrary jump to the sentinel is allowed.
+
+This is bring-up instrumentation, not an instruction trace or watchdog.
+A main-thread/device lock stall can stop the heartbeat, and fflush does not
+guarantee physical media persistence or recovery from a host crash. A session
+may add some synchronization/I/O overhead. No real title execution was used
+for verification.
+
+Cemu 2.6: independent regression **1960/1960**; additionally the synthetic
+default-main smoke passed with a live heartbeat, 5 ICALLs, 4 kernel thunks,
+2 VFS attempts (success and name-not-found), 2 unimplemented probes,
+9 accepted NV2A methods, 1 completed push-buffer walk, 32 played PCM frames,
+and normal guest return/exit=0. A separate test observed 20 lines for
+25 distinct unimplemented events and recorded both rejected NV2A methods
+and the first unsupported method (0x1ffc).

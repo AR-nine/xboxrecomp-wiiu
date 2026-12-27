@@ -17,10 +17,25 @@ static void input(const HalInputSnapshot *snapshot,HalFramePlan plan,HalTouchEve
 }
 static bool entry(XrGuestThread *thread,void *unused){
     (void)unused;uint64_t token=0;
+    if(xr_guest_current(OS_THREAD_SPECIFIC_10)!=thread||g_ebp!=thread->tls||g_esp+4!=g_ebp||MEM32(g_esp)!=XR_ENTRY_RETURN_SENTINEL)return false;
     if(!xr_guest_load(thread->memory,0x12000,4,&token)||token!=0xfe0001fcu)return false;
     uint64_t tls=0;if(!xr_guest_load(thread->memory,thread->tls+4,4,&tls)||tls!=0xabcdef01u)return false;
     PUSH32(g_esp,0x11004);RECOMP_ICALL((uint32_t)token);
     if(!g_eax&&!g_edx)return false;
+    /* Two original VFS checks: a real test fixture and an absent path. */
+    const char path[]="D:\\default.xbe";memcpy(XBOX_PTR_BYTES(0x12020,sizeof path),path,sizeof path);
+    MEM16(0x12040)=sizeof path-1;MEM16(0x12042)=sizeof path;MEM32(0x12044)=0x12020;
+    MEM32(0x12050)=0;MEM32(0x12054)=0x12040;MEM32(0x12058)=0;
+    uint32_t args[]={0x12068,0x80000000,0x12050,0x12060,1,0x20};
+    for(unsigned i=6;i;i--){PUSH32(g_esp,args[i-1]);}PUSH32(g_esp,0x11004);
+    RECOMP_ICALL(0xfe000000u+202*4);if(g_eax)return false;
+    PUSH32(g_esp,MEM32(0x12068));PUSH32(g_esp,0x11004);RECOMP_ICALL(0xfe000000u+187*4);if(g_eax)return false;
+    const char missing[]="D:\\telemetry-missing";memcpy(XBOX_PTR_BYTES(0x12020,sizeof missing),missing,sizeof missing);
+    MEM16(0x12040)=sizeof missing-1;MEM16(0x12042)=sizeof missing;
+    uint32_t create[]={0x12068,0x80000000,0x12050,0x12060,0,0,1,1,0x20};
+    for(unsigned i=9;i;i--){PUSH32(g_esp,create[i-1]);}PUSH32(g_esp,0x11004);
+    RECOMP_ICALL(0xfe000000u+190*4);if(g_eax!=XR_NT_NAME_NOT_FOUND)return false;
+    for(unsigned i=0;i<2;i++)recomp_unimpl("synthetic telemetry probe",0x11020);
     uint32_t dma=0;if(!xr_pages_alloc(thread->pages,0,4096,4096,false,&dma,NULL))return false;
     const uint32_t commands[]={
         (1u<<18)|0x200,640u<<16,(1u<<18)|0x204,480u<<16,(1u<<18)|0x208,0x20,
@@ -30,10 +45,12 @@ static bool entry(XrGuestThread *thread,void *unused){
     bool ok=true;for(unsigned i=0;i<sizeof commands/sizeof commands[0];i++)ok=ok&&xr_guest_store(thread->memory,dma+4*i,4,commands[i]);
     uint32_t words=0;ok=ok&&xr_pb_execute(dma,dma+4096,dma,dma+sizeof commands,128,&words)==XR_PB_DONE&&words==sizeof commands/4;
     xr_pages_free(thread->pages,dma,false);
-    int16_t silence[64]={0};ok=ok&&xa2_submit_samples(silence,32);
+    int16_t silence[64]={0};ok=ok&&xa2_submit_samples(silence,32);xa2_expect_drain();
     uint64_t start=xr_monotonic_ns();
     while(atomic_load(&mode_checks)!=3&&!xr_default_stop_requested()&&xr_monotonic_ns()-start<UINT64_C(2000000000))xr_sleep_ns(1000000);
     ok=ok&&atomic_load(&mode_checks)==3;
+    /* Leave enough time for a live heartbeat before normal RET. */
+    while(!xr_default_stop_requested()&&xr_monotonic_ns()-start<UINT64_C(1300000000))xr_sleep_ns(1000000);
     g_esp+=4;return ok;
 }
 static bool register_functions(const XrXbeImage *image,XrIcallTable *table){

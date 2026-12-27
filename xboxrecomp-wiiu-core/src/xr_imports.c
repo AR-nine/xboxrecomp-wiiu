@@ -1,5 +1,6 @@
 #include "xr_imports.h"
 #include "xr_io.h"
+#include "xr_telemetry.h"
 #include "xr_xbe_loader.h"
 #include <string.h>
 #include <coreinit/time.h>
@@ -297,7 +298,7 @@ static uint32_t invoke(XrImports *r,unsigned ord,const uint32_t *a){
     default:return XR_NT_NOT_SUPPORTED;
     }
 }
-bool xr_import_dispatch_ecx(XrImports *r,unsigned ordinal,XrImportFrame *f,uint32_t ecx){
+static bool dispatch_ecx(XrImports *r,unsigned ordinal,XrImportFrame *f,uint32_t ecx){
     if(!r||!r->memory||!r->nt||!f)return false;
     const Entry *e=NULL;for(unsigned i=0;i<sizeof entries/sizeof *entries;i++)if(entries[i].ordinal==ordinal){e=&entries[i];break;}
     if(!e||(e->argc&&!ptr(r->memory,f->esp,e->argc*4))||f->esp>UINT32_MAX-e->argc*4)return false;
@@ -308,5 +309,27 @@ bool xr_import_dispatch_ecx(XrImports *r,unsigned ordinal,XrImportFrame *f,uint3
     if(ordinal==250||ordinal==251){f->eax=ordinal==250?xr_nt_dereference_object(r->nt,r->memory,ecx):xr_nt_reference_pointer(r->nt,r->memory,ecx);return true;}
     uint32_t a[10];for(unsigned i=0;i<e->argc;i++)if(!get32(r->memory,f->esp+i*4,&a[i]))return false;
     f->eax=invoke(r,ordinal,a);f->esp+=e->argc*4;return true;
+}
+/* Read the bounded guest ANSI object name without changing guest state.
+ * This also covers calls rejected by the option validator before VFS. */
+static void open_path(XrImports *r,XrImportFrame *f,char path[1024]){
+    strcpy(path,"(invalid object name)");
+    if(!r||!r->memory||!f||f->esp>UINT32_MAX-12)return;
+    XrMemory *m=r->memory;uint32_t attrs,name,buffer;uint64_t len,max;
+    if(!get32(m,f->esp+8,&attrs)||!ptr(m,attrs,12)||!get32(m,attrs+4,&name)||!ptr(m,name,8)||
+       !xr_guest_load(m,name,2,&len)||!xr_guest_load(m,name+2,2,&max)||!len||len>max||len>=1024||
+       !get32(m,name+4,&buffer)||!buffer||!xr_memory_read(m,buffer,path,(size_t)len)){
+        strcpy(path,"(invalid object name)");return;
+    }
+    if(memchr(path,0,(size_t)len)){strcpy(path,"(invalid object name)");return;}path[len]=0;
+}
+bool xr_import_dispatch_ecx(XrImports *r,unsigned ordinal,XrImportFrame *f,uint32_t ecx){
+    if(!xr_telemetry_active())return dispatch_ecx(r,ordinal,f,ecx);
+    xr_telemetry_kernel_begin(ordinal);
+    char path[1024];bool open=ordinal==190||ordinal==202;
+    if(open){open_path(r,f,path);xr_telemetry_vfs(false,ordinal,path,0);}
+    bool ok=dispatch_ecx(r,ordinal,f,ecx);uint32_t eax=ok?f->eax:0;
+    if(open)xr_telemetry_vfs(true,ordinal,path,ok?eax:XR_NT_INVALID_PARAMETER);
+    xr_telemetry_kernel_end(ordinal,ok,eax);return ok;
 }
 bool xr_import_dispatch(XrImports *r,unsigned ordinal,XrImportFrame *f){return xr_import_dispatch_ecx(r,ordinal,f,0);}
