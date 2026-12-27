@@ -1,5 +1,7 @@
 #include "xr_kernel_data.h"
+#include "xr_nt.h"
 #include <string.h>
+#include <errno.h>
 
 typedef enum {DEFAULT,EXTERNAL,UNAVAILABLE} Mode;
 typedef struct {unsigned ordinal;uint32_t offset,size;Mode mode;} Data;
@@ -34,6 +36,10 @@ void xr_kernel_data_init(XrMemory *m){
     /* Virtual profile: no physical cache partition model; one millisecond
      * clock; no incoming launch payload; synthetic, documented retail
      * compatibility metadata, not information from real console hardware. */
+    /* Opaque type descriptors for the supported event/file object classes.
+     * The data export is a pointer cell, not the type ID itself. */
+    put32(p+0x000,XR_KERNEL_DATA_BASE+0x980);put32(p+0x980,0x45564e54);
+    put32(p+0x040,XR_KERNEL_DATA_BASE+0x990);put32(p+0x990,0x46494c45);
     put32(p+0x010,0);
     string_data(m,0x020,MODEL_BUFFER,64,"XR VIRTUAL DISK");
     string_data(m,0x030,SERIAL_BUFFER,64,"XR0000000000");
@@ -52,6 +58,7 @@ bool xr_kernel_data_supply(XrMemory *m,unsigned ordinal,const void *bytes,size_t
     if(!m||!m->ram||!bytes)return false;
     int i=index_for(ordinal);
     if(i<0||entries[i].mode!=EXTERNAL||n!=entries[i].size)return false;
+    const uint8_t *key=bytes;uint8_t nonzero=0;for(size_t j=0;j<n;j++)nonzero|=key[j];if(!nonzero)return false;
     memcpy(region(m)+entries[i].offset,bytes,n);m->kernel_data_mask|=UINT32_C(1)<<(unsigned)i;return true;
 }
 void xr_kernel_data_refresh(XrMemory *m,uint32_t off,size_t n){
@@ -60,4 +67,44 @@ void xr_kernel_data_refresh(XrMemory *m,uint32_t off,size_t n){
     uint32_t ms=(uint32_t)((xr_monotonic_ns()-m->kernel_start_ns)/1000000u);
     /* Aligned single-word store preserves LE layout on big-endian Wii U. */
     __atomic_store_n((uint32_t *)(void *)(m->ram+tick),__builtin_bswap32(ms),__ATOMIC_RELAXED);
+}
+uint32_t xr_kernel_data_type(const XrMemory *m,unsigned ordinal){
+    if(!xr_kernel_data_address(m,ordinal))return 0;
+    if(ordinal==16)return XR_KERNEL_DATA_BASE+0x980;
+    if(ordinal==71)return XR_KERNEL_DATA_BASE+0x990;
+    return 0;
+}
+static unsigned read16(const uint8_t *p){return (unsigned)p[0]|(unsigned)p[1]<<8;}
+static void secret_wipe(void *p,size_t n){volatile uint8_t *b=p;while(n--)*b++=0;}
+XrKeysStatus xr_kernel_data_load_keys(XrMemory *m,FILE *f){
+    if(!m||!m->ram||!f)return XR_KEYS_INVALID;
+    /* The six possible external records total 604 bytes, plus headers. */
+    uint8_t buf[8+6*4+604+1]={0};size_t n=fread(buf,1,sizeof buf,f);XrKeysStatus st=XR_KEYS_INVALID;
+    if(ferror(f)){st=XR_KEYS_IO;goto done;}
+    if(n<8||n==sizeof buf||memcmp(buf,"XRK1",4)||buf[5]||buf[6]||buf[7]||!buf[4]||buf[4]>6)goto done;
+    uint32_t seen=0;size_t pos=8;
+    for(unsigned j=0;j<buf[4];j++){
+        if(n-pos<4)goto done;
+        unsigned ord=read16(buf+pos),len=read16(buf+pos+2);pos+=4;int i=index_for(ord);
+        if(i<0||entries[i].mode!=EXTERNAL||len!=entries[i].size||len>n-pos||(seen&(UINT32_C(1)<<(unsigned)i)))goto done;
+        uint8_t nonzero=0;for(unsigned k=0;k<len;k++)nonzero|=buf[pos+k];if(!nonzero)goto done;
+        seen|=UINT32_C(1)<<(unsigned)i;pos+=len;
+    }
+    if(pos!=n)goto done;
+    /* Only now publish any data. Caller must be quiescent. */
+    pos=8;for(unsigned j=0;j<buf[4];j++){
+        unsigned ord=read16(buf+pos),len=read16(buf+pos+2);pos+=4;
+        xr_kernel_data_supply(m,ord,buf+pos,len);pos+=len;
+    }
+    st=XR_KEYS_OK;
+done:secret_wipe(buf,sizeof buf);return st;
+}
+XrKeysStatus xr_kernel_data_load_keys_file(XrMemory *m,const char *path){
+    if(!m||!m->ram||!path||!*path)return XR_KEYS_INVALID;
+    FILE *f=fopen(path,"rb");if(!f)return errno==ENOENT?XR_KEYS_ABSENT:XR_KEYS_IO;
+    XrKeysStatus st=xr_kernel_data_load_keys(m,f);fclose(f);return st;
+}
+XrKeysStatus xr_kernel_data_load_keys_vfs(XrMemory *m,XrNt *nt,const char *guest_path){
+    char path[1024];if(xr_nt_path(nt,guest_path,path,sizeof path,false)!=XR_NT_OK)return XR_KEYS_INVALID;
+    return xr_kernel_data_load_keys_file(m,path);
 }

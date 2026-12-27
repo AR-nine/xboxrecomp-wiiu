@@ -3,11 +3,11 @@
  * EXTERNAL: storage exists, but only explicitly supplied bytes enable it.
  * UNAVAILABLE: requires an object/device implementation, not raw bytes.
  * All offsets are in the reserved guest kernel-data region. */
-XR_DATA_EXPORT(16,ExEventObjectType,0x000,4,UNAVAILABLE)
+XR_DATA_EXPORT(16,ExEventObjectType,0x000,4,DEFAULT)
 XR_DATA_EXPORT(40,HalDiskCachePartitionCount,0x010,4,DEFAULT)
 XR_DATA_EXPORT(41,HalDiskModelNumber,0x020,8,DEFAULT)
 XR_DATA_EXPORT(42,HalDiskSerialNumber,0x030,8,DEFAULT)
-XR_DATA_EXPORT(71,IoFileObjectType,0x040,4,UNAVAILABLE)
+XR_DATA_EXPORT(71,IoFileObjectType,0x040,4,DEFAULT)
 XR_DATA_EXPORT(156,KeTickCount,0x050,4,DEFAULT)
 XR_DATA_EXPORT(157,KeTimeIncrement,0x054,4,DEFAULT)
 XR_DATA_EXPORT(164,LaunchDataPage,0x060,4,DEFAULT)

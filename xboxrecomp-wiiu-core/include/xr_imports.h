@@ -12,6 +12,8 @@ typedef struct {uint32_t eax,esp,edx;} XrImportFrame;
 unsigned xr_import_ordinal(const char *name);
 bool xr_import_supported(unsigned ordinal);
 bool xr_import_dispatch(XrImports *runtime,unsigned ordinal,XrImportFrame *frame);
+/* Fastcall imports receive ECX from the active guest thread, never its stack. */
+bool xr_import_dispatch_ecx(XrImports *runtime,unsigned ordinal,XrImportFrame *frame,uint32_t ecx);
 #ifdef __cplusplus
 }
 #endif

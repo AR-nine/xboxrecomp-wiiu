@@ -50,7 +50,7 @@ bool xr_thunks_bind(XrMemory *m,uint32_t a,unsigned count){if(!a||!count||count>
     for(unsigned i=0;i<count;i++){uint64_t u;xr_guest_load(m,a+4*i,4,&u);unsigned ord=(unsigned)u&4095;uint32_t data=xr_kernel_data_address(m,ord);xr_guest_store(m,a+4*i,4,data?data:TOKEN+4*ord);}return true;
 }
 bool xr_icall(XrIcallTable *t,XrImports *r,XrGuestThread *thread,uint32_t target){if(!thread||!r||thread->memory!=r->memory)return false;
-    if(target>=TOKEN&&target<TOKEN_END&&!(target&3))return xr_import_dispatch(r,(target-TOKEN)/4,&thread->frame);
+    if(target>=TOKEN&&target<TOKEN_END&&!(target&3))return xr_import_dispatch_ecx(r,(target-TOKEN)/4,&thread->frame,thread->ecx);
     Entry *e=find(t,target);if(!e)return false;
     if(e->manual){e->manual();return true;}
     return e->fn(thread,e->context);

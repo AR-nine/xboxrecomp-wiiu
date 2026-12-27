@@ -19,7 +19,7 @@ static void string_desc(XrMemory *m,uint32_t a,uint32_t p,unsigned len,unsigned 
 static void data_tests(XrMemory *m){
     uint32_t tick=xr_kernel_data_address(m,156),ver=xr_kernel_data_address(m,324),image=xr_kernel_data_address(m,326);
     CHECK(tick>=XR_KERNEL_DATA_BASE&&ver>=XR_KERNEL_DATA_BASE&&image>=XR_KERNEL_DATA_BASE);
-    CHECK(xr_kernel_data_address(m,323)==0&&xr_kernel_data_address(m,16)==0&&xr_kernel_data_address(m,357)==0);
+    CHECK(xr_kernel_data_address(m,323)==0&&xr_kernel_data_address(m,16)!=0&&xr_kernel_data_address(m,357)==0);
     CHECK(!xr_import_supported(156)&&!xr_import_supported(324));
     uint64_t before=load(m,tick,4);xr_sleep_ns(5000000);CHECK(load(m,tick,4)>before);
     CHECK(load(m,ver,2)==1&&load(m,ver+4,2)==5849);
@@ -35,6 +35,86 @@ static void data_tests(XrMemory *m){
     CHECK(xr_thunks_bind(m,0x2500,3));
     CHECK(load(m,0x2500,4)==tick&&load(m,0x2504,4)==0xfe0001fc&&load(m,0x2508,4)==xr_kernel_data_address(m,323));
     CHECK(!memcmp(xr_ram_span(m,xr_kernel_data_address(m,323),16),sample,16));
+}
+static void key_file_tests(XrImports *r,const char *root){
+    XrMemory *m=r->memory;char path[512];snprintf(path,sizeof path,"%s/xr-keys-contract.bin",root);
+    const char *guest="T:\\xr-keys-contract.bin";
+    /* No real key material: repeat arbitrary marker bytes in an isolated fixture. */
+    uint8_t buf[48]={ 'X','R','K','1',2,0,0,0,0x45,0x01,16,0 };
+    memset(buf+12,0x42,16);buf[28]=0x61;buf[29]=1;buf[30]=16;memset(buf+32,0x67,16);
+    CHECK(xr_kernel_data_address(m,325)==0&&xr_kernel_data_address(m,353)==0);
+    FILE *f=fopen(path,"wb");CHECK(f!=NULL);if(!f)return;
+    CHECK(fwrite(buf,1,47,f)==47);CHECK(fclose(f)==0);
+    CHECK(xr_kernel_data_load_keys_vfs(m,r->nt,guest)==XR_KEYS_INVALID);
+    CHECK(xr_kernel_data_address(m,325)==0&&xr_kernel_data_address(m,353)==0);
+    f=fopen(path,"wb");CHECK(f!=NULL);if(!f)return;CHECK(fwrite(buf,1,sizeof buf,f)==sizeof buf);CHECK(fclose(f)==0);
+    CHECK(xr_kernel_data_load_keys_vfs(m,r->nt,guest)==XR_KEYS_OK);
+    uint32_t sig=xr_kernel_data_address(m,325),lan=xr_kernel_data_address(m,353);
+    CHECK(sig&&lan&&load(m,sig,4)==0x42424242&&load(m,lan,4)==0x67676767);
+    /* Duplicate record, all-zero payload, trailing data and a default data ordinal. */
+    buf[28]=0x45;f=fopen(path,"wb");CHECK(f!=NULL);if(!f)return;fwrite(buf,1,sizeof buf,f);fclose(f);
+    CHECK(xr_kernel_data_load_keys_file(m,path)==XR_KEYS_INVALID&&load(m,sig,4)==0x42424242);
+    buf[28]=0x61;memset(buf+32,0,16);f=fopen(path,"wb");CHECK(f!=NULL);if(!f)return;fwrite(buf,1,sizeof buf,f);fclose(f);
+    CHECK(xr_kernel_data_load_keys_file(m,path)==XR_KEYS_INVALID&&load(m,lan,4)==0x67676767);
+    memset(buf+32,0x67,16);f=fopen(path,"wb");CHECK(f!=NULL);if(!f)return;fwrite(buf,1,sizeof buf,f);fputc(0,f);fclose(f);
+    CHECK(xr_kernel_data_load_keys_file(m,path)==XR_KEYS_INVALID);
+    buf[8]=16;buf[9]=0;f=fopen(path,"wb");CHECK(f!=NULL);if(!f)return;fwrite(buf,1,sizeof buf,f);fclose(f);
+    CHECK(xr_kernel_data_load_keys_file(m,path)==XR_KEYS_INVALID);
+    CHECK(remove(path)==0);CHECK(xr_kernel_data_load_keys_file(m,path)==XR_KEYS_ABSENT);
+    CHECK(xr_kernel_data_load_keys_vfs(m,r->nt,"T:\\..\\keys.bin")==XR_KEYS_INVALID);
+}
+static void reference_tests(XrImports *r){
+    XrMemory *m=r->memory;uint32_t et=xr_kernel_data_type(m,16),ft=xr_kernel_data_type(m,71),out=0x6800;
+    CHECK(et&&ft&&et!=ft&&load(m,xr_kernel_data_address(m,16),4)==et&&load(m,xr_kernel_data_address(m,71),4)==ft);
+    XrHandle h=0,dup=0;CHECK(xr_nt_create_event(r->nt,false,false,&h)==0);CHECK(xr_nt_duplicate(r->nt,h,2,&dup)==0);
+    CHECK(call(r,246,3,(uint32_t[]){h,ft,out})==XR_NT_OBJECT_TYPE_MISMATCH&&load(m,out,4)==0);
+    CHECK(call(r,246,3,(uint32_t[]){h,et,out})==0);uint32_t obj=(uint32_t)load(m,out,4);
+    CHECK(obj>=XR_KERNEL_DATA_BASE+XR_OBJECT_REGION_OFFSET&&load(m,obj,1)==1&&load(m,obj+2,1)==4&&load(m,obj+4,4)==0);
+    CHECK(call(r,246,3,(uint32_t[]){dup,et,out})==0&&load(m,out,4)==obj);
+    CHECK(call(r,248,1,(uint32_t[]){obj})==0);
+    XrGuestThread thread={.memory=m,.frame={.esp=0x1000,.edx=0xaabbccdd},.ecx=obj};
+    CHECK(xr_icall(NULL,r,&thread,0xfe000000u+251*4)&&thread.frame.eax==0&&thread.frame.esp==0x1000&&thread.frame.edx==0xaabbccdd);
+    CHECK(xr_nt_close(r->nt,h)==0&&xr_nt_close(r->nt,dup)==0);
+    CHECK(call(r,246,3,(uint32_t[]){h,et,out})==XR_NT_INVALID_HANDLE);
+    CHECK(call(r,145,3,(uint32_t[]){obj,0,0})==0&&load(m,obj+4,4)==1);
+    int64_t zero=0;CHECK(xr_ke_wait_for_single_object(r->nt,obj,&zero)==0&&load(m,obj+4,4)==0);
+    CHECK(xr_ke_wait_for_single_object(r->nt,obj,&zero)==XR_NT_TIMEOUT);
+    for(unsigned i=0;i<4;i++)CHECK(xr_icall(NULL,r,&thread,0xfe000000u+250*4)&&thread.frame.eax==0&&thread.frame.esp==0x1000);
+    CHECK(load(m,obj,8)==0&&xr_ke_wait_for_single_object(r->nt,obj,&zero)==XR_NT_INVALID_HANDLE);
+    CHECK(xr_icall(NULL,r,&thread,0xfe000000u+250*4)&&thread.frame.eax==XR_NT_INVALID_HANDLE);
+    CHECK(call(r,248,1,(uint32_t[]){obj})==XR_NT_INVALID_HANDLE);
+    CHECK(xr_nt_create_event(r->nt,true,false,&h)==0&&call(r,246,3,(uint32_t[]){h,0,out})==0);
+    uint32_t fresh=(uint32_t)load(m,out,4);CHECK(fresh>obj);
+    CHECK(xr_nt_dereference_object(r->nt,m,fresh)==0&&xr_nt_close(r->nt,h)==0);
+    const uint32_t ts=0x6840, val=0x6850, len=0x6860;
+    CHECK(call(r,24,5,(uint32_t[]){7,ts,val,4,len})==0&&load(m,ts,4)==4&&load(m,val,4)==1&&load(m,len,4)==4);
+    CHECK(xr_guest_store(m,val,4,0xaabbccdd));CHECK(call(r,24,5,(uint32_t[]){8,ts,val,3,len})==XR_NT_BUFFER_TOO_SMALL&&load(m,val,4)==0xaabbccdd);
+    CHECK(call(r,24,5,(uint32_t[]){0xff,ts,val,4,len})==XR_NT_NAME_NOT_FOUND&&load(m,val,4)==0xaabbccdd);
+    CHECK(call(r,24,5,(uint32_t[]){7,0xffffffff,val,4,len})==XR_NT_INVALID_PARAMETER);
+    uint32_t pool=call(r,14,1,(uint32_t[]){19});CHECK(pool&&call(r,23,1,(uint32_t[]){pool})==19&&call(r,17,1,(uint32_t[]){pool})==0);
+}
+static void link_tests(XrImports *r){
+    XrMemory *m=r->memory;const char *name="\\??\\X:",*target="D:\\virtual",*alias="\\DosDevices\\x:";
+    CHECK(xr_memory_write(m,0x6900,name,strlen(name)));string_desc(m,0x6940,0x6900,strlen(name),strlen(name));
+    CHECK(xr_memory_write(m,0x6980,target,strlen(target)));string_desc(m,0x69c0,0x6980,strlen(target),strlen(target));
+    CHECK(call(r,67,2,(uint32_t[]){0x6940,0x69c0})==0);
+    CHECK(call(r,67,2,(uint32_t[]){0x6940,0x69c0})==XR_NT_NAME_COLLISION);
+    char p[1024],q[1024];CHECK(xr_nt_path(r->nt,"X:\\sample.txt",p,sizeof p,false)==0&&xr_nt_path(r->nt,"D:\\virtual\\sample.txt",q,sizeof q,false)==0&&!strcmp(p,q));
+    CHECK(xr_nt_path(r->nt,"X:\\sample.txt",p,sizeof p,true)==XR_NT_ACCESS_DENIED);
+    CHECK(xr_nt_path(r->nt,"X:\\..\\secret",p,sizeof p,false)==XR_NT_ACCESS_DENIED);
+    CHECK(xr_nt_link_create(r->nt,"Y:","X:\\other")==XR_NT_INVALID_PARAMETER);
+    CHECK(xr_nt_link_create(r->nt,"D:","T:\\other")==XR_NT_INVALID_PARAMETER);
+    CHECK(xr_memory_write(m,0x6a00,alias,strlen(alias)));string_desc(m,0x6a40,0x6a00,strlen(alias),strlen(alias));
+    CHECK(xr_guest_store(m,0x6a50,4,0)&&xr_guest_store(m,0x6a54,4,0x6a40)&&xr_guest_store(m,0x6a58,4,0));
+    CHECK(call(r,203,2,(uint32_t[]){0x6a60,0x6a50})==0);uint32_t h=(uint32_t)load(m,0x6a60,4);CHECK(h);
+    string_desc(m,0x6a70,0x6b00,0,2);CHECK(call(r,215,3,(uint32_t[]){h,0x6a70,0x6a80})==XR_NT_BUFFER_TOO_SMALL&&load(m,0x6a80,4)==strlen(target)&&load(m,0x6a70,2)==0);
+    string_desc(m,0x6a70,0x6b00,0,100);CHECK(call(r,215,3,(uint32_t[]){h,0x6a70,0x6a80})==0&&load(m,0x6a70,2)==strlen(target)&&!strcmp(xr_ram_span(m,0x6b00,100),target));
+    CHECK(call(r,69,1,(uint32_t[]){0x6a40})==0);
+    CHECK(xr_nt_path(r->nt,"X:\\file",p,sizeof p,false)==XR_NT_INVALID_PARAMETER);
+    CHECK(call(r,203,2,(uint32_t[]){0x6a60,0x6a50})==XR_NT_NAME_NOT_FOUND);
+    CHECK(call(r,215,3,(uint32_t[]){h,0x6a70,0x6a80})==0);
+    int64_t zero=0;CHECK(xr_nt_wait(r->nt,h,&zero)==XR_NT_INVALID_HANDLE);
+    CHECK(xr_nt_close(r->nt,h)==0);CHECK(call(r,215,3,(uint32_t[]){h,0x6a70,0x6a80})==XR_NT_INVALID_HANDLE);
 }
 static void page_tests(XrImports *r){
     XrMemory *m=r->memory;
@@ -150,7 +230,10 @@ static void nt_tests(XrImports *r,const char *root){
     if(report)fprintf(report,"volume_status=%08x\n",volume);
     if(!volume)CHECK(info.available<=info.total);
     CHECK(!xr_import_supported(218)); /* virtual SD geometry still unavailable */
+    CHECK(call(r,246,3,(uint32_t[]){h,xr_kernel_data_type(m,71),0x5304})==0);
+    uint32_t obj=(uint32_t)load(m,0x5304,4);CHECK(obj&&load(m,obj,4)==xr_kernel_data_type(m,71));
     CHECK(xr_nt_close(r->nt,h)==0&&xr_nt_close(r->nt,dup)==0);
+    CHECK(xr_nt_dereference_object(r->nt,m,obj)==0&&load(m,obj,4)==0);
     const char *guest="T:\\xr-kernel-file-test.txt";size_t len=strlen(guest);
     CHECK(xr_memory_write(m,0x5500,guest,len));string_desc(m,0x5600,0x5500,len,len);
     CHECK(xr_guest_store(m,0x5610,4,0)&&xr_guest_store(m,0x5614,4,0x5600)&&xr_guest_store(m,0x5618,4,0));
@@ -165,7 +248,7 @@ int main(void){
     const char *root=WHBGetSdCardMountPath();char path[512];snprintf(path,sizeof path,"%s/xr-kernel-data-contract.txt",root);report=fopen(path,"w");
     XrMemory m={0};CHECK(xr_memory_init(&m));
     if(m.ram){data_tests(&m);XrGuestPages *pages=xr_pages_create(&m,0x200000,0x200000);XrMounts mounts={root,root,root,root};XrNt *nt=xr_nt_create(&mounts);
-        CHECK(nt&&pages);if(nt&&pages){XrImports r={&m,nt,pages};page_tests(&r);rtl_tests(&r);critical_tests(&r);timer_tests(&r);nt_tests(&r,root);}
+        CHECK(nt&&pages);if(nt&&pages){XrImports r={&m,nt,pages};key_file_tests(&r,root);reference_tests(&r);link_tests(&r);page_tests(&r);rtl_tests(&r);critical_tests(&r);timer_tests(&r);nt_tests(&r,root);}
         xr_nt_destroy(nt);xr_pages_destroy(pages);xr_memory_shutdown(&m);}
     if(report){fprintf(report,"checks=%u\nfail=%u\n",checks,failed);fclose(report);}WHBUnmountSdCard();WHBProcShutdown();return failed?1:0;
 }

@@ -1,4 +1,5 @@
 #include "xr_default_main.h"
+#include "xr_kernel_data.h"
 #include "recomp_types.h"
 #include "xr_pb_exec.h"
 #include "hal/xboxrecomp_adapter.h"
@@ -56,6 +57,11 @@ int main(int argc,char **argv){
     nt=xr_nt_create_app_mounts(root);
     if(!nt||xr_nt_path(nt,p->xbe_path,path,sizeof path,false)!=XR_NT_OK){note(log,"error=vfs");goto cleanup;}
     if(!xr_memory_init(&memory)){note(log,"error=mem2");goto cleanup;}note(log,"ram=64MiB");
+    char keys_path[512];
+    if(!join_path(keys_path,sizeof keys_path,root,"keys.bin")){note(log,"error=key_path");goto cleanup;}
+    XrKeysStatus keys=xr_kernel_data_load_keys_file(&memory,keys_path);
+    note(log,"key_file_status=%u",(unsigned)keys);
+    if(keys!=XR_KEYS_OK&&keys!=XR_KEYS_ABSENT)goto cleanup;
     file=fopen(path,"rb");if(!file){note(log,"error=xbe_open");goto cleanup;}
     XrXbeDiagnostic d;XrXbeStatus st=xr_xbe_load(file,&memory,&image,&d);fclose(file);file=NULL;
     note(log,"xbe=%s detail=%08x",xr_xbe_status_name(st),d.detail);

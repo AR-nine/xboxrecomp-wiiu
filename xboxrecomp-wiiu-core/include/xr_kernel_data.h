@@ -11,6 +11,18 @@ uint32_t xr_kernel_data_address(const XrMemory *memory,unsigned ordinal);
 /* Configure only externally provisioned bytes, before any guest threads.
  * Never sources/derives keys or enables unavailable device/object exports. */
 bool xr_kernel_data_supply(XrMemory *memory,unsigned ordinal,const void *bytes,size_t size);
+/* Optional explicit provision file: XRK1, uint32 LE record count, then
+ * uint16 LE ordinal, uint16 LE payload length, payload bytes. All-or-nothing.
+ * Absent or rejected data never becomes an available export. */
+typedef enum {XR_KEYS_OK=0,XR_KEYS_ABSENT,XR_KEYS_INVALID,XR_KEYS_IO} XrKeysStatus;
+XrKeysStatus xr_kernel_data_load_keys(XrMemory *memory,FILE *file);
+XrKeysStatus xr_kernel_data_load_keys_file(XrMemory *memory,const char *trusted_path);
+struct XrNt;
+XrKeysStatus xr_kernel_data_load_keys_vfs(XrMemory *memory,struct XrNt *nt,const char *guest_path);
+uint32_t xr_kernel_data_type(const XrMemory *memory,unsigned ordinal);
+#define XR_OBJECT_REGION_OFFSET 0x1000u
+#define XR_OBJECT_REGION_STRIDE 32u
+#define XR_OBJECT_REGION_CAPACITY ((XR_KERNEL_DATA_BYTES-XR_OBJECT_REGION_OFFSET)/XR_OBJECT_REGION_STRIDE)
 bool xr_kernel_data_set_image_path(XrMemory *memory,const char *path);
 void xr_kernel_data_refresh(XrMemory *memory,uint32_t physical_offset,size_t bytes);
 #ifdef __cplusplus

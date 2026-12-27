@@ -12,6 +12,14 @@ extern "C" {
  * cannot support, and handles the guest calling convention. */
 XrNtStatus xr_nt_guest_attributes(XrNt *nt,XrMemory *mem,uint32_t attrs_va,uint32_t info_va);
 XrNtStatus xr_nt_guest_delete(XrNt *nt,XrMemory *mem,uint32_t attrs_va);
+/* Handle references retain real host objects; guest addresses are opaque bodies. */
+XrNtStatus xr_nt_reference_object(XrNt *nt,XrMemory *memory,XrHandle handle,uint32_t type,uint32_t *guest);
+XrNtStatus xr_nt_reference_pointer(XrNt *nt,XrMemory *memory,uint32_t guest);
+XrNtStatus xr_nt_dereference_object(XrNt *nt,XrMemory *memory,uint32_t guest);
+XrNtStatus xr_nt_guest_link_create(XrNt *nt,XrMemory *m,uint32_t name,uint32_t target);
+XrNtStatus xr_nt_guest_link_delete(XrNt *nt,XrMemory *m,uint32_t name);
+XrNtStatus xr_nt_guest_link_open(XrNt *nt,XrMemory *m,uint32_t out,uint32_t attrs);
+XrNtStatus xr_nt_guest_link_query(XrNt *nt,XrMemory *m,uint32_t handle,uint32_t target,uint32_t length);
 XrNtStatus xr_nt_guest_open(XrNt *nt,XrMemory *mem,uint32_t handle_va,uint32_t attrs_va,uint32_t iosb_va,unsigned access,unsigned disposition);
 XrNtStatus xr_nt_guest_transfer(XrNt *nt,XrMemory *mem,XrHandle handle,uint32_t iosb_va,uint32_t buffer_va,uint32_t bytes,uint32_t offset_va,bool write);
 XrNtStatus xr_nt_guest_wait(XrNt *nt,XrMemory *mem,uint32_t object,bool keyed,uint32_t timeout_va);

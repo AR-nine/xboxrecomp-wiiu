@@ -27,9 +27,26 @@ static uint32_t invoke(XrImports *r,unsigned ord,const uint32_t *a){
     switch(ord){
     case 1:return xr_nt_av_saved(nt);
     case 4:if(a[0]&&!ptr(m,a[0],1))return XR_NT_INVALID_PARAMETER;xr_nt_set_av_saved(nt,a[0]);return XR_NT_OK;
-    case 15:return xr_pages_alloc_pool(r->pages,a[0],&v)?v:0;
+    case 14:case 15:return xr_pages_alloc_pool(r->pages,a[0],&v)?v:0;
     case 17:return xr_pages_free_pool(r->pages,a[0])?XR_NT_OK:XR_NT_INVALID_PARAMETER;
     case 23:return xr_pages_pool_size(r->pages,a[0]);
+    case 24:
+        if((a[1]&&!ptr(m,a[1],4))||(a[4]&&!ptr(m,a[4],4))||!a[2])return XR_NT_INVALID_PARAMETER;
+        st=xr_nt_query_setting(nt,a[0],&v);if(st)return st;
+        if(a[3]>=4&&!ptr(m,a[2],4))return XR_NT_INVALID_PARAMETER;
+        if(a[4])put32(m,a[4],4);
+        if(a[3]<4)return XR_NT_BUFFER_TOO_SMALL;
+        if(!ptr(m,a[2],4))return XR_NT_INVALID_PARAMETER;
+        if(a[1])put32(m,a[1],4);
+        put32(m,a[2],v);return XR_NT_OK;
+    case 248:return xr_nt_reference_pointer(nt,m,a[0]);
+    case 246:
+        if(!ptr(m,a[2],4))return XR_NT_INVALID_PARAMETER;
+        st=xr_nt_reference_object(nt,m,a[0],a[1],&v);put32(m,a[2],st?0:v);return st;
+    case 67:return xr_nt_guest_link_create(nt,m,a[0],a[1]);
+    case 69:return xr_nt_guest_link_delete(nt,m,a[0]);
+    case 203:return xr_nt_guest_link_open(nt,m,a[0],a[1]);
+    case 215:return xr_nt_guest_link_query(nt,m,a[0],a[1],a[2]);
     case 97:
         st=xr_ke_timer_cancel(nt,a[0],&prev);return st?st:prev;
     case 113:
@@ -160,11 +177,13 @@ static uint32_t invoke(XrImports *r,unsigned ord,const uint32_t *a){
     default:return XR_NT_NOT_SUPPORTED;
     }
 }
-bool xr_import_dispatch(XrImports *r,unsigned ordinal,XrImportFrame *f){
+bool xr_import_dispatch_ecx(XrImports *r,unsigned ordinal,XrImportFrame *f,uint32_t ecx){
     if(!r||!r->memory||!r->nt||!f)return false;
     const Entry *e=NULL;for(unsigned i=0;i<sizeof entries/sizeof *entries;i++)if(entries[i].ordinal==ordinal){e=&entries[i];break;}
     if(!e||(e->argc&&!ptr(r->memory,f->esp,e->argc*4))||f->esp>UINT32_MAX-e->argc*4)return false;
     if(ordinal==126||ordinal==127){uint64_t t=ordinal==126?(uint64_t)OSGetSystemTime():OSTimerClockSpeed;f->eax=(uint32_t)t;f->edx=(uint32_t)(t>>32);return true;}
+    if(ordinal==250||ordinal==251){f->eax=ordinal==250?xr_nt_dereference_object(r->nt,r->memory,ecx):xr_nt_reference_pointer(r->nt,r->memory,ecx);return true;}
     uint32_t a[9];for(unsigned i=0;i<e->argc;i++)if(!get32(r->memory,f->esp+i*4,&a[i]))return false;
     f->eax=invoke(r,ordinal,a);f->esp+=e->argc*4;return true;
 }
+bool xr_import_dispatch(XrImports *r,unsigned ordinal,XrImportFrame *f){return xr_import_dispatch_ecx(r,ordinal,f,0);}

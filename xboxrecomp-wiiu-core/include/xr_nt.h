@@ -12,6 +12,8 @@ typedef struct XrNt XrNt;
 #define XR_NT_OK UINT32_C(0)
 #define XR_NT_TIMEOUT UINT32_C(0x102)
 #define XR_NT_INVALID_HANDLE UINT32_C(0xc0000008)
+#define XR_NT_OBJECT_TYPE_MISMATCH UINT32_C(0xc0000024)
+#define XR_NT_BUFFER_TOO_SMALL UINT32_C(0xc0000023)
 #define XR_NT_INVALID_PARAMETER UINT32_C(0xc000000d)
 #define XR_NT_NO_MEMORY UINT32_C(0xc0000017)
 #define XR_NT_ACCESS_DENIED UINT32_C(0xc0000022)
@@ -35,6 +37,11 @@ void xr_nt_destroy(XrNt *nt);
 XrNtStatus xr_nt_path(XrNt *nt,const char *guest,char *host,size_t capacity,bool write);
 uint32_t xr_nt_av_saved(XrNt *nt);
 void xr_nt_set_av_saved(XrNt *nt,uint32_t guest);
+XrNtStatus xr_nt_query_setting(XrNt *nt,uint32_t index,uint32_t *value);
+XrNtStatus xr_nt_link_create(XrNt *nt,const char *name,const char *target);
+XrNtStatus xr_nt_link_delete(XrNt *nt,const char *name);
+XrNtStatus xr_nt_link_open(XrNt *nt,const char *name,XrHandle *out);
+XrNtStatus xr_nt_link_query(XrNt *nt,XrHandle handle,char *target,size_t capacity,size_t *length);
 XrNtStatus xr_nt_close(XrNt *nt,XrHandle handle);
 XrNtStatus xr_nt_create_event(XrNt *nt,bool manual,bool initial,XrHandle *out);
 XrNtStatus xr_nt_set_event(XrNt *nt,XrHandle handle,bool *previous);

@@ -53,3 +53,26 @@ XrNtStatus xr_nt_guest_attributes(XrNt *nt,XrMemory *m,uint32_t attrs,uint32_t i
 XrNtStatus xr_nt_guest_delete(XrNt *nt,XrMemory *m,uint32_t attrs){
     char path[1024];XrNtStatus st=object_path(m,attrs,path);return st?st:xr_nt_delete_file(nt,path);
 }
+static XrNtStatus ansi_path(XrMemory *m,uint32_t desc,char path[1024]){
+    uint64_t n,cap,p;if(!desc||!xr_ram_span(m,desc,8)||!le(m,desc,2,&n)||!le(m,desc+2,2,&cap)||!le(m,desc+4,4,&p)||!p||!n||n>cap||n>=1024)return XR_NT_INVALID_PARAMETER;
+    if(!xr_ram_span(m,(uint32_t)p,(size_t)n)||!xr_memory_read(m,(uint32_t)p,path,(size_t)n)||memchr(path,0,(size_t)n))return XR_NT_INVALID_PARAMETER;
+    path[n]=0;return XR_NT_OK;
+}
+XrNtStatus xr_nt_guest_link_create(XrNt *nt,XrMemory *m,uint32_t name,uint32_t target){
+    char a[1024],b[1024];XrNtStatus st=ansi_path(m,name,a);if(st)return st;st=ansi_path(m,target,b);return st?st:xr_nt_link_create(nt,a,b);
+}
+XrNtStatus xr_nt_guest_link_delete(XrNt *nt,XrMemory *m,uint32_t name){
+    char a[1024];XrNtStatus st=ansi_path(m,name,a);return st?st:xr_nt_link_delete(nt,a);
+}
+XrNtStatus xr_nt_guest_link_open(XrNt *nt,XrMemory *m,uint32_t out,uint32_t attrs){
+    if(!out||!xr_ram_span(m,out,4))return XR_NT_INVALID_PARAMETER;
+    char path[1024];XrNtStatus st=object_path(m,attrs,path);if(st)return st;
+    XrHandle h;st=xr_nt_link_open(nt,path,&h);if(!st)xr_guest_store(m,out,4,h);return st;
+}
+XrNtStatus xr_nt_guest_link_query(XrNt *nt,XrMemory *m,uint32_t h,uint32_t target,uint32_t len){
+    uint64_t cap,buffer;if(!target||!xr_ram_span(m,target,8)||!le(m,target+2,2,&cap)||!le(m,target+4,4,&buffer)||(len&&!xr_ram_span(m,len,4)))return XR_NT_INVALID_PARAMETER;
+    void *span=cap&&buffer?xr_ram_span(m,(uint32_t)buffer,(size_t)cap):NULL;if(cap&&!span)return XR_NT_INVALID_PARAMETER;
+    size_t n=0;XrNtStatus st=xr_nt_link_query(nt,h,span,(size_t)cap,&n);
+    if(st==XR_NT_OK||st==XR_NT_BUFFER_TOO_SMALL){if(len)xr_guest_store(m,len,4,n);if(!st)xr_guest_store(m,target,2,n);}
+    return st;
+}

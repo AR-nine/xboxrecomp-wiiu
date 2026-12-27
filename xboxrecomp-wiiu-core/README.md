@@ -26,14 +26,14 @@ success-only stubs. The virtual hardware profile is not a physical Xbox.
 
 `XR_FULL_KERNEL` remains FALSE.
 
-Cemu 2.6 independent contracts: kernel data 400/400, XBE 121/121,
-imports 134/134, services 115/115, CafeOS core 25/25, NT 75/75.
+Cemu 2.6 independent contracts: kernel data 602/602, XBE 121/121,
+imports 134/134, services 125/125, CafeOS core 25/25, NT 75/75.
 These are generic subsystem checks, not a full-title execution test.
 
 ### Extended independent runtime services
 
-The manifests now register 77 callable ordinals and 10 default-available data
-exports; external data remains opt-in and object/device exports are unresolved.
+The manifests now register 87 callable ordinals and 12 default-available data
+exports; external data remains opt-in and unsupported thread/device exports are unresolved.
 New services implement guest-arena page pins (including nested pins and atomic
 range validation), allocation statistics, per-runtime AV saved-data addresses,
 DES odd parity, read-only file attribute queries and regular-file deletion via
@@ -42,4 +42,42 @@ image/cache pages outside it are not tracked. POSIX ctime is a creation-time
 surrogate, and file attributes are a subset. No new title-specific behavior or
 console keys are supplied. The diagnostic `xr_import_preflight` RPX reads
 `xr-preflight-input.xbe` from SD and writes `xr-import-preflight.txt`. It never
-starts guest execution. Cemu 2.6 generic tests: 870/870 checks passed.
+starts guest execution. Cemu 2.6 generic tests: 1082/1082 checks passed.
+
+### Optional kernel data provisioning and object references
+
+The independent default starter checks `<app-root>/keys.bin` on its mounted SD
+before loading the guest. Callers may also use `xr_kernel_data_load_keys_vfs`
+with an explicit VFS path. The probe optionally reads `xr-preflight-keys.bin`;
+`tools/run_import_preflight.ps1 -KeysPath` explicitly provisions this input for
+that isolated run. Compare the offline CSV only against the default profile.
+No key material is printed, generated, bundled or inferred. The key region starts
+zeroed but zero/unprovided records remain unavailable. The temporary parser
+buffer and guest data region are wiped on completion/shutdown, respectively.
+The file is only read; an invalid file is rejected without partial publication.
+Do not upload console key material to a repository. `eeprom.bin` is not decoded.
+
+The optional file format is **XRK1**: bytes `XRK1`, a uint32 LE record count
+(1–6), then for each record uint16 LE ordinal, uint16 LE byte count and the
+provided raw byte payload. No duplicate/unknown/default ordinals, zero-only
+payloads, truncated records or trailing bytes. Accepted external records are
+321 (16 bytes), 323 (16), 325 (16), 353 (16), 354 (256), and 355 (284), as
+specified by `xr_data_exports.inc`. This format is not a raw EEPROM or a claim
+of proof of key validity. User-supplied data must be authorized and correct.
+
+Event and file type exports resolve to guest pointer cells with opaque type
+identifiers, matching the upstream pointer indirection. Object references
+retain the underlying handle object independently of open handles, check type,
+and expose bounded guest cells. Event signal state mirrors into the LE header;
+file objects have opaque tokens, not a complete Xbox FILE_OBJECT layout.
+Pointer and fastcall reference/dereference operations use a monotonic address
+space and reject stale cells; one NT context per guest memory is required.
+Guest event waiter lists and arbitrary object layouts are not emulated.
+Symbolic link names are bounded, case-insensitive non-reserved drive aliases
+onto fixed D/T/U/Z or CD mount paths. They cannot replace built-in drives,
+chain aliases, bypass read-only mounts or create host symlinks. Deleting the
+name does not invalidate opened link handles. ExQueryNonVolatileSetting serves
+a read-only virtual profile for language, video/audio, timezone bias and misc;
+other values return not-found, including policy/region/password settings.
+EEPROM writeback, registry callbacks, thread/device object types and guest SEH
+unwinding remain incomplete. `XR_FULL_KERNEL` is still FALSE.
