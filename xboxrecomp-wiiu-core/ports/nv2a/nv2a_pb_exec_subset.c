@@ -309,6 +309,10 @@ static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
     case 0x29c:v.fog_mode=p;return true;
     case 0x2a0:v.fog_gen=p;return true;
     case 0x2a8:v.fog_color=p;return true;
+    /* Kelvin edge flag (0x16bc): retain the boolean state. The filled
+     * triangle subset has no edge-mask implementation; a disabled edge
+     * therefore remains deferred rather than silently rendering it. */
+    case 0x16bc:if(p>1)return false;s->deferred[m/4]=p==0;return true;
     case 0x1e94:v.mode=p&3;return p==0; /* fixed only */
     case 0x1b00:if(!addr(p))return false;g.tex.offset=p;texture_offset_set=true;return true;
     case 0x1b04:g.tex.color=(p>>8)&255;g.tex.width=g.tex.height=0;

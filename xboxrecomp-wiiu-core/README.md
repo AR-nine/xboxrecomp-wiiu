@@ -1124,3 +1124,11 @@ subset is retained but gates drawing instead of silently rendering incorrectly.
 PCI-target DMA descriptors (target 2) can access bounded guest unified RAM;
 this does not emulate arbitrary host PCI or AGP transfers. Cemu 2.6 regression:
 7143/7143 checks, including 939 NV2A checks and all 11 suites.
+
+### Kelvin 0x16BC bring-up
+
+Retain the observed boolean edge-state method 0x16BC. Non-boolean values
+are rejected without overwriting state; zero gates the filled-triangle
+renderer, which does not currently implement edge masks. Identification
+as an edge flag is provisional; the local upstream does not document
+this register. Cemu 2.6 regression: 7146/7146 checks (942 NV2A), 11/11 suites.
