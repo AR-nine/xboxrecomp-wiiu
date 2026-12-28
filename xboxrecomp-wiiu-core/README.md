@@ -690,3 +690,11 @@ and 352 services checks. The synthetic default-main smoke read exactly
 512 requested bytes from partition0, traced all 26 repeated thunk calls
 beyond the old sampling limit, advanced 138 frames in a CPU2 guest spin,
 and exited normally. This is not a reproduction of a commercial XBE crash.
+
+GX2 HAL now enforces CPU1 ownership, resource alignment and explicit
+cache invalidation/fences, plus immutable WHB context display-list checks.
+Default-main logs real GX2 submission counts, context addresses and fault
+codes (1=TV, 2=DRC list changed, 3=GPU fence). Independent Cemu 2.6 Vulkan
+stress: 25/25 for each shader variant, 362 and 361 frames over six seconds;
+no PM4 parser error. The independent XBE also exited normally. See the HAL
+README for depth format, timestamp fallback and diagnostic limitations.

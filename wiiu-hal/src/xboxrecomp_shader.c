@@ -3,8 +3,13 @@
 #include <stddef.h>
 #include <string.h>
 #include <gx2/event.h>
+#include <gx2/mem.h>
+static bool publish(void *p,uint32_t n){
+    if(!p||!n||((uintptr_t)p&(GX2_SHADER_PROGRAM_ALIGNMENT-1)))return false;
+    GX2Invalidate(GX2_INVALIDATE_MODE_CPU_SHADER,p,n);return true;
+}
 bool hal_xr_shader_load(WHBGfxShaderGroup *s){
-    if(!s)return false;
+    if(!hal_gx2_owner()||!s)return false;
     memset(s,0,sizeof *s);
     if(!WHBGfxLoadGFDShaderGroup(s,0,bridge_gsh))return false;
     hal_gx2_fix_vertex_semantics(s->vertexShader);bool clip=hal_gx2_clip_shader(s->vertexShader);
@@ -12,7 +17,10 @@ bool hal_xr_shader_load(WHBGfxShaderGroup *s){
        !WHBGfxInitShaderAttribute(s,"aPosition",0,offsetof(HalNvVertex,pos),GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32)||
        !WHBGfxInitShaderAttribute(s,clip?"aTexCoord":"aUV",0,offsetof(HalNvVertex,uv),GX2_ATTRIB_FORMAT_FLOAT_32_32)||
        !WHBGfxInitShaderAttribute(s,clip?"aColour":"aColor",0,offsetof(HalNvVertex,color),GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32)||
-       !WHBGfxInitFetchShader(s)){WHBGfxFreeShaderGroup(s);memset(s,0,sizeof *s);return false;}
+       !WHBGfxInitFetchShader(s)||
+       !publish(s->vertexShader->program,s->vertexShader->size)||
+       !publish(s->pixelShader->program,s->pixelShader->size)||
+       !publish(s->fetchShader.program,s->fetchShader.size)){WHBGfxFreeShaderGroup(s);memset(s,0,sizeof *s);return false;}
     return true;
 }
-void hal_xr_shader_free(WHBGfxShaderGroup *s){if(s){GX2DrawDone();WHBGfxFreeShaderGroup(s);memset(s,0,sizeof *s);}}
+void hal_xr_shader_free(WHBGfxShaderGroup *s){if(s&&hal_gx2_owner()&&hal_gx2_sync()){WHBGfxFreeShaderGroup(s);memset(s,0,sizeof *s);}}

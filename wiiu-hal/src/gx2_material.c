@@ -1,4 +1,5 @@
 #include "hal/gx2_material.h"
+#include "hal/gx2_wiiu.h"
 #include <gx2/mem.h>
 #include <gx2/event.h>
 #include <coreinit/cache.h>
@@ -12,7 +13,7 @@
  * installed wut header. Pitch is in block units for BC formats. */
 extern uint32_t GX2GetSurfaceMipPitch(GX2Surface *surface,uint32_t level);
 bool hal_gx2_texture_create_mips(HalGX2Texture *out,const HalTexMipLevel *levels,unsigned count,bool filter){
-    if(!out||out->valid||!levels||!count||count>13)return false;
+    if(!hal_gx2_owner()||!out||out->valid||!levels||!count||count>13)return false;
     const HalTexImage *src=&levels[0].image;
     HalTexLayout l;
     if(!hal_tex_layout(src->format,src->width,src->height,&l))return false;
@@ -38,7 +39,7 @@ bool hal_gx2_texture_create_mips(HalGX2Texture *out,const HalTexMipLevel *levels
     s->tileMode=GX2_TILE_MODE_LINEAR_ALIGNED;
     if(!GX2RCreateSurface(s,GX2R_RESOURCE_BIND_TEXTURE|GX2R_RESOURCE_USAGE_CPU_WRITE|GX2R_RESOURCE_USAGE_GPU_READ|GX2R_RESOURCE_USAGE_FORCE_MEM2))return false;
     out->valid=true;
-    if(s->mipLevels!=count||!s->image||(count>1&&(!s->mipmaps||!s->mipmapSize)))goto fail;
+    if(!s->alignment||((uintptr_t)s->image%s->alignment)||s->mipLevels!=count||!s->image||(count>1&&(!s->mipmaps||!s->mipmapSize)))goto fail;
     memset(s->image,0,s->imageSize);
     if(count>1)memset(s->mipmaps,0,s->mipmapSize);
     for(unsigned i=0;i<count;i++){
@@ -76,13 +77,15 @@ bool hal_gx2_texture_create(HalGX2Texture *out,const HalTexImage *src,bool filte
     HalTexMipLevel level={*src,false};return hal_gx2_texture_create_mips(out,&level,1,filter);
 }
 void hal_gx2_texture_bind(const HalGX2Texture *t,unsigned unit){
-    if(t&&t->valid){GX2SetPixelTexture(&t->texture,unit);GX2SetPixelSampler(&t->sampler,unit);}
+    if(hal_gx2_owner()&&t&&t->valid){GX2SetPixelTexture(&t->texture,unit);GX2SetPixelSampler(&t->sampler,unit);}
 }
 void hal_gx2_texture_destroy(HalGX2Texture *t){
-    if(t&&t->valid)GX2RDestroySurfaceEx(&t->texture.surface,GX2R_RESOURCE_BIND_NONE);
+    if(!hal_gx2_owner())return;
+    if(t&&t->valid){if(!hal_gx2_sync())return;GX2RDestroySurfaceEx(&t->texture.surface,GX2R_RESOURCE_BIND_NONE);}
     if(t)memset(t,0,sizeof *t);
 }
 void hal_gx2_blend(bool enabled){
+    if(!hal_gx2_owner())return;
     GX2SetColorControl(GX2_LOGIC_OP_COPY,enabled?1:0,FALSE,TRUE);
     if(enabled)GX2SetBlendControl(GX2_RENDER_TARGET_0,GX2_BLEND_MODE_SRC_ALPHA,GX2_BLEND_MODE_INV_SRC_ALPHA,
         GX2_BLEND_COMBINE_MODE_ADD,TRUE,GX2_BLEND_MODE_ONE,GX2_BLEND_MODE_INV_SRC_ALPHA,GX2_BLEND_COMBINE_MODE_ADD);
@@ -105,17 +108,17 @@ void hal_mvp_camera(float m[16],SceneCamera c,float aspect){
     }
 }
 bool hal_gx2_mvp_bind(const GX2VertexShader *s,const char *name,const float m[16]){
-    if(!s||!name||!m)return false;
+    if(!hal_gx2_owner()||!s||!name||!m)return false;
     if(s->mode==GX2_SHADER_MODE_UNIFORM_BLOCK){
         /* MatrixBlock is the explicit std140 interface of scene.vert. Each
          * draw retains unique storage until the GX2 command stream is done. */
-        static float slots[64][64] __attribute__((aligned(256)));
+        static float slots[64][64] __attribute__((aligned(GX2_UNIFORM_BLOCK_ALIGNMENT)));
         static unsigned next;
         if(strcmp(name,"uModelViewProj"))return false;
         for(unsigned i=0;i<s->uniformBlockCount;i++){
             const GX2UniformBlock *b=&s->uniformBlocks[i];
             if(!b->name||strcmp(b->name,"MatrixBlock")||b->size!=64)continue;
-            if(next==64){GX2DrawDone();next=0;}
+            if(next==64){if(!hal_gx2_sync())return false;next=0;}
             float *dst=slots[next++];memcpy(dst,m,64);
             DCFlushRange(dst,64);GX2Invalidate(GX2_INVALIDATE_MODE_UNIFORM_BLOCK,dst,64);
             GX2SetVertexUniformBlock(b->offset,b->size,dst);return true;

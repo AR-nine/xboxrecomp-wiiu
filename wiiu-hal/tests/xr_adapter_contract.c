@@ -9,6 +9,9 @@
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
+#include <coreinit/core.h>
+#include <coreinit/thread.h>
+#include <coreinit/time.h>
 static struct nv2a_pb_gpu g;
 static struct nv2a_pb_vsh v;
 static const struct nv2a_pb_backend *hooks;
@@ -23,10 +26,18 @@ static bool read_guest(void *unused,uint32_t p,void *dst,size_t n){(void)unused;
 static void putf(unsigned off,float f){uint32_t u;memcpy(&u,&f,4);for(unsigned j=0;j<4;j++)guest[off+j]=(uint8_t)(u>>(8*j));}
 static int called;
 static void next(void *ctx){(void)ctx;called++;}
+static OSThread other;
+static unsigned char other_stack[65536] __attribute__((aligned(32)));
+static int nonowner(int argc,void *arg){
+    (void)argc;(void)arg;
+    HalFramePlan plan=hal_display_plan(&(HalDisplayState){0});
+    return OSGetCoreId()==2&&!hal_gx2_frame(plan,NULL,NULL,NULL)&&
+           !hal_xr_nv2a_present(plan,NULL,NULL,NULL)?0:1;
+}
 int main(void){
     WHBProcInit();bool gx=hal_gx2_init();WHBGfxShaderGroup shader={0};bool loaded=gx&&hal_xr_shader_load(&shader);
-    unsigned checks=0,fail=0;
-#define CHECK(x) do{checks++;if(!(x))fail++;}while(0)
+    unsigned checks=0,fail=0,stress_frames=0; char failures[1024]={0}; size_t flen=0; uint64_t stress_ms=0;
+#define CHECK(x) do{checks++;if(!(x)){fail++;if(flen<sizeof failures-1)flen+=snprintf(failures+flen,sizeof failures-flen,"%u:%s\n",__LINE__,#x);}}while(0)
     CHECK(loaded);
     if(loaded){
         HalXrNvConfig cfg={.read=read_guest,.width=640,.height=480,.shader=&shader};
@@ -54,6 +65,23 @@ int main(void){
         nv2a_rc_eval(&rc,col,zero,zero,tex,out);CHECK(fabsf(out[0]-.1f)<.001f&&fabsf(out[3]-.4f)<.001f);
         hooks->on_draw(&d);hooks->on_flip(16,2560);s=hal_xr_nv2a_stats();CHECK(s.accepted==2&&s.frames==2&&s.rejected==0);
         CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+        /* Stress real indexed draws, depth/color clears, resource reuse and
+         * both display contexts for at least six seconds. */
+        CHECK(OSGetCoreId()==1);
+        unsigned rejected_before=hal_gx2_rejected_calls();
+        bool created=OSCreateThread(&other,nonowner,0,NULL,other_stack+sizeof other_stack,
+                                    sizeof other_stack,16,OS_THREAD_ATTRIB_AFFINITY_CPU2)!=0;
+        CHECK(created);if(created){int result=-1;OSResumeThread(&other);CHECK(OSJoinThread(&other,&result)&&result==0);}
+        CHECK(hal_gx2_rejected_calls()==rejected_before+2);
+        unsigned start_frames=hal_gx2_frames();OSTime start=OSGetTime();
+        while(WHBProcIsRunning()&&OSGetTime()-start<OSSecondsToTicks(6)){
+            hooks->on_clear(0xf0);hooks->on_zclear(1);hooks->on_draw(&d);hooks->on_flip(16,2560);
+            if(!hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL)){CHECK(false);break;}
+            stress_frames++;
+        }
+        stress_ms=OSTicksToMilliseconds(OSGetTime()-start);
+        CHECK(stress_ms>=6000);CHECK(stress_frames>=100);CHECK(hal_gx2_frames()-start_frames==stress_frames);
+        s=hal_xr_nv2a_stats();CHECK(!s.rejected&&!s.render_errors&&!s.dropped);
         d.program=1;hooks->on_draw(&d);hooks->on_flip(16,2560);s=hal_xr_nv2a_stats();CHECK(s.rejected==1&&s.dropped==1);
         hal_xr_nv2a_unregister();CHECK(!hooks);hal_xr_shader_free(&shader);
     }
@@ -61,7 +89,6 @@ int main(void){
     if(xa2_is_active()){int16_t silence[128*2]={0};CHECK(xa2_submit_samples(silence,128));xa2_expect_drain();hal_xr_audio_pump();xa2_shutdown();}
     CHECK(!xa2_is_active());HalMediaCallbacks cb={.next=next};hal_xr_audio_set_transport(&cb);HalMediaCallbacks media=hal_xr_audio_media_callbacks();
     HalDisplayState state=hal_display_init();HalTouchEvent t={.active=true,.pressed=true,.x=260,.y=430};hal_media_touch(hal_display_plan(&state),t,&media);CHECK(called==1);hal_display_mode(&state,HAL_TWO_PLAYER);hal_media_touch(hal_display_plan(&state),t,&media);CHECK(called==1);
-    if(WHBMountSdCard()){char path[256];snprintf(path,sizeof path,"%s/xr_adapter_contract.txt",WHBGetSdCardMountPath());FILE *f=fopen(path,"w");if(f){fprintf(f,"checks=%u\nfail=%u\nshader_loaded=%d\n",checks,fail,loaded);fclose(f);}WHBUnmountSdCard();}
-    while(gx&&WHBProcIsRunning()){WHBGfxBeginRender();WHBGfxBeginRenderTV();WHBGfxClearColor(fail?.6f:0,fail?0:.5f,0,1);WHBGfxFinishRenderTV();WHBGfxBeginRenderDRC();WHBGfxClearColor(fail?.6f:0,fail?0:.5f,0,1);WHBGfxFinishRenderDRC();WHBGfxFinishRender();}
+    if(WHBMountSdCard()){char path[256];snprintf(path,sizeof path,"%s/xr_adapter_contract.txt",WHBGetSdCardMountPath());FILE *f=fopen(path,"w");if(f){fprintf(f,"checks=%u\nfail=%u\nshader_loaded=%d\nstress_frames=%u\nstress_ms=%llu\nowner_rejections=%u\n",checks,fail,loaded,stress_frames,(unsigned long long)stress_ms,hal_gx2_rejected_calls());fprintf(f,"gx2_frames=%u healthy=%d fault=%u\n%s",hal_gx2_frames(),hal_gx2_healthy(),hal_gx2_fault_code(),failures);if(gx){GX2ContextState *c=WHBGfxGetTVContextState();fprintf(f,"tv_ctx=%p size=%u first=%08x depth=%x\n",c,c->shadowDisplayListSize,c->shadowDisplayList[0],WHBGfxGetTVDepthBuffer()->surface.format);}fclose(f);}WHBUnmountSdCard();}
     if(gx)hal_gx2_shutdown();WHBProcShutdown();return fail?1:0;
 }

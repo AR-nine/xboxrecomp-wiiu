@@ -25,5 +25,5 @@ bool hal_nv2a_mesh_upload(HalNvMesh *out,const void *vertices,size_t bytes,uint3
 void hal_nv2a_mesh_destroy(HalNvMesh *mesh);
 bool hal_nv2a_draw(const HalNvMesh *mesh,const WHBGfxShaderGroup *shader,const HalNvDrawState *state,const float mvp[16]);
 void hal_nv2a_clear(HalView view,bool color,bool depth,const float rgba[4],float depth_value);
-void hal_nv2a_frame(HalFramePlan plan,HalDrawView draw,HalDrawOverlay overlay,void *context);
+bool hal_nv2a_frame(HalFramePlan plan,HalDrawView draw,HalDrawOverlay overlay,void *context);
 #endif

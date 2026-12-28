@@ -6,8 +6,15 @@ typedef void (*HalDrawOverlay)(void *context);
 
 bool hal_gx2_init(void);
 void hal_gx2_shutdown(void);
+/* Only the CPU1 thread that initialized GX2 may issue graphics calls. */
+bool hal_gx2_owner(void);
+unsigned hal_gx2_rejected_calls(void);
+unsigned hal_gx2_frames(void);
+unsigned hal_gx2_fault_code(void);
+bool hal_gx2_healthy(void);
+bool hal_gx2_sync(void);
 /* Renders each physical display separately. Callback may issue GX2 draws
  * within the active WHB context. Overlay is called only in single mode. */
-void hal_gx2_frame(HalFramePlan plan,HalDrawView draw,HalDrawOverlay overlay,
+bool hal_gx2_frame(HalFramePlan plan,HalDrawView draw,HalDrawOverlay overlay,
                    void *context);
 #endif

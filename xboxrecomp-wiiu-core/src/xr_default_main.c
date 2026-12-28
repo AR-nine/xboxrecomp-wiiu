@@ -92,6 +92,10 @@ int main(int argc,char **argv){
     if(!calls||!p->register_functions(&image,calls)||!xr_icall_seal(calls)){note(log,"error=dispatch_registration");goto cleanup;}
     note(log,"dispatch=sealed");
     gx=hal_gx2_init();if(!gx){note(log,"error=gx2");goto cleanup;}
+    GX2ContextState *tv=WHBGfxGetTVContextState(),*drc=WHBGfxGetDRCContextState();
+    note(log,"gx2_context tv=%p tv_list=%p tv_size=%u tv_first=%08x tv_depth=%x drc=%p drc_list=%p drc_size=%u drc_first=%08x drc_depth=%x",
+        tv,tv->shadowDisplayList,tv->shadowDisplayListSize,tv->shadowDisplayList[0],WHBGfxGetTVDepthBuffer()->surface.format,
+        drc,drc->shadowDisplayList,drc->shadowDisplayListSize,drc->shadowDisplayList[0],WHBGfxGetDRCDepthBuffer()->surface.format);
     hal_input_init();input=true;
     hal_xr_audio_prepare();ax=xa2_init()!=0;if(!ax){note(log,"error=ax");goto cleanup;}
     shader_ok=hal_xr_shader_load(&shader);gpu=xr_nv2a_create(&memory);
@@ -117,7 +121,11 @@ int main(int argc,char **argv){
             if(p->input)p->input(&snapshot,plan,touch,p->context);
             hal_xr_audio_pump();
             if(hal_xr_nv2a_present(plan,p->draw_extra,p->overlay,p->context))presented++;
-            else if(!frames)hal_gx2_frame(plan,p->draw_extra,p->overlay,p->context);
+            else if(!frames&&!hal_gx2_frame(plan,p->draw_extra,p->overlay,p->context))note(log,"error=gx2_initial_frame");
+            if(!hal_gx2_healthy()){
+                if(!xr_default_stop_requested())note(log,"error=gx2_context_or_fence frames=%u reason=%u tv_first=%08x drc_first=%08x",hal_gx2_frames(),hal_gx2_fault_code(),tv->shadowDisplayList[0],drc->shadowDisplayList[0]);
+                atomic_store_explicit(&stop_requested,true,memory_order_release);
+            }
             frames++;
         }
         bool done=atomic_load_explicit(&guest_done,memory_order_acquire);
@@ -133,7 +141,8 @@ int main(int argc,char **argv){
     HalXrNvStats stats=hal_xr_nv2a_stats();
     note(log,"guest_return=%d frames=%u presented=%u accepted=%u rejected=%u render_errors=%u",
          guest_status,frames,presented,stats.accepted,stats.rejected,stats.render_errors);
-    result=guest_status||stats.rejected||stats.render_errors||xr_pb_faulted()?1:0;
+    note(log,"gx2_frames=%u gx2_owner_rejections=%u",hal_gx2_frames(),hal_gx2_rejected_calls());
+    result=guest_status||stats.rejected||stats.render_errors||xr_pb_faulted()||!hal_gx2_healthy()||hal_gx2_rejected_calls()?1:0;
 cleanup:
     atomic_store_explicit(&stop_requested,true,memory_order_release);
     if(worker&&!xr_thread_join(&worker,&guest_status)){

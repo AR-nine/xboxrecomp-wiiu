@@ -224,3 +224,11 @@ traces and detailed file IO counts. Cemu 2.6 independent regression:
 **4957/4957**. The synthetic smoke read 512/512 bytes, recorded all 26
 repeated thunk entries/returns, advanced 138 frames during guest spin and
 exited normally. See the core README for protection and trace limitations.
+
+GX2 HAL now enforces CPU1 ownership, resource alignment and explicit
+cache invalidation/fences, plus immutable WHB context display-list checks.
+Default-main logs real GX2 submission counts, context addresses and fault
+codes (1=TV, 2=DRC list changed, 3=GPU fence). Independent Cemu 2.6 Vulkan
+stress: 25/25 for each shader variant, 362 and 361 frames over six seconds;
+no PM4 parser error. The independent XBE also exited normally. See the HAL
+README for depth format, timestamp fallback and diagnostic limitations.
