@@ -498,3 +498,35 @@ Framebuffer readback was unavailable; visible video, playback rate and
 complete audio synchronization are not established by this run.
 Reports: build workspace autonomous-cycle/reports/iteration-58 and 59,
 including extended logs. No code generator changes were required.
+
+### Kelvin packed-video textures and independent host input
+
+Stage-0 linear YUY2 (0x24) and UYVY (0x25) use the portable BT.601
+texel decoder, respect the packed 4:2:2 row pitch and snapshot guest rows
+into owned RGBA8 textures. Bounds are checked before DMA and expansion.
+Linear 0x12/0x24/0x25 UVs are converted from texel to normalized coordinates.
+The first drawn texture format is logged with width, height and pitch;
+`yuv_draws_presented` counts successfully presented textured GX2 draws.
+The connected test executes both packed formats with padded source rows,
+checks known synthetic colors and verifies successful GX2 presentation.
+
+VPAD/KPAD reads now share a mutex-protected, 4 ms rate-limited cache.
+`hal_input_read_buttons` refreshes on demand and consumes a separate A/Start
+edge latch; it does not wait for GX2 presentation. The embedded Xbox XDK
+XInput path still requires guest USB/XID transport: the existing OHCI
+subset has no connected guest USB devices or descriptor execution. The
+host latch is not wired to an XInput guest function, and skipping the film
+with a controller is not yet established. The generated C uses Release
+-O2 without LTO already. The observed 0x00367BC0 calls KeInsertQueueDpc;
+it is not established as a codec hot loop and no generator changes were made.
+
+Cemu 2.6: 7598/7598 contract checks, eleven suites, zero unexpected Cemu
+errors. In the isolated 45 s game run (last heartbeat 41280 ms), 160 frames,
+627 draws, 92078 accepted NV2A methods, 326 completed pushbuffers, zero
+rejections/dropped frames/render errors/memory faults. After opening XMV,
+the first newly observed texture format was 0x12 (640x480, pitch 2560),
+not 0x24/0x25; zero YUV draws and PVIDEO frames were observed. PCM counter
+8576 and final VFS path englis30.xmv. No speed improvement was established;
+framebuffer readback remained unavailable. Reports: autonomous-cycle/
+reports/iteration-60 and iteration-60-extended, with last_run.log holding
+the final extended run.
