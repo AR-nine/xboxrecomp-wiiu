@@ -47,6 +47,22 @@ int main(void){WHBProcInit();unsigned checks=0,fail=0;
             CHECK(xr_apu_clock(apu,&c1)&&c1.vp_frames>=c0.vp_frames+32&&c1.gp_periods==c1.vp_frames&&c1.ep_periods==c1.vp_frames/8);
             CHECK(xr_guest_store(&m,XR_APU_BASE+0x3fffc,4,3)&&xr_guest_store(&m,XR_APU_BASE+0x5fffc,4,1));
             CHECK(xr_apu_clock(apu,&c1)&&c1.gp_reset==3&&c1.ep_reset==1);
+            /* GP scratch SGE pages need not be physically consecutive. */
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x2040,4,0xa000)&&xr_guest_store(&m,XR_APU_BASE+0x20d4,4,1));
+            CHECK(xr_guest_store(&m,0xa000,4,0xb000)&&xr_guest_store(&m,0xa008,4,0xd000));
+            CHECK(xr_guest_store(&m,0xb800,4,0)&&xr_guest_store(&m,0xb808,4,0xffc)&&xr_guest_store(&m,0xb80c,4,2));
+            CHECK(xr_guest_store(&m,0xbffc,4,0x12abcdef)&&xr_guest_store(&m,0xd000,4,0xabcdef12)&&xr_guest_store(&m,0xb810,4,3));
+            xr_apu_tick(apu);
+            CHECK(xr_guest_load(&m,0xb810,4,&v)&&v==0);
+            CHECK(xr_guest_load(&m,XR_APU_BASE+0x30200,4,&v)&&v==0xabcdef);
+            CHECK(xr_guest_load(&m,XR_APU_BASE+0x30204,4,&v)&&v==0xcdef12);
+            CHECK(xr_apu_clock(apu,&c1)&&c1.gp_commands==1);
+            CHECK(xr_guest_store(&m,0xb810,4,7));xr_apu_tick(apu);
+            CHECK(xr_guest_load(&m,0xb810,4,&v)&&v==7);
+            CHECK(xr_guest_store(&m,0xb810,4,2)&&xr_guest_store(&m,0xb80c,4,4097));xr_apu_tick(apu);
+            CHECK(xr_guest_load(&m,0xb810,4,&v)&&v==2);
+            CHECK(xr_guest_store(&m,0xb810,4,0));
+
             CHECK(xr_guest_load(&m,XR_APU_BASE+0x20010,4,&v)&&v==0x80);
 
             bool stable=true;for(unsigned k=0;k<257;k++)if(!xr_guest_load(&m,XR_APU_BASE+0x20010,4,&v)||v!=0x80)stable=false;

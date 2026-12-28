@@ -1,10 +1,10 @@
 /* MCPX front-end register subset, based on upstream apu_core.c and apu_regs.h.
- * No voice execution or DSP emulation: unsupported VP methods trap visibly. */
+ * Voice playback and DSP instruction execution are not modeled; GP state loads are supported. */
 #include "xr_apu_mmio.h"
 #include "xr_telemetry.h"
 #include "apu_regs.h"
 #include <stdlib.h>
-struct XrApuMmio {XrMemory *m;OSMutex lock;uint64_t clock_start,clock_last;XrApuClock clock;uint32_t reg[0x80000/4];unsigned trace,reserved_trace;struct {uint32_t address,count;} polls[128];uint32_t hrtf[HRTF_ENTRY_COUNT][16],ssl[MCPX_HW_MAX_VOICES][2];bool voice_lock[MCPX_HW_MAX_VOICES];};
+struct XrApuMmio {XrMemory *m;OSMutex lock;uint64_t clock_start,clock_last;XrApuClock clock;uint32_t gp_stage[4096],gp_bad_cmd,gp_bad_sge;uint32_t reg[0x80000/4];unsigned trace,reserved_trace;struct {uint32_t address,count;} polls[128];uint32_t hrtf[HRTF_ENTRY_COUNT][16],ssl[MCPX_HW_MAX_VOICES][2];bool voice_lock[MCPX_HW_MAX_VOICES];};
 /* Calculate scheduled periods from a fixed time origin; no drift,
  * no dependency on the UI thread's presentation frequency. */
 static void clock_locked(XrApuMmio *a){
@@ -18,7 +18,50 @@ static void clock_locked(XrApuMmio *a){
     a->clock.gp_reset=a->reg[(0x30000+NV_PAPU_GPRST)/4];
     a->clock.ep_reset=a->reg[(0x50000+NV_PAPU_EPRST)/4];
 }
-void xr_apu_tick(XrApuMmio *a){if(a){OSLockMutex(&a->lock);clock_locked(a);OSUnlockMutex(&a->lock);}}
+/* GP scratch is a scatter/gather address space: each 8-byte SGE
+ * supplies a physical page. Do not accept arbitrary guest pointers. */
+static bool gp_address(XrApuMmio *a,uint32_t off,uint32_t *phys){
+    uint32_t sge=a->reg[NV_PAPU_GPSADDR/4],index=off>>12;
+    uint64_t entry=(uint64_t)sge+8ull*index,page;
+    if(!sge||(sge&7)||(off&3)||index>a->reg[NV_PAPU_GPSMAXSGE/4]||
+       entry>XR_RAM_BYTES-8||!xr_guest_load(a->m,(uint32_t)entry,4,&page)||
+       !page||(page&4095)||page>XR_RAM_BYTES-4096)return false;
+    *phys=(uint32_t)page+(off&4095);return true;
+}
+static bool gp_read(XrApuMmio *a,uint32_t off,uint32_t *out){
+    uint32_t phys;uint64_t v;
+    if(!gp_address(a,off,&phys)||!xr_guest_load(a->m,phys,4,&v))return false;
+    *out=(uint32_t)v;return true;
+}
+/* Upstream GP command protocol: 2 updates state; 3 loads initial state.
+ * Copy the 24-bit state words into the GP X window (X:0x80 onward).
+ * No DSP56300 instruction execution or effects processing is implied. */
+static void gp_service_locked(XrApuMmio *a){
+    if((a->clock.gp_reset&3)!=3)return;
+    uint32_t cmd,dst,src,count,door;
+    if(!gp_read(a,0x810,&cmd)||!cmd)return;
+    if(!gp_address(a,0x810,&door)||!gp_read(a,0x800,&dst)||
+       !gp_read(a,0x808,&src)||!gp_read(a,0x80c,&count))return;
+    if(cmd==3)dst=0;
+    bool ok=(cmd==2||cmd==3)&&dst<4096&&count<=4096-dst&&!(src&3)&&
+        (uint64_t)src+4ull*count<=UINT64_C(0x100000000);
+    for(uint32_t i=0;ok&&i<count;i++)ok=gp_read(a,src+4*i,&a->gp_stage[i]);
+    if(!ok){
+        if(a->gp_bad_cmd!=cmd||a->gp_bad_sge!=a->reg[NV_PAPU_GPSADDR/4]){
+            a->gp_bad_cmd=cmd;a->gp_bad_sge=a->reg[NV_PAPU_GPSADDR/4];
+            xr_telemetry_note("telemetry=apu_gp_rejected cmd=%08x dst=%08x src=%08x count=%u",cmd,dst,src,count);
+        }
+        return;
+    }
+    /* The producer waits for the doorbell to become zero before reuse. */
+    for(uint32_t i=0;i<count;i++)a->reg[0x30000/4+0x80+dst+i]=a->gp_stage[i]&0xffffff;
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    if(xr_guest_store(a->m,door,4,0)){
+        a->clock.gp_commands++;
+        if(a->clock.gp_commands<=20)xr_telemetry_note("telemetry=apu_gp_ack cmd=%u door=%08x dst=%u src=%08x words=%u execution=state_load",cmd,door,dst,src,count);
+    }
+}
+void xr_apu_tick(XrApuMmio *a){if(a){OSLockMutex(&a->lock);clock_locked(a);gp_service_locked(a);OSUnlockMutex(&a->lock);}}
 bool xr_apu_clock(XrApuMmio *a,XrApuClock *out){
     if(!a||!out)return false;
     OSLockMutex(&a->lock);clock_locked(a);*out=a->clock;OSUnlockMutex(&a->lock);return true;

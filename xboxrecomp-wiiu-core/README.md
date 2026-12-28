@@ -1284,3 +1284,8 @@ Cemu 2.6: 7370/7370 checks, all eleven suites.
 
 Preserve NV1BA0_PIO_FREE as synchronous FIFO capacity 0x80; track time-based 1500 Hz VP/GP and 187.5 Hz EP scheduled periods independently of UI, log DSP reset/control writes and per-thread guest targets. DSP execution is not fabricated.
 Cemu 2.6: 7375/7375 checks, all eleven suites.
+
+### DSP bring-up iteration 2
+
+Resolve GP scratch through GPSADDR/SGE; validate command 2/3 and load 24-bit state into GP X memory, then acknowledge the doorbell. DSP execution remains unmodeled.
+Cemu 2.6: 7388/7388 checks, all eleven suites.
