@@ -687,6 +687,10 @@ static void vm_tests(XrImports *r){
     CHECK(xr_guest_store(m,0x6804,4,0)&&call(r,199,3,(uint32_t[]){0x6800,0x6804,0x8000})==0);
     CHECK(xr_guest_store(m,0x6804,4,4096));a[3]=0x800000;
     CHECK(call(r,184,5,a)==XR_NT_NOT_SUPPORTED);
+    a[3]=0x801000;
+    CHECK(call(r,184,5,a)==0);base=load(m,0x6800,4);
+    CHECK(base!=0&&load(m,base,4)==0&&xr_guest_store(m,base,4,0xffffffff));
+    CHECK(xr_guest_store(m,0x6804,4,0)&&call(r,199,3,(uint32_t[]){0x6800,0x6804,0x8000})==0);
 }
 static void critical_tests(XrImports *r){
     CHECK(call(r,291,1,(uint32_t[]){0x6021})==0);

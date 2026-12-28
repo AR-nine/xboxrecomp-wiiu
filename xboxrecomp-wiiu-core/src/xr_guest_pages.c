@@ -198,7 +198,7 @@ uint32_t xr_pages_protection(XrGuestPages *p,uint32_t a){
 }
 /* Reserve/commit are tracked separately, even though the backing MEM2
  * allocation is already physically present. Uncommitted pages deny access. */
-enum { VM_COMMIT=0x1000,VM_RESERVE=0x2000,VM_DECOMMIT=0x4000,VM_RELEASE=0x8000,VM_TOP_DOWN=0x100000 };
+enum { VM_COMMIT=0x1000,VM_RESERVE=0x2000,VM_DECOMMIT=0x4000,VM_RELEASE=0x8000,VM_TOP_DOWN=0x100000,VM_NOZERO=0x800000 };
 static bool vm_span(XrGuestPages *p,uint32_t a,uint32_t bytes,unsigned *first,unsigned *count){
     if(!p||!bytes||a<p->start||(uint64_t)a+bytes>(uint64_t)p->start+p->count*XR_PAGE_SIZE)return false;
     *first=(a-p->start)/XR_PAGE_SIZE;
@@ -210,7 +210,8 @@ static void vm_protect(XrGuestPages *p,unsigned i,unsigned prot){
 }
 XrNtStatus xr_pages_vm_allocate(XrGuestPages *p,uint32_t *base,uint32_t *bytes,uint32_t zero_bits,uint32_t type,uint32_t protect){
     if(!p||!base||!bytes||!*bytes||zero_bits>21||!protection_valid(protect))return XR_NT_INVALID_PARAMETER;
-    if(!(type&(VM_RESERVE|VM_COMMIT))||(type&~(VM_RESERVE|VM_COMMIT|VM_TOP_DOWN)))return XR_NT_NOT_SUPPORTED;
+    if(!(type&(VM_RESERVE|VM_COMMIT))||(type&~(VM_RESERVE|VM_COMMIT|VM_TOP_DOWN|VM_NOZERO)))return XR_NT_NOT_SUPPORTED;
+    /* MEM_NOZERO is a permitted allocation hint; zero fresh pages anyway to avoid exposing stale guest data. */
     uint32_t a=*base,n=*bytes;unsigned first=0,count=0;
     uint64_t ceiling=(uint64_t)(UINT32_MAX>>zero_bits)+1;
     bool reserve=(type&VM_RESERVE)||!a,commit=(type&VM_COMMIT)!=0;

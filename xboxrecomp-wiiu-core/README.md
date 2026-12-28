@@ -1219,3 +1219,8 @@ Cemu 2.6: 7267/7267 checks, all eleven suites.
 
 MCPX APU front-end registers, byte lanes, W1C, live sample clock, PIO capacity and checked FEMEMDATA DMA. DSP upload storage only; voice methods rejected explicitly.
 Cemu 2.6: 7278/7278 checks, all eleven suites.
+
+### WC bring-up iteration 4
+
+Allow MEM_NOZERO with reserve/commit, including commit-only with null base. Keep zeroing newly committed RAM to avoid stale contents; reject hint-only requests.
+Cemu 2.6: 7293/7293 checks, all eleven suites.
