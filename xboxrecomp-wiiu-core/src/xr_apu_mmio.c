@@ -103,6 +103,13 @@ static bool vp_write(XrApuMmio *a,uint32_t m,uint32_t v){
         if(v>=MCPX_HW_MAX_VOICES)return false;
         r[NV_PAPU_FECV/4]=v;return true;
     case NV1BA0_PIO_VOICE_ON:return voice_on(a,v);
+    case NV1BA0_PIO_VOICE_PAUSE:{
+        uint32_t va;
+        if(!voice_addr(a,v&NV1BA0_PIO_VOICE_PAUSE_HANDLE,&va))return false;
+        vs(a,va,NV_PAVS_VOICE_PAR_STATE,NV_PAVS_VOICE_PAR_STATE_PAUSED,
+           (v&NV1BA0_PIO_VOICE_PAUSE_ACTION)?NV_PAVS_VOICE_PAR_STATE_PAUSED:0);
+        return true;
+    }
     case NV1BA0_PIO_SET_ANTECEDENT_VOICE:r[NV_PAPU_FEAV/4]=v;return true;
     case NV1BA0_PIO_VOICE_LOCK:
         if(r[NV_PAPU_FECV/4]>=MCPX_HW_MAX_VOICES)return false;

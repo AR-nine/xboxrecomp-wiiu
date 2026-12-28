@@ -1269,3 +1269,8 @@ Cemu 2.6: 7360/7360 checks, all eleven suites.
 
 Port VP voice-list insertion, link preservation, active state, CBO reset and envelope initialization from upstream. Voice sample mixing remains unmodeled and separately logged; invalid handles, addresses and links are rejected.
 Cemu 2.6: 7366/7366 checks, all eleven suites.
+
+### AC97 bring-up iteration 6
+
+VOICE_PAUSE sets or clears PAUSED in the validated voice descriptor using the upstream bit-18 action; no audio rendering is claimed.
+Cemu 2.6: 7369/7369 checks, all eleven suites.
