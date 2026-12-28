@@ -94,6 +94,14 @@ static void class_copy_test(XrMemory *mem,XrGuestPages *pages,const char *root){
     CHECK(xr_guest_load(mem,notifier+0x1c,4,&value)&&value==0);
     CHECK(xr_guest_load(mem,0xfd400100,4,&value)&&(value&0x10000));
     CHECK(xr_guest_store(mem,0xfd400100,4,0x10000)&&xr_guest_load(mem,0xfd400100,4,&value)&&!(value&0x10000));
+    /* Binding an aperture does not access it. An unsupported target or
+     * out-of-RAM base can be programmed, but actual DMA must fail. */
+    CHECK(xr_guest_store(mem,0xfd7020b0,4,0x204)&&xr_guest_store(mem,0xfd7020b4,4,0x80010064));
+    CHECK(xr_guest_store(mem,0xfd700640,4,0x30003)&&xr_guest_store(mem,0xfd700644,4,0xfff)&&xr_guest_store(mem,0xfd700648,4,notifier));
+    CHECK(xr_nv2a_method(gpu,2,0x180,0x204)&&!xr_nv2a_method(gpu,2,0x328,0));
+    CHECK(xr_guest_store(mem,0xfd700640,4,3)&&xr_guest_store(mem,0xfd700648,4,0x04000000));
+    CHECK(xr_nv2a_method(gpu,2,0x180,0x204)&&!xr_nv2a_method(gpu,2,0x328,0));
+    CHECK(xr_nv2a_method(gpu,2,0x180,0x202));
     /* Wrong direction, out-of-range last row, nonunit format, page protection. */
     CHECK(xr_nv2a_method(gpu,2,0x184,0x201)&&!xr_nv2a_method(gpu,2,0x328,0)&&xr_nv2a_method(gpu,2,0x184,0x200));
     CHECK(xr_guest_store(mem,notifier+0x1c,4,0xffffffff));

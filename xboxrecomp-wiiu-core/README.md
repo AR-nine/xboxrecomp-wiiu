@@ -1103,3 +1103,14 @@ Register references:
 - https://linux.googlesource.com/linux/kernel/git/tip/tip/+/refs/heads/perf/urgent/drivers/gpu/drm/nouveau/include/nvhw/class/cl0039.h
 - https://envytools.readthedocs.io/en/latest/hw/graph/2d/ctxobj.html
 - https://envytools.readthedocs.io/en/latest/hw/graph/intro.html
+
+### DMA setup vs. DMA execution (bring-up)
+
+Binding a valid DMA object records its descriptor even when the target is
+tiled, AGP, or outside installed RAM. Access remains checked at use time:
+M2MF, semaphore and the renderer must reject unsupported targets and
+out-of-range addresses rather than crossing a RAM mirror. The first 20
+bindings and subsequent failures include handle, instance, class, engine,
+target, base and limit in nv2a_dma_bind telemetry. Verified Cemu 2.6:
+7135/7135 checks (931/931 NV2A); nonresident and AGP bindings succeed but
+unsupported transfers fail without a fabricated completion.

@@ -27,6 +27,7 @@ typedef struct {
 static Subchannel subs[8];
 static uint32_t channel,kelvin_instance,kelvin_sub;
 static bool kelvin_bound;
+static unsigned dma_bind_logs;
 bool xr_pb_method_state(uint32_t sub,uint32_t method,uint32_t *value){
     if(sub>=8||method>=0x2000||(method&3)||!value||!subs[sub].valid[method/4])return false;
     *value=subs[sub].value[method/4];return true;
@@ -47,10 +48,20 @@ static bool dma_class(uint32_t c){return c==NV_DMA_FROM_MEMORY_CLASS||c==NV_DMA_
 static bool dma_binding(Subchannel *s,uint32_t m,uint32_t p){
     unsigned i=(m-DMA_FIRST)/4;XrNv2aObject o;
     if(!xr_nv2a_resolve_object(device,p,&o)){
-        if(p)return false;
+        if(p){xr_telemetry_note("telemetry=nv2a_dma_bind handle=%08x method=%04x status=missing",p,m);return false;}
         s->dma_mask&=~(1u<<i);memset(&s->dma[i],0,sizeof o);return true;
     }
-    if(!dma_class(o.dma_class)||o.engine>1||o.target!=0||o.base>=XR_RAM_BYTES)return false;
+    /* Binding an object only programs context state, without accessing its
+     * aperture. Defer target, limit, address and access checks to the actual
+     * operation. This permits nonresident/tiled/AGP contexts to be configured
+     * without falsely claiming that we can transfer bytes through them. */
+    bool valid=dma_class(o.dma_class)&&o.engine<=1;
+    if(!valid||dma_bind_logs<20){
+        if(valid)dma_bind_logs++;
+        xr_telemetry_note("telemetry=nv2a_dma_bind handle=%08x method=%04x instance=%04x dma_class=%04x engine=%u target=%u base=%08x limit=%08x status=%s",
+            p,m,o.instance,o.dma_class,o.engine,o.target,o.base,o.limit,valid?"bound":"invalid");
+    }
+    if(!valid)return false;
     s->dma[i]=o;s->dma_mask|=1u<<i;return true;
 }
 /* DMA offsets are relative to the descriptor, not virtual CPU pointers.
@@ -145,13 +156,11 @@ static bool blit(Subchannel *s,uint32_t size){
 static bool semaphore(Subchannel *s,bool release,uint32_t p){
     unsigned i=(NV097_SET_CONTEXT_DMA_SEMAPHORE-DMA_FIRST)/4;
     if(!s->sem_set||!(s->dma_mask&(1u<<i)))return false;
-    XrNv2aObject *o=&s->dma[i];uint32_t off=s->sem_offset;
-    if((off&3)||off>o->limit||o->limit-off<3||off>=XR_RAM_BYTES-o->base||
-       XR_RAM_BYTES-o->base-off<4||
-       (release?o->klass==NV_DMA_FROM_MEMORY_CLASS:o->klass==NV_DMA_TO_MEMORY_CLASS))return false;
+    XrNv2aObject *o=&s->dma[i];uint32_t off=s->sem_offset,address;
+    if((off&3)||!dma_range(o,off,4,release,&address))return false;
     uint64_t v;
-    return release?xr_guest_store(mem,o->base+off,4,p):
-        (xr_guest_load(mem,o->base+off,4,&v)&&v==p);
+    return release?xr_guest_store(mem,address,4,p):
+        (xr_guest_load(mem,address,4,&v)&&v==p);
 }
 /* Known setup state is retained even where the GX2 subset cannot use it
  * yet. Non-neutral deferred state prevents an incorrect draw, not just
@@ -180,7 +189,7 @@ static bool setup_state(uint32_t m){
     }
 }
 static bool identity_dma(const Subchannel *s,unsigned i){
-    return !(s->dma_mask&(1u<<i))||(s->dma[i].base==0&&s->dma[i].limit>=XR_RAM_BYTES-1);
+    return !(s->dma_mask&(1u<<i))||(s->dma[i].target==0&&s->dma[i].base==0&&s->dma[i].limit>=XR_RAM_BYTES-1);
 }
 static bool surface_context_supported(const Subchannel *s){
     return identity_dma(s,(NV097_SET_CONTEXT_DMA_COLOR-DMA_FIRST)/4)&&
@@ -387,7 +396,7 @@ static bool method(void *ctx,uint32_t sub,uint32_t m,uint32_t p){
 }
 static XrPbResult execute(uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words,bool relative){if(words)*words=0;if(!device||fault)return XR_PB_SINK_REJECTED;uint32_t n=0;XrPbResult r=relative?xr_nv2a_walk_dma(device,mem,lo,hi,get,put,budget,&n):xr_nv2a_walk(device,mem,lo,hi,get,put,budget,&n);if(words)*words=n;if(r)fault=true;return r;}
 static XrPbResult dma_execute(void *ctx,uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t *words,bool relative){(void)ctx;return execute(lo,hi,get,put,65536,words,relative);}
-bool xr_pb_init(XrMemory *m,NV2AState *gpu){if(mem||!m||!m->ram||!gpu)return false;mem=m;device=gpu;memset(&g,0,sizeof g);memset(&v,0,sizeof v);memset(subs,0,sizeof subs);channel=xr_nv2a_channel(gpu);kelvin_bound=false;kelvin_instance=kelvin_sub=0;memset(matrix,0,sizeof matrix);for(unsigned i=0;i<4;i++)matrix[i][i]=1;matrix_mask=0;fault=texture_enabled=texture_offset_set=texture_format_supported=flip_armed=false;xr_nv2a_set_method_sink(gpu,method,NULL);xr_nv2a_set_dma_sink(gpu,dma_execute,NULL);return true;}
+bool xr_pb_init(XrMemory *m,NV2AState *gpu){if(mem||!m||!m->ram||!gpu)return false;mem=m;device=gpu;memset(&g,0,sizeof g);memset(&v,0,sizeof v);memset(subs,0,sizeof subs);channel=xr_nv2a_channel(gpu);kelvin_bound=false;kelvin_instance=kelvin_sub=dma_bind_logs=0;memset(matrix,0,sizeof matrix);for(unsigned i=0;i<4;i++)matrix[i][i]=1;matrix_mask=0;fault=texture_enabled=texture_offset_set=texture_format_supported=flip_armed=false;xr_nv2a_set_method_sink(gpu,method,NULL);xr_nv2a_set_dma_sink(gpu,dma_execute,NULL);return true;}
 void xr_pb_shutdown(void){if(device){xr_nv2a_set_dma_sink(device,NULL,NULL);xr_nv2a_set_method_sink(device,NULL,NULL);}device=NULL;mem=NULL;backend=NULL;}
 bool xr_pb_faulted(void){return fault;}
 XrPbResult xr_pb_execute(uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words){uint32_t n=0;XrPbResult r=execute(lo,hi,get,put,budget,&n,false);if(words)*words=n;xr_telemetry_nv_walk(r,n);return r;}
