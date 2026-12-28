@@ -1259,3 +1259,8 @@ Cemu 2.6: 7354/7354 checks, all eleven suites.
 
 Correct MCPX digital DMA interrupt summary bit 0x10 (not ICH4 bit 26). Permit only zero reset of upstream-undocumented VP register 0x350, with telemetry and strict rejection of nonzero writes.
 Cemu 2.6: 7357/7357 checks, all eleven suites.
+
+### AC97 bring-up iteration 4
+
+Use upstream VP reserved-word reset semantics throughout the 0x300-0x3FF voice configuration block, preserve strict defined-method dispatch and nonzero unknown-method traps; bounded telemetry.
+Cemu 2.6: 7360/7360 checks, all eleven suites.

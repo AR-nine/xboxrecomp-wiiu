@@ -4,7 +4,7 @@
 #include "xr_telemetry.h"
 #include "apu_regs.h"
 #include <stdlib.h>
-struct XrApuMmio {XrMemory *m;OSMutex lock;uint32_t reg[0x80000/4];unsigned trace;uint32_t hrtf[HRTF_ENTRY_COUNT][16],ssl[MCPX_HW_MAX_VOICES][2];bool voice_lock[MCPX_HW_MAX_VOICES];};
+struct XrApuMmio {XrMemory *m;OSMutex lock;uint32_t reg[0x80000/4];unsigned trace,reserved_trace;uint32_t hrtf[HRTF_ENTRY_COUNT][16],ssl[MCPX_HW_MAX_VOICES][2];bool voice_lock[MCPX_HW_MAX_VOICES];};
 static bool valid(uint32_t off,unsigned n){return (n==1||n==2||n==4)&&!(off&(n-1))&&off<0x80000&&n<=0x80000-off;}
 static bool rd(void *ctx,uint32_t off,unsigned n,uint64_t *v){
     XrApuMmio *a=ctx;if(!v||!valid(off,n))return false;
@@ -26,11 +26,6 @@ static bool voice_word(XrApuMmio *a,unsigned off,uint32_t mask,uint32_t value){
 /* Port the upstream VP configuration methods, not playback/voice execution. */
 static bool vp_write(XrApuMmio *a,uint32_t m,uint32_t v){
     uint32_t *r=a->reg,*vp=r+0x20000/4;
-    /* Upstream has no operation mapped to this reserved VP setup word.
-     * Permit only the observed zero reset; keep nonzero unknown writes strict. */
-    if(m==0x350&&v==0){
-        vp[m/4]=0;xr_telemetry_note("telemetry=apu_vp_reserved_reset method=%04x",m);return true;
-    }
     if(m>=0x2a0&&m<=0x2b0){
         /* Undocumented setup registers: upstream ignores these writes.
          * Retain the raw configuration and log that effects are unmodeled. */
@@ -95,7 +90,14 @@ static bool vp_write(XrApuMmio *a,uint32_t m,uint32_t v){
     case NV1BA0_PIO_SET_VOICE_CFG_BUF_LBO:return voice_word(a,NV_PAVS_VOICE_CUR_PSH_SAMPLE,0x00ffffff,v);
     case NV1BA0_PIO_SET_VOICE_BUF_CBO:return voice_word(a,NV_PAVS_VOICE_PAR_OFFSET,0x00ffffff,v);
     case NV1BA0_PIO_SET_VOICE_CFG_BUF_EBO:return voice_word(a,NV_PAVS_VOICE_PAR_NEXT,0x00ffffff,v);
-    default:return false;
+    default:
+        /* Unassigned words in the voice configuration block are ignored
+         * by upstream. Accept zero reset only, never skip defined methods
+         * or voice execution operations. */
+        if(m>=0x300&&m<0x400&&v==0&&!(m&3)){
+            vp[m/4]=0;if(a->reserved_trace++<16)xr_telemetry_note("telemetry=apu_vp_reserved_reset method=%04x",m);return true;
+        }
+        return false;
     }
 }
 static bool wr(void *ctx,uint32_t off,unsigned n,uint64_t value){
