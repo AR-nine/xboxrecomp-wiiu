@@ -376,9 +376,10 @@ static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
      * The GX2 subset uses a host depth surface; retain the requested flag
      * in the Kelvin method state without claiming NV2A compressed readback. */
     case 0x1d80:return p<=1;
-    /* NV097_SET_OCCLUDE_ZSTENCIL_EN: state setup is safe. An enabled
-     * mode cannot be rendered by the present depth-only backend. */
-    case 0x1d84:if(p>1)return false;s->deferred[m/4]=p!=0;return true;
+    /* NV097_SET_OCCLUDE_ZSTENCIL_EN accepts a two-bit state (observed
+     * hardware selectors 0, 1, 3). Nonzero occlusion modes remain deferred
+     * because the depth-only backend has no equivalent implementation. */
+    case 0x1d84:if(p&~3u)return false;s->deferred[m/4]=p!=0;return true;
     case 0x1d8c:v.zclear=p;return true;case 0x1d90:g.clear_color=p;return true;
     case 0x1d98:g.clear_rect_h=p;g.clear_rect_set=1;return true;case 0x1d9c:g.clear_rect_v=p;g.clear_rect_set=1;return true;
     case 0x1d94:if(!backend||!surface_context_supported(s)||(p&~0xf1u)||((p&0xf0)&&((p&0xf0)!=0xf0)))return false;

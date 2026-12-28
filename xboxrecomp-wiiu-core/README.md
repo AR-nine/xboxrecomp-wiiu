@@ -1187,3 +1187,8 @@ Cemu 2.6: 7224/7224 checks, all eleven suites.
 
 Recognize 0x1D84 NV097_SET_OCCLUDE_ZSTENCIL_EN as a boolean setup method, with rendering deferred when enabled. The current backend does not claim native occlusion or stencil execution.
 Cemu 2.6: 7227/7227 checks, all eleven suites.
+
+### Second-buffer bring-up iteration 6
+
+Supersede the provisional boolean restriction for 0x1D84. The two-bit selector retains observed values 0, 1 and 3 (xemu issue 711) and accepts 2 without losing state. Values outside the two-bit mask are rejected. Nonzero modes remain deferred.
+Cemu 2.6: 7229/7229 checks, all eleven suites.
