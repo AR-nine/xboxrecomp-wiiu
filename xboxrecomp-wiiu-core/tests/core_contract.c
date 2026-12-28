@@ -1,5 +1,6 @@
 #include "xr_cafe_platform.h"
 #include "xr_ohci.h"
+#include "xr_apu_mmio.h"
 #include <whb/proc.h>
 #include <whb/sdcard.h>
 #include <string.h>
@@ -27,6 +28,20 @@ int main(void){WHBProcInit();unsigned checks=0,fail=0;
             CHECK(xr_guest_store(&m,XR_OHCI0_BASE+0x0c,4,4)&&xr_guest_load(&m,XR_OHCI0_BASE+0x0c,4,&v)&&!(v&4));
             CHECK(xr_guest_store(&m,XR_OHCI0_BASE+0x54,4,0x10)&&xr_guest_load(&m,XR_OHCI0_BASE+0x54,4,&v)&&!(v&3));
             xr_ohci_destroy(ohci);CHECK(!xr_guest_load(&m,XR_OHCI0_BASE,4,&v));
+        }
+        xr_memory_bind_device(&m,XR_MMIO_APU,(XrMmioDevice){0});
+        XrApuMmio *apu=xr_apu_mmio_create(&m);CHECK(apu!=NULL);
+        if(apu){
+            CHECK(xr_guest_load(&m,XR_APU_BASE+0x1100,1,&v)&&v==0x80);
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x1100,1,0)&&xr_guest_load(&m,XR_APU_BASE+0x1100,4,&v)&&v==0);
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x1324,4,0x5000)&&xr_guest_store(&m,XR_APU_BASE+0x1334,4,0xdeadbeef));
+            CHECK(xr_guest_load(&m,0x5000,4,&v)&&v==0xdeadbeef);
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x1324,4,0xfd000000)&&!xr_guest_store(&m,XR_APU_BASE+0x1334,4,1));
+            CHECK(xr_guest_load(&m,XR_APU_BASE+0x200c,4,&v));uint32_t clock=(uint32_t)v;
+            xr_sleep_ns(2000000);CHECK(xr_guest_load(&m,XR_APU_BASE+0x200c,4,&v)&&(uint32_t)v-clock>0);
+            CHECK(xr_guest_load(&m,XR_APU_BASE+0x20010,4,&v)&&v==0x80);
+            CHECK(!xr_guest_store(&m,XR_APU_BASE+0x20304,4,1));
+            xr_apu_mmio_destroy(apu);CHECK(!xr_guest_load(&m,XR_APU_BASE+0x1100,1,&v));
         }
         xr_memory_shutdown(&m);CHECK(!m.ram);}
     xr_mutex_init(&mutex);int n=5,code=0;XrThread *t=xr_thread_start(worker,&n,65536,16);CHECK(t!=NULL);if(t)CHECK(xr_thread_join(&t,&code)&&code==17&&counter==5&&!t);

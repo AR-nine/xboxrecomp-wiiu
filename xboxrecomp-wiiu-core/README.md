@@ -1214,3 +1214,8 @@ Cemu 2.6: 7252/7252 checks, all eleven suites.
 
 Bind both MCPX OHCI windows, implement reset, interrupt masks/W1C, monotonic USB frame counter and HCCA writeback with checked guest RAM, and disconnected root ports. IRQs can be serviced at wait safe points; no USB attachment or TD execution claimed.
 Cemu 2.6: 7267/7267 checks, all eleven suites.
+
+### WC bring-up iteration 3
+
+MCPX APU front-end registers, byte lanes, W1C, live sample clock, PIO capacity and checked FEMEMDATA DMA. DSP upload storage only; voice methods rejected explicitly.
+Cemu 2.6: 7278/7278 checks, all eleven suites.
