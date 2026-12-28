@@ -7,7 +7,7 @@
 #include <math.h>
 #include <string.h>
 typedef struct {unsigned bank,seg;uint64_t cursor;bool live;} PcmStream;
-struct XrApuMmio {XrMemory *m;OSMutex lock;uint64_t clock_start,clock_last;XrApuClock clock;uint32_t gp_stage[4096],gp_bad_cmd,gp_bad_sge;uint32_t reg[0x80000/4];unsigned trace,reserved_trace;struct {uint32_t address,count;} polls[128];uint32_t hrtf[HRTF_ENTRY_COUNT][16],ssl[MCPX_HW_MAX_VOICES][2];bool voice_lock[MCPX_HW_MAX_VOICES];PcmStream streams[MCPX_HW_MAX_VOICES];XrApuStreamSubmit submit;uint64_t stream_period;unsigned stream_done,stream_trace;};
+struct XrApuMmio {XrMemory *m;OSMutex lock;uint64_t clock_start,clock_last;XrApuClock clock;uint32_t gp_stage[4096],gp_bad_cmd,gp_bad_sge;uint32_t reg[0x80000/4];unsigned trace;uint32_t vp_seen[0x1000/4/32];bool idle_pending[MCPX_HW_MAX_VOICES],releasing[MCPX_HW_MAX_VOICES];uint64_t release_frame[MCPX_HW_MAX_VOICES];struct {uint32_t address,count;} polls[128];uint32_t hrtf[HRTF_ENTRY_COUNT][16],ssl[MCPX_HW_MAX_VOICES][2];bool voice_lock[MCPX_HW_MAX_VOICES];PcmStream streams[MCPX_HW_MAX_VOICES];XrApuStreamSubmit submit;uint64_t stream_period;unsigned stream_done,stream_trace;};
 /* Calculate scheduled periods from a fixed time origin; no drift,
  * no dependency on the UI thread's presentation frequency. */
 static void clock_locked(XrApuMmio *a){
@@ -65,7 +65,8 @@ static void gp_service_locked(XrApuMmio *a){
     }
 }
 static unsigned stream_locked(XrApuMmio *a);
-void xr_apu_tick(XrApuMmio *a){if(a){OSLockMutex(&a->lock);clock_locked(a);gp_service_locked(a);
+static void voice_service_locked(XrApuMmio *a);
+void xr_apu_tick(XrApuMmio *a){if(a){OSLockMutex(&a->lock);clock_locked(a);gp_service_locked(a);voice_service_locked(a);
     uint64_t now=a->clock.vp_frames;if(now-a->stream_period>64)a->stream_period=now-64;
     while(a->stream_period<now){if(!stream_locked(a)){a->stream_period=now;break;}a->stream_period++;}
     OSUnlockMutex(&a->lock);}}
@@ -114,6 +115,61 @@ static void vs(XrApuMmio *a,uint32_t va,unsigned off,uint32_t mask,uint32_t v){x
  * Commit cursor and notifier only after AX accepts the PCM slice. */
 static void apu_irq_update(XrApuMmio *a){uint32_t *r=a->reg;uint32_t en=r[NV_PAPU_IEN/4];
     if((en&1)&&(r[NV_PAPU_ISTS/4]&en&~1u))r[NV_PAPU_ISTS/4]|=1;else r[NV_PAPU_ISTS/4]&=~1u;
+}
+/* VOICE_OFF changes the guest descriptor and signals the same notifier as
+ * the upstream front end. Idle traps are delivered one at a time. */
+static bool voice_off(XrApuMmio *a,unsigned h){
+    uint32_t va;if(!voice_addr(a,h,&va))return false;
+    uint32_t fmt=vg(a,va,NV_PAVS_VOICE_CFG_FMT),state=vg(a,va,NV_PAVS_VOICE_PAR_STATE);
+    unsigned bank=(fmt&NV_PAVS_VOICE_CFG_FMT_DATA_TYPE)?a->streams[h].bank:0;
+    uint32_t base=a->reg[NV_PAPU_FENADDR/4];
+    uint64_t notify=(uint64_t)base+16ull*(MCPX_HW_NOTIFIER_BASE_OFFSET+h*MCPX_HW_NOTIFIER_COUNT+bank)+14;
+    if(base&&(notify>XR_RAM_BYTES-2||!xr_ram_span(a->m,(uint32_t)notify,2)))return false;
+    if(!xr_guest_store(a->m,va+NV_PAVS_VOICE_PAR_STATE,4,state&~NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE))return false;
+    a->streams[h].live=false;a->releasing[h]=false;a->idle_pending[h]=true;
+    if(base){
+        if(!xr_guest_store(a->m,(uint32_t)notify,2,0x0101))return false;
+        a->reg[NV_PAPU_ISTS/4]|=NV_PAPU_ISTS_FEVINTSTS|NV_PAPU_ISTS_FENINTSTS;
+        apu_irq_update(a);
+    }
+    return true;
+}
+static bool voice_release(XrApuMmio *a,unsigned h){
+    uint32_t va;if(!voice_addr(a,h,&va))return false;
+    uint32_t ea=(vg(a,va,NV_PAVS_VOICE_TAR_LFO_ENV)&NV_PAVS_VOICE_TAR_LFO_ENV_EA_RELEASERATE)*16;
+    uint32_t ef=(vg(a,va,NV_PAVS_VOICE_CFG_MISC)&NV_PAVS_VOICE_CFG_MISC_EF_RELEASERATE)*16;
+    vs(a,va,NV_PAVS_VOICE_CUR_ECNT,UINT32_MAX,ea|(ef<<16));
+    vs(a,va,NV_PAVS_VOICE_PAR_STATE,NV_PAVS_VOICE_PAR_STATE_EACUR|NV_PAVS_VOICE_PAR_STATE_EFCUR,0x66000000u);
+    clock_locked(a);a->release_frame[h]=a->clock.vp_frames;a->releasing[h]=true;return true;
+}
+static void voice_service_locked(XrApuMmio *a){
+    uint32_t *r=a->reg;
+    for(unsigned h=0;h<MCPX_HW_MAX_VOICES;h++)if(a->releasing[h]&&!a->voice_lock[h]){
+        uint32_t va;if(!voice_addr(a,h,&va)){a->releasing[h]=false;continue;}
+        uint64_t dt=a->clock.vp_frames-a->release_frame[h];if(!dt)continue;
+        a->release_frame[h]=a->clock.vp_frames;
+        uint32_t count=vg(a,va,NV_PAVS_VOICE_CUR_ECNT),ea=count&0xffff,ef=count>>16;
+        ea=dt>=ea?0:ea-(uint32_t)dt;ef=dt>=ef?0:ef-(uint32_t)dt;
+        vs(a,va,NV_PAVS_VOICE_CUR_ECNT,UINT32_MAX,ea|(ef<<16));
+        if(!ea)voice_off(a,h);else if(!ef)vs(a,va,NV_PAVS_VOICE_PAR_STATE,NV_PAVS_VOICE_PAR_STATE_EFCUR,0x07000000u);
+    }
+    if(!(r[NV_PAPU_FETFORCE1/4]&NV_PAPU_FETFORCE1_SE2FE_IDLE_VOICE)||
+       (r[NV_PAPU_FECTL/4]&NV_PAPU_FECTL_FEMETHMODE)!=NV_PAPU_FECTL_FEMETHMODE_FREE_RUNNING)return;
+    const unsigned tops[]={NV_PAPU_TVL2D,NV_PAPU_TVL3D,NV_PAPU_TVLMP};
+    for(unsigned list=0;list<3;list++){
+        unsigned h=r[tops[list]/4]&0xffff;
+        for(unsigned i=0;i<MCPX_HW_MAX_VOICES&&h<MCPX_HW_MAX_VOICES;i++){
+            uint32_t va;if(!voice_addr(a,h,&va))break;
+            if(a->idle_pending[h]&&!a->voice_lock[h]&&!(vg(a,va,NV_PAVS_VOICE_PAR_STATE)&NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE)){
+                a->idle_pending[h]=false;
+                r[NV_PAPU_FEDECMETH/4]=SE2FE_IDLE_VOICE;r[NV_PAPU_FEDECPARAM/4]=h;
+                r[NV_PAPU_FECTL/4]=(r[NV_PAPU_FECTL/4]&~(NV_PAPU_FECTL_FEMETHMODE|NV_PAPU_FECTL_FETRAPREASON))|NV_PAPU_FECTL_FEMETHMODE_TRAPPED|NV_PAPU_FECTL_FETRAPREASON_REQUESTED;
+                r[NV_PAPU_ISTS/4]|=NV_PAPU_ISTS_FETINTSTS;apu_irq_update(a);
+                xr_telemetry_note("telemetry=apu_voice_idle handle=%04x",h);return;
+            }
+            h=vg(a,va,NV_PAVS_VOICE_TAR_PITCH_LINK)&0xffff;
+        }
+    }
 }
 static int16_t clip_pcm(int x){return x>32767?32767:x<-32768?-32768:(int16_t)x;}
 static unsigned stream_locked(XrApuMmio *a){
@@ -191,19 +247,13 @@ static bool voice_on(XrApuMmio *a,uint32_t arg){
         uint32_t t=ef==2?0:((vg(a,va,ef==1?NV_PAVS_VOICE_CFG_ENV1:NV_PAVS_VOICE_CFG_ENVF)>>12)&0xfff)*16;
         vs(a,va,NV_PAVS_VOICE_CUR_ECNT,0xffff0000u,t<<16);
     }
-    a->streams[h]=(PcmStream){.live=true};
+    a->streams[h]=(PcmStream){.live=true};a->idle_pending[h]=false;a->releasing[h]=false;
     xr_telemetry_note("telemetry=apu_voice_on handle=%04x list=%u format=%08x renderer=unmodeled",h,list,vg(a,va,NV_PAVS_VOICE_CFG_FMT));
     return true;
 }
 /* Port upstream VP configuration and command state, not playback. */
 static bool vp_write(XrApuMmio *a,uint32_t m,uint32_t v){
     uint32_t *r=a->reg,*vp=r+0x20000/4;
-    if(m>=0x2a0&&m<=0x2b0){
-        /* Undocumented setup registers: upstream ignores these writes.
-         * Retain the raw configuration and log that effects are unmodeled. */
-        if(vp[m/4]!=v)xr_telemetry_note("telemetry=apu_vp_config_unmodeled method=%04x data=%08x",m,v);
-        vp[m/4]=v;return true;
-    }
     if(m>=NV1BA0_PIO_SET_SUBMIX_HEADROOM&&m<NV1BA0_PIO_SET_SUBMIX_HEADROOM+4*NUM_MIXBINS){vp[m/4]=v&7;return true;}
     if(m>=NV1BA0_PIO_SET_HRIR&&m<=NV1BA0_PIO_SET_HRIR_X){
         uint32_t index=vp[NV1BA0_PIO_SET_CURRENT_HRTF_ENTRY/4];
@@ -237,6 +287,12 @@ static bool vp_write(XrApuMmio *a,uint32_t m,uint32_t v){
         if(v>=MCPX_HW_MAX_VOICES)return false;
         r[NV_PAPU_FECV/4]=v;return true;
     case NV1BA0_PIO_VOICE_ON:return voice_on(a,v);
+    case NV1BA0_PIO_VOICE_OFF:
+        if(!voice_off(a,v&NV1BA0_PIO_VOICE_OFF_HANDLE))return false;
+        vp[m/4]=v;return true;
+    case NV1BA0_PIO_VOICE_RELEASE:
+        if(!voice_release(a,v&NV1BA0_PIO_VOICE_RELEASE_HANDLE))return false;
+        vp[m/4]=v;return true;
     case NV1BA0_PIO_VOICE_PAUSE:{
         uint32_t va;
         if(!voice_addr(a,v&NV1BA0_PIO_VOICE_PAUSE_HANDLE,&va))return false;
@@ -271,11 +327,15 @@ static bool vp_write(XrApuMmio *a,uint32_t m,uint32_t v){
     case NV1BA0_PIO_SET_VOICE_BUF_CBO:return voice_word(a,NV_PAVS_VOICE_PAR_OFFSET,0x00ffffff,v);
     case NV1BA0_PIO_SET_VOICE_CFG_BUF_EBO:return voice_word(a,NV_PAVS_VOICE_PAR_NEXT,0x00ffffff,v);
     default:
-        /* Unassigned words in the voice configuration block are ignored
-         * by upstream. Accept zero reset only, never skip defined methods
-         * or voice execution operations. */
-        if(m>=0x300&&m<0x400&&v==0&&!(m&3)){
-            vp[m/4]=0;if(a->reserved_trace++<16)xr_telemetry_note("telemetry=apu_vp_reserved_reset method=%04x",m);return true;
+        /* Upstream ignores undefined FE methods. Preserve diagnostic
+         * readback for the configuration window, without claiming effects. */
+        if(m>=0x100&&m<0x1000){
+            vp[m/4]=v;unsigned k=m/4;uint32_t bit=1u<<(k&31);
+            if(!(a->vp_seen[k/32]&bit)){
+                a->vp_seen[k/32]|=bit;
+                xr_telemetry_note("telemetry=apu_vp_shadow method=%04x data=%08x effects=unmodeled",m,v);
+            }
+            return true;
         }
         return false;
     }

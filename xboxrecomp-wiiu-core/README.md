@@ -1409,3 +1409,8 @@ and index RAM ranges; the GX2 adapter snapshots the palette and Morton-ordered
 indices and expands them to Morton-ordered BGRA8. Invalid palette entries use
 the upstream diagnostic magenta value. A synthetic P8 draw reached GX2 in the
 connected contract. Cemu 2.6: 7721/7721 checks, all eleven suites.
+
+### VP bring-up iteration 67
+
+Upstream VOICE_OFF (0128) clears ACTIVE, stops stream service and delivers the bank notifier; idle voices trap the FE one at a time. VOICE_RELEASE initializes envelope counters and advances release time (no full DSP envelope mixer). Unknown aligned configuration methods 0100..0fff retain a diagnostic shadow; invalid known commands still fail. Tests cover state, IRQ, idle trap and readback.
+Cemu 2.6: 7736/7736 checks across 11 suites.
