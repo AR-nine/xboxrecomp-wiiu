@@ -11,7 +11,7 @@
 /* All pushbuffer data is copied on the ack thread. Only the presenter calls GX2. */
 enum { BUDGET=16*1024*1024, MAX_COMMANDS=1024, MAX_PENDING=64, QUEUE_BUDGET=64*1024*1024 };
 typedef enum { COLOR, DEPTH, DRAW } Kind;
-typedef struct Cmd {struct Cmd *next;Kind kind;uint32_t surface;float rgba[4],depth;HalNvDrawState state;uint8_t *vertices,*indices,*tex;uint32_t vc,ic;HalTexMipLevel mip;bool filtered,guest_draw;GX2TexClampMode clamp_u,clamp_v;} Cmd;
+typedef struct Cmd {struct Cmd *next;Kind kind;uint32_t surface;float rgba[4],depth;HalNvDrawState state;uint8_t *vertices,*indices,*tex;uint32_t vc,ic;HalTexMipLevel mip;bool filtered,guest_draw,yuv;GX2TexClampMode clamp_u,clamp_v;} Cmd;
 typedef struct {Cmd *head,*tail;size_t bytes;unsigned count;bool bad,video;uint32_t surface;} Frame;
 static struct {OSMutex lock;bool registered;HalXrNvConfig cfg;Frame pending[MAX_PENDING],build;unsigned pending_head,pending_count,video_frames;size_t pending_bytes;HalXrNvStats stats;const struct nv2a_pb_backend *previous;} a;
 static void free_cmd(Cmd *c){if(c){free(c->vertices);free(c->indices);free(c->tex);free(c);}}
@@ -69,8 +69,31 @@ static bool clamp_mode(unsigned mode,GX2TexClampMode *out){
     switch(mode){case 1:*out=GX2_TEX_CLAMP_MODE_WRAP;return true;case 2:*out=GX2_TEX_CLAMP_MODE_MIRROR;return true;case 3:*out=GX2_TEX_CLAMP_MODE_CLAMP;return true;default:return false;}
 }
 static bool texture(Cmd *c,const Texture *t){
-    HalTexFormat fmt;bool morton=false;switch(t->color){case 0x06:fmt=HAL_TEX_BGRA8;morton=true;break;case 0x12:fmt=HAL_TEX_BGRA8;break;case 0x0c:fmt=HAL_TEX_BC1;break;case 0x0e:fmt=HAL_TEX_BC2;break;case 0x0f:fmt=HAL_TEX_BC3;break;default:return false;}
+    HalTexFormat fmt;bool morton=false;switch(t->color){case 0x06:fmt=HAL_TEX_BGRA8;morton=true;break;case 0x12:fmt=HAL_TEX_BGRA8;break;case 0x0c:fmt=HAL_TEX_BC1;break;case 0x0e:fmt=HAL_TEX_BC2;break;case 0x0f:fmt=HAL_TEX_BC3;break;case 0x24:case 0x25:fmt=HAL_TEX_RGBA8;c->yuv=true;break;default:return false;}
     HalTexLayout lay;if(t->face_stride||!clamp_mode(t->addr_u,&c->clamp_u)||!clamp_mode(t->addr_v,&c->clamp_v)||nv2a_tex_filter_mip(t->filter)||nv2a_tex_signed_mask(t->filter)||!hal_tex_layout(fmt,t->width,t->height,&lay))return false;
+    if(c->yuv){
+        /* Packed 4:2:2: each pair shares chroma, including an odd last pixel.
+         * Snapshot a row before decoding; the decoder may rewrite guest RAM.
+         * Both source pitch and expanded image are bounded independently. */
+        size_t packed=((size_t)t->width+1)/2*4,pitch=t->pitch;
+        if(pitch<packed||pitch>BUDGET||t->height>BUDGET/pitch||
+           lay.rows>BUDGET/lay.row_bytes||lay.rows*lay.row_bytes>BUDGET-a.build.bytes)return false;
+        size_t bytes=lay.rows*lay.row_bytes;
+        c->tex=malloc(bytes);uint8_t *row=malloc(packed);
+        if(!c->tex||!row){free(row);return false;}
+        for(unsigned y=0;y<t->height;y++){
+            uint64_t address=(uint64_t)t->offset+y*(uint64_t)pitch;
+            if(address>UINT32_MAX||!read_guest((uint32_t)address,row,packed)){free(row);return false;}
+            for(unsigned x=0;x<t->width;x++){
+                uint32_t argb;
+                if(!nv2a_tex_decode_texel(t->color,row,x,NULL,0,&argb)){free(row);return false;}
+                uint8_t *out=c->tex+(size_t)y*lay.row_bytes+4*x;
+                out[0]=argb>>16;out[1]=argb>>8;out[2]=argb;out[3]=argb>>24;
+            }
+        }free(row);
+        c->mip=(HalTexMipLevel){{fmt,t->width,t->height,c->tex,bytes,lay.row_bytes},false};
+        unsigned min=(t->filter>>16)&63,mag=(t->filter>>24)&15;c->filtered=min==2||min==4||min==6||mag==2;return true;
+    }
     size_t pitch=morton||fmt>=HAL_TEX_BC1?lay.row_bytes:t->pitch;if(!pitch)pitch=lay.row_bytes;
     if(pitch<lay.row_bytes||pitch>BUDGET||lay.rows>BUDGET/pitch)return false;
     size_t bytes=lay.rows*pitch;if(bytes>BUDGET-a.build.bytes)return false;
@@ -103,6 +126,10 @@ static void on_draw(const struct nv2a_pb_draw *d){
         float zmax=nv2a_zmax(g->format);
         /* The executor stores screen-space Z in depth units. */
         float z=p[2]/zmax;
+        /* NV2A linear image coordinates are in texels, not normalized UVs. */
+        if(rc!=RC_COLOR&&(g->tex.color==0x24||g->tex.color==0x25||g->tex.color==0x12)){
+            uv[0]/=g->tex.width;uv[1]/=g->tex.height;
+        }
         float q[10]={(2*p[0]/a.cfg.width-1)*w,(1-2*p[1]/a.cfg.height)*w,z*w,w,uv[0],uv[1],col[0],col[1],col[2],col[3]};
         for(unsigned k=0;k<10;k++){if(!isfinite(q[k])){free(seen);goto fail;}putf(c->vertices+(size_t)j*40+k*4,q[k]);}
     }free(seen);
@@ -186,9 +213,9 @@ static const struct nv2a_pb_backend backend={.on_clear=on_clear,.on_zclear=on_zc
 bool hal_xr_nv2a_register(const HalXrNvConfig *cfg){if(a.registered||!cfg||!cfg->read||!cfg->shader||!cfg->width||!cfg->height)return false;memset(&a,0,sizeof a);OSInitMutex(&a.lock);a.cfg=*cfg;a.previous=nv2a_pb_get_backend();a.registered=true;nv2a_pb_set_backend(&backend);return true;}
 void hal_xr_nv2a_unregister(void){if(!a.registered)return;nv2a_pb_set_backend(a.previous);for(unsigned i=0;i<MAX_PENDING;i++)free_frame(&a.pending[i]);free_frame(&a.build);a.registered=false;}
 HalXrNvStats hal_xr_nv2a_stats(void){if(!a.registered)return (HalXrNvStats){0};OSLockMutex(&a.lock);HalXrNvStats r=a.stats;OSUnlockMutex(&a.lock);return r;}
-typedef struct {Frame frame;HalDrawView extra;HalDrawOverlay overlay;void *context;unsigned errors,draws;} Present;
+typedef struct {Frame frame;HalDrawView extra;HalDrawOverlay overlay;void *context;unsigned errors,draws,yuv_draws;} Present;
 static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIMARY){if(p->extra)p->extra(view,p->context);return;}float m[16];hal_mvp_identity(m);static const uint8_t white[4]={255,255,255,255};HalGX2Texture white_tex={0};HalTexImage image={HAL_TEX_RGBA8,1,1,white,4,0};if(!hal_gx2_texture_create(&white_tex,&image,false)){p->errors++;return;}
-    for(Cmd *c=p->frame.head;c;c=c->next){if(c->surface!=p->frame.surface)continue;if(c->kind!=DRAW){hal_nv2a_clear(view,c->kind==COLOR,c->kind==DEPTH,c->rgba,c->depth);continue;}HalNvMesh mesh={0};HalGX2Texture tex={0};bool ok=hal_nv2a_mesh_upload(&mesh,c->vertices,(size_t)c->vc*40,c->vc,c->indices,(size_t)c->ic*2,c->ic,2);if(ok&&c->tex){ok=hal_gx2_texture_create_mips(&tex,&c->mip,1,c->filtered);if(ok)GX2InitSamplerClamping(&tex.sampler,c->clamp_u,c->clamp_v,GX2_TEX_CLAMP_MODE_CLAMP);}c->state.texture=c->tex?&tex:&white_tex;if(ok)ok=hal_nv2a_draw(&mesh,a.cfg.shader,&c->state,m);if(!ok)p->errors++;else if(c->guest_draw)p->draws++;hal_nv2a_mesh_destroy(&mesh);hal_gx2_texture_destroy(&tex);}
+    for(Cmd *c=p->frame.head;c;c=c->next){if(c->surface!=p->frame.surface)continue;if(c->kind!=DRAW){hal_nv2a_clear(view,c->kind==COLOR,c->kind==DEPTH,c->rgba,c->depth);continue;}HalNvMesh mesh={0};HalGX2Texture tex={0};bool ok=hal_nv2a_mesh_upload(&mesh,c->vertices,(size_t)c->vc*40,c->vc,c->indices,(size_t)c->ic*2,c->ic,2);if(ok&&c->tex){ok=hal_gx2_texture_create_mips(&tex,&c->mip,1,c->filtered);if(ok)GX2InitSamplerClamping(&tex.sampler,c->clamp_u,c->clamp_v,GX2_TEX_CLAMP_MODE_CLAMP);}c->state.texture=c->tex?&tex:&white_tex;if(ok)ok=hal_nv2a_draw(&mesh,a.cfg.shader,&c->state,m);if(!ok)p->errors++;else if(c->guest_draw){p->draws++;if(c->yuv)p->yuv_draws++;}hal_nv2a_mesh_destroy(&mesh);hal_gx2_texture_destroy(&tex);}
     if(!hal_gx2_sync()){p->errors++;return;}
     if(a.cfg.probe_frames&&p->draws){
         OSLockMutex(&a.lock);bool probe=a.stats.probe_attempts<4&&!a.stats.probe.nonuniform;if(probe)a.stats.probe_attempts++;OSUnlockMutex(&a.lock);
@@ -197,4 +224,4 @@ static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIM
     hal_gx2_texture_destroy(&white_tex);if(p->extra)p->extra(view,p->context);
 }
 static void overlay(void *ctx){Present *p=ctx;if(p->overlay)p->overlay(p->context);}
-bool hal_xr_nv2a_present(HalFramePlan plan,HalDrawView extra,HalDrawOverlay ov,void *context){if(!hal_gx2_owner()||!a.registered)return false;Present p={.extra=extra,.overlay=ov,.context=context};OSLockMutex(&a.lock);if(a.pending_count){p.frame=a.pending[a.pending_head];memset(&a.pending[a.pending_head],0,sizeof(Frame));a.pending_head=(a.pending_head+1)%MAX_PENDING;a.pending_count--;a.pending_bytes-=p.frame.bytes;a.stats.queue_depth=a.pending_count;}OSUnlockMutex(&a.lock);if(!p.frame.head)return false;if(!hal_nv2a_frame(plan,render,overlay,&p))p.errors++;bool video=p.frame.video;free_frame(&p.frame);OSLockMutex(&a.lock);a.stats.render_errors+=p.errors;if(!p.errors){a.stats.draws_presented+=p.draws;if(video)a.video_frames++;}OSUnlockMutex(&a.lock);return !p.errors;}
+bool hal_xr_nv2a_present(HalFramePlan plan,HalDrawView extra,HalDrawOverlay ov,void *context){if(!hal_gx2_owner()||!a.registered)return false;Present p={.extra=extra,.overlay=ov,.context=context};OSLockMutex(&a.lock);if(a.pending_count){p.frame=a.pending[a.pending_head];memset(&a.pending[a.pending_head],0,sizeof(Frame));a.pending_head=(a.pending_head+1)%MAX_PENDING;a.pending_count--;a.pending_bytes-=p.frame.bytes;a.stats.queue_depth=a.pending_count;}OSUnlockMutex(&a.lock);if(!p.frame.head)return false;if(!hal_nv2a_frame(plan,render,overlay,&p))p.errors++;bool video=p.frame.video;free_frame(&p.frame);OSLockMutex(&a.lock);a.stats.render_errors+=p.errors;if(!p.errors){a.stats.draws_presented+=p.draws;a.stats.yuv_draws_presented+=p.yuv_draws;if(video)a.video_frames++;}OSUnlockMutex(&a.lock);return !p.errors;}

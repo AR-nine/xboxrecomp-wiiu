@@ -3,6 +3,8 @@
 #include "xr_icall.h"
 #include "hal/xboxrecomp_adapter.h"
 #include "hal/pvideo.h"
+#include "hal/input_wiiu.h"
+#include "nv2a_backend_common.h"
 #include "xr_pvideo.h"
 #include "apu_xaudio2.h"
 #include <whb/proc.h>
@@ -84,9 +86,28 @@ static void render_test(void){
         for(unsigned i=0;i<4;i++){push(word((i==0||i==3)?60.f:540.f));push(word(i<2?60.f:400.f));push(0xffffffff);push(word((i==0||i==3)?0.f:1.f));push(word(i<2?0.f:1.f));}
         cmd(0x17fc,0);cmd(0x12c,0);cmd(0x130,0);
         CHECK(run());s=hal_xr_nv2a_stats();CHECK(s.accepted==5&&s.frames==5&&s.rejected==0);CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+        /* Linear packed YUY2 and UYVY: distinct row padding, pixel-space UVs,
+         * synthetic black/white/red pairs. Both must reach real GX2 draws. */
+        for(unsigned i=0;i<2;i++){
+            unsigned format=0x24+i;
+            const uint8_t yuy[4]={16,128,235,128},uyvy[4]={128,16,128,235};
+            const uint8_t *row=i?uyvy:yuy;uint32_t argb=0;
+            CHECK(nv2a_tex_decode_texel(format,row,0,NULL,0,&argb)&&argb==0xff000000);
+            CHECK(nv2a_tex_decode_texel(format,row,1,NULL,0,&argb)&&argb==0xffffffff);
+            CHECK(xr_memory_write(&mem,0x8700,row,4));
+            CHECK(xr_guest_store(&mem,0x8704,4,0xdeadbeef));
+            CHECK(xr_memory_write(&mem,0x8708,row,4));
+            pos=0x4000;cmd(0x1b00,0x8700);cmd(0x1b04,format<<8);cmd(0x1b10,8u<<16);cmd(0x1b1c,0x20002);
+            cmd(0x17fc,8);push(0x40000000u|(20u<<18)|0x1818);
+            for(unsigned j=0;j<4;j++){push(word((j==0||j==3)?60.f:540.f));push(word(j<2?60.f:400.f));push(0xffffffff);push(word((j==0||j==3)?0.f:2.f));push(word(j<2?0.f:2.f));}
+            cmd(0x17fc,0);cmd(0x12c,0);cmd(0x130,0);
+            CHECK(run());s=hal_xr_nv2a_stats();CHECK(s.accepted==6+i&&s.frames==6+i&&s.rejected==0);
+            CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+            CHECK(hal_xr_nv2a_stats().yuv_draws_presented==i+1);
+        }
         pos=0x4000;cmd(0x1e94,6);cmd(0x1ea0,135);CHECK(run()&&!xr_pb_faulted());
         pos=0x4000;cmd(0x17fc,5);cmd(0x1810,0x02000000);cmd(0x17fc,0);CHECK(!run()&&xr_pb_faulted());
-        CHECK(hal_xr_nv2a_stats().frames==5&&hal_xr_nv2a_stats().draws_presented==5);
+        CHECK(hal_xr_nv2a_stats().frames==7&&hal_xr_nv2a_stats().draws_presented==7);
         s=hal_xr_nv2a_stats();CHECK(s.probe_attempts>0&&s.probe_attempts<=4);if(report)fprintf(report,"probe_readable=%u probe_samples=%u probe_changed=%u probe_nonblack=%u probe_nonuniform=%u probe_hash=%08x\n",s.probe_ok,s.probe.samples,s.probe.changed,s.probe.nonblack,s.probe.nonuniform,s.probe.hash);
         /* Synthetic YUY2: two rows, padded stride; base and offset distinct.
          * 0x8900 is BASE0, 0x8700 is the hardware buffer doorbell. */
@@ -188,4 +209,17 @@ static void icall_test(const char *root){
     xr_thread_guest_destroy(&tls);
 done:xr_thread_guest_destroy(&a);xr_thread_guest_destroy(&b);xr_icall_destroy(table);xr_nt_destroy(nt);xr_pages_destroy(pages);
 }
-int main(void){WHBProcInit();if(!WHBMountSdCard()){WHBProcShutdown();return 2;}const char *root=WHBGetSdCardMountPath();char path[512];snprintf(path,sizeof path,"%s/xr-connected-subset.txt",root);report=fopen(path,"w");CHECK(xr_memory_init(&mem));if(mem.ram){render_test();audio_test();adpcm_test();icall_test(root);xr_memory_shutdown(&mem);}if(report){fprintf(report,"checks=%u\nfail=%u\n",checks,fail);fclose(report);}WHBUnmountSdCard();WHBProcShutdown();return fail?1:0;}
+static void input_latch_test(void){
+    HalButtonLatch l={0};
+    hal_button_latch_update(&l,HAL_INPUT_A,0);
+    hal_button_latch_update(&l,0,0);
+    CHECK(hal_button_latch_read(&l)==HAL_INPUT_A);
+    CHECK(hal_button_latch_read(&l)==0);
+    hal_button_latch_update(&l,0,HAL_INPUT_START);
+    CHECK(hal_button_latch_read(&l)==HAL_INPUT_START);
+    CHECK(hal_button_latch_read(&l)==0);
+    hal_button_latch_update(&l,HAL_INPUT_A|HAL_INPUT_START,0);
+    CHECK(hal_button_latch_read(&l)==3&&hal_button_latch_read(&l)==3);
+    hal_button_latch_update(&l,0,0);CHECK(hal_button_latch_read(&l)==0);
+}
+int main(void){WHBProcInit();if(!WHBMountSdCard()){WHBProcShutdown();return 2;}const char *root=WHBGetSdCardMountPath();char path[512];snprintf(path,sizeof path,"%s/xr-connected-subset.txt",root);report=fopen(path,"w");CHECK(xr_memory_init(&mem));if(mem.ram){input_latch_test();render_test();audio_test();adpcm_test();icall_test(root);xr_memory_shutdown(&mem);}if(report){fprintf(report,"checks=%u\nfail=%u\n",checks,fail);fclose(report);}WHBUnmountSdCard();WHBProcShutdown();return fail?1:0;}

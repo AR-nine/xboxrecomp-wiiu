@@ -18,6 +18,7 @@ static const struct nv2a_pb_backend *backend;
 static XrMemory *mem;static NV2AState *device;
 static bool fault,texture_enabled,texture_offset_set,texture_format_supported,flip_armed;
 static unsigned matrix_mask;
+static bool texture_seen[256];
 static uint32_t inline_attr_mask;
 static float matrix[4][4];
 static float as_float(uint32_t u);
@@ -336,6 +337,7 @@ static bool transform(uint32_t *p,unsigned size){float q[4]={as_float(p[0]),as_f
     for(unsigned i=0;i<3;i++){float t=o[i]/o[3];if(!isfinite(t))return false;p[i]=as_word(t);}if(size==4)p[3]=as_word(1.f/o[3]);return true;}
 static bool texture_span(void){uint32_t w=g.tex.width,h=g.tex.height;if(!w||!h||w>4096||h>4096)return false;
     uint64_t row,rows=h;if(g.tex.color==6||g.tex.color==0x12){row=(uint64_t)w*4;if(g.tex.color==0x12){if(g.tex.pitch<row)return false;row=g.tex.pitch;}}
+    else if(g.tex.color==0x24||g.tex.color==0x25){row=((uint64_t)w+1)/2*4;if(g.tex.pitch<row)return false;row=g.tex.pitch;}
     else if(g.tex.color==12||g.tex.color==14||g.tex.color==15){row=((w+3)/4)*(g.tex.color==12?8u:16u);rows=(h+3)/4;}else return false;
     uint64_t bytes=row*rows;return bytes<=XR_RAM_BYTES&&xr_ram_span(mem,g.tex.offset,(size_t)bytes)!=NULL;
 }
@@ -435,6 +437,7 @@ static bool emit(const Subchannel *s){
         }
         d.prim=NV_PRIM_TRIANGLES;d.idx=quad_indices;d.idx_count=g.idx_count/4*6;
     }
+    if(g.tex.valid&&!texture_seen[g.tex.color]){texture_seen[g.tex.color]=true;xr_telemetry_note("telemetry=nv2a_texture_draw format=%02x width=%u height=%u pitch=%u offset=%08x filter=%08x",g.tex.color,g.tex.width,g.tex.height,g.tex.pitch,g.tex.offset,g.tex.filter);}
     backend->on_draw(&d);g.draws++;return true;
 }
 static bool add_index(uint32_t i){if(!g.prim||g.inline_count||i>65535||g.idx_count>=NV_MAX_INDICES)return false;g.idx[g.idx_count++]=(uint16_t)i;return true;}
@@ -544,7 +547,7 @@ static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
     case 0x1b00:if(!addr(p))return false;g.tex.offset=p;texture_offset_set=true;return true;
     case 0x1b04:g.tex.color=(p>>8)&255;g.tex.width=g.tex.height=0;
         texture_format_supported=!(p&4)&&((p>>16)&15)<=1&&((p>>4)&15)<=2;
-        if(g.tex.color==6||g.tex.color==12||g.tex.color==14||g.tex.color==15){g.tex.width=1u<<((p>>20)&15);g.tex.height=1u<<((p>>24)&15);}else if(g.tex.color!=0x12)texture_format_supported=false;return true;
+        if(g.tex.color==6||g.tex.color==12||g.tex.color==14||g.tex.color==15){g.tex.width=1u<<((p>>20)&15);g.tex.height=1u<<((p>>24)&15);}else if(g.tex.color!=0x12&&g.tex.color!=0x24&&g.tex.color!=0x25)texture_format_supported=false;return true;
     case 0x1b08:g.tex.addr_u=p&15;g.tex.addr_v=(p>>8)&15;return true;
     case 0x1b0c:texture_enabled=(p&(1u<<30))!=0;return true;
     case 0x1b10:g.tex.pitch=p>>16;return true;
@@ -677,7 +680,7 @@ static bool method(void *ctx,uint32_t sub,uint32_t m,uint32_t p){
 }
 static XrPbResult execute(uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words,bool relative){if(words)*words=0;if(!device||fault)return XR_PB_SINK_REJECTED;uint32_t n=0;XrPbResult r=relative?xr_nv2a_walk_dma(device,mem,lo,hi,get,put,budget,&n):xr_nv2a_walk(device,mem,lo,hi,get,put,budget,&n);if(words)*words=n;if(r)fault=true;return r;}
 static XrPbResult dma_execute(void *ctx,uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t *words,bool relative){(void)ctx;return execute(lo,hi,get,put,65536,words,relative);}
-bool xr_pb_init(XrMemory *m,NV2AState *gpu){if(mem||!m||!m->ram||!gpu)return false;mem=m;device=gpu;memset(&g,0,sizeof g);memset(&v,0,sizeof v);for(unsigned i=0;i<16;i++)v.inl[i][3]=1.f;memset(subs,0,sizeof subs);channel=xr_nv2a_channel(gpu);kelvin_bound=false;kelvin_instance=kelvin_sub=dma_bind_logs=0;memset(matrix,0,sizeof matrix);for(unsigned i=0;i<4;i++)matrix[i][i]=1;matrix_mask=inline_attr_mask=0;fault=texture_enabled=texture_offset_set=texture_format_supported=flip_armed=false;xr_nv2a_set_method_sink(gpu,method,NULL);xr_nv2a_set_dma_sink(gpu,dma_execute,NULL);return true;}
+bool xr_pb_init(XrMemory *m,NV2AState *gpu){if(mem||!m||!m->ram||!gpu)return false;mem=m;device=gpu;memset(texture_seen,0,sizeof texture_seen);memset(&g,0,sizeof g);memset(&v,0,sizeof v);for(unsigned i=0;i<16;i++)v.inl[i][3]=1.f;memset(subs,0,sizeof subs);channel=xr_nv2a_channel(gpu);kelvin_bound=false;kelvin_instance=kelvin_sub=dma_bind_logs=0;memset(matrix,0,sizeof matrix);for(unsigned i=0;i<4;i++)matrix[i][i]=1;matrix_mask=inline_attr_mask=0;fault=texture_enabled=texture_offset_set=texture_format_supported=flip_armed=false;xr_nv2a_set_method_sink(gpu,method,NULL);xr_nv2a_set_dma_sink(gpu,dma_execute,NULL);return true;}
 void xr_pb_shutdown(void){if(device){xr_nv2a_set_dma_sink(device,NULL,NULL);xr_nv2a_set_method_sink(device,NULL,NULL);}stencil_reset();device=NULL;mem=NULL;backend=NULL;}
 bool xr_pb_faulted(void){return fault;}
 XrPbResult xr_pb_execute(uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words){uint32_t n=0;XrPbResult r=execute(lo,hi,get,put,budget,&n,false);if(words)*words=n;xr_telemetry_nv_walk(r,n);return r;}

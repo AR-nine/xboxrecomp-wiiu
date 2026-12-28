@@ -1359,3 +1359,8 @@ Cemu 2.6: 7529/7529 checks, all eleven suites.
 
 Limited persistent S16 mono/stereo SSL DMA path mixes bounded 32-frame slices into AX; updates DMA cursor and hardware notifier only after accepted PCM. APU interrupt level 1 is aggregated with the existing cooperative IRQ pump. Rejects unsupported or invalid descriptors; no fabricated XMEDIAPACKET status or DSP effects. Contract checks failed sink, PCM copy, completion and interrupt ACK.
 Cemu 2.6: 7574/7574 checks, all eleven suites.
+
+### Renderer bring-up iteration 12
+
+Kelvin linear YUY2/UYVY uploads use validated pitch, BT.601 RGBA8 snapshots, and texel-coordinate normalization. First texture-format diagnostic and presented YUV draw count. HAL VPAD/KPAD reads are serialized and rate limited to 4 ms with independent A/Start latch; guest OHCI/XInput delivery is not implemented. Generated C already uses -O2 without LTO.
+Cemu 2.6: 7598/7598 checks, all eleven suites.

@@ -17,6 +17,17 @@ typedef struct {
     const KPADStatus *kpad;
 } HalPlayerInput;
 
+/* Normalized Xbox-style A/Start bits, independent from GX2.
+ * Latch captures transitions until a consumer reads, even after release. */
+enum { HAL_INPUT_A=1, HAL_INPUT_START=2 };
+typedef struct { uint32_t held,pending; } HalButtonLatch;
+static inline void hal_button_latch_update(HalButtonLatch *l,uint32_t held,uint32_t pressed){
+    l->pending|=(held&~l->held)|pressed;l->held=held;
+}
+static inline uint32_t hal_button_latch_read(HalButtonLatch *l){
+    uint32_t result=l->held|l->pending;l->pending=0;return result;
+}
+bool hal_input_read_buttons(unsigned kpad_channel,HalPadSource source,uint32_t *buttons);
 void hal_input_init(void);
 void hal_input_shutdown(void);
 HalInputSnapshot hal_input_poll(unsigned kpad_channel);
