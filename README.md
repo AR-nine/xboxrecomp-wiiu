@@ -32,11 +32,15 @@ The original Xbox CPU code is translated **ahead of time** to C and compiled to 
 | CPU ABI, memory | checked LE scalar lvalues, 64 MiB MEM2, mirrors, SSE/MMX/x87 subset, atomic helpers, CafeOS thread-specific contexts | not a complete x86 instruction/FP/atomic-order implementation; no desktop TLS binary ABI |
 | XBE / imports | checked section mapping, data-section reference and reload, BSS, entry decoding, thunk binding, initial TLS, sealed native dispatch, 158 callable kernel ordinals and 14 default-available data exports | one loaded image, no TLS callbacks, no arbitrary dynamically loaded code, no full Xbox kernel |
 | Kernel / VFS | handles, events, semaphores, wait, allocation, managed guest workers, initial suspended starts, recursive mutants, alerts, cooperative DPC queue, guest IRQL and interrupt synchronization, relative timers, typed device records, bounded IRP dispatch and packet queues, page permission checks, synchronous file/directory IO, D/T/U/Z mappings | no full driver/IRP stack or physical MMU, APC or forced thread cancellation; unsupported NT options rejected |
-| NV2A | ported register handlers, bounded pushbuffer walker/executor subset, decoded draw bridge, textures/BC1-3/Morton/mips, simple combiners | no full PFIFO scheduler, complete shader/combiner translation, IRQ delivery or arbitrary render state support |
+| NV2A | ported register handlers, bounded pushbuffer walker/executor subset, decoded draw bridge, bounded CPU vertex-program evaluation, FLOAT2/inline vertices, clipped draws and channel masks, textures/BC1-3/Morton/mips, restricted exact combiners | no full PFIFO scheduler, complete shader/combiner translation, IRQ delivery or arbitrary render state support |
 | Audio | stereo PCM16 queue and AX, bounded voice mix/ADPCM decode helpers, media callback interface | no complete MCPX DSP/APU model; no built-in music library implementation or title soundtrack hooks |
 | Input/display | native TV + DRC, VPAD/KPAD, dual-display state, touch routing | second camera/semantic split-screen and media transport require explicit application integration; not inferred from guest data |
 
 `XR_FULL_KERNEL` is explicitly `FALSE`; `-DXR_REQUIRE_FULL_KERNEL=ON` rejects the bundled partial core. No claim that arbitrary Xbox programs, production titles, or all commercial games boot. Real Wii U hardware testing is still needed.
+
+### Renderer bring-up (Cemu 2.6)
+
+The connected contracts use synthetic vertex data and BC3 blocks, covering screen-space FLOAT2, program-mode outputs, a nonzero clip origin, RGB-only writes, alpha blending, partial clears, and equivalent register-combiner expressions. The final regression passed 7,401 checks across 11 suites. In an external-title integration run the NV2A executor consumed 92 pushbuffers and 23,977 methods with zero rejected methods. The GX2 adapter accepted 126 draws, presented 21 frames containing 60 guest draws in total, dropped 23 frames due to queue pressure, and reported no render errors. These are command/fence-level observations, not proof of pixel correctness: the optional linear GX2 color-target readback remained unchanged in Cemu (four attempts, 576 sampled pixels each). No screenshot or game assets are included. Additional hardware MMIO and kernel compatibility work remains; full gameplay and real hardware are not validated.
 
 ## Repository layout
 
