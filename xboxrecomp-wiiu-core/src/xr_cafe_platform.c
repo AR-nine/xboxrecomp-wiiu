@@ -85,8 +85,7 @@ static XrMmioDevice *region_device(XrMemory *m,XrMmioRegion r){
 }
 bool xr_memory_bind_device(XrMemory *m,XrMmioRegion r,XrMmioDevice d){XrMmioDevice *dst=region_device(m,r);if(!dst)return false;*dst=d;return true;}
 static XrMmioDevice *device(XrMemory *m,uint32_t a,unsigned n,uint32_t *off){
-    if(a&(n-1))return NULL;
-    const MmioRange *r=mmio_range(a,n);if(!r)return NULL;*off=a-r->base;return region_device(m,r->region);
+    const MmioRange *r=mmio_range(a,n);if(!r||(r->region!=XR_MMIO_NV2A&&(a&(n-1))))return NULL;*off=a-r->base;return region_device(m,r->region);
 }
 bool xr_guest_load(XrMemory *m,uint32_t a,unsigned n,uint64_t *value){
     if(!m||!value||!size_ok(n))return false;

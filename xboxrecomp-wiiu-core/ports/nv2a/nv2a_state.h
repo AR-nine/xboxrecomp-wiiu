@@ -8,11 +8,12 @@
  * Full PGRAPH integration comes in Phase 3-4.
  */
 
-#ifndef XR_NV2A_STATE_H
-#define XR_NV2A_STATE_H
+#ifndef BURNOUT3_NV2A_STATE_H
+#define BURNOUT3_NV2A_STATE_H
 
 #include "qemu_shim.h"
 #include "nv2a_regs.h"
+#include "xr_nv2a_port.h"
 
 /* Debug macros from xemu's debug.h */
 #ifndef DEBUG_NV2A
@@ -81,6 +82,10 @@ typedef struct NV2AState {
     bool (*method_sink)(void *,uint32_t,uint32_t,uint32_t);
     void *method_context;
     bool irq_asserted;
+    uint32_t *mmio_shadow;
+    uint64_t clock_start_ns,last_vblank_frame;
+    XrPbResult (*dma_sink)(void *,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t *);
+    void *dma_context;
 
     VGACommonState vga;
     GraphicHwOps hw_ops;
@@ -98,6 +103,7 @@ typedef struct NV2AState {
     struct {
         uint32_t pending_interrupts;
         uint32_t enabled_interrupts;
+        uint32_t enable;
     } pmc;
 
     struct {
@@ -234,4 +240,4 @@ void nv2a_mmio_write(NV2AState *d, hwaddr addr, uint64_t val, unsigned int size)
 /* Get the global NV2A state instance */
 NV2AState *nv2a_get_state(void);
 
-#endif /* XR_NV2A_STATE_H */
+#endif /* BURNOUT3_NV2A_STATE_H */

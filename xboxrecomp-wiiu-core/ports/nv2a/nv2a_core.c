@@ -18,6 +18,16 @@
 static NV2AState *g_nv2a = NULL;
 static MemoryRegion g_vram_region;
 static MemoryRegion g_ramin_region;
+#define MMIO_BYTES 0x01000000u
+#define PRAMIN_BASE 0x00700000u
+#define USER_BASE 0x00800000u
+#define XR_PGRAPH_STATUS 0x700u
+static uint32_t shadow_read(NV2AState *d,uint32_t a){return d->mmio_shadow[a/4];}
+static void shadow_write(NV2AState *d,uint32_t a,uint32_t v){d->mmio_shadow[a/4]=v;}
+static void pcrtc_update(NV2AState *d);
+static bool bus_read(void *ctx,uint32_t a,unsigned n,uint64_t *v);
+static bool bus_write(void *ctx,uint32_t a,unsigned n,uint64_t v);
+
 
 NV2AState *nv2a_get_state(void) {
     return g_nv2a;
@@ -107,18 +117,19 @@ uint64_t pmc_read(void *opaque, hwaddr addr, unsigned int size)
 
     uint64_t r = 0;
     switch (addr) {
+    case NV_PMC_ENABLE:r=d->pmc.enable;break;
     case NV_PMC_BOOT_0:
         /* NV2A, A03, Rev 0 */
         r = 0x02A000A3;
         break;
     case NV_PMC_INTR_0:
-        r = d->pmc.pending_interrupts;
+        pcrtc_update(d);r = d->pmc.pending_interrupts;
         break;
     case NV_PMC_INTR_EN_0:
         r = d->pmc.enabled_interrupts;
         break;
     default:
-        break;
+        r=shadow_read(d,0x0u+(uint32_t)addr);break;
     }
 
     nv2a_reg_log_read(NV_PMC, addr, size, r);
@@ -132,6 +143,8 @@ void pmc_write(void *opaque, hwaddr addr, uint64_t val, unsigned int size)
     nv2a_reg_log_write(NV_PMC, addr, size, val);
 
     switch (addr) {
+    case NV_PMC_BOOT_0:break;
+    case NV_PMC_ENABLE:d->pmc.enable=(uint32_t)val;break;
     case NV_PMC_INTR_0:
         d->pmc.pending_interrupts &= ~val;
         nv2a_update_irq(d);
@@ -141,7 +154,7 @@ void pmc_write(void *opaque, hwaddr addr, uint64_t val, unsigned int size)
         nv2a_update_irq(d);
         break;
     default:
-        break;
+        shadow_write(d,0x0u+(uint32_t)addr,(uint32_t)val);break;
     }
 }
 
@@ -166,7 +179,7 @@ uint64_t pbus_read(void *opaque, hwaddr addr, unsigned int size)
         r = pci_get_long(d->config + PCI_CLASS_REVISION);
         break;
     default:
-        break;
+        r=shadow_read(s,0x1000u+(uint32_t)addr);break;
     }
 
     nv2a_reg_log_read(NV_PBUS, addr, size, r);
@@ -185,7 +198,7 @@ void pbus_write(void *opaque, hwaddr addr, uint64_t val, unsigned int size)
         pci_set_long(d->config + PCI_COMMAND, val);
         break;
     default:
-        break;
+        shadow_write(s,0x1000u+(uint32_t)addr,(uint32_t)val);break;
     }
 }
 
@@ -221,6 +234,7 @@ uint64_t ptimer_read(void *opaque, hwaddr addr, unsigned int size)
     case NV_PTIMER_DENOMINATOR:
         r = d->ptimer.denominator;
         break;
+    case NV_PTIMER_ALARM_0:r=d->ptimer.alarm_time;break;
     case NV_PTIMER_TIME_0:
         r = (ptimer_get_clock(d) & 0x7ffffff) << 5;
         break;
@@ -228,7 +242,7 @@ uint64_t ptimer_read(void *opaque, hwaddr addr, unsigned int size)
         r = (ptimer_get_clock(d) >> 27) & 0x1fffffff;
         break;
     default:
-        break;
+        r=shadow_read(d,0x9000u+(uint32_t)addr);break;
     }
 
     nv2a_reg_log_read(NV_PTIMER, addr, size, r);
@@ -256,11 +270,12 @@ void ptimer_write(void *opaque, hwaddr addr, uint64_t val, unsigned int size)
     case NV_PTIMER_NUMERATOR:
         d->ptimer.numerator = val;
         break;
+    case NV_PTIMER_TIME_0:case NV_PTIMER_TIME_1:break;
     case NV_PTIMER_ALARM_0:
         d->ptimer.alarm_time = val;
         break;
     default:
-        break;
+        shadow_write(d,0x9000u+(uint32_t)addr,(uint32_t)val);break;
     }
 }
 
@@ -296,6 +311,7 @@ void pfb_write(void *opaque, hwaddr addr, uint64_t val, unsigned int size)
     nv2a_reg_log_write(NV_PFB, addr, size, val);
 
     switch (addr) {
+    case NV_PFB_CSTATUS:case NV_PFB_WBC:break;
     default:
         d->pfb.regs[addr] = val;
         break;
@@ -306,6 +322,15 @@ void pfb_write(void *opaque, hwaddr addr, uint64_t val, unsigned int size)
  * PCRTC - CRT controller (from xemu pcrtc.c)
  * ============================================================ */
 
+/* Approximate 60 Hz, 525-line raster; one vblank latch per frame.
+ * This models polling, not actual interrupt delivery or display timings. */
+static void pcrtc_update(NV2AState *d){
+    uint64_t elapsed=xr_monotonic_ns()-d->clock_start_ns;
+    uint64_t lines=muldiv64(elapsed,31500,1000000000);
+    d->pcrtc.raster=(uint32_t)(lines%525);
+    uint64_t vblank=(lines+45)/525;
+    if(vblank>d->last_vblank_frame){d->last_vblank_frame=vblank;d->pcrtc.pending_interrupts|=NV_PCRTC_INTR_0_VBLANK;nv2a_update_irq(d);}
+}
 uint64_t pcrtc_read(void *opaque, hwaddr addr, unsigned int size)
 {
     NV2AState *d = (NV2AState *)opaque;
@@ -313,7 +338,7 @@ uint64_t pcrtc_read(void *opaque, hwaddr addr, unsigned int size)
     uint64_t r = 0;
     switch (addr) {
     case NV_PCRTC_INTR_0:
-        r = d->pcrtc.pending_interrupts;
+        pcrtc_update(d);r = d->pcrtc.pending_interrupts;
         break;
     case NV_PCRTC_INTR_EN_0:
         r = d->pcrtc.enabled_interrupts;
@@ -322,10 +347,10 @@ uint64_t pcrtc_read(void *opaque, hwaddr addr, unsigned int size)
         r = d->pcrtc.start;
         break;
     case NV_PCRTC_RASTER:
-        r = d->pcrtc.raster++;
+        pcrtc_update(d);r = d->pcrtc.raster;
         break;
     default:
-        break;
+        r=shadow_read(d,0x600000u+(uint32_t)addr);break;
     }
 
     nv2a_reg_log_read(NV_PCRTC, addr, size, r);
@@ -339,8 +364,9 @@ void pcrtc_write(void *opaque, hwaddr addr, uint64_t val, unsigned int size)
     nv2a_reg_log_write(NV_PCRTC, addr, size, val);
 
     switch (addr) {
+    case NV_PCRTC_RASTER:break;
     case NV_PCRTC_INTR_0:
-        d->pcrtc.pending_interrupts &= ~val;
+        pcrtc_update(d);d->pcrtc.pending_interrupts &= ~val;
         nv2a_update_irq(d);
         break;
     case NV_PCRTC_INTR_EN_0:
@@ -352,7 +378,7 @@ void pcrtc_write(void *opaque, hwaddr addr, uint64_t val, unsigned int size)
         d->pcrtc.start = val;
         break;
     default:
-        break;
+        shadow_write(d,0x600000u+(uint32_t)addr,(uint32_t)val);break;
     }
 }
 
@@ -407,11 +433,9 @@ uint64_t pramdac_read(void *opaque, hwaddr addr, unsigned int size)
         r = d->pramdac.fp_hvalid_end;
         break;
     default:
-        break;
+        r=shadow_read(d,0x680000u+(uint32_t)addr);break;
     }
 
-    /* Handle unaligned access */
-    r >>= 32 - 8 * size - 8 * (addr & 3);
 
     nv2a_reg_log_read(NV_PRAMDAC, addr, size, r);
     return r;
@@ -425,6 +449,7 @@ void pramdac_write(void *opaque, hwaddr addr, uint64_t val, unsigned int size)
     nv2a_reg_log_write(NV_PRAMDAC, addr, size, val);
 
     switch (addr) {
+    case NV_PRAMDAC_PLL_TEST_COUNTER:break;
     case NV_PRAMDAC_NVPLL_COEFF:
         d->pramdac.core_clock_coeff = val;
 
@@ -470,7 +495,7 @@ void pramdac_write(void *opaque, hwaddr addr, uint64_t val, unsigned int size)
         d->pramdac.fp_hvalid_end = val;
         break;
     default:
-        break;
+        shadow_write(d,0x680000u+(uint32_t)addr,(uint32_t)val);break;
     }
 }
 
@@ -500,7 +525,7 @@ void pvideo_write(void *opaque, hwaddr addr, uint64_t val, unsigned int size)
 uint64_t pgraph_read(void *opaque, hwaddr addr, unsigned int size)
 {
     NV2AState *d = (NV2AState *)opaque;
-    uint64_t r = d->pgraph.regs[addr];
+    uint64_t r=addr==NV_PGRAPH_INTR?d->pgraph.pending_interrupts:addr==NV_PGRAPH_INTR_EN?d->pgraph.enabled_interrupts:addr==XR_PGRAPH_STATUS?0:d->pgraph.regs[addr];
     nv2a_reg_log_read(NV_PGRAPH, addr, size, r);
     return r;
 }
@@ -509,7 +534,9 @@ void pgraph_write(void *opaque, hwaddr addr, uint64_t val, unsigned int size)
 {
     NV2AState *d = (NV2AState *)opaque;
     nv2a_reg_log_write(NV_PGRAPH, addr, size, val);
-    d->pgraph.regs[addr] = val;
+    switch(addr){case NV_PGRAPH_INTR:d->pgraph.pending_interrupts&=~val;nv2a_update_irq(d);break;
+    case NV_PGRAPH_INTR_EN:d->pgraph.enabled_interrupts=(uint32_t)val;nv2a_update_irq(d);break;
+    case XR_PGRAPH_STATUS:break;default:d->pgraph.regs[addr]=(uint32_t)val;break;}
 }
 
 /* ============================================================
@@ -613,6 +640,7 @@ uint64_t pfifo_read(void *opaque, hwaddr addr, unsigned int size)
 
     uint64_t r = 0;
     switch (addr) {
+    case NV_PFIFO_CACHE1_STATUS:r=d->pfifo.regs[NV_PFIFO_CACHE1_DMA_GET]==d->pfifo.regs[NV_PFIFO_CACHE1_DMA_PUT]?NV_PFIFO_CACHE1_STATUS_LOW_MARK:0;break;
     case NV_PFIFO_INTR_0:
         r = d->pfifo.pending_interrupts;
         break;
@@ -635,6 +663,7 @@ void pfifo_write(void *opaque, hwaddr addr, uint64_t val, unsigned int size)
     nv2a_reg_log_write(NV_PFIFO, addr, size, val);
 
     switch (addr) {
+    case NV_PFIFO_CACHE1_STATUS:break;
     case NV_PFIFO_INTR_0:
         d->pfifo.pending_interrupts &= ~val;
         nv2a_update_irq(d);
@@ -718,34 +747,13 @@ const NV2ABlockInfo blocktable[NV_NUM_BLOCKS] = {
  * MMIO dispatch (for VEH handler integration)
  * ============================================================ */
 
-uint64_t nv2a_mmio_read(NV2AState *d, hwaddr addr, unsigned int size)
-{
-    /* Find which block handles this address */
-    for (int i = 0; i < NV_NUM_BLOCKS; i++) {
-        if (!blocktable[i].name) continue;
-        if (addr >= blocktable[i].offset &&
-            addr < blocktable[i].offset + blocktable[i].size) {
-            hwaddr block_addr = addr - blocktable[i].offset;
-            return blocktable[i].ops.read(d, block_addr, size);
-        }
-    }
-    NV2A_DPRINTF("MMIO read unmapped: addr=0x%llx\n", (unsigned long long)addr);
-    return 0;
+/* Legacy upstream entry points use the very same width-aware checked bus.
+ * The upstream ABI has no error return for an invalid address. */
+uint64_t nv2a_mmio_read(NV2AState *d, hwaddr addr, unsigned int size){
+    uint64_t v=0;if(addr<MMIO_BYTES)bus_read(d,(uint32_t)addr,size,&v);return v;
 }
-
-void nv2a_mmio_write(NV2AState *d, hwaddr addr, uint64_t val, unsigned int size)
-{
-    for (int i = 0; i < NV_NUM_BLOCKS; i++) {
-        if (!blocktable[i].name) continue;
-        if (addr >= blocktable[i].offset &&
-            addr < blocktable[i].offset + blocktable[i].size) {
-            hwaddr block_addr = addr - blocktable[i].offset;
-            blocktable[i].ops.write(d, block_addr, val, size);
-            return;
-        }
-    }
-    NV2A_DPRINTF("MMIO write unmapped: addr=0x%llx val=0x%llx\n",
-                 (unsigned long long)addr, (unsigned long long)val);
+void nv2a_mmio_write(NV2AState *d, hwaddr addr,uint64_t val,unsigned int size){
+    if(addr<MMIO_BYTES)bus_write(d,(uint32_t)addr,size,val);
 }
 
 /* ============================================================
@@ -759,6 +767,10 @@ NV2AState *nv2a_init_standalone(uint8_t *vram_ptr, uint32_t vram_size,
 
     NV2AState *d = (NV2AState *)calloc(1, sizeof(NV2AState));
     if (!d) return NULL;
+    d->mmio_shadow=calloc(MMIO_BYTES/4,sizeof(uint32_t));if(!d->mmio_shadow){free(d);return NULL;}
+    d->clock_start_ns=xr_monotonic_ns();
+    d->pmc.enable=NV_PMC_ENABLE_PFIFO|NV_PMC_ENABLE_PGRAPH;
+    d->pgraph.regs[NV_PGRAPH_FIFO]=NV_PGRAPH_FIFO_ACCESS;
 
     /* Set up VRAM */
     g_vram_region.size = vram_size;
@@ -776,8 +788,11 @@ NV2AState *nv2a_init_standalone(uint8_t *vram_ptr, uint32_t vram_size,
     pci_set_long(d->parent_obj.config + PCI_CLASS_REVISION, 0x030000A1);
 
     /* Default PLL: 233 MHz core clock (Xbox default) */
-    d->pramdac.core_clock_coeff = 0x00011C01; /* n=0x1C, m=1, p=0 */
-    d->pramdac.core_clock_freq = NV2A_CRYSTAL_FREQ * 0x1C; /* ~233 MHz */
+    d->pramdac.core_clock_coeff = 0x00011C01; /* n=0x1C, m=1, p=1 */
+    d->pramdac.core_clock_freq = (uint64_t)NV2A_CRYSTAL_FREQ * 0x1C / 2; /* ~233 MHz */
+    /* Nominal 200 MHz memory and 27 MHz video PLLs, not sensed hardware. */
+    d->pramdac.memory_clock_coeff=0x00000c01;
+    d->pramdac.video_clock_coeff=0x00005132;
 
     /* Default timer divisors */
     d->ptimer.numerator = 1;
@@ -806,26 +821,67 @@ NV2AState *xr_nv2a_create(XrMemory *mem){
     NV2AState *d=nv2a_init_standalone(vram,XR_RAM_BYTES,ramin,1024*1024);
     if(!d){free(ramin);return NULL;}d->guest_memory=mem;return d;
 }
-void xr_nv2a_destroy(NV2AState *d){if(!d||d!=g_nv2a)return;free(d->ramin_ptr);free(d);g_nv2a=NULL;}
+void xr_nv2a_destroy(NV2AState *d){if(!d||d!=g_nv2a)return;free(d->ramin_ptr);free(d->mmio_shadow);free(d);g_nv2a=NULL;}
 void xr_nv2a_set_method_sink(NV2AState *d,XrNv2aMethodSink cb,void *ctx){if(d){d->method_sink=cb;d->method_context=ctx;}}
 bool xr_nv2a_method(NV2AState *d,uint32_t sub,uint32_t method,uint32_t value){
     if(!d||!d->method_sink||sub>=8||method>=0x2000||(method&3))return false;
     if(!d->method_sink(d->method_context,sub,method,value))return false;
     d->pgraph.regs[method/4]=value;return true;
 }
-static bool supported_word(uint32_t a,unsigned n){
-    if(n!=4||(a&3))return false;
-    for(unsigned i=0;i<NV_NUM_BLOCKS;i++){
-        const NV2ABlockInfo *b=&blocktable[i];if(!b->name||b->ops.read==nv2a_stub_read)continue;
-        if(a>=b->offset&&(uint64_t)a+4<=b->offset+b->size)return true;
-    }return false;
+void xr_nv2a_set_dma_sink(NV2AState *d,XrNv2aDmaSink sink,void *ctx){if(d){d->dma_sink=sink;d->dma_context=ctx;}}
+static bool active_user(NV2AState *d,uint32_t a){return a>=USER_BASE&&a<USER_BASE+32*0x10000u&&((a-USER_BASE)>>16)==(d->pfifo.regs[NV_PFIFO_CACHE1_PUSH1]&31);}
+static bool user_alias(NV2AState *d,uint32_t a,uint32_t *reg){
+    if(!active_user(d,a))return false;
+    switch(a&0xffff){case NV_USER_DMA_PUT:*reg=NV_PFIFO_CACHE1_DMA_PUT;return true;case NV_USER_DMA_GET:*reg=NV_PFIFO_CACHE1_DMA_GET;return true;default:return false;}
 }
+static bool is_w1c(uint32_t a){return a==NV_PMC_INTR_0||a==0x2000+NV_PFIFO_INTR_0||a==0x9000+NV_PTIMER_INTR_0||a==0x400000+NV_PGRAPH_INTR||a==0x600000+NV_PCRTC_INTR_0;}
+static const NV2ABlockInfo *known(uint32_t a){
+    for(unsigned i=0;i<NV_NUM_BLOCKS;i++){const NV2ABlockInfo *b=&blocktable[i];if(b->name&&b->ops.read!=nv2a_stub_read&&a>=b->offset&&(uint64_t)a+4<=b->offset+b->size)return b;}return NULL;
+}
+static uint32_t word_read(NV2AState *d,uint32_t a){
+    uint32_t reg;if(user_alias(d,a,&reg))return d->pfifo.regs[reg];
+    if(a>=PRAMIN_BASE&&a<PRAMIN_BASE+memory_region_size(&d->ramin))return ldl_le_p(d->ramin_ptr+a-PRAMIN_BASE);
+    const NV2ABlockInfo *b=known(a);return b?(uint32_t)b->ops.read(d,a-b->offset,4):shadow_read(d,a);
+}
+static void word_write(NV2AState *d,uint32_t a,uint32_t v){
+    uint32_t reg;if(user_alias(d,a,&reg)){d->pfifo.regs[reg]=v;return;}
+    if(a>=PRAMIN_BASE&&a<PRAMIN_BASE+memory_region_size(&d->ramin)){stl_le_p(d->ramin_ptr+a-PRAMIN_BASE,v);return;}
+    const NV2ABlockInfo *b=known(a);if(b)b->ops.write(d,a-b->offset,v,4);else shadow_write(d,a,v);
+}
+static bool kick_reg(NV2AState *d,uint32_t a){uint32_t reg;if(user_alias(d,a,&reg))return reg==NV_PFIFO_CACHE1_DMA_PUT;
+    return a==0x2000+NV_PFIFO_CACHE1_DMA_PUT||a==0x2000+NV_PFIFO_CACHE1_PUSH0||a==0x2000+NV_PFIFO_CACHE1_PUSH1||a==0x2000+NV_PFIFO_CACHE1_DMA_PUSH||a==0x2000+NV_PFIFO_CACHE1_PULL0||a==0x400000+NV_PGRAPH_FIFO||a==NV_PMC_ENABLE;}
+static void dma_kick(NV2AState *d){
+    uint32_t *r=d->pfifo.regs,get=r[NV_PFIFO_CACHE1_DMA_GET],put=r[NV_PFIFO_CACHE1_DMA_PUT];
+    if(!d->dma_sink||get==put||(r[NV_PFIFO_CACHE1_DMA_STATE]&NV_PFIFO_CACHE1_DMA_STATE_ERROR)||
+       !(d->pmc.enable&NV_PMC_ENABLE_PFIFO)||!(d->pmc.enable&NV_PMC_ENABLE_PGRAPH)||
+       !(r[NV_PFIFO_CACHE1_PUSH0]&NV_PFIFO_CACHE1_PUSH0_ACCESS)||!(r[NV_PFIFO_CACHE1_PUSH1]&NV_PFIFO_CACHE1_PUSH1_MODE)||
+       !(r[NV_PFIFO_CACHE1_DMA_PUSH]&NV_PFIFO_CACHE1_DMA_PUSH_ACCESS)||!(r[NV_PFIFO_CACHE1_PULL0]&NV_PFIFO_CACHE1_PULL0_ACCESS)||!(d->pgraph.regs[NV_PGRAPH_FIFO]&NV_PGRAPH_FIFO_ACCESS))return;
+    uint32_t instance=(r[NV_PFIFO_CACHE1_DMA_INSTANCE]&0xffff)*16;
+    DMAObject dma=nv_dma_load(d,instance);uint64_t bytes=dma.limit+1,base=dma.address;
+    XrPbResult result=XR_PB_BAD_ADDRESS;uint32_t words=0;
+    /* Only a linear RAM DMA object, no tile/PCI/AGP, no unvalidated host pointers. */
+    if((dma.dma_class==NV_DMA_FROM_MEMORY_CLASS||dma.dma_class==NV_DMA_IN_MEMORY_CLASS)&&dma.dma_target==0&&
+       base<XR_RAM_BYTES&&bytes<=XR_RAM_BYTES-base&&bytes>=4&&!(base&3)&&!(bytes&3)&&get<=bytes&&put<=bytes&&!(get&3)&&!(put&3))
+        result=d->dma_sink(d->dma_context,(uint32_t)base,(uint32_t)(base+bytes),(uint32_t)(base+get),(uint32_t)(base+put),&words);
+    if(result==XR_PB_DONE)r[NV_PFIFO_CACHE1_DMA_GET]=put;
+    else {SET_MASK(r[NV_PFIFO_CACHE1_DMA_STATE],NV_PFIFO_CACHE1_DMA_STATE_ERROR,result==XR_PB_BAD_ADDRESS?NV_PFIFO_CACHE1_DMA_STATE_ERROR_PROTECTION:NV_PFIFO_CACHE1_DMA_STATE_ERROR_RESERVED_CMD);d->pfifo.pending_interrupts|=NV_PFIFO_INTR_0_DMA_PUSHER;nv2a_update_irq(d);}
+}
+static bool valid_access(NV2AState *d,uint32_t a,unsigned n){return d&&(n==1||n==2||n==4||n==8)&&a<MMIO_BYTES&&n<=MMIO_BYTES-a;}
 static bool bus_read(void *ctx,uint32_t a,unsigned n,uint64_t *v){
-    NV2AState *d=ctx;if(!d||!v||!supported_word(a,n))return false;
-    qemu_mutex_lock(&d->pfifo.lock);*v=nv2a_mmio_read(d,a,n);qemu_mutex_unlock(&d->pfifo.lock);return true;
+    NV2AState *d=ctx;if(!v||!valid_access(d,a,n))return false;
+    qemu_mutex_lock(&d->pfifo.lock);uint64_t result=0;unsigned done=0;
+    while(done<n){uint32_t addr=a+done,aligned=addr&~3u;unsigned lane=addr&3,c=4-lane;if(c>n-done)c=n-done;
+        uint32_t mask=c==4?UINT32_MAX:(1u<<(8*c))-1;result|=(uint64_t)((word_read(d,aligned)>>(lane*8))&mask)<<(8*done);done+=c;}
+    *v=result;qemu_mutex_unlock(&d->pfifo.lock);return true;
 }
 static bool bus_write(void *ctx,uint32_t a,unsigned n,uint64_t v){
-    NV2AState *d=ctx;if(!d||!supported_word(a,n))return false;
-    qemu_mutex_lock(&d->pfifo.lock);nv2a_mmio_write(d,a,v,n);qemu_mutex_unlock(&d->pfifo.lock);return true;
+    NV2AState *d=ctx;if(!valid_access(d,a,n))return false;
+    qemu_mutex_lock(&d->pfifo.lock);unsigned done=0;bool kick=false;
+    while(done<n){uint32_t addr=a+done,aligned=addr&~3u;unsigned lane=addr&3,c=4-lane;if(c>n-done)c=n-done;
+        uint32_t mask=(c==4?UINT32_MAX:(1u<<(8*c))-1)<<(lane*8),part=((uint32_t)(v>>(8*done))<<(lane*8))&mask;
+        /* W1C must never clear latched bits in untouched byte lanes. */
+        word_write(d,aligned,is_w1c(aligned)||mask==UINT32_MAX?part:(word_read(d,aligned)&~mask)|part);kick|=kick_reg(d,aligned);done+=c;}
+    if(kick)dma_kick(d);
+    qemu_mutex_unlock(&d->pfifo.lock);return true;
 }
 XrMmioDevice xr_nv2a_bus(NV2AState *d){return (XrMmioDevice){d,bus_read,bus_write};}

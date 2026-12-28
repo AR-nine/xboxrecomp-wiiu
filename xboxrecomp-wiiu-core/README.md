@@ -814,3 +814,39 @@ Independent Cemu 2.6 regression: 5944/5944 across nine suites, including
 initial nonzero raw storage, thunk indirection for ordinals 40/156,
 monotonic read/explicit update, RAM mirrors, concurrent reader/updater,
 and multi-byte LE snapshots.
+
+### Width-aware NV2A register bus and bounded USER DMA
+
+The bound NV2A device accepts 1/2/4-byte transactions (also 8-byte split
+transactions) anywhere wholly inside FD000000-FDFFFFFF. Byte lanes and
+cross-word accesses use little-endian masks under the PFIFO mutex. W1C
+interrupt writes use only the written lanes, not a generic read/merge.
+Unmodeled words use private 16 MiB host shadow storage initialized to zero;
+this is not extra guest VRAM and has no hardware side effects. PRAMIN has
+its own checked LE backing. Both upstream MMIO entry points and CafeOS
+use the same bus. Out-of-window accesses still fail checked guest loads.
+
+PMC enable and IRQ aggregation, PFIFO status/control, PTIMER live time
+(using OSGetSystemTime and PLL divisors), PFB CSTATUS=64 MiB, PGRAPH IRQ/FIFO
+and synchronous idle status, PRAMDAC PLL/FP controls, and a nominal 60 Hz
+525-line PCRTC raster/vblank latch are modeled. PFIFO CACHE1_STATUS is
+FD003214 and DMA_STATE is FD003228. PLL values are nominal, not sensed
+video settings; no physical guest IRQ injection or accurate display timing.
+
+USER DMA_PUT aliases the selected channel's PFIFO PUT (GET aliases GET).
+A synchronous kick is gated by push/pull/engine enables and uses the
+CACHE1_DMA_INSTANCE PRAMIN descriptor, checked linear RAM target/class,
+base/limit and aligned offsets. Branch targets inside a DMA object are
+relative to its base; the existing explicit walker retains absolute
+branches. The bounded executor advances GET only on success; invalid
+addresses or unsupported methods latch PFIFO DMA error/IRQ and leave GET
+unchanged. The fixed-function subset still cannot do general object/context
+switches, tiled/PCI/AGP DMA, partial packet continuation, full PFIFO scheduling,
+GPU IRQ injection, or a full PGRAPH/shader implementation. The bus mutex
+serializes doorbells; explicit executor entry still requires owner serialization.
+
+Cemu 2.6 independent regression: 6072/6072 across ten suites, including
+PRAMDAC byte and cross-word accesses, CACHE1_STATUS/DMA_STATE, timer,
+physical bounds, W1C, DMA descriptor and relative jump. Default-main
+fixture now submits its synthetic render commands through USER DMA_PUT
+instead of a direct walker call; no production title assets were used.

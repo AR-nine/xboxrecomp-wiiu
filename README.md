@@ -264,3 +264,10 @@ skipped on ULONG wrap. HalDiskCachePartitionCount (40) reports the upstream
 retail count of 3 logical cache partitions. Other retail metadata keeps
 valid zero fields. Independent Cemu 2.6 regression: **5944/5944** across
 nine suites.
+
+NV2A now accepts width-aware LE MMIO across the 16 MiB aperture, including
+PRAMDAC/PFIFO byte accesses, W1C lane masks, live PTIMER and approximate
+PCRTC polling. USER DMA_PUT can invoke the bounded single-channel linear
+RAM DMA subset with validated PRAMIN descriptors. Unknown registers use
+private shadow storage, not full hardware behavior. Cemu 2.6 independent
+regression: **6072/6072** across ten suites.

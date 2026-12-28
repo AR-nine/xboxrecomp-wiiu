@@ -16,7 +16,9 @@ Original SHA-256 values:
 
 Changes: remove D3D11 method translator calls, native CafeOS thread/condition
 and timer shim, endian-safe PCI/DMA, checked RAMIN descriptors and DMA spans,
-register-only bus, explicit optional method sink and lifetime. Unimplemented
-upstream blocks remain unimplemented and the checked bus rejects them. The
+width-aware LE bus, explicit optional method/DMA sink and lifetime.
+Unmodeled register words now have zero-initialized private shadow storage.
+Single-channel linear DMA descriptors drive the bounded fixed-function
+executor subset through USER PUT; this is not a full PFIFO scheduler. The
 upstream `nv2a_pb_exec.c` is not ported here. No complete GPU/PGRAPH emulation
 or guest IRQ injection is claimed.
