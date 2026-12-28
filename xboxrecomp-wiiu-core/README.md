@@ -1244,3 +1244,8 @@ Cemu 2.6: 7313/7313 checks, all eleven suites.
 
 Port upstream VP configuration methods, SGE and SSL guest DMA tables, voice descriptor masked writes and HRTF coefficient storage. Log undocumented 0x2A0-0x2B0 setup register effects as unmodeled, retain their values only. Voice playback methods remain explicit failures.
 Cemu 2.6: 7320/7320 checks, all eleven suites.
+
+### AC97 bring-up iteration 1
+
+AC97 mixer and DMA bus-master registers, checked PCM playback, physical-alias KDPC initialization and release of guest-owned recursive critical sections on worker exit.
+Cemu 2.6: 7349/7349 checks, all eleven suites.

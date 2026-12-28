@@ -1017,6 +1017,11 @@ XrNtStatus xr_nt_thread_unregister(XrNt *nt,uint32_t key){
         if(o->u.thread.host!=OSGetCurrentThread()){st=XR_NT_ACCESS_DENIED;break;}
         if(o->u.thread.increment)OSSetThreadPriority(o->u.thread.host,o->u.thread.base);
         Object *mut=nt->owned_mutants;while(mut){Object *next=mut->u.mutant.next;if(mut->u.mutant.owner==o->u.thread.host)mutant_unlock_all(nt,mut,true);mut=next;}
+        /* Release only guest critical sections owned by this exiting host. */
+        for(Critical *c=nt->critical;c;c=c->next)if(c->owner==o->u.thread.host){
+            unsigned depth=c->depth;c->depth=0;c->owner=NULL;c->entrants-=depth;
+            while(depth--)OSUnlockMutex(&c->mutex);
+        }
         o->u.thread.done=true;o->u.thread.host=NULL;nt->running[i]=NULL;update_shadow(o);dispatch_locked(nt);drop_locked(o);st=XR_NT_OK;break;
     }}OSUnlockMutex(&nt->lock);return st;
 }
@@ -1039,12 +1044,20 @@ XrNtStatus xr_nt_thread_priority(XrNt *nt,uint32_t key,bool set,int32_t inc,int3
 
 /* Guest KDPC layout: type/inserted, LIST_ENTRY, routine/context/arguments.
  * Host queue is authoritative; guest linked-list pointers are not followed. */
+static bool dpc_address(uint32_t va,uint32_t *off){
+    if((va&3)||!((va>=4096&&va<XR_KERNEL_DATA_BASE)||
+        (va>=0x80000000u&&va<0x84000000u)))return false;
+    *off=va&(XR_RAM_BYTES-1);
+    return *off<=XR_KERNEL_DATA_BASE-28;
+}
 static Dpc *find_dpc(XrNt *nt,uint32_t va){
-    for(unsigned i=0;i<SLOTS;i++)if(nt->dpc[i].call.address==va)return va?&nt->dpc[i]:NULL;
+    uint32_t off;if(!dpc_address(va,&off))return NULL;
+    for(unsigned i=0;i<SLOTS;i++)if(nt->dpc[i].call.address&&
+        (nt->dpc[i].call.address&(XR_RAM_BYTES-1))==off)return &nt->dpc[i];
     return NULL;
 }
 XrNtStatus xr_nt_dpc_init(XrNt *nt,XrMemory *m,uint32_t va,uint32_t routine,uint32_t context){
-    if(!nt||!m||!va||(va&3)||va>XR_KERNEL_DATA_BASE-28||!routine||routine>=XR_KERNEL_DATA_BASE||!xr_ram_span(m,va,28))return XR_NT_INVALID_PARAMETER;
+    uint32_t off;if(!nt||!m||!dpc_address(va,&off)||!routine||routine>=XR_KERNEL_DATA_BASE||!xr_ram_span(m,va,28))return XR_NT_INVALID_PARAMETER;
     OSLockMutex(&nt->lock);XrNtStatus st=XR_NT_NO_MEMORY;
     if(nt->dpc_memory&&nt->dpc_memory!=m){st=XR_NT_INVALID_PARAMETER;goto done;}
     Dpc *d=find_dpc(nt,va);
@@ -1074,7 +1087,7 @@ bool xr_nt_dpc_remove(XrNt *nt,uint32_t va){
     OSLockMutex(&nt->lock);Dpc *d=find_dpc(nt,va);bool ok=false;
     if(d&&d->queued)for(unsigned i=0;i<nt->dpc_count;i++)if(nt->dpc_queue[i]==(unsigned)(d-nt->dpc)){
         memmove(nt->dpc_queue+i,nt->dpc_queue+i+1,--nt->dpc_count-i);
-        d->queued=false;xr_guest_store(nt->dpc_memory,va+2,1,0);ok=true;break;
+        d->queued=false;xr_guest_store(nt->dpc_memory,d->call.address+2,1,0);ok=true;break;
     }
     OSUnlockMutex(&nt->lock);return ok;
 }

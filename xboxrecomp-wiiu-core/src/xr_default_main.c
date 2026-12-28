@@ -5,6 +5,7 @@
 #include "xr_pb_exec.h"
 #include "xr_ohci.h"
 #include "xr_apu_mmio.h"
+#include "xr_ac97.h"
 #include "xr_worker_lifecycle.h"
 #include "hal/xboxrecomp_adapter.h"
 #include "apu_xaudio2.h"
@@ -56,7 +57,7 @@ static bool relative(const char *p){
 }
 int main(int argc,char **argv){
     (void)argc;(void)argv;const XrDefaultProgram *p=&xr_default_program;
-    XrMemory memory={0};XrXbeImage image={0};XrNt *nt=NULL;XrIcallTable *calls=NULL;NV2AState *gpu=NULL;XrOhci *ohci=NULL;XrApuMmio *apu=NULL;XrThread *worker=NULL;
+    XrMemory memory={0};XrXbeImage image={0};XrNt *nt=NULL;XrIcallTable *calls=NULL;NV2AState *gpu=NULL;XrOhci *ohci=NULL;XrApuMmio *apu=NULL;XrAc97 *ac97=NULL;XrThread *worker=NULL;
     WHBGfxShaderGroup shader={0};bool mounted=false,gx=false,input=false,ax=false,shader_ok=false,exec=false,backend=false;
     FILE *log=NULL,*file=NULL;int result=1,guest_status=1;unsigned frames=0,presented=0;
     char root[512],path[512],log_path[512];
@@ -110,6 +111,7 @@ int main(int argc,char **argv){
     backend=hal_xr_nv2a_register(&cfg);if(!backend){note(log,"error=nv2a_backend");goto cleanup;}
     xr_memory_bind(&memory,xr_nv2a_bus(gpu),(XrMmioDevice){0});
     apu=xr_apu_mmio_create(&memory);if(!apu){note(log,"error=apu_init");goto cleanup;}
+    ac97=xr_ac97_create(&memory,xa2_submit_samples);if(!ac97){note(log,"error=ac97_init");goto cleanup;}
     ohci=xr_ohci_create(&memory);if(!ohci){note(log,"error=ohci_init");goto cleanup;}note(log,"gx2=1 input=1 ax=1 nv2a_subset=1 ohci=1");
     XrImports imports={&memory,nt,image.pages};GuestJob job={&image,&imports,calls};
     uint64_t cache_partitions=0;xr_guest_load(&memory,xr_kernel_data_address(&memory,40),4,&cache_partitions);
@@ -129,7 +131,7 @@ int main(int argc,char **argv){
             HalInputSnapshot snapshot=hal_input_poll(0);
             HalFramePlan plan=hal_display_plan(&state);HalTouchEvent touch=hal_input_touch(&state,&snapshot);
             if(p->input)p->input(&snapshot,plan,touch,p->context);
-            hal_xr_audio_pump();
+            xr_ac97_tick(ac97);hal_xr_audio_pump();
             if(hal_xr_nv2a_present(plan,p->draw_extra,p->overlay,p->context))presented++;
             else if(!frames&&!hal_gx2_frame(plan,p->draw_extra,p->overlay,p->context))note(log,"error=gx2_initial_frame");
             if(!hal_gx2_healthy()){
@@ -163,6 +165,7 @@ cleanup:
     if(memory.ram)xr_memory_bind(&memory,(XrMmioDevice){0},(XrMmioDevice){0});
     if(ohci)xr_ohci_destroy(ohci);
     if(apu)xr_apu_mmio_destroy(apu);
+    if(ac97)xr_ac97_destroy(ac97);
     if(backend)hal_xr_nv2a_unregister();
     if(exec)xr_pb_shutdown();
     if(gpu)xr_nv2a_destroy(gpu);

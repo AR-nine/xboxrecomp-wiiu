@@ -1,6 +1,7 @@
 #include "xr_cafe_platform.h"
 #include "xr_ohci.h"
 #include "xr_apu_mmio.h"
+#include "xr_ac97.h"
 #include <whb/proc.h>
 #include <whb/sdcard.h>
 #include <string.h>
@@ -9,6 +10,7 @@ static bool rd(void *ctx,uint32_t off,unsigned n,uint64_t *v){if(ctx!=&reg||off!
 static bool wr(void *ctx,uint32_t off,unsigned n,uint64_t v){if(ctx!=&reg)return false;reg.off=off;reg.width=n;reg.value=v;reg.writes++;return true;}
 static OSMutex mutex;static int counter;
 static int worker(void *p){xr_mutex_lock(&mutex);counter+=*(int *)p;xr_mutex_unlock(&mutex);return 17;}
+static int pcm_frames;static int16_t pcm_first;static int pcm_submit(const int16_t *s,int n){pcm_first=s[0];pcm_frames+=n;return 1;}
 int main(void){WHBProcInit();unsigned checks=0,fail=0;
 #define CHECK(x) do{checks++;if(!(x))fail++;}while(0)
     XrMemory m={0};bool ready=xr_memory_init(&m);CHECK(ready);
@@ -49,6 +51,27 @@ int main(void){WHBProcInit();unsigned checks=0,fail=0;
             CHECK(xr_guest_store(&m,XR_APU_BASE+0x20304,4,0x12345678)&&xr_guest_load(&m,0x7084,4,&v)&&v==0x12345678);
             CHECK(!xr_guest_store(&m,XR_APU_BASE+0x20124,4,1)); /* VOICE_ON still requires execution backend */
             xr_apu_mmio_destroy(apu);CHECK(!xr_guest_load(&m,XR_APU_BASE+0x1100,1,&v));
+        }
+        XrAc97 *ac=xr_ac97_create(&m,pcm_submit);CHECK(ac!=NULL);
+        if(ac){
+            uint32_t a=XR_AC97_BASE;
+            CHECK(xr_guest_load(&m,a+0x130,4,&v)&&v==0x300);
+            CHECK(xr_guest_store(&m,a+0x12c,4,6)&&xr_guest_load(&m,a+0x12c,4,&v)&&v==2);
+            CHECK(xr_guest_load(&m,a+0x134,1,&v)&&v==0);
+            CHECK(xr_guest_load(&m,a+0x2c,2,&v)&&v==48000&&xr_guest_load(&m,a+0x32,2,&v)&&v==48000);
+            CHECK(xr_guest_store(&m,a+2,2,0x1234)&&xr_guest_store(&m,a+3,1,0x45)&&xr_guest_load(&m,a+2,2,&v)&&v==0x4534);
+            CHECK(xr_guest_load(&m,a+0x7c,4,&v)&&v==0x53704144);
+            CHECK(xr_guest_store(&m,0x8000,4,0x9000)&&xr_guest_store(&m,0x8004,4,0x80000004));
+            CHECK(xr_guest_store(&m,0x8008,4,0x9008)&&xr_guest_store(&m,0x800c,4,4)&&xr_guest_store(&m,0x9000,4,0x43211234));
+            CHECK(xr_guest_store(&m,a+0x110,4,0x8000)&&xr_guest_store(&m,a+0x115,1,1)&&xr_guest_store(&m,a+0x11b,1,0x11));
+            xr_ac97_step(ac,1);CHECK(pcm_frames==1&&pcm_first==0x1234&&xr_guest_load(&m,a+0x118,2,&v)&&v==2);
+            xr_ac97_step(ac,3);CHECK(pcm_frames==4&&xr_guest_load(&m,a+0x114,1,&v)&&v==1);
+            CHECK(xr_guest_load(&m,a+0x116,2,&v)&&(v&15)==15);
+            CHECK(xr_guest_store(&m,a+0x116,1,12)&&xr_guest_load(&m,a+0x116,2,&v)&&(v&12)==0);
+            CHECK(xr_guest_store(&m,a+0x11b,1,2)&&xr_guest_load(&m,a+0x114,1,&v)&&!v);
+            CHECK(xr_guest_store(&m,a+0x110,4,0xffffff00)&&xr_guest_store(&m,a+0x11b,1,1));xr_ac97_step(ac,1);
+            CHECK(xr_guest_load(&m,a+0x116,2,&v)&&(v&17)==17);
+            xr_ac97_destroy(ac);CHECK(!xr_guest_load(&m,a+0x130,4,&v));
         }
         xr_memory_shutdown(&m);CHECK(!m.ram);}
     xr_mutex_init(&mutex);int n=5,code=0;XrThread *t=xr_thread_start(worker,&n,65536,16);CHECK(t!=NULL);if(t)CHECK(xr_thread_join(&t,&code)&&code==17&&counter==5&&!t);

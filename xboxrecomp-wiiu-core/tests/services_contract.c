@@ -55,6 +55,10 @@ static void system_worker(void){
         for(unsigned i=10;i;i--)PUSH32(g_esp,a[i-1]);
         PUSH32(g_esp,0);xr_recomp_icall(0xfe000000u+255*4);MEM32(dst+20)=g_eax;
         if(!g_eax)xr_nt_close(xr_recomp_current()->imports->nt,MEM32(dst+24));
+    }else if(value==0xc119){
+        XrNt *nt=xr_recomp_current()->imports->nt;
+        uint32_t first=xr_nt_critical_enter(nt,0x7d80);
+        MEM32(dst+20)=first|xr_nt_critical_enter(nt,0x7d80);
     }else if(value==0xbeef){
         XrNt *nt=xr_recomp_current()->imports->nt;int64_t poll=0;
         MEM32(dst+20)=xr_nt_wait(nt,MEM32(dst+24),&poll);
@@ -206,10 +210,10 @@ static void run(XrMemory *m,const char *root){
         CHECK(xr_memory_mmio_region(bases[i]+sizes[i]-4,8)==XR_MMIO_NONE&&!xr_guest_load(m,bases[i],4,&raw));
         CHECK(xr_memory_bind_device(m,ids[i],(XrMmioDevice){&devices[i],bus_read,bus_write}));
         MEM_WRITE32(bases[i]+4,0x12340000+i);CHECK(MEM_READ32(bases[i]+4)==0x12340000+i&&devices[i].offset==4&&devices[i].reads==1&&devices[i].writes==1);
-        CHECK(!xr_ram_span(m,bases[i],4)&&!xr_guest_store(m,bases[i]+1,4,1));
+        CHECK(!xr_ram_span(m,bases[i],4)&&xr_guest_store(m,bases[i]+1,4,1)==(i==0));
         uint32_t va=0;CHECK(xr_pages_map_io(pages,bases[i],sizes[i],4,&va)&&va>=XR_MMIO_ALIAS_BASE);
         MEM_WRITE32(va+8,0x56780000+i);CHECK(MEM_READ32(va+8)==0x56780000+i&&devices[i].offset==8);
-        CHECK(!xr_guest_load(m,va+sizes[i]-2,4,&raw)&&!xr_guest_store(m,va+1,4,1));
+        CHECK(!xr_guest_load(m,va+sizes[i]-2,4,&raw)&&xr_guest_store(m,va+1,4,1)==(i==0));
         CHECK(xr_pages_unmap_io(pages,va,sizes[i])&&!xr_guest_load(m,va,4,&raw));
         CHECK(xr_memory_bind_device(m,ids[i],(XrMmioDevice){0})&&!xr_guest_load(m,bases[i],4,&raw));
     }
@@ -280,6 +284,12 @@ static void run(XrMemory *m,const char *root){
     CHECK(xr_nt_dpc_init(nt,m,0x7000,0x1100c,0x1234)==0);
     CHECK(MEM16(0x7000)==0x13&&MEM32(0x700c)==0x1100c&&MEM32(0x7010)==0x1234);
     CHECK(xr_nt_dpc_init(nt,m,0x7001,0x1100c,0)==XR_NT_INVALID_PARAMETER);
+    CHECK(xr_nt_dpc_init(nt,m,0x80000d04,0x1100c,0x1234)==0);
+    CHECK(MEM_READ32(0x80000d10)==0x1100c&&MEM_READ32(0x80000d14)==0x1234);
+    CHECK(xr_nt_dpc_init(nt,m,0x80000d64,0x1100c,0)==0);
+    CHECK(xr_nt_dpc_init(nt,m,0x00000d04,0x1100c,0)==XR_NT_INVALID_PARAMETER);
+    CHECK(xr_nt_dpc_insert(nt,0x80000d04,1,2)&&xr_nt_dpc_remove(nt,0x80000d04));
+
     CHECK(xr_nt_dpc_insert(nt,0x7000,1,2)&&!xr_nt_dpc_insert(nt,0x7000,3,4));
     CHECK(MEM8(0x7002)==1&&MEM32(0x7014)==1&&MEM32(0x7018)==2);
     CHECK(xr_nt_dpc_remove(nt,0x7000)&&!xr_nt_dpc_remove(nt,0x7000)&&MEM8(0x7002)==0);
@@ -361,6 +371,14 @@ static void run(XrMemory *m,const char *root){
     for(unsigned i=10;i;i--){PUSH32(g_esp,args[i-1]);}PUSH32(g_esp,0);
     CHECK(xr_recomp_try_icall(0xfe000000u+255*4)&&g_eax==0&&g_esp==sp);
     child=MEM32(0x7200);CHECK(xr_nt_wait(nt,child,&second)==0&&MEM32(0x7340)==0xabcdef);
+    CHECK(xr_nt_close(nt,child)==0);
+    CHECK(xr_nt_critical_init(nt,0x7d80)==0);
+    args[6]=0xc119;args[5]=0x7340;MEM32(0x7354)=0xffffffff;
+    for(unsigned i=10;i;i--)PUSH32(g_esp,args[i-1]);
+    PUSH32(g_esp,0);CHECK(xr_recomp_try_icall(0xfe000000u+255*4)&&g_eax==0);
+    child=MEM32(0x7200);CHECK(xr_nt_wait(nt,child,&second)==0&&MEM32(0x7354)==0);
+    CHECK(xr_nt_critical_init(nt,0x7d80)==0);
+    CHECK(xr_nt_critical_enter(nt,0x7d80)==0&&xr_nt_critical_leave(nt,0x7d80)==0);
     CHECK(xr_nt_close(nt,child)==0);
     args[7]=1;args[5]=0x7380;args[6]=0xcafe;
     for(unsigned i=10;i;i--){PUSH32(g_esp,args[i-1]);}PUSH32(g_esp,0);
