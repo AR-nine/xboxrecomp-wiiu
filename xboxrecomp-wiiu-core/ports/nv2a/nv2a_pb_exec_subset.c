@@ -15,6 +15,7 @@ static XrMemory *mem;static NV2AState *device;
 static bool fault,texture_enabled,texture_offset_set,texture_format_supported,flip_armed;
 static unsigned matrix_mask;
 static float matrix[4][4];
+static float as_float(uint32_t u);
 enum {METHOD_WORDS=0x2000/4,DMA_FIRST=0x180,DMA_LAST=0x1a8};
 typedef struct {
     XrNv2aObject object,dma[(DMA_LAST-DMA_FIRST)/4+1];
@@ -68,7 +69,9 @@ static bool dma_binding(Subchannel *s,uint32_t m,uint32_t p){
  * Bounds are inclusive in RAMIN and all rows are checked before copying. */
 static bool dma_range(const XrNv2aObject *o,int64_t off,uint32_t bytes,bool write,uint32_t *address){
     if(!bytes||off<0||(uint64_t)off>o->limit||bytes-1>o->limit-(uint64_t)off||
-       o->target!=0||o->base>=XR_RAM_BYTES||(uint64_t)off>=XR_RAM_BYTES-o->base||
+       /* The Xbox uses unified RAM for the GPU's PCI system-memory DMA
+        * contexts too. No host PCI mapping is performed. */
+       (o->target!=0&&o->target!=2)||o->base>=XR_RAM_BYTES||(uint64_t)off>=XR_RAM_BYTES-o->base||
        bytes>XR_RAM_BYTES-o->base-(uint64_t)off||
        (write?o->dma_class==NV_DMA_FROM_MEMORY_CLASS:o->dma_class==NV_DMA_TO_MEMORY_CLASS))return false;
     *address=o->base+(uint32_t)off;
@@ -169,7 +172,9 @@ static bool setup_state(uint32_t m){
     if((m>=0x260&&m<0x280)||(m>=0x2c0&&m<0x300)||
        (m>=0x440&&m<0x680)||(m>=0x6c0&&m<0x7c0)||
        (m>=0x840&&m<0x940)||(m>=0xa20&&m<0xa30)||
-       (m>=0xa60&&m<0xb00)||(m>=0x1e40&&m<0x1e60))return true;
+       (m>=0xa60&&m<0xb00)||(m>=0x1e40&&m<0x1e60)||
+       (m>=0x3c0&&m<0x400)||(m>=0x9e0&&m<0x9f8)||
+       (m>=0xa10&&m<0xa1c)||(m>=0xa30&&m<0xa50))return true;
     if(m>=0x1b00&&m<0x1c00){uint32_t lane=(m-0x1b00)%0x40;return lane!=0x18;}
     switch(m){
     case 0x288:case 0x28c:case 0x290:case 0x294:case 0x298:
@@ -187,6 +192,23 @@ static bool setup_state(uint32_t m){
         return true;
     default:return false;
     }
+}
+/* Fixed-function XF context row layout from upstream nv2a_pb_exec.c.
+ * Preserve both the raw method state and the corresponding constant row. */
+static bool xf_context(uint32_t m,uint32_t p){
+    static const struct {uint32_t base,bytes,row,stride;} ranges[]={
+        {0x680,0x40,0x00,0},{0x440,0x40,0x04,0},{0x480,0x100,0x08,8},
+        {0x580,0x100,0x0c,8},{0x9d0,0x10,0x39,0},{0xa50,0x10,0x38,0},
+        {0x840,0x100,0x40,8},{0x6c0,0x100,0x44,8}};
+    for(unsigned i=0;i<sizeof ranges/sizeof ranges[0];i++){
+        if(m<ranges[i].base||m>=ranges[i].base+ranges[i].bytes)continue;
+        uint32_t slot=(m-ranges[i].base)/4;
+        uint32_t row=ranges[i].row+(slot/16)*ranges[i].stride+(slot%16)/4;
+        v.c[row][slot%4]=as_float(p);return true;
+    }
+    if(m>=0xa20&&m<0xa30){unsigned i=(m-0xa20)/4;v.vp_off[i]=v.c[0x3b][i]=as_float(p);return true;}
+    if(m>=0xaf0&&m<0xb00){unsigned i=(m-0xaf0)/4;v.vp_scale[i]=v.c[0x3a][i]=as_float(p);return true;}
+    return false;
 }
 static bool identity_dma(const Subchannel *s,unsigned i){
     return !(s->dma_mask&(1u<<i))||(s->dma[i].target==0&&s->dma[i].base==0&&s->dma[i].limit>=XR_RAM_BYTES-1);
@@ -255,8 +277,9 @@ static bool add_index(uint32_t i){if(!g.prim||g.inline_count||i>65535||g.idx_cou
 static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
     if(m>=0x1720&&m<0x1760){if(g.prim||!addr(p))return false;g.attr[(m-0x1720)/4].offset=p;return true;}
     if(m>=0x1760&&m<0x17a0){if(g.prim)return false;VertexAttr *a=&g.attr[(m-0x1760)/4];a->type=p&15;a->size=(p>>4)&15;a->stride=(p>>8)&255;return !a->size||attr_bytes(*a);}
-    if(m>=0x680&&m<0x6c0){if(g.prim)return false;unsigned i=(m-0x680)/4;float f=as_float(p);if(!isfinite(f))return false;matrix[i/4][i%4]=f;matrix_mask|=1u<<i;return true;}
+    if(m>=0x680&&m<0x6c0){if(g.prim)return false;unsigned i=(m-0x680)/4;float f=as_float(p);if(!isfinite(f))return false;matrix[i/4][i%4]=f;matrix_mask|=1u<<i;return xf_context(m,p);}
     if(g.prim&&m!=0x17fc&&m!=0x1810&&m!=0x1818&&m!=0x1800&&m!=0x1808)return false;
+    if(xf_context(m,p)){s->deferred[m/4]=p!=0;return true;}
     switch(m){
     case 0x200:g.clip_x=p&65535;g.clip_w=p>>16;return true;
     case 0x204:g.clip_y=p&65535;g.clip_h=p>>16;return true;

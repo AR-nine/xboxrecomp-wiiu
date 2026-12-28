@@ -1114,3 +1114,13 @@ bindings and subsequent failures include handle, instance, class, engine,
 target, base and limit in nv2a_dma_bind telemetry. Verified Cemu 2.6:
 7135/7135 checks (931/931 NV2A); nonresident and AGP bindings succeed but
 unsupported transfers fail without a fabricated completion.
+
+### Kelvin XF context and PCI RAM DMA
+
+The fixed-function transform context retains projection, model-view, inverse,
+composite, texture and texgen matrices, eye position, fog plane, and viewport
+rows in the upstream XF layout. Nonzero state outside the current rendering
+subset is retained but gates drawing instead of silently rendering incorrectly.
+PCI-target DMA descriptors (target 2) can access bounded guest unified RAM;
+this does not emulate arbitrary host PCI or AGP transfers. Cemu 2.6 regression:
+7143/7143 checks, including 939 NV2A checks and all 11 suites.

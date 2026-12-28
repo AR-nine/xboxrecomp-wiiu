@@ -1,6 +1,7 @@
 #include "xr_imports.h"
 #include "../ports/nv2a/nv2a_state.h"
 #include "xr_pb_exec.h"
+#include "nv2a_pb_state.h"
 #include "xr_telemetry.h"
 #include "xr_recomp_services.h"
 #include "xr_apu_port.h"
@@ -99,6 +100,8 @@ static void class_copy_test(XrMemory *mem,XrGuestPages *pages,const char *root){
     CHECK(xr_guest_store(mem,0xfd7020b0,4,0x204)&&xr_guest_store(mem,0xfd7020b4,4,0x80010064));
     CHECK(xr_guest_store(mem,0xfd700640,4,0x30003)&&xr_guest_store(mem,0xfd700644,4,0xfff)&&xr_guest_store(mem,0xfd700648,4,notifier));
     CHECK(xr_nv2a_method(gpu,2,0x180,0x204)&&!xr_nv2a_method(gpu,2,0x328,0));
+    CHECK(xr_guest_store(mem,0xfd700640,4,0x20003)&&xr_guest_store(mem,notifier+0x1c,4,0xffffffff));
+    CHECK(xr_nv2a_method(gpu,2,0x180,0x204)&&xr_nv2a_method(gpu,2,0x328,0)&&xr_guest_load(mem,notifier+0x1c,4,&value)&&value==0);
     CHECK(xr_guest_store(mem,0xfd700640,4,3)&&xr_guest_store(mem,0xfd700648,4,0x04000000));
     CHECK(xr_nv2a_method(gpu,2,0x180,0x204)&&!xr_nv2a_method(gpu,2,0x328,0));
     CHECK(xr_nv2a_method(gpu,2,0x180,0x202));
@@ -206,6 +209,14 @@ static void object_setup_test(XrMemory *mem,XrGuestPages *pages,const char *root
     CHECK(!xr_pb_method_state(0,0x18c,&stored));
     if(report)fprintf(report,"nv2a_setup_words=%u dma_get=%08x dma_put=%08x\n",(pos-phys)/4,(uint32_t)(xr_guest_load(mem,0xfd800044,4,&v)?v:0),pos);
     if(tracing)xr_telemetry_heartbeat(0,0,0,false,true);
+    const struct nv2a_pb_vsh *xf=nv2a_pb_vsh_state();
+    CHECK(xr_nv2a_method(gpu,0,0xa50,0x3f800000)&&xr_nv2a_method(gpu,0,0xa54,0x40000000)&&
+          xr_nv2a_method(gpu,0,0xa58,0x40400000)&&xr_nv2a_method(gpu,0,0xa5c,0x3f800000));
+    CHECK(xf->c[0x38][0]==1.f&&xf->c[0x38][1]==2.f&&xf->c[0x38][2]==3.f&&xf->c[0x38][3]==1.f);
+    CHECK(xr_nv2a_method(gpu,0,0x9d8,0x40800000)&&xf->c[0x39][2]==4.f);
+    CHECK(xr_nv2a_method(gpu,0,0xa20,0x3f800000)&&xf->vp_off[0]==1.f&&xf->c[0x3b][0]==1.f);
+    CHECK(xr_nv2a_method(gpu,0,0xaf4,0x40000000)&&xf->vp_scale[1]==2.f&&xf->c[0x3a][1]==2.f);
+    CHECK(xr_nv2a_method(gpu,0,0x4c0,0x40400000)&&xf->c[0x10][0]==3.f);
     /* No accepting nonexistent handles, unimplemented class methods, or
      * out-of-range semaphore writes. Preserve previous state on rejection. */
     CHECK(!xr_nv2a_method(gpu,0,0,0x1234)&&xr_pb_subchannel_object(0,&obj)&&obj.klass==0x97);
