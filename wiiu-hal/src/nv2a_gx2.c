@@ -61,6 +61,51 @@ void hal_nv2a_mesh_destroy(HalNvMesh *m){
     if(m->indices.buffer)GX2RDestroyBufferEx(&m->indices,GX2R_RESOURCE_BIND_NONE);
     memset(m,0,sizeof *m);
 }
+/* NV097 uses a single blend function for RGBA. GX2 has a separate
+ * alpha lane; color factors must select the corresponding alpha there. */
+static bool blend_factor(uint32_t value,GX2BlendMode *rgb,GX2BlendMode *alpha){
+    switch(value){
+    case 0: *rgb=*alpha=GX2_BLEND_MODE_ZERO;break;
+    case 1: *rgb=*alpha=GX2_BLEND_MODE_ONE;break;
+    case 0x300:*rgb=GX2_BLEND_MODE_SRC_COLOR;*alpha=GX2_BLEND_MODE_SRC_ALPHA;break;
+    case 0x301:*rgb=GX2_BLEND_MODE_INV_SRC_COLOR;*alpha=GX2_BLEND_MODE_INV_SRC_ALPHA;break;
+    case 0x302:*rgb=*alpha=GX2_BLEND_MODE_SRC_ALPHA;break;
+    case 0x303:*rgb=*alpha=GX2_BLEND_MODE_INV_SRC_ALPHA;break;
+    case 0x304:*rgb=*alpha=GX2_BLEND_MODE_DST_ALPHA;break;
+    case 0x305:*rgb=*alpha=GX2_BLEND_MODE_INV_DST_ALPHA;break;
+    case 0x306:*rgb=GX2_BLEND_MODE_DST_COLOR;*alpha=GX2_BLEND_MODE_DST_ALPHA;break;
+    case 0x307:*rgb=GX2_BLEND_MODE_INV_DST_COLOR;*alpha=GX2_BLEND_MODE_INV_DST_ALPHA;break;
+    case 0x308:*rgb=GX2_BLEND_MODE_SRC_ALPHA_SAT;*alpha=GX2_BLEND_MODE_ONE;break;
+    case 0x8001:*rgb=GX2_BLEND_MODE_BLEND_FACTOR;*alpha=GX2_BLEND_MODE_CONSTANT_ALPHA;break;
+    case 0x8002:*rgb=GX2_BLEND_MODE_INV_BLEND_FACTOR;*alpha=GX2_BLEND_MODE_INV_CONSTANT_ALPHA;break;
+    case 0x8003:*rgb=*alpha=GX2_BLEND_MODE_CONSTANT_ALPHA;break;
+    case 0x8004:*rgb=*alpha=GX2_BLEND_MODE_INV_CONSTANT_ALPHA;break;
+    default:return false;
+    }
+    return true;
+}
+bool hal_nv2a_blend_decode(uint32_t src,uint32_t dst,uint32_t equation,uint32_t argb,HalNvBlend *out){
+    HalNvBlend b={.constant_argb=argb};
+    if(!out||!blend_factor(src,&b.src,&b.src_alpha)||!blend_factor(dst,&b.dst,&b.dst_alpha))return false;
+    switch(equation){
+    case 0:case 0x8006:b.equation=GX2_BLEND_COMBINE_MODE_ADD;break;
+    case 0x800a:b.equation=GX2_BLEND_COMBINE_MODE_SUB;break;
+    case 0x800b:b.equation=GX2_BLEND_COMBINE_MODE_REV_SUB;break;
+    case 0x8007:b.equation=GX2_BLEND_COMBINE_MODE_MIN;break;
+    case 0x8008:b.equation=GX2_BLEND_COMBINE_MODE_MAX;break;
+    default:return false;
+    }
+    /* MIN/MAX compare unscaled components, independent of blend factors. */
+    if(equation==0x8007||equation==0x8008)b.src=b.dst=b.src_alpha=b.dst_alpha=GX2_BLEND_MODE_ONE;
+    *out=b;return true;
+}
+static void guest_blend(const HalNvDrawState *s){
+    GX2SetColorControl(GX2_LOGIC_OP_COPY,s->blend?1:0,FALSE,TRUE);
+    if(!s->blend)return;
+    const HalNvBlend *b=&s->blend_state;uint32_t c=b->constant_argb;
+    GX2SetBlendConstantColor(((c>>16)&255)/255.f,((c>>8)&255)/255.f,(c&255)/255.f,(c>>24)/255.f);
+    GX2SetBlendControl(GX2_RENDER_TARGET_0,b->src,b->dst,b->equation,TRUE,b->src_alpha,b->dst_alpha,b->equation);
+}
 bool hal_nv2a_draw(const HalNvMesh *m,const WHBGfxShaderGroup *shader,const HalNvDrawState *s,const float mvp[16]){
     if(!hal_gx2_owner()||!m||!m->vertices.buffer||!shader||!shader->vertexShader||!shader->pixelShader||!s||!mvp||
        s->primitive>HAL_NV_TRIANGLE_STRIP||(unsigned)s->depth_compare>7||(unsigned)s->alpha_compare>7||
@@ -88,7 +133,7 @@ bool hal_nv2a_draw(const HalNvMesh *m,const WHBGfxShaderGroup *shader,const HalN
     GX2SetCullOnlyControl(GX2_FRONT_FACE_CCW,FALSE,FALSE);
     GX2SetDepthOnlyControl(s->depth_test,s->depth_write,s->depth_compare);
     GX2SetAlphaTest(s->alpha_test,s->alpha_compare,s->alpha_ref);
-    hal_gx2_blend(s->blend);
+    if(s->guest_blend)guest_blend(s);else hal_gx2_blend(s->blend);
     if(s->guest_clip){
         /* Vertices already use full-target NDC. Clip in physical output
          * pixels instead of applying the guest viewport a second time. */

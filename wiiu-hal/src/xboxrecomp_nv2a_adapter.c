@@ -129,9 +129,10 @@ static bool texture(Cmd *c,const Texture *t,bool opaque){
 static void on_draw(const struct nv2a_pb_draw *d){
     if(a.build.bad)return;
     const struct nv2a_pb_gpu *g=nv2a_pb_gpu_state();const struct nv2a_pb_vsh *v=nv2a_pb_vsh_state();
+    HalNvBlend blend={0};
     if(!d||!d->attr||!d->idx||!d->idx_count||d->idx_count>NV_MAX_INDICES||d->program||d->attr[0].type!=2||d->attr[0].size<2||
        (d->prim!=NV_PRIM_TRIANGLES&&d->prim!=NV_PRIM_TRIANGLE_STRIP)||v->stencil_enable||v->cull_enable||v->fog_enable||v->poly_offset||
-       (g->blend_enable&&(g->blend_sfactor!=0x302||g->blend_dfactor!=0x303||(g->blend_equation&&g->blend_equation!=0x8006)))){reject(REJECT_DRAW_STATE,0);return;}
+       (g->blend_enable&&!hal_nv2a_blend_decode(g->blend_sfactor,g->blend_dfactor,g->blend_equation,g->blend_color,&blend))){reject(REJECT_DRAW_STATE,0);return;}
     Rc rc=classify(v,g->tex.valid);if(rc==RC_UNKNOWN||(rc!=RC_COLOR&&(!g->tex.valid||!d->attr[9].size))){OSLockMutex(&a.lock);a.stats.rc_words[0]=v->rc_fcw0;a.stats.rc_words[1]=v->rc_fcw1;a.stats.rc_words[2]=v->rc_cicw[0];a.stats.rc_words[3]=v->rc_aicw[0];a.stats.rc_words[4]=v->rc_cocw[0];a.stats.rc_words[5]=v->rc_aocw[0];OSUnlockMutex(&a.lock);reject(REJECT_COMBINER,v->rc_ctl);return;}
     if(v->shader_set&&(v->shader_prog&~31u)){reject(REJECT_SHADER,v->shader_prog);return;}
     if(rc!=RC_COLOR&&v->shader_set&&(v->shader_prog&31u)!=1){reject(REJECT_SHADER,v->shader_prog);return;}
@@ -159,7 +160,7 @@ static void on_draw(const struct nv2a_pb_draw *d){
         for(unsigned k=0;k<10;k++){if(!isfinite(q[k])){free(seen);goto fail;}putf(c->vertices+(size_t)j*40+k*4,q[k]);}
     }free(seen);
     if(rc!=RC_COLOR){if(!texture(c,&g->tex,!g->blend_enable&&!v->atest_enable&&(g->color_keep&0xff000000u)==0xff000000u)){free_cmd(c);reject(REJECT_TEXTURE,g->tex.filter);return;}bytes+=c->mip.image.length;}
-    c->state=(HalNvDrawState){.guest_clip=true,.clip_x=g->clip_x,.clip_y=g->clip_y,.clip_w=g->clip_w,.clip_h=g->clip_h,.source_w=a.cfg.width,.source_h=a.cfg.height,.color_keep=g->color_keep,.depth_test=v->depth_enable,.depth_write=v->depth_mask,.blend=g->blend_enable,.alpha_test=v->atest_enable,
+    c->state=(HalNvDrawState){.guest_clip=true,.clip_x=g->clip_x,.clip_y=g->clip_y,.clip_w=g->clip_w,.clip_h=g->clip_h,.source_w=a.cfg.width,.source_h=a.cfg.height,.color_keep=g->color_keep,.depth_test=v->depth_enable,.depth_write=v->depth_mask,.blend=g->blend_enable,.guest_blend=true,.blend_state=blend,.alpha_test=v->atest_enable,
       .depth_compare=(GX2CompareFunction)(v->depth_func>=0x200&&v->depth_func<=0x207?v->depth_func-0x200:7),.alpha_compare=(GX2CompareFunction)(v->atest_func>=0x200&&v->atest_func<=0x207?v->atest_func-0x200:7),.alpha_ref=(v->atest_ref&255)/255.f,.primitive=d->prim==NV_PRIM_TRIANGLES?HAL_NV_TRIANGLES:HAL_NV_TRIANGLE_STRIP};
     if(append(c,bytes)){OSLockMutex(&a.lock);a.stats.accepted++;OSUnlockMutex(&a.lock);}return;
 fail:free_cmd(c);reject(REJECT_VERTEX,0);

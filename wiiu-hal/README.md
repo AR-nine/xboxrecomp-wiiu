@@ -33,3 +33,15 @@ and size 704 bytes, matching the context-list layout in the failure
 report, not proving how the original list was damaged. No production
 XBE or commercial RPX was tested. These guards cannot protect raw GX2
 calls outside the HAL or prevent arbitrary CPU memory corruption.
+
+### NV097 blend state and non-indexed profile UI draws
+
+All five ordinary NV097 equations (ADD, SUB, REV_SUB, MIN, MAX) and factors
+ZERO/ONE, 0300..0308 and 8001..8004 are translated to GX2, with separate alpha
+lane conversion, ARGB blend constant, and unscaled MIN/MAX. Invalid equation
+8009 is rejected; signed equations F005/F006 are not emulated as unsigned.
+The command queue snapshots blend state per draw, rather than applying the
+previous hardcoded alpha blend. Non-indexed inline strips and fans use the
+existing checked sequential-index generation; a 76-vertex / 380-word strip
+with REV_SUB and destination ONE is exercised by the connected contract.
+Cemu 2.6 regression: 7817/7817 checks, 11/11 suites.

@@ -1457,3 +1457,16 @@ content or code was changed. The run recorded in last_run.log is the input
 fixture run, not a separate visual test of the restored normal artifact.
 Cemu 2.6 contract regression: 7755/7755 checks, 11/11 suites (6720d48).
 The report and artifacts remain local.
+
+
+### NV097 blend state and non-indexed profile UI draws
+
+All five ordinary NV097 equations (ADD, SUB, REV_SUB, MIN, MAX) and factors
+ZERO/ONE, 0300..0308 and 8001..8004 are translated to GX2, with separate alpha
+lane conversion, ARGB blend constant, and unscaled MIN/MAX. Invalid equation
+8009 is rejected; signed equations F005/F006 are not emulated as unsigned.
+The command queue snapshots blend state per draw, rather than applying the
+previous hardcoded alpha blend. Non-indexed inline strips and fans use the
+existing checked sequential-index generation; a 76-vertex / 380-word strip
+with REV_SUB and destination ONE is exercised by the connected contract.
+Cemu 2.6 regression: 7817/7817 checks, 11/11 suites.

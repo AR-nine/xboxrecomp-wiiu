@@ -141,10 +141,46 @@ static void render_test(void){
             CHECK(run());s=hal_xr_nv2a_stats();CHECK(s.accepted==topology+6&&s.frames==topology+6&&!s.rejected);
             CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
         }
-        cmd(0x37c,0x1d01);
-        pos=0x4000;cmd(0x1e94,6);cmd(0x1ea0,135);CHECK(run()&&!xr_pb_faulted());
+        /* Every NV097 blend factor, including alpha-lane semantics. */
+        const uint32_t factors[]={0,1,0x300,0x301,0x302,0x303,0x304,0x305,0x306,0x307,0x308,0x8001,0x8002,0x8003,0x8004};
+        const GX2BlendMode rgb[]={GX2_BLEND_MODE_ZERO,GX2_BLEND_MODE_ONE,GX2_BLEND_MODE_SRC_COLOR,GX2_BLEND_MODE_INV_SRC_COLOR,
+            GX2_BLEND_MODE_SRC_ALPHA,GX2_BLEND_MODE_INV_SRC_ALPHA,GX2_BLEND_MODE_DST_ALPHA,GX2_BLEND_MODE_INV_DST_ALPHA,
+            GX2_BLEND_MODE_DST_COLOR,GX2_BLEND_MODE_INV_DST_COLOR,GX2_BLEND_MODE_SRC_ALPHA_SAT,GX2_BLEND_MODE_BLEND_FACTOR,
+            GX2_BLEND_MODE_INV_BLEND_FACTOR,GX2_BLEND_MODE_CONSTANT_ALPHA,GX2_BLEND_MODE_INV_CONSTANT_ALPHA};
+        const GX2BlendMode alpha[]={GX2_BLEND_MODE_ZERO,GX2_BLEND_MODE_ONE,GX2_BLEND_MODE_SRC_ALPHA,GX2_BLEND_MODE_INV_SRC_ALPHA,
+            GX2_BLEND_MODE_SRC_ALPHA,GX2_BLEND_MODE_INV_SRC_ALPHA,GX2_BLEND_MODE_DST_ALPHA,GX2_BLEND_MODE_INV_DST_ALPHA,
+            GX2_BLEND_MODE_DST_ALPHA,GX2_BLEND_MODE_INV_DST_ALPHA,GX2_BLEND_MODE_ONE,GX2_BLEND_MODE_CONSTANT_ALPHA,
+            GX2_BLEND_MODE_INV_CONSTANT_ALPHA,GX2_BLEND_MODE_CONSTANT_ALPHA,GX2_BLEND_MODE_INV_CONSTANT_ALPHA};
+        HalNvBlend b;
+        for(unsigned i=0;i<sizeof factors/sizeof factors[0];i++){
+            CHECK(hal_nv2a_blend_decode(factors[i],factors[i],0x8006,0x80402010,&b));
+            CHECK(b.src==rgb[i]&&b.dst==rgb[i]&&b.src_alpha==alpha[i]&&b.dst_alpha==alpha[i]&&b.constant_argb==0x80402010);
+        }
+        CHECK(!hal_nv2a_blend_decode(0x309,1,0x8006,0,&b));
+        CHECK(!hal_nv2a_blend_decode(1,1,0x8009,0,&b));
+        const uint32_t equations[]={0x800b,0x800a,0x8006,0x8007,0x8008};
+        const GX2BlendCombineMode combines[]={GX2_BLEND_COMBINE_MODE_REV_SUB,GX2_BLEND_COMBINE_MODE_SUB,GX2_BLEND_COMBINE_MODE_ADD,GX2_BLEND_COMBINE_MODE_MIN,GX2_BLEND_COMBINE_MODE_MAX};
+        for(unsigned i=0;i<5;i++){
+            CHECK(hal_nv2a_blend_decode(0x302,1,equations[i],0,&b)&&b.equation==combines[i]);
+            CHECK(b.src==(i>=3?GX2_BLEND_MODE_ONE:GX2_BLEND_MODE_SRC_ALPHA)&&b.dst==GX2_BLEND_MODE_ONE);
+            pos=0x4000;cmd(0x37c,0x1d01);cmd(0x304,1);cmd(0x344,0x302);cmd(0x348,1);cmd(0x350,equations[i]);
+            /* Same shape as the reported 380-word draw, but synthetic UI geometry.
+             * No ARRAY_ELEMENT or DRAW_ARRAYS commands: indices are implicit. */
+            unsigned count=i==0?76:4;
+            cmd(0x17fc,i==0?6:7);push(0x40000000u|((count*5u)<<18)|0x1818);
+            for(unsigned j=0;j<count;j++){
+                float x=i==0?60.f+(j/2)*12.f:((j==0||j==3)?60.f:540.f);
+                float y=i==0?(j&1?400.f:60.f):(j<2?60.f:400.f);
+                push(word(x));push(word(y));push(0x80ffffff);push(word(x/640.f));push(word(y/480.f));
+            }
+            cmd(0x17fc,0);cmd(0x12c,0);cmd(0x130,0);
+            CHECK(run());s=hal_xr_nv2a_stats();CHECK(s.accepted==14+i&&s.frames==14+i&&!s.rejected);
+            CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+            CHECK(hal_xr_nv2a_stats().render_errors==0);
+        }
+        pos=0x4000;cmd(0x37c,0x1d01);cmd(0x1e94,6);cmd(0x1ea0,135);CHECK(run()&&!xr_pb_faulted());
         pos=0x4000;cmd(0x17fc,5);cmd(0x1810,0x02000000);cmd(0x17fc,0);CHECK(!run()&&xr_pb_faulted());
-        CHECK(hal_xr_nv2a_stats().frames==13&&hal_xr_nv2a_stats().draws_presented==13);
+        CHECK(hal_xr_nv2a_stats().frames==18&&hal_xr_nv2a_stats().draws_presented==18);
         s=hal_xr_nv2a_stats();CHECK(s.probe_attempts>0&&s.probe_attempts<=4);if(report)fprintf(report,"probe_readable=%u probe_samples=%u probe_changed=%u probe_nonblack=%u probe_nonuniform=%u probe_hash=%08x\n",s.probe_ok,s.probe.samples,s.probe.changed,s.probe.nonblack,s.probe.nonuniform,s.probe.hash);
         /* Synthetic YUY2: two rows, padded stride; base and offset distinct.
          * 0x8900 is BASE0, 0x8700 is the hardware buffer doorbell. */

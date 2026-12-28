@@ -11,9 +11,18 @@ typedef struct {
     uint32_t vertex_count,index_count,index_size;
 } HalNvMesh;
 typedef struct {
+    GX2BlendMode src,dst,src_alpha,dst_alpha;
+    GX2BlendCombineMode equation;
+    uint32_t constant_argb;
+} HalNvBlend;
+/* Pure translation used both at command capture and in contract tests. */
+bool hal_nv2a_blend_decode(uint32_t src,uint32_t dst,uint32_t equation,uint32_t argb,HalNvBlend *out);
+typedef struct {
     bool depth_test,depth_write,blend,alpha_test;
     GX2CompareFunction depth_compare,alpha_compare;
     float alpha_ref;
+    bool guest_blend;
+    HalNvBlend blend_state;
     HalNvPrimitive primitive;
     const HalGX2Texture *texture;
     unsigned sampler_slot;

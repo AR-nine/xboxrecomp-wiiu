@@ -18,7 +18,7 @@ static const struct nv2a_pb_backend *backend;
 static XrMemory *mem;static NV2AState *device;
 static bool fault,texture_enabled,texture_offset_set,texture_format_supported,flip_armed;
 static unsigned matrix_mask;
-static bool texture_seen[256];
+static bool texture_seen[256],blend_seen[6];
 static uint32_t inline_attr_mask;
 static float matrix[4][4];
 static float as_float(uint32_t u);
@@ -409,11 +409,15 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
     d->inline_data=1;d->inline_buf=flat?flat_vertices:program_vertices;d->inline_bytes=d->idx_count*40;
     return true;
 }
+/* 8009 is GL_BLEND_EQUATION (a query token), not an equation. */
+static bool blend_equation_supported(uint32_t p){
+    return p==0x8006||p==0x8007||p==0x8008||p==0x800a||p==0x800b;
+}
 static bool emit(const Subchannel *s){
     bool program=(v.mode&3)==2;
     if(!backend||!backend->on_draw||!g.clip_w||!g.clip_h||g.clip_x+g.clip_w>4096||g.clip_y+g.clip_h>4096||((v.mode&3)&&!program)||v.stencil_enable||v.cull_enable||v.fog_enable||
        (program&&(v.cxt_write||!v.prog_dwords))||
-       (g.blend_enable&&(g.blend_sfactor!=0x302||g.blend_dfactor!=0x303||(g.blend_equation&&g.blend_equation!=0x8006))))return false;
+       (g.blend_enable&&g.blend_equation&&!blend_equation_supported(g.blend_equation)))return false;
     if(g.attr[0].type!=2||g.attr[0].size<2||g.attr[0].size>4)return false;
     if((v.depth_enable&&(v.control0&0x10000u))||
        (v.clip_set&&(as_float(v.clip_min)!=0.f||as_float(v.clip_max)<nv2a_zmax(g.format))))return false;
@@ -460,6 +464,13 @@ static bool emit(const Subchannel *s){
         if(d.idx_count-2>NV_MAX_INDICES/3)return false;
         for(unsigned i=0;i<d.idx_count-2;i++){quad_indices[i*3]=d.idx[0];quad_indices[i*3+1]=d.idx[i+1];quad_indices[i*3+2]=d.idx[i+2];}
         d.prim=NV_PRIM_TRIANGLES;d.idx=quad_indices;d.idx_count=(d.idx_count-2)*3;
+    }
+    if(g.blend_enable){
+        unsigned eq=g.blend_equation?g.blend_equation-0x8006:0;
+        if(eq<6&&!blend_seen[eq]){
+            blend_seen[eq]=true;
+            xr_telemetry_note("telemetry=nv2a_blend_draw eq=%04x sf=%04x df=%04x prim=%u vertices=%u",g.blend_equation?g.blend_equation:0x8006,g.blend_sfactor,g.blend_dfactor,d.prim,d.idx_count);
+        }
     }
     if(g.tex.valid&&!texture_seen[g.tex.color]){texture_seen[g.tex.color]=true;xr_telemetry_note("telemetry=nv2a_texture_draw format=%02x width=%u height=%u pitch=%u offset=%08x filter=%08x",g.tex.color,g.tex.width,g.tex.height,g.tex.pitch,g.tex.offset,g.tex.filter);}
     backend->on_draw(&d);g.draws++;return true;
@@ -528,7 +539,7 @@ static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
     case 0x344:case 0x348:
         if(!(p<=1||(p>=0x300&&p<=0x308)||(p>=0x8001&&p<=0x8004)))return false;
         if(m==0x344)g.blend_sfactor=p;else g.blend_dfactor=p;return true;
-    case 0x350:g.blend_equation=p;return p>=0x8006&&p<=0x800b;
+    case 0x350:if(!blend_equation_supported(p))return false;g.blend_equation=p;return true;
     case 0x358:g.color_keep=~((p&1?0x000000ffu:0)|(p&0x100?0x0000ff00u:0)|(p&0x10000?0x00ff0000u:0)|(p&0x1000000?0xff000000u:0));return !(p&~0x01010101u);
     case 0x308:v.cull_enable=p!=0;return p<=1;
     case 0x32c:v.stencil_enable=p!=0;return p<=1;
@@ -705,7 +716,7 @@ static bool method(void *ctx,uint32_t sub,uint32_t m,uint32_t p){
 }
 static XrPbResult execute(uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words,bool relative){if(words)*words=0;if(!device||fault)return XR_PB_SINK_REJECTED;uint32_t n=0;XrPbResult r=relative?xr_nv2a_walk_dma(device,mem,lo,hi,get,put,budget,&n):xr_nv2a_walk(device,mem,lo,hi,get,put,budget,&n);if(words)*words=n;if(r)fault=true;return r;}
 static XrPbResult dma_execute(void *ctx,uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t *words,bool relative){(void)ctx;return execute(lo,hi,get,put,65536,words,relative);}
-bool xr_pb_init(XrMemory *m,NV2AState *gpu){if(mem||!m||!m->ram||!gpu)return false;mem=m;device=gpu;memset(texture_seen,0,sizeof texture_seen);memset(&g,0,sizeof g);memset(&v,0,sizeof v);for(unsigned i=0;i<16;i++)v.inl[i][3]=1.f;memset(subs,0,sizeof subs);channel=xr_nv2a_channel(gpu);kelvin_bound=false;kelvin_instance=kelvin_sub=dma_bind_logs=0;memset(matrix,0,sizeof matrix);for(unsigned i=0;i<4;i++)matrix[i][i]=1;matrix_mask=inline_attr_mask=0;fault=texture_enabled=texture_offset_set=texture_format_supported=flip_armed=false;xr_nv2a_set_method_sink(gpu,method,NULL);xr_nv2a_set_dma_sink(gpu,dma_execute,NULL);return true;}
+bool xr_pb_init(XrMemory *m,NV2AState *gpu){if(mem||!m||!m->ram||!gpu)return false;mem=m;device=gpu;memset(texture_seen,0,sizeof texture_seen);memset(blend_seen,0,sizeof blend_seen);memset(&g,0,sizeof g);memset(&v,0,sizeof v);for(unsigned i=0;i<16;i++)v.inl[i][3]=1.f;memset(subs,0,sizeof subs);channel=xr_nv2a_channel(gpu);kelvin_bound=false;kelvin_instance=kelvin_sub=dma_bind_logs=0;memset(matrix,0,sizeof matrix);for(unsigned i=0;i<4;i++)matrix[i][i]=1;matrix_mask=inline_attr_mask=0;fault=texture_enabled=texture_offset_set=texture_format_supported=flip_armed=false;xr_nv2a_set_method_sink(gpu,method,NULL);xr_nv2a_set_dma_sink(gpu,dma_execute,NULL);return true;}
 void xr_pb_shutdown(void){if(device){xr_nv2a_set_dma_sink(device,NULL,NULL);xr_nv2a_set_method_sink(device,NULL,NULL);}stencil_reset();device=NULL;mem=NULL;backend=NULL;}
 bool xr_pb_faulted(void){return fault;}
 XrPbResult xr_pb_execute(uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words){uint32_t n=0;XrPbResult r=execute(lo,hi,get,put,budget,&n,false);if(words)*words=n;xr_telemetry_nv_walk(r,n);return r;}
