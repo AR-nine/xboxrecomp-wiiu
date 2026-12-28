@@ -1147,3 +1147,8 @@ Cemu 2.6: 7159/7159 checks, all eleven suites.
 
 Support NV04 class 0x44 pattern format, shape, selection, two colors and two bitmap words. Layout cross-checked with upstream NV044 color0 and Nouveau class definitions. Non-SRCCOPY execution remains explicitly unsupported.
 Cemu 2.6: 7164/7164 checks, all eleven suites.
+
+### Kelvin bring-up iteration 4
+
+Decode Kelvin SET_VERTEX_DATA2F/2S/4UB/4S/4F into current attributes with low-byte-first normalized colors. Reject immediate-mode emission and nonwhite constants without diffuse arrays rather than incorrectly drawing white.
+Cemu 2.6: 7169/7169 checks, all eleven suites.

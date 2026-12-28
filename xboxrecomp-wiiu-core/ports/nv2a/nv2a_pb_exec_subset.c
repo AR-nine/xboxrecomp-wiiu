@@ -14,6 +14,7 @@ static const struct nv2a_pb_backend *backend;
 static XrMemory *mem;static NV2AState *device;
 static bool fault,texture_enabled,texture_offset_set,texture_format_supported,flip_armed;
 static unsigned matrix_mask;
+static uint32_t inline_attr_mask;
 static float matrix[4][4];
 static float as_float(uint32_t u);
 enum {METHOD_WORDS=0x2000/4,DMA_FIRST=0x180,DMA_LAST=0x1a8};
@@ -219,6 +220,10 @@ static bool surface_context_supported(const Subchannel *s){
 }
 static bool render_state_supported(const Subchannel *s){
     for(unsigned i=0;i<METHOD_WORDS;i++)if(s->deferred[i])return false;
+    /* GX2 currently substitutes white when there is no diffuse array.
+     * Reject a nonwhite programmed constant rather than silently using white. */
+    if((inline_attr_mask&(1u<<3))&&!g.attr[3].size)
+        for(unsigned i=0;i<4;i++)if(v.inl[3][i]!=1.f)return false;
     /* The current backend consumes physical offsets, not nonidentity DMA
      * contexts. Keep those bindings, but do not render from the wrong RAM. */
     for(unsigned i=0;i<sizeof s->dma/sizeof s->dma[0];i++)
@@ -274,11 +279,24 @@ static bool emit(void){
     backend->on_draw(&d);g.draws++;return true;
 }
 static bool add_index(uint32_t i){if(!g.prim||g.inline_count||i>65535||g.idx_count>=NV_MAX_INDICES)return false;g.idx[g.idx_count++]=(uint16_t)i;return true;}
+/* SET_VERTEX_DATA* current values; byte order and signed short conversion
+ * follow the upstream vsh_inline_attr implementation. Not immediate draws. */
+static bool inline_attr(uint32_t m,uint32_t p){
+    unsigned a,k;float *d;
+    if(m>=0x1880&&m<0x1900){a=(m-0x1880)/8;k=((m-0x1880)%8)/4;d=v.inl[a];d[k]=as_float(p);d[2]=0;d[3]=1;}
+    else if(m>=0x1900&&m<0x1940){a=(m-0x1900)/4;d=v.inl[a];d[0]=(float)(int16_t)p;d[1]=(float)(int16_t)(p>>16);d[2]=0;d[3]=1;}
+    else if(m>=0x1940&&m<0x1980){a=(m-0x1940)/4;d=v.inl[a];for(k=0;k<4;k++)d[k]=(float)((p>>(8*k))&255)/255.f;}
+    else if(m>=0x1980&&m<0x1a00){a=(m-0x1980)/8;k=((m-0x1980)%8)/2;d=v.inl[a];d[k]=(float)(int16_t)p;d[k+1]=(float)(int16_t)(p>>16);}
+    else if(m>=0x1a00&&m<0x1b00){a=(m-0x1a00)/16;k=((m-0x1a00)%16)/4;v.inl[a][k]=as_float(p);}
+    else return false;
+    inline_attr_mask|=1u<<a;return true;
+}
 static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
     if(m>=0x1720&&m<0x1760){if(g.prim||!addr(p))return false;g.attr[(m-0x1720)/4].offset=p;return true;}
     if(m>=0x1760&&m<0x17a0){if(g.prim)return false;VertexAttr *a=&g.attr[(m-0x1760)/4];a->type=p&15;a->size=(p>>4)&15;a->stride=(p>>8)&255;return !a->size||attr_bytes(*a);}
     if(m>=0x680&&m<0x6c0){if(g.prim)return false;unsigned i=(m-0x680)/4;float f=as_float(p);if(!isfinite(f))return false;matrix[i/4][i%4]=f;matrix_mask|=1u<<i;return xf_context(m,p);}
     if(g.prim&&m!=0x17fc&&m!=0x1810&&m!=0x1818&&m!=0x1800&&m!=0x1808)return false;
+    if(inline_attr(m,p))return true;
     /* The program and constant upload windows advance their current row
      * after component W (including repeated packet method addresses). */
     if(m>=0xb00&&m<0xb80){unsigned k=((m-0xb00)/4)&3;if(v.load>=NV2A_VSH_SLOTS)return false;
@@ -449,7 +467,7 @@ static bool method(void *ctx,uint32_t sub,uint32_t m,uint32_t p){
 }
 static XrPbResult execute(uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words,bool relative){if(words)*words=0;if(!device||fault)return XR_PB_SINK_REJECTED;uint32_t n=0;XrPbResult r=relative?xr_nv2a_walk_dma(device,mem,lo,hi,get,put,budget,&n):xr_nv2a_walk(device,mem,lo,hi,get,put,budget,&n);if(words)*words=n;if(r)fault=true;return r;}
 static XrPbResult dma_execute(void *ctx,uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t *words,bool relative){(void)ctx;return execute(lo,hi,get,put,65536,words,relative);}
-bool xr_pb_init(XrMemory *m,NV2AState *gpu){if(mem||!m||!m->ram||!gpu)return false;mem=m;device=gpu;memset(&g,0,sizeof g);memset(&v,0,sizeof v);memset(subs,0,sizeof subs);channel=xr_nv2a_channel(gpu);kelvin_bound=false;kelvin_instance=kelvin_sub=dma_bind_logs=0;memset(matrix,0,sizeof matrix);for(unsigned i=0;i<4;i++)matrix[i][i]=1;matrix_mask=0;fault=texture_enabled=texture_offset_set=texture_format_supported=flip_armed=false;xr_nv2a_set_method_sink(gpu,method,NULL);xr_nv2a_set_dma_sink(gpu,dma_execute,NULL);return true;}
+bool xr_pb_init(XrMemory *m,NV2AState *gpu){if(mem||!m||!m->ram||!gpu)return false;mem=m;device=gpu;memset(&g,0,sizeof g);memset(&v,0,sizeof v);memset(subs,0,sizeof subs);channel=xr_nv2a_channel(gpu);kelvin_bound=false;kelvin_instance=kelvin_sub=dma_bind_logs=0;memset(matrix,0,sizeof matrix);for(unsigned i=0;i<4;i++)matrix[i][i]=1;matrix_mask=inline_attr_mask=0;fault=texture_enabled=texture_offset_set=texture_format_supported=flip_armed=false;xr_nv2a_set_method_sink(gpu,method,NULL);xr_nv2a_set_dma_sink(gpu,dma_execute,NULL);return true;}
 void xr_pb_shutdown(void){if(device){xr_nv2a_set_dma_sink(device,NULL,NULL);xr_nv2a_set_method_sink(device,NULL,NULL);}device=NULL;mem=NULL;backend=NULL;}
 bool xr_pb_faulted(void){return fault;}
 XrPbResult xr_pb_execute(uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words){uint32_t n=0;XrPbResult r=execute(lo,hi,get,put,budget,&n,false);if(words)*words=n;xr_telemetry_nv_walk(r,n);return r;}
