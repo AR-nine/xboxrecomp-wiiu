@@ -154,8 +154,15 @@ bool xr_pages_dma_acquire(XrGuestPages *p,uint32_t phys,uint32_t *lo,uint32_t *h
 void xr_pages_dma_release(XrGuestPages *p,uint32_t lo,uint32_t hi){if(hi>lo)xr_pages_pin(p,lo,hi-lo,true);}
 bool xr_pages_pin(XrGuestPages *p,uint32_t a,uint32_t bytes,bool unlock){
     if(!p||!bytes)return false;
-    a=page_alias(a);
-    if(a<p->start||(uint64_t)a+bytes>(uint64_t)p->start+p->count*XR_PAGE_SIZE)return false;
+    uint32_t original=a;a=page_alias(a);
+    if(a<p->start){
+        /* Image and reserved kernel DMA pages are permanent, not managed
+         * allocations. Access rights still reject guard/virtual NULL. */
+        return (uint64_t)a+bytes<=p->start&&
+            xr_memory_access(p->memory,original,bytes,XR_ACCESS_READ|XR_ACCESS_WRITE)&&
+            (a>=XR_PAGE_SIZE||original>=PHYS);
+    }
+    if((uint64_t)a+bytes>(uint64_t)p->start+p->count*XR_PAGE_SIZE)return false;
     uint32_t first=(a-p->start)/XR_PAGE_SIZE,last=(a-p->start+bytes-1)/XR_PAGE_SIZE;
     OSLockMutex(&p->lock);bool ok=true;
     for(uint32_t i=first;i<=last;i++){

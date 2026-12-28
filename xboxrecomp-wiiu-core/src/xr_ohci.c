@@ -11,7 +11,7 @@ enum {WDH=2,SF=4,UE=16,FNO=32,RHSC=64,MIE=0x80000000u,
       CCS=1,PES=2,PSS=4,PPS=0x100,CSC=0x10000,PESC=0x20000,PRSC=0x100000,
       CC_OK=0,CC_STALL=4,CC_NO_DEVICE=5,CC_UNDERRUN=9,CC_BUFFER=12};
 typedef struct {struct XrOhci *owner;OSMutex lock;uint32_t reg[25];uint64_t frame_ns;
-    unsigned index,trace,requests,reports;uint32_t done_pending;
+    unsigned index,trace,requests,reports,errors;uint32_t done_pending;
     bool attached,control_active,control_in;uint8_t address,configuration,pending_address,pending_config;
     uint8_t response[64];unsigned length,sent,expected;bool set_address,set_config;
     XrXidInput input;void *context;
@@ -25,13 +25,16 @@ static uint16_t le16(const uint8_t *p){return (uint16_t)(p[0]|p[1]<<8);}
 static uint32_t le32(const uint8_t *p){return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;}
 static void put32(uint8_t *p,uint32_t v){for(unsigned i=0;i<4;i++)p[i]=(uint8_t)(v>>(8*i));}
 /* Both RAM aliases name the same physical bytes here. Reject MMIO, address
- * wrap, and the null page before touching any guest DMA structure. */
+ * wrap before touching any guest DMA structure; CPU virtual NULL is not used. */
 static bool dma_address(uint32_t a,size_t n){
     if(a>=0x80000000u&&a<0x84000000u)a-=0x80000000u;
-    return a>=0x1000&&a<XR_RAM_BYTES&&n<=XR_RAM_BYTES-a;
+    return a<XR_RAM_BYTES&&n<=XR_RAM_BYTES-a;
 }
-static bool dma_read(Controller *h,uint32_t a,void *p,size_t n){return dma_address(a,n)&&xr_memory_ram_read(h->owner->m,a,p,n);}
-static bool dma_write(Controller *h,uint32_t a,const void *p,size_t n){return dma_address(a,n)&&xr_memory_ram_write(h->owner->m,a,p,n);}
+/* Bus addresses are physical, including the Xbox kernel's low-page
+ * DMA arena. Use the physical alias so CPU virtual NULL stays protected. */
+static uint32_t bus_va(uint32_t a){return a<XR_RAM_BYTES?a|0x80000000u:a;}
+static bool dma_read(Controller *h,uint32_t a,void *p,size_t n){return dma_address(a,n)&&xr_memory_ram_read(h->owner->m,bus_va(a),p,n);}
+static bool dma_write(Controller *h,uint32_t a,const void *p,size_t n){return dma_address(a,n)&&xr_memory_ram_write(h->owner->m,bus_va(a),p,n);}
 static bool dword(Controller *h,uint32_t a,uint32_t *v){uint8_t b[4];if(!dma_read(h,a,b,4))return false;*v=le32(b);return true;}
 static bool writeword(Controller *h,uint32_t a,uint32_t v){uint8_t b[4];put32(b,v);return dma_write(h,a,b,4);}
 static void device_reset(Controller *h){h->address=h->configuration=0;h->control_active=false;h->set_address=h->set_config=false;}
@@ -99,8 +102,8 @@ static bool buffer(Controller *h,uint32_t cbp,uint32_t be,bool write,Buffer *out
     if((cbp&~4095u)==(be&~4095u)){if(be<cbp)return false;out->len=out->first=be-cbp+1;}
     else {out->first=4096-(cbp&4095);out->b=be&~4095u;out->len=out->first+(be&4095)+1;}
     unsigned flags=write?XR_ACCESS_WRITE:XR_ACCESS_READ;
-    return xr_memory_access(h->owner->m,cbp,out->first,flags)&&
-        (out->len==out->first||xr_memory_access(h->owner->m,out->b,out->len-out->first,flags));
+    return xr_memory_access(h->owner->m,bus_va(cbp),out->first,flags)&&
+        (out->len==out->first||xr_memory_access(h->owner->m,bus_va(out->b),out->len-out->first,flags));
 }
 static bool transfer(Controller *h,const Buffer *b,uint8_t *p,unsigned n,bool in){
     if(n>b->len)return false;
@@ -152,8 +155,8 @@ static void walk(Controller *h,uint32_t ed,unsigned *budget){
         if(!(flags&0x4000)&&!(flags&0x8000)&&!(head&1)){
             while((head&~15u)!=tail&&*budget){
                 uint32_t td=head&~15u;uint8_t t[16];--*budget;
-                if(!dma_read(h,td,t,16)||!xr_memory_access(h->owner->m,td,16,XR_ACCESS_WRITE)||
-                   !xr_memory_access(h->owner->m,ed+8,4,XR_ACCESS_WRITE)){h->reg[STS/4]|=UE;return;}
+                if(!td||!dma_read(h,td,t,16)||!xr_memory_access(h->owner->m,bus_va(td),16,XR_ACCESS_WRITE)||
+                   !xr_memory_access(h->owner->m,bus_va(ed+8),4,XR_ACCESS_WRITE)){h->reg[STS/4]|=UE;return;}
                 uint32_t info=le32(t),cbp=le32(t+4),next=le32(t+8)&~15u,be=le32(t+12),new_cbp;
                 if(next==td||td==ed){h->reg[STS/4]|=UE;return;}
                 unsigned packets=0,cc=execute(h,flags,info,cbp,be,&new_cbp,&packets);
@@ -162,7 +165,7 @@ static void walk(Controller *h,uint32_t ed,unsigned *budget){
                 put32(t,(info&0x0fffffffu)|(cc<<28));put32(t+4,new_cbp);put32(t+8,h->done_pending);
                 head=next|(carry<<1)|(cc?1u:0u);
                 if(!dma_write(h,td,t,16)||!writeword(h,ed+8,head)){h->reg[STS/4]|=UE;return;}
-                h->done_pending=td;if(cc)break;
+                h->done_pending=td;if(cc){if(h->errors++<24)xr_telemetry_note("telemetry=xid_td_error cc=%u ed=%08x td=%08x info=%08x cbp=%08x be=%08x flags=%08x",cc,ed,td,info,cbp,be,flags);break;}
                 /* One interrupt transaction per endpoint per scheduler pass. */
                 if(((flags>>7)&15)!=0)break;
             }

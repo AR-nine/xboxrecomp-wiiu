@@ -1369,3 +1369,8 @@ Cemu 2.6: 7598/7598 checks, all eleven suites.
 
 Single port XID with bounded general ED/TD control and periodic scheduling, USB descriptors, little-endian 20-byte Wii U input packets and root-hub/WDH interrupt handling. Linear texture A8/X8 diagnostics preserve meaningful alpha and enforce opacity only when safe. No isochronous USB or hardware rumble bridge.
 Cemu 2.6: 7670/7670 checks, all eleven suites.
+
+### Renderer bring-up iteration 14
+
+OHCI physical DMA is translated through the RAM mirror, allowing resident low-page XID reports while CPU virtual NULL remains protected. Fixed image and kernel DMA spans below the page arena can be pinned if writable; dynamic page pin checks unchanged. Log actual TD condition codes on failure.
+Cemu 2.6: 7670/7670 checks, all eleven suites.
