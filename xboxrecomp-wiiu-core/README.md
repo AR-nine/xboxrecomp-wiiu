@@ -1204,3 +1204,8 @@ Cooperative GPU IRQ servicing during blocking guest waits, preserving interrupte
 Cemu 2.6: 7240/7240 checks, all eleven suites.
 
 Final eight-iteration result: 7240/7240 contract checks; eight DMA streams completed, 700 accepted methods, zero rejected methods. Ordinal 159 completed; guarded guest write to 0xF2DD6000 halted bring-up before a presented frame. No asynchronous guest preemption or packed stencil readback is claimed.
+
+### WC bring-up iteration 1
+
+Map the 64 MiB WC/tiled aperture 0xF0000000 to the same RAM and permission table as the contiguous alias. Allocation queries, pinning and protection recognize both aliases; no native tiling/cache timing is claimed.
+Cemu 2.6: 7252/7252 checks, all eleven suites.

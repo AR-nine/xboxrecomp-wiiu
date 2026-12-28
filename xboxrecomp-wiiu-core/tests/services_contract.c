@@ -169,7 +169,7 @@ static void run(XrMemory *m,const char *root){
     CHECK(xr_pages_protection(pages,logical)==4&&xr_memory_access(m,logical,XR_GUEST_STACK_HEADROOM,XR_ACCESS_READ|XR_ACCESS_WRITE));
     MEM_WRITE32(logical,0xdecafbad);MEM_WRITE32(guard-4,0x11223344);
     CHECK(MEM_READ32(logical)==0xdecafbad&&MEM_READ32(guard-4)==0x11223344);
-    CHECK(MEM_READ32(0x80000000u+logical)==0xdecafbad&&!xr_memory_access(m,0x80000000u+guard,4,XR_ACCESS_WRITE));
+    CHECK(MEM_READ32(0x80000000u+logical)==0xdecafbad&&!xr_memory_access(m,0x80000000u+guard,4,XR_ACCESS_WRITE));MEM_WRITE32(0xf0000000u+logical,0xdecafbad);CHECK(MEM_READ32(0x80000000u+logical)==0xdecafbad&&!xr_memory_access(m,0xf0000000u+guard,4,XR_ACCESS_WRITE));
     CHECK(other.stack+other.stack_size-other.frame.esp>=XR_GUEST_STACK_HEADROOM);
     g_esp=t.stack-4;CHECK(!xr_recomp_try_icall(0x11000));g_esp=t.stack+t.stack_size+4;CHECK(!xr_recomp_try_icall(0x11000));g_esp=initial_sp;
     CHECK(!xr_recomp_try_icall(XR_ENTRY_RETURN_SENTINEL));

@@ -9,13 +9,16 @@
 #include <limits.h>
 #include <errno.h>
 /* Upstream has 28 low mirrors (29 x 64 MiB) and a physical 64 MiB aperture.
- * Tiled aperture is intentionally rejected until tile semantics are ported. */
+ * The tiled/WC aperture is a second linear alias of RAM, as in upstream.
+ * Native tiling/cache timing is not modeled. */
 #define LOW_END UINT32_C(0x74000000)
 #define PHYS_BASE UINT32_C(0x80000000)
 #define PHYS_END UINT32_C(0x84000000)
+#define WC_BASE UINT32_C(0xf0000000)
+#define WC_END UINT32_C(0xf4000000)
 static bool ram_range(uint32_t a,size_t n,uint32_t *off){
     uint64_t end=(uint64_t)a+n;
-    if((a<LOW_END&&end<=LOW_END)||(a>=PHYS_BASE&&a<PHYS_END&&end<=PHYS_END)){*off=a&(XR_RAM_BYTES-1);return true;}
+    if((a<LOW_END&&end<=LOW_END)||(a>=PHYS_BASE&&a<PHYS_END&&end<=PHYS_END)||(a>=WC_BASE&&a<WC_END&&end<=WC_END)){*off=a&(XR_RAM_BYTES-1);return true;}
     return false;
 }
 bool xr_memory_init(XrMemory *m){

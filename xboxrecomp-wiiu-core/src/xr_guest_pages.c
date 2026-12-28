@@ -3,6 +3,8 @@
 #include <string.h>
 #define CONT UINT16_MAX
 #define PHYS UINT32_C(0x80000000)
+#define WC UINT32_C(0xf0000000)
+static uint32_t page_alias(uint32_t a){return (a>=PHYS&&a<PHYS+XR_RAM_BYTES)||(a>=WC&&a<WC+XR_RAM_BYTES)?a&(XR_RAM_BYTES-1):a;}
 struct XrGuestPages{XrMemory *memory;OSMutex lock;uint32_t start,count,gpu_pages;uint16_t *run,*pins;uint8_t *kind,*persistent,*committed,*allocation_protect;bool reboot;XrPersistRun *snapshot;uint32_t *requested;};
 enum { VIRTUAL=1,CONTIGUOUS=2,POOL=3,KSTACK=4,DEVICE=5,GPU=6,NTVIRTUAL=7,GUESTSTACK=8 };
 XrGuestPages *xr_pages_create(XrMemory *m,uint32_t start,uint32_t length){
@@ -126,7 +128,7 @@ bool xr_pages_free_guest_stack(XrGuestPages *p,uint32_t base,uint32_t actual){
 }
 bool xr_pages_allocation_info(XrGuestPages *p,uint32_t a,uint32_t *bytes){
     if(!p||!bytes)return false;
-    if(a>=PHYS&&a<PHYS+XR_RAM_BYTES)a-=PHYS;
+    a=page_alias(a);
     if(a<p->start||a>=p->start+p->count*XR_PAGE_SIZE)return false;
     uint32_t i=(a-p->start)/XR_PAGE_SIZE;OSLockMutex(&p->lock);
     bool ok=p->run[i]!=0;if(ok){while(i&&p->run[i]==CONT)i--;*bytes=p->run[i]*XR_PAGE_SIZE;}
@@ -152,7 +154,7 @@ bool xr_pages_dma_acquire(XrGuestPages *p,uint32_t phys,uint32_t *lo,uint32_t *h
 void xr_pages_dma_release(XrGuestPages *p,uint32_t lo,uint32_t hi){if(hi>lo)xr_pages_pin(p,lo,hi-lo,true);}
 bool xr_pages_pin(XrGuestPages *p,uint32_t a,uint32_t bytes,bool unlock){
     if(!p||!bytes)return false;
-    if(a>=PHYS&&a<PHYS+XR_RAM_BYTES)a-=PHYS;
+    a=page_alias(a);
     if(a<p->start||(uint64_t)a+bytes>(uint64_t)p->start+p->count*XR_PAGE_SIZE)return false;
     uint32_t first=(a-p->start)/XR_PAGE_SIZE,last=(a-p->start+bytes-1)/XR_PAGE_SIZE;
     OSLockMutex(&p->lock);bool ok=true;
@@ -181,7 +183,7 @@ bool xr_pages_request_reboot(XrGuestPages *p){
 static bool protection_valid(uint32_t prot){return prot==1||prot==2||prot==4||prot==0x10||prot==0x20||prot==0x40;}
 bool xr_pages_protect(XrGuestPages *p,uint32_t a,uint32_t bytes,uint32_t prot){
     if(!p||!p->memory->page_protect||!bytes||!protection_valid(prot))return false;
-    if(a>=PHYS&&a<PHYS+XR_RAM_BYTES)a-=PHYS;
+    a=page_alias(a);
     if(a<p->start||(uint64_t)a+bytes>(uint64_t)p->start+p->count*XR_PAGE_SIZE)return false;
     uint32_t first=(a-p->start)/XR_PAGE_SIZE,last=(a-p->start+bytes-1)/XR_PAGE_SIZE,base=first;
     OSLockMutex(&p->lock);while(base&&p->run[base]==CONT)base--;
