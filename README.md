@@ -430,3 +430,22 @@ the repeated-blocker rule without silently bypassing render validation.
 No new guarded memory fault or native GPU command-buffer error and
 no code generator changes. Cemu uses the isolated portable test profile;
 last_run.log and per-iteration logs are retained in the build workspace.
+
+### Offline Ethernet and queued presentation bring-up (2026-12-28)
+
+The MCPX NVNet device exposes the 64 KiB register window with byte/word/dword
+access, ring configuration, W1C status and a disconnected MDIO PHY. It does
+not transmit real packets or implement descriptor DMA. The GX2 adapter uses
+a bounded FIFO (64 frames / 64 MiB) instead of replacing the pending frame;
+overflow is observable rather than blocking the guest while it holds GPU locks.
+The first Cemu run after these changes recorded 65 presented frames, 189 draws,
+zero dropped frames, 136 completed pushbuffers and 36288 accepted NV2A methods
+with zero rejected methods. 7430/7430 contract checks passed. The void
+RtlLeaveCriticalSection import guards invalid ownership without unlocking
+another thread's mutex; a guarded-leave diagnostic remains visible.
+Immediate file I/O now completes an optional referenced event after the IOSB;
+a non-null APC routine remains unsupported. Memory statistics and the offline
+factory MAC have fixed-size outputs, and the partition0 detailed trace is bounded
+while heartbeat and unique VFS diagnostics remain active. 7487/7487 checks passed
+across eleven Cemu suites. These checks do not constitute visual confirmation
+of a game menu or functional online networking.
