@@ -369,3 +369,31 @@ guest worker remained active until the 10-second Cemu harness stop.
 Cemu reported OSExitThread holding mutexes; no GPU command-buffer
 error or native access violation was observed in the final log.
 No code generator changes were needed in this cycle.
+
+
+## AC97 bring-up cycle (Cemu 2.6)
+
+Seven complete build/regression/game iterations, with all three core
+source trees synchronized. Contract checks increased from 7320 to 7370
+(11/11 suites). The AC97 mixer and checked PCM descriptor DMA now route
+through MEM2 and AX; codec-ready/warm-reset/semaphore behavior, the MCPX
+digital DMA bank at 0x170 and vector 6 interrupt status are modeled.
+KDPC accepts the physical RAM alias while guarding the low virtual
+page; guest-owned recursive critical sections are released at worker exit.
+KeInitializeInterrupt marshals KIRQL and ShareVector as bytes.
+VP voice-list activation, initial envelopes and pause state are ported;
+reserved zero configuration resets are accepted with bounded diagnostics.
+APU voice rendering, DSP execution, compressed digital audio and variable
+sample rates are not implemented.
+
+The final game heartbeat at 6186 ms: 18923 ICALLs, 1920 kernel calls,
+13 VFS opens (12 successful), 700 accepted NV2A commands, 8 completed
+pushbuffers, 0 unsupported NV2A methods, 0 unimplemented instructions,
+359 host-loop frames, 0 guest frames presented and 4096 PCM frames.
+First successful D: access: D:\Sound\DSP\B3XboxFx.bin; NtReadFile returned
+success. Guest audio worker last observed at MmGetPhysicalAddress
+(ordinal 173); no repeated APU poll threshold or new guarded memory
+fault was logged. Both final runs reached the same stage without
+material forward progress, so the cycle stopped as requested.
+No native GPU command-buffer error, exception or OSExitThread
+holding-mutexes warning in the final Cemu log. No code generator changes.
