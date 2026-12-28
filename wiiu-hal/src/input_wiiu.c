@@ -3,6 +3,7 @@
 #include <coreinit/mutex.h>
 #include <coreinit/time.h>
 #include <string.h>
+#include <math.h>
 
 static OSMutex input_lock;
 static bool initialized;
@@ -59,6 +60,48 @@ bool hal_input_read_buttons(unsigned channel,HalPadSource source,uint32_t *out){
     OSLockMutex(&input_lock);poll_locked(channel);bool valid=false;
     if(source==HAL_PAD_VPAD&&vp.valid){*out=hal_button_latch_read(&vp.latch);valid=true;}
     else if(source==HAL_PAD_KPAD&&channel<4&&kp[channel].valid){*out=hal_button_latch_read(&kp[channel].latch);valid=true;}
+    OSUnlockMutex(&input_lock);return valid;
+}
+/* The XID packet is byte-oriented; signed stick axes are explicitly LE. */
+static void axis(uint8_t *out,float x){
+    if(!isfinite(x))x=0;
+    if(x>1)x=1;else if(x< -1)x=-1;
+    int16_t v=(int16_t)(x<0?x*32768.f:x*32767.f);
+    out[0]=(uint8_t)v;out[1]=(uint8_t)((uint16_t)v>>8);
+}
+static uint8_t pressure(float x){return !isfinite(x)||x<=0?0:x>=1?255:(uint8_t)(x*255.f);}
+bool hal_input_xid_report(void *context,uint8_t out[20]){
+    (void)context;if(!out)return false;memset(out,0,20);out[1]=20;
+    if(!initialized)return false;
+    OSLockMutex(&input_lock);poll_locked(0);
+    uint32_t hold=0,latch=0;float sticks[4]={0},lt=0,rt=0;
+    bool valid=false;const uint32_t *map=NULL;
+    static const uint32_t vmap[]={VPAD_BUTTON_UP,VPAD_BUTTON_DOWN,VPAD_BUTTON_LEFT,VPAD_BUTTON_RIGHT,VPAD_BUTTON_PLUS,VPAD_BUTTON_MINUS,VPAD_BUTTON_STICK_L,VPAD_BUTTON_STICK_R,VPAD_BUTTON_A,VPAD_BUTTON_B,VPAD_BUTTON_X,VPAD_BUTTON_Y,VPAD_BUTTON_R,VPAD_BUTTON_L};
+    static const uint32_t pmap[]={WPAD_PRO_BUTTON_UP,WPAD_PRO_BUTTON_DOWN,WPAD_PRO_BUTTON_LEFT,WPAD_PRO_BUTTON_RIGHT,WPAD_PRO_BUTTON_PLUS,WPAD_PRO_BUTTON_MINUS,WPAD_PRO_BUTTON_STICK_L,WPAD_PRO_BUTTON_STICK_R,WPAD_PRO_BUTTON_A,WPAD_PRO_BUTTON_B,WPAD_PRO_BUTTON_X,WPAD_PRO_BUTTON_Y,WPAD_PRO_BUTTON_R,WPAD_PRO_BUTTON_L};
+    static const uint32_t cmap[]={WPAD_CLASSIC_BUTTON_UP,WPAD_CLASSIC_BUTTON_DOWN,WPAD_CLASSIC_BUTTON_LEFT,WPAD_CLASSIC_BUTTON_RIGHT,WPAD_CLASSIC_BUTTON_PLUS,WPAD_CLASSIC_BUTTON_MINUS,0,0,WPAD_CLASSIC_BUTTON_A,WPAD_CLASSIC_BUTTON_B,WPAD_CLASSIC_BUTTON_X,WPAD_CLASSIC_BUTTON_Y,WPAD_CLASSIC_BUTTON_ZR,WPAD_CLASSIC_BUTTON_ZL};
+    if(vp.valid){
+        const VPADStatus *s=&vp.data;map=vmap;hold=s->hold;latch=hal_button_latch_read(&vp.latch);
+        sticks[0]=s->leftStick.x;sticks[1]=s->leftStick.y;sticks[2]=s->rightStick.x;sticks[3]=s->rightStick.y;
+        lt=(hold&VPAD_BUTTON_ZL)!=0;rt=(hold&VPAD_BUTTON_ZR)!=0;valid=true;
+    }else for(unsigned i=0;i<4&&!valid;i++){
+        poll_locked(i);if(!kp[i].valid)continue;const KPADStatus *s=&kp[i].data;
+        if(s->extensionType==WPAD_EXT_PRO_CONTROLLER){map=pmap;hold=s->pro.hold;
+            sticks[0]=s->pro.leftStick.x;sticks[1]=s->pro.leftStick.y;sticks[2]=s->pro.rightStick.x;sticks[3]=s->pro.rightStick.y;
+            lt=(hold&WPAD_PRO_BUTTON_ZL)!=0;rt=(hold&WPAD_PRO_BUTTON_ZR)!=0;
+        }else if(s->extensionType==WPAD_EXT_CLASSIC){map=cmap;hold=s->classic.hold;
+            sticks[0]=s->classic.leftStick.x;sticks[1]=s->classic.leftStick.y;sticks[2]=s->classic.rightStick.x;sticks[3]=s->classic.rightStick.y;
+            lt=s->classic.leftTrigger;rt=s->classic.rightTrigger;
+        }else continue;
+        latch=hal_button_latch_read(&kp[i].latch);valid=true;
+    }
+    if(valid){
+        for(unsigned i=0;i<8;i++)if(hold&map[i])out[2]|=1u<<i;
+        for(unsigned i=8;i<14;i++)if(hold&map[i])out[i-4]=255;
+        if(latch&HAL_INPUT_A)out[4]=255;
+        if(latch&HAL_INPUT_START)out[2]|=0x10;
+        out[10]=pressure(lt);out[11]=pressure(rt);
+        for(unsigned i=0;i<4;i++)axis(out+12+2*i,sticks[i]);
+    }
     OSUnlockMutex(&input_lock);return valid;
 }
 HalPlayerInput hal_input_route(const HalInputSnapshot *s,HalPadSource source) {

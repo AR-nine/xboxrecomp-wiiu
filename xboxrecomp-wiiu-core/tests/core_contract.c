@@ -13,6 +13,35 @@ static OSMutex mutex;static int counter;
 static int worker(void *p){xr_mutex_lock(&mutex);counter+=*(int *)p;xr_mutex_unlock(&mutex);return 17;}
 static int pcm_reject(const int16_t *s,int n){(void)s;(void)n;return 0;}
 static int pcm_frames;static int16_t pcm_first;static int pcm_submit(const int16_t *s,int n){pcm_first=s[0];pcm_frames+=n;return 1;}
+static unsigned xid_reports;
+static bool xid_test_input(void *ctx,uint8_t report[20]){
+    (void)ctx;memset(report,0,20);report[1]=20;report[2]=0x10;report[4]=255;
+    report[12]=0x34;report[13]=0x12;xid_reports++;return true;
+}
+static bool words(XrMemory *m,uint32_t addr,const uint32_t *p,unsigned n){
+    for(unsigned i=0;i<n;i++)if(!xr_guest_store(m,addr+i*4,4,p[i]))return false;
+    return true;
+}
+static bool control(XrMemory *m,XrOhci *o,unsigned address,const uint8_t setup[8],unsigned length){
+    uint32_t base=XR_OHCI0_BASE,td=0x5100,tail=0x5190,ed=0x5000;
+    uint32_t e[]={address|(8u<<16),tail,td,0};
+    uint32_t t[]={0xf2000000,0x6000,td+16,0x6007};
+    if(!xr_memory_ram_write(m,0x6000,setup,8)||!words(m,ed,e,4)||!words(m,td,t,4))return false;
+    td+=16;
+    for(unsigned i=0;i<length;i+=8){
+        unsigned n=length-i>8?8:length-i;
+        uint32_t data[]={0xf3140000,0x6020+i,td+16,0x6020+i+n-1};
+        if(!words(m,td,data,4))return false;
+        td+=16;
+    }
+    uint32_t status[]={length?0xf2080000:0xf3100000,0,tail,0};
+    if(!words(m,td,status,4)||!xr_guest_store(m,base+0x20,4,ed)||
+       !xr_guest_store(m,base+8,4,2))return false;
+    xr_sleep_ns(2000000);xr_ohci_tick(o);
+    uint64_t v=0;if(!xr_guest_load(m,ed+8,4,&v)||(v&~2u)!=tail||
+       !xr_guest_load(m,0x4084,4,&v)||v!=td||!xr_guest_load(m,td,4,&v)||(v>>28)!=0)return false;
+    return xr_guest_store(m,base+0xc,4,2)&&xr_guest_load(m,0x4084,4,&v)&&v==0;
+}
 int main(void){WHBProcInit();unsigned checks=0,fail=0;
 #define CHECK(x) do{checks++;if(!(x))fail++;}while(0)
     XrMemory m={0};bool ready=xr_memory_init(&m);CHECK(ready);
@@ -31,6 +60,38 @@ int main(void){WHBProcInit();unsigned checks=0,fail=0;
             CHECK(xr_guest_store(&m,XR_OHCI0_BASE+0x14,4,4)&&!xr_ohci_irq_pending(&m,1));
             CHECK(xr_guest_store(&m,XR_OHCI0_BASE+0x0c,4,4)&&xr_guest_load(&m,XR_OHCI0_BASE+0x0c,4,&v)&&!(v&4));
             CHECK(xr_guest_store(&m,XR_OHCI0_BASE+0x54,4,0x10)&&xr_guest_load(&m,XR_OHCI0_BASE+0x54,4,&v)&&!(v&3));
+            CHECK(xr_ohci_attach_gamepad(ohci,xid_test_input,NULL));
+            CHECK(xr_guest_load(&m,XR_OHCI0_BASE+0x54,4,&v)&&(v&0x10101)==0x10101);
+            CHECK(xr_guest_store(&m,XR_OHCI0_BASE+0x54,4,0x10010)&&xr_guest_load(&m,XR_OHCI0_BASE+0x54,4,&v)&&(v&0x100003)==0x100003);
+            CHECK(xr_guest_store(&m,XR_OHCI0_BASE+0x54,4,0x100000));
+            CHECK(xr_guest_store(&m,XR_OHCI0_BASE+0xc,4,0xffffffffu));
+            CHECK(xr_guest_store(&m,XR_OHCI0_BASE+0x10,4,0x80000002)&&xr_guest_store(&m,XR_OHCI0_BASE+4,4,0x94));
+            const uint8_t device[]={0x80,6,0,1,0,0,18,0},address[]={0,5,7,0,0,0,0,0},
+                config[]={0x80,6,0,2,0,0,32,0},setconfig[]={0,9,1,0,0,0,0,0},
+                xid[]={0xc1,6,0,0x42,0,0,16,0};
+            CHECK(control(&m,ohci,0,device,18));
+            CHECK(xr_guest_load(&m,0x6020,2,&v)&&v==0x112);
+            CHECK(xr_guest_load(&m,0x6028,4,&v)&&v==0x0289045e);
+            CHECK(control(&m,ohci,0,address,0));
+            CHECK(control(&m,ohci,7,config,32));
+            CHECK(xr_guest_load(&m,0x602e,2,&v)&&v==0x4258);
+            CHECK(control(&m,ohci,7,setconfig,0));
+            CHECK(control(&m,ohci,7,xid,16));
+            CHECK(xr_guest_load(&m,0x6020,4,&v)&&v==0x01004210);
+            CHECK(xr_guest_load(&m,0x6026,2,&v)&&v==0x0614);
+            uint32_t ie[]={7|(1u<<7)|(2u<<11)|(32u<<16),0x5220,0x5210,0};
+            uint32_t it[]={0xf0140000,0x6100,0x5220,0x6113};
+            CHECK(words(&m,0x5200,ie,4)&&words(&m,0x5210,it,4));
+            for(unsigned i=0;i<32;i++)CHECK(xr_guest_store(&m,0x4000+i*4,4,0x5200));
+            xr_sleep_ns(2000000);xr_ohci_tick(ohci);
+            CHECK(xr_ohci_irq_pending(&m,1)&&xid_reports==1);
+            CHECK(xr_guest_load(&m,0x6100,4,&v)&&v==0x00101400);
+            CHECK(xr_guest_load(&m,0x6104,1,&v)&&v==255);
+            CHECK(xr_guest_load(&m,0x610c,2,&v)&&v==0x1234);
+            CHECK(xr_guest_load(&m,0x5210,4,&v)&&(v>>28)==0);
+            CHECK(xr_guest_load(&m,0x4084,4,&v)&&v==0x5210);
+            CHECK(xr_guest_store(&m,XR_OHCI0_BASE+0xc,4,2));
+            xr_sleep_ns(2000000);xr_ohci_tick(ohci);CHECK(xid_reports==1&&!xr_ohci_irq_pending(&m,1));
             xr_ohci_destroy(ohci);CHECK(!xr_guest_load(&m,XR_OHCI0_BASE,4,&v));
         }
         XrNvNet *nic=xr_nvnet_create(&m);CHECK(nic!=NULL);

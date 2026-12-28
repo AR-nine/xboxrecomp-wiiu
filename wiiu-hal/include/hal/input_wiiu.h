@@ -28,6 +28,8 @@ static inline uint32_t hal_button_latch_read(HalButtonLatch *l){
     uint32_t result=l->held|l->pending;l->pending=0;return result;
 }
 bool hal_input_read_buttons(unsigned kpad_channel,HalPadSource source,uint32_t *buttons);
+/* One XID packet, VPAD preferred, otherwise a compatible KPAD. */
+bool hal_input_xid_report(void *context,uint8_t report[20]);
 void hal_input_init(void);
 void hal_input_shutdown(void);
 HalInputSnapshot hal_input_poll(unsigned kpad_channel);

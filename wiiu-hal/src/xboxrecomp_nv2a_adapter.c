@@ -68,8 +68,8 @@ static Rc classify(const struct nv2a_pb_vsh *v,bool tex){
 static bool clamp_mode(unsigned mode,GX2TexClampMode *out){
     switch(mode){case 1:*out=GX2_TEX_CLAMP_MODE_WRAP;return true;case 2:*out=GX2_TEX_CLAMP_MODE_MIRROR;return true;case 3:*out=GX2_TEX_CLAMP_MODE_CLAMP;return true;default:return false;}
 }
-static bool texture(Cmd *c,const Texture *t){
-    HalTexFormat fmt;bool morton=false;switch(t->color){case 0x06:fmt=HAL_TEX_BGRA8;morton=true;break;case 0x12:fmt=HAL_TEX_BGRA8;break;case 0x0c:fmt=HAL_TEX_BC1;break;case 0x0e:fmt=HAL_TEX_BC2;break;case 0x0f:fmt=HAL_TEX_BC3;break;case 0x24:case 0x25:fmt=HAL_TEX_RGBA8;c->yuv=true;break;default:return false;}
+static bool texture(Cmd *c,const Texture *t,bool opaque){
+    HalTexFormat fmt;bool morton=false;switch(t->color){case 0x06:fmt=HAL_TEX_BGRA8;morton=true;break;case 0x12:case 0x1e:fmt=HAL_TEX_BGRA8;break;case 0x0c:fmt=HAL_TEX_BC1;break;case 0x0e:fmt=HAL_TEX_BC2;break;case 0x0f:fmt=HAL_TEX_BC3;break;case 0x24:case 0x25:fmt=HAL_TEX_RGBA8;c->yuv=true;break;default:return false;}
     HalTexLayout lay;if(t->face_stride||!clamp_mode(t->addr_u,&c->clamp_u)||!clamp_mode(t->addr_v,&c->clamp_v)||nv2a_tex_filter_mip(t->filter)||nv2a_tex_signed_mask(t->filter)||!hal_tex_layout(fmt,t->width,t->height,&lay))return false;
     if(c->yuv){
         /* Packed 4:2:2: each pair shares chroma, including an odd last pixel.
@@ -98,6 +98,15 @@ static bool texture(Cmd *c,const Texture *t){
     if(pitch<lay.row_bytes||pitch>BUDGET||lay.rows>BUDGET/pitch)return false;
     size_t bytes=lay.rows*pitch;if(bytes>BUDGET-a.build.bytes)return false;
     c->tex=malloc(bytes);if(!c->tex||!read_guest(t->offset,c->tex,bytes))return false;
+    if(t->color==0x12||t->color==0x1e){
+        unsigned zero=0,colored=0,samples=0;
+        for(unsigned y=0;y<t->height;y++)for(unsigned x=0;x<t->width;x++){
+            uint8_t *p=c->tex+(size_t)y*pitch+4*x;
+            if(!(x&15)&&!(y&15)){samples++;if(!p[3])zero++;if(p[0]||p[1]||p[2])colored++;}
+            if(t->color==0x1e||opaque)p[3]=255;
+        }
+        OSLockMutex(&a.lock);a.stats.linear_samples=samples;a.stats.linear_zero_alpha=zero;a.stats.linear_nonblack=colored;a.stats.linear_format=t->color;a.stats.linear_opaque=t->color==0x1e||opaque;OSUnlockMutex(&a.lock);
+    }
     c->mip=(HalTexMipLevel){{fmt,t->width,t->height,c->tex,bytes,morton?0:pitch},morton};
     unsigned min=(t->filter>>16)&63,mag=(t->filter>>24)&15;c->filtered=min==2||min==4||min==6||mag==2;return true;
 }
@@ -127,13 +136,13 @@ static void on_draw(const struct nv2a_pb_draw *d){
         /* The executor stores screen-space Z in depth units. */
         float z=p[2]/zmax;
         /* NV2A linear image coordinates are in texels, not normalized UVs. */
-        if(rc!=RC_COLOR&&(g->tex.color==0x24||g->tex.color==0x25||g->tex.color==0x12)){
+        if(rc!=RC_COLOR&&(g->tex.color==0x24||g->tex.color==0x25||g->tex.color==0x12||g->tex.color==0x1e)){
             uv[0]/=g->tex.width;uv[1]/=g->tex.height;
         }
         float q[10]={(2*p[0]/a.cfg.width-1)*w,(1-2*p[1]/a.cfg.height)*w,z*w,w,uv[0],uv[1],col[0],col[1],col[2],col[3]};
         for(unsigned k=0;k<10;k++){if(!isfinite(q[k])){free(seen);goto fail;}putf(c->vertices+(size_t)j*40+k*4,q[k]);}
     }free(seen);
-    if(rc!=RC_COLOR){if(!texture(c,&g->tex)){free_cmd(c);reject(REJECT_TEXTURE,g->tex.filter);return;}bytes+=c->mip.image.length;}
+    if(rc!=RC_COLOR){if(!texture(c,&g->tex,!g->blend_enable&&!v->atest_enable&&(g->color_keep&0xff000000u)==0xff000000u)){free_cmd(c);reject(REJECT_TEXTURE,g->tex.filter);return;}bytes+=c->mip.image.length;}
     c->state=(HalNvDrawState){.guest_clip=true,.clip_x=g->clip_x,.clip_y=g->clip_y,.clip_w=g->clip_w,.clip_h=g->clip_h,.source_w=a.cfg.width,.source_h=a.cfg.height,.color_keep=g->color_keep,.depth_test=v->depth_enable,.depth_write=v->depth_mask,.blend=g->blend_enable,.alpha_test=v->atest_enable,
       .depth_compare=(GX2CompareFunction)(v->depth_func>=0x200&&v->depth_func<=0x207?v->depth_func-0x200:7),.alpha_compare=(GX2CompareFunction)(v->atest_func>=0x200&&v->atest_func<=0x207?v->atest_func-0x200:7),.alpha_ref=(v->atest_ref&255)/255.f,.primitive=d->prim==NV_PRIM_TRIANGLES?HAL_NV_TRIANGLES:HAL_NV_TRIANGLE_STRIP};
     if(append(c,bytes)){OSLockMutex(&a.lock);a.stats.accepted++;OSUnlockMutex(&a.lock);}return;

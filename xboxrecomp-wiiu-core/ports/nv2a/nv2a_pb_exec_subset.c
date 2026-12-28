@@ -336,7 +336,7 @@ static bool transform(uint32_t *p,unsigned size){float q[4]={as_float(p[0]),as_f
     if(!isfinite(o[3])||o[3]<=0.00001f)return false;
     for(unsigned i=0;i<3;i++){float t=o[i]/o[3];if(!isfinite(t))return false;p[i]=as_word(t);}if(size==4)p[3]=as_word(1.f/o[3]);return true;}
 static bool texture_span(void){uint32_t w=g.tex.width,h=g.tex.height;if(!w||!h||w>4096||h>4096)return false;
-    uint64_t row,rows=h;if(g.tex.color==6||g.tex.color==0x12){row=(uint64_t)w*4;if(g.tex.color==0x12){if(g.tex.pitch<row)return false;row=g.tex.pitch;}}
+    uint64_t row,rows=h;if(g.tex.color==6||g.tex.color==0x12||g.tex.color==0x1e){row=(uint64_t)w*4;if(g.tex.color==0x12||g.tex.color==0x1e){if(g.tex.pitch<row)return false;row=g.tex.pitch;}}
     else if(g.tex.color==0x24||g.tex.color==0x25){row=((uint64_t)w+1)/2*4;if(g.tex.pitch<row)return false;row=g.tex.pitch;}
     else if(g.tex.color==12||g.tex.color==14||g.tex.color==15){row=((w+3)/4)*(g.tex.color==12?8u:16u);rows=(h+3)/4;}else return false;
     uint64_t bytes=row*rows;return bytes<=XR_RAM_BYTES&&xr_ram_span(mem,g.tex.offset,(size_t)bytes)!=NULL;
@@ -547,7 +547,7 @@ static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
     case 0x1b00:if(!addr(p))return false;g.tex.offset=p;texture_offset_set=true;return true;
     case 0x1b04:g.tex.color=(p>>8)&255;g.tex.width=g.tex.height=0;
         texture_format_supported=!(p&4)&&((p>>16)&15)<=1&&((p>>4)&15)<=2;
-        if(g.tex.color==6||g.tex.color==12||g.tex.color==14||g.tex.color==15){g.tex.width=1u<<((p>>20)&15);g.tex.height=1u<<((p>>24)&15);}else if(g.tex.color!=0x12&&g.tex.color!=0x24&&g.tex.color!=0x25)texture_format_supported=false;return true;
+        if(g.tex.color==6||g.tex.color==12||g.tex.color==14||g.tex.color==15){g.tex.width=1u<<((p>>20)&15);g.tex.height=1u<<((p>>24)&15);}else if(g.tex.color!=0x12&&g.tex.color!=0x1e&&g.tex.color!=0x24&&g.tex.color!=0x25)texture_format_supported=false;return true;
     case 0x1b08:g.tex.addr_u=p&15;g.tex.addr_v=(p>>8)&15;return true;
     case 0x1b0c:texture_enabled=(p&(1u<<30))!=0;return true;
     case 0x1b10:g.tex.pitch=p>>16;return true;

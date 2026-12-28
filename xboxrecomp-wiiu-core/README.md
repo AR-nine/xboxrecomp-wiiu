@@ -1364,3 +1364,8 @@ Cemu 2.6: 7574/7574 checks, all eleven suites.
 
 Kelvin linear YUY2/UYVY uploads use validated pitch, BT.601 RGBA8 snapshots, and texel-coordinate normalization. First texture-format diagnostic and presented YUV draw count. HAL VPAD/KPAD reads are serialized and rate limited to 4 ms with independent A/Start latch; guest OHCI/XInput delivery is not implemented. Generated C already uses -O2 without LTO.
 Cemu 2.6: 7598/7598 checks, all eleven suites.
+
+### Renderer bring-up iteration 13
+
+Single port XID with bounded general ED/TD control and periodic scheduling, USB descriptors, little-endian 20-byte Wii U input packets and root-hub/WDH interrupt handling. Linear texture A8/X8 diagnostics preserve meaningful alpha and enforce opacity only when safe. No isochronous USB or hardware rumble bridge.
+Cemu 2.6: 7670/7670 checks, all eleven suites.
