@@ -54,7 +54,13 @@ int main(void){WHBProcInit();unsigned checks=0,fail=0;
             CHECK(xr_guest_store(&m,XR_APU_BASE+0x20370,4,0)&&xr_guest_load(&m,XR_APU_BASE+0x20370,4,&v)&&v==0);
             CHECK(!xr_guest_store(&m,XR_APU_BASE+0x20370,4,1));
             CHECK(!xr_guest_store(&m,XR_APU_BASE+0x20124,4,0));
-            CHECK(!xr_guest_store(&m,XR_APU_BASE+0x20124,4,1)); /* VOICE_ON still requires execution backend */
+            CHECK(!xr_guest_store(&m,XR_APU_BASE+0x20124,4,0xffff)); /* invalid handle */
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x20120,4,0x10000)&&xr_guest_store(&m,0x70d8,4,0x12345678));
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x20124,4,0x22000001));
+            CHECK(xr_guest_load(&m,XR_APU_BASE+0x2054,4,&v)&&v==1);
+            CHECK(xr_guest_load(&m,0x70fc,4,&v)&&(v&0xffff)==0xffff);
+            CHECK(xr_guest_load(&m,0x70d4,4,&v)&&(v&0xFF200000)==0x22200000);
+            CHECK(xr_guest_load(&m,0x70d8,4,&v)&&v==0x12000000);
             xr_apu_mmio_destroy(apu);CHECK(!xr_guest_load(&m,XR_APU_BASE+0x1100,1,&v));
         }
         XrAc97 *ac=xr_ac97_create(&m,pcm_submit);CHECK(ac!=NULL);

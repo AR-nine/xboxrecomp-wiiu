@@ -1264,3 +1264,8 @@ Cemu 2.6: 7357/7357 checks, all eleven suites.
 
 Use upstream VP reserved-word reset semantics throughout the 0x300-0x3FF voice configuration block, preserve strict defined-method dispatch and nonzero unknown-method traps; bounded telemetry.
 Cemu 2.6: 7360/7360 checks, all eleven suites.
+
+### AC97 bring-up iteration 5
+
+Port VP voice-list insertion, link preservation, active state, CBO reset and envelope initialization from upstream. Voice sample mixing remains unmodeled and separately logged; invalid handles, addresses and links are rejected.
+Cemu 2.6: 7366/7366 checks, all eleven suites.

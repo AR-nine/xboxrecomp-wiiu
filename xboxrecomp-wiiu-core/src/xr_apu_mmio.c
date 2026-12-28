@@ -23,7 +23,45 @@ static bool voice_word(XrApuMmio *a,unsigned off,uint32_t mask,uint32_t value){
     if(!base||voice>=MCPX_HW_MAX_VOICES||address>XR_RAM_BYTES-4||!xr_guest_load(a->m,(uint32_t)address,4,&old))return false;
     return dma_word(a,address,((uint32_t)old&~mask)|(value&mask));
 }
-/* Port the upstream VP configuration methods, not playback/voice execution. */
+/* VP command state: guest-owned voice descriptors are the source of truth.
+ * This ports list insertion and envelope initialization, not sample mixing. */
+static bool voice_addr(XrApuMmio *a,unsigned h,uint32_t *out){
+    uint32_t base=a->reg[NV_PAPU_VPVADDR/4];
+    uint64_t va=(uint64_t)base+128ull*h;
+    if(!base||h>=MCPX_HW_MAX_VOICES||va>XR_RAM_BYTES-128||!xr_ram_span(a->m,(uint32_t)va,128))return false;
+    *out=(uint32_t)va;return true;
+}
+static uint32_t vg(XrApuMmio *a,uint32_t va,unsigned off){uint64_t v=0;xr_guest_load(a->m,va+off,4,&v);return (uint32_t)v;}
+static void vs(XrApuMmio *a,uint32_t va,unsigned off,uint32_t mask,uint32_t v){xr_guest_store(a->m,va+off,4,(vg(a,va,off)&~mask)|(v&mask));}
+static bool voice_on(XrApuMmio *a,uint32_t arg){
+    uint32_t *r=a->reg,va,prev=0,head,feav=r[NV_PAPU_FEAV/4];
+    unsigned h=arg&0xffffu,list=(feav>>16)&3,antecedent=feav&0xffffu;
+    unsigned ea=arg>>28,ef=(arg>>24)&15;
+    const unsigned top[]={0,NV_PAPU_TVL2D,NV_PAPU_TVL3D,NV_PAPU_TVLMP};
+    if(ea>7||ef>7||!voice_addr(a,h,&va))return false;
+    if(list)head=r[top[list]/4]&0xffffu;
+    else{
+        if(antecedent==h||!voice_addr(a,antecedent,&prev))return false;
+        head=vg(a,prev,NV_PAVS_VOICE_TAR_PITCH_LINK)&0xffffu;
+    }
+    if(head==h||(head!=0xffffu&&head>=MCPX_HW_MAX_VOICES))return false;
+    vs(a,va,NV_PAVS_VOICE_TAR_PITCH_LINK,0xffffu,head);
+    if(list)r[top[list]/4]=h;else vs(a,prev,NV_PAVS_VOICE_TAR_PITCH_LINK,0xffffu,h);
+    vs(a,va,NV_PAVS_VOICE_PAR_OFFSET,0xffffffu,0);
+    uint32_t mask=NV_PAVS_VOICE_PAR_STATE_EACUR|NV_PAVS_VOICE_PAR_STATE_EFCUR|NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE;
+    vs(a,va,NV_PAVS_VOICE_PAR_STATE,mask,(ea<<28)|(ef<<24)|NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE);
+    if(ea>=1&&ea<=3){
+        uint32_t t=ea==2?0:((vg(a,va,ea==1?NV_PAVS_VOICE_CFG_ENV0:NV_PAVS_VOICE_CFG_ENVA)>>12)&0xfff)*16;
+        vs(a,va,NV_PAVS_VOICE_CUR_ECNT,0xffff,t);
+    }
+    if(ef>=1&&ef<=3){
+        uint32_t t=ef==2?0:((vg(a,va,ef==1?NV_PAVS_VOICE_CFG_ENV1:NV_PAVS_VOICE_CFG_ENVF)>>12)&0xfff)*16;
+        vs(a,va,NV_PAVS_VOICE_CUR_ECNT,0xffff0000u,t<<16);
+    }
+    xr_telemetry_note("telemetry=apu_voice_on handle=%04x list=%u format=%08x renderer=unmodeled",h,list,vg(a,va,NV_PAVS_VOICE_CFG_FMT));
+    return true;
+}
+/* Port upstream VP configuration and command state, not playback. */
 static bool vp_write(XrApuMmio *a,uint32_t m,uint32_t v){
     uint32_t *r=a->reg,*vp=r+0x20000/4;
     if(m>=0x2a0&&m<=0x2b0){
@@ -64,6 +102,7 @@ static bool vp_write(XrApuMmio *a,uint32_t m,uint32_t v){
     case NV1BA0_PIO_SET_CURRENT_VOICE:
         if(v>=MCPX_HW_MAX_VOICES)return false;
         r[NV_PAPU_FECV/4]=v;return true;
+    case NV1BA0_PIO_VOICE_ON:return voice_on(a,v);
     case NV1BA0_PIO_SET_ANTECEDENT_VOICE:r[NV_PAPU_FEAV/4]=v;return true;
     case NV1BA0_PIO_VOICE_LOCK:
         if(r[NV_PAPU_FECV/4]>=MCPX_HW_MAX_VOICES)return false;
@@ -125,6 +164,7 @@ XrApuMmio *xr_apu_mmio_create(XrMemory *m){
     XrApuMmio *a=calloc(1,sizeof *a);if(!a)return NULL;
     a->m=m;OSInitMutex(&a->lock);
     a->reg[NV_PAPU_FECTL/4]=NV_PAPU_FECTL_FEMETHMODE_HALTED;
+    a->reg[NV_PAPU_TVL2D/4]=a->reg[NV_PAPU_TVL3D/4]=a->reg[NV_PAPU_TVLMP/4]=0xffff;
     xr_memory_bind_device(m,XR_MMIO_APU,(XrMmioDevice){a,rd,wr});return a;
 }
 void xr_apu_mmio_destroy(XrApuMmio *a){if(a){xr_memory_bind_device(a->m,XR_MMIO_APU,(XrMmioDevice){0});free(a);}}
