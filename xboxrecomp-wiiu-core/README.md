@@ -1309,3 +1309,8 @@ Cemu 2.6: 7393/7393 checks, all eleven suites.
 
 CPU vertex program interpreter using upstream, bounded screen-space output, FLOAT2 expansion, GX2 scissor and channel masks, BC3 test with synthetic texture and program. Strict validation remains for unsupported render states.
 Cemu 2.6: 7400/7400 checks, all eleven suites.
+
+### Renderer bring-up iteration 2
+
+Preserve inactive texture stage, wrap border, non-MSAA, disabled depth occlusion, and program-mode viewport-scale registers without false draw rejection. Keep active unsupported paths gated; synthetic program contract covers inactive state.
+Cemu 2.6: 7400/7400 checks, all eleven suites.

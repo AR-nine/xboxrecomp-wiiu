@@ -63,6 +63,10 @@ static void render_test(void){
         const unsigned inputs[]={0,3,9},outputs[]={0,3,9};
         for(unsigned i=0;i<3;i++){cmd(0xb00,0);cmd(0xb04,(1u<<21)|(inputs[i]<<9)|0x1b);cmd(0xb08,2u<<26);cmd(0xb0c,0xf800|(outputs[i]<<3)|(i==2));}
         cmd(0x1ea0,0);cmd(0x1e94,6);
+        /* Inactive stage state must not disable the draw. */
+        cmd(0x1b48,0x101);cmd(0x1b4c,0x3ffc0);cmd(0x1b54,0x02042000);cmd(0x1b64,0xff000000);
+        cmd(0x1b24,0xff000000);cmd(0x1d7c,0xffff0000);cmd(0x1d78,1);cmd(0xaf0,word(320));
+        cmd(0x1e68,0x7f800000);cmd(0x1e78,0x00210000);cmd(0x30c,0);cmd(0x1d84,3);
         cmd(0x17fc,8);push(0x40000000u|(20u<<18)|0x1818);
         for(unsigned i=0;i<4;i++){push(word((i==0||i==3)?60.f:540.f));push(word(i<2?60.f:400.f));push(0xffffffff);push(word((i==0||i==3)?0.f:1.f));push(word(i<2?0.f:1.f));}
         cmd(0x17fc,0);cmd(0x12c,0);cmd(0x130,0);

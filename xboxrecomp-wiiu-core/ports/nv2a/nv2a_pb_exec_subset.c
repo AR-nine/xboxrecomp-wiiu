@@ -275,8 +275,24 @@ static bool render_state_supported(const Subchannel *s){
         uint32_t m=i*4;
         /* Fixed-function matrix / texgen state is not read by a vertex program. */
         if(program&&((m>=0x440&&m<0x7c0)||(m>=0x840&&m<0x940)||
-            (m>=0x9d0&&m<0x9e0)||(m>=0xa20&&m<0xa30)||(m>=0xa50&&m<0xa60)||
+            (m>=0x9d0&&m<0x9e0)||(m>=0xa20&&m<0xa30)||(m>=0xa50&&m<0xa60)||(m>=0xaf0&&m<0xb00)||
             m==0x294||m==0x43c||m==0x9fc||m==0x37c))continue;
+        /* Disabled stages cannot sample, and ordinary wrap never uses the
+         * border color. Keep registers intact for later enabling. */
+        if(m>=0x1b40&&m<0x1c00){
+            unsigned stage=(m-0x1b00)/0x40;
+            if(!(s->value[(0x1b0c+stage*0x40)/4]&(1u<<30))&&
+               !(v.shader_prog&(31u<<(stage*5))))continue;
+        }
+        if(m==0x1b24&&g.tex.addr_u==1&&g.tex.addr_v==1)continue;
+        /* Single-sample GX2 has no MSAA state when NV2A AA is disabled. */
+        if(m==0x1d7c&&!(s->value[i]&1u))continue;
+        /* Early depth/stencil occlusion is an optimization, not a change
+         * to fragment results when neither depth nor stencil is tested. */
+        if(m==0x1d84&&!v.depth_enable&&!v.stencil_enable)continue;
+        /* Shadow/dot stage selectors do not affect ordinary stage-0 sample. */
+        if((m==0x1e68||m==0x1e6c||m==0x1e74||m==0x1e78)&&
+           !(v.shader_prog&~1u))continue;
         /* An inclusive window enclosing the surface clip imposes no extra restriction. */
         if((m==0x2c0||m==0x2e0)&&!s->value[0x2b4/4]){
             uint32_t word=s->value[i],start=m==0x2c0?g.clip_x:g.clip_y,extent=m==0x2c0?g.clip_w:g.clip_h;
@@ -378,7 +394,8 @@ static bool emit(const Subchannel *s){
        (program&&(v.cxt_write||!v.prog_dwords))||
        (g.blend_enable&&(g.blend_sfactor!=0x302||g.blend_dfactor!=0x303||(g.blend_equation&&g.blend_equation!=0x8006))))return false;
     if(g.attr[0].type!=2||g.attr[0].size<2||g.attr[0].size>4)return false;
-    if(v.depth_enable&&((v.control0&0x10000u)||(v.clip_set&&(as_float(v.clip_min)!=0.f||as_float(v.clip_max)<nv2a_zmax(g.format)))))return false;
+    if((v.depth_enable&&(v.control0&0x10000u))||
+       (v.clip_set&&(as_float(v.clip_min)!=0.f||as_float(v.clip_max)<nv2a_zmax(g.format))))return false;
     if(!program&&matrix_mask&&matrix_mask!=0xffffu)return false;
     bool xf=!program&&!identity(),inl=g.inline_count!=0;VertexAttr attrs[16];memcpy(attrs,g.attr,sizeof attrs);unsigned stride=0;
     if(inl||xf){for(unsigned i=0;i<16;i++)if(attrs[i].size){unsigned n=attr_bytes(attrs[i]);if(!n)return false;attrs[i].offset=stride;stride+=(n+3)&~3u;}
@@ -464,6 +481,7 @@ static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
     case 0x1e70:v.shader_prog=p;v.shader_set=1;return true;
     case 0x1e20:case 0x1e24:v.rc_sf[(m-0x1e20)/4]=p;return true;
     case 0x290:v.control0=p;s->deferred[m/4]=(p&0x1000)!=0;return true;
+    case 0x1d78:v.zminmax=p;s->deferred[m/4]=(p&0xf0u)!=0;return true;
     case 0x394:v.clip_min=p;v.clip_set=1;return true;
     case 0x398:v.clip_max=p;v.clip_set=1;return true;
     case 0x200:g.clip_x=p&65535;g.clip_w=p>>16;return true;
@@ -549,6 +567,8 @@ static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
         if(!render_state_supported(s)||!emit(s)){
             xr_telemetry_note("telemetry=nv2a_draw_rejected prim=%u indices=%u inline_words=%u clip=%u,%u,%u,%u mode=%08x stencil=%u cull=%u fog=%u color_keep=%08x blend=%u sf=%08x df=%08x eq=%08x matrix_mask=%04x pos_type=%u pos_size=%u tex_enabled=%u tex_format=%u",
                 g.prim,g.idx_count,g.inline_count,g.clip_x,g.clip_y,g.clip_w,g.clip_h,v.mode,v.stencil_enable,v.cull_enable,v.fog_enable,g.color_keep,g.blend_enable,g.blend_sfactor,g.blend_dfactor,g.blend_equation,matrix_mask,g.attr[0].type,g.attr[0].size,texture_enabled,g.tex.color);
+            xr_telemetry_note("telemetry=nv2a_draw_state depth=%u depth_write=%u zmin=%08x zmax=%08x control0=%08x shader=%08x texture_fmt=%08x texture_ctrl=%08x texture_address=%08x texture_filter=%08x texture_size=%ux%u rc_ctl=%08x rc_final0=%08x rc_final1=%08x",
+                v.depth_enable,v.depth_mask,v.clip_min,v.clip_max,v.control0,v.shader_prog,s->value[0x1b04/4],s->value[0x1b0c/4],s->value[0x1b08/4],g.tex.filter,g.tex.width,g.tex.height,v.rc_ctl,v.rc_fcw0,v.rc_fcw1);
             for(unsigned i=0;i<16;i++)if(g.attr[i].size)xr_telemetry_note("telemetry=nv2a_draw_attr index=%u type=%u size=%u stride=%u offset=%08x",i,g.attr[i].type,g.attr[i].size,g.attr[i].stride,g.attr[i].offset);
             return false;
         }
