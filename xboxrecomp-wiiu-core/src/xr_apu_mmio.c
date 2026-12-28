@@ -4,13 +4,32 @@
 #include "xr_telemetry.h"
 #include "apu_regs.h"
 #include <stdlib.h>
-struct XrApuMmio {XrMemory *m;OSMutex lock;uint32_t reg[0x80000/4];unsigned trace,reserved_trace;struct {uint32_t address,count;} polls[128];uint32_t hrtf[HRTF_ENTRY_COUNT][16],ssl[MCPX_HW_MAX_VOICES][2];bool voice_lock[MCPX_HW_MAX_VOICES];};
+struct XrApuMmio {XrMemory *m;OSMutex lock;uint64_t clock_start,clock_last;XrApuClock clock;uint32_t reg[0x80000/4];unsigned trace,reserved_trace;struct {uint32_t address,count;} polls[128];uint32_t hrtf[HRTF_ENTRY_COUNT][16],ssl[MCPX_HW_MAX_VOICES][2];bool voice_lock[MCPX_HW_MAX_VOICES];};
+/* Calculate scheduled periods from a fixed time origin; no drift,
+ * no dependency on the UI thread's presentation frequency. */
+static void clock_locked(XrApuMmio *a){
+    uint64_t now=xr_monotonic_ns();
+    if(now<a->clock_last)now=a->clock_last;
+    a->clock_last=now;
+    uint64_t elapsed=now-a->clock_start;
+    a->clock.vp_frames=(elapsed/1000000000u)*1500u+(elapsed%1000000000u)*1500u/1000000000u;
+    a->clock.gp_periods=a->clock.vp_frames;
+    a->clock.ep_periods=a->clock.vp_frames/8;
+    a->clock.gp_reset=a->reg[(0x30000+NV_PAPU_GPRST)/4];
+    a->clock.ep_reset=a->reg[(0x50000+NV_PAPU_EPRST)/4];
+}
+void xr_apu_tick(XrApuMmio *a){if(a){OSLockMutex(&a->lock);clock_locked(a);OSUnlockMutex(&a->lock);}}
+bool xr_apu_clock(XrApuMmio *a,XrApuClock *out){
+    if(!a||!out)return false;
+    OSLockMutex(&a->lock);clock_locked(a);*out=a->clock;OSUnlockMutex(&a->lock);return true;
+}
 static bool valid(uint32_t off,unsigned n){return (n==1||n==2||n==4)&&!(off&(n-1))&&off<0x80000&&n<=0x80000-off;}
 static bool rd(void *ctx,uint32_t off,unsigned n,uint64_t *v){
     XrApuMmio *a=ctx;if(!v||!valid(off,n))return false;
     OSLockMutex(&a->lock);uint32_t base=off&~3u,w=a->reg[base/4];
-    if(base==NV_PAPU_XGSCNT)w=(uint32_t)(xr_monotonic_ns()/100);
-    if(base==0x20000+NV1BA0_PIO_FREE)w=0x80;
+    if(base==NV_PAPU_XGSCNT){clock_locked(a);w=(uint32_t)(a->clock_last/100);}
+    /* FIFO space, not an elapsed-frame register. Commands execute synchronously. */
+    if(base==0x20000+NV1BA0_PIO_FREE){clock_locked(a);w=0x80;}
     *v=(w>>(8*(off&3)))&(UINT32_MAX>>(32-8*n));
     /* Diagnostic-only, logarithmic volume even for a tight DSP poll. */
     unsigned slot=((off>>2)^(off>>9))&127;
@@ -169,13 +188,17 @@ static bool wr(void *ctx,uint32_t off,unsigned n,uint64_t value){
         a->reg[NV_PAPU_FEDECPARAM/4]=word;
         ok=n==4&&vp_write(a,base-0x20000,word);
         if(!ok)xr_telemetry_note("telemetry=apu_vp_unsupported off=%05x data=%08x",off,word);
-    }else a->reg[base/4]=word; /* configuration and GP/EP upload storage only */
+    }else{
+        a->reg[base/4]=word;
+        if((base==0x30000+NV_PAPU_GPRST||base==0x50000+NV_PAPU_EPRST)&&old!=word)
+            xr_telemetry_note("telemetry=apu_dsp_control off=%05x old=%08x value=%08x execution=unmodeled",base,old,word);
+    } /* configuration and GP/EP upload storage only */
     OSUnlockMutex(&a->lock);return ok;
 }
 XrApuMmio *xr_apu_mmio_create(XrMemory *m){
     if(!m||!m->ram||m->apu.ctx)return NULL;
     XrApuMmio *a=calloc(1,sizeof *a);if(!a)return NULL;
-    a->m=m;OSInitMutex(&a->lock);
+    a->m=m;OSInitMutex(&a->lock);a->clock_start=a->clock_last=xr_monotonic_ns();
     a->reg[NV_PAPU_FECTL/4]=NV_PAPU_FECTL_FEMETHMODE_HALTED;
     a->reg[NV_PAPU_TVL2D/4]=a->reg[NV_PAPU_TVL3D/4]=a->reg[NV_PAPU_TVLMP/4]=0xffff;
     xr_memory_bind_device(m,XR_MMIO_APU,(XrMmioDevice){a,rd,wr});return a;

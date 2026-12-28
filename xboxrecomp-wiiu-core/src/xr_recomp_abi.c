@@ -152,7 +152,7 @@ uint64_t xr_recomp_load(uint32_t a,unsigned n){
 void xr_recomp_store(uint32_t a,unsigned n,uint64_t v){
     if(!guest_address(a,n)||!xr_guest_store(xr_recomp_current()->thread->memory,a,n,v))memory_fault(a,n,true,access_kind(a));
 }
-void xr_recomp_direct_target(uint32_t a){xr_recomp_current()->last_guest_va=a;xr_telemetry_guest_target(a);}
+void xr_recomp_direct_target(uint32_t a){CPUContext *c=xr_recomp_current();c->last_guest_va=a;xr_telemetry_guest_target(a);xr_telemetry_thread_target(c->thread->kthread,a,c->thread->frame.esp);}
 void *xr_recomp_ram(uint32_t a,size_t n){
     void *p=guest_address(a,n)?xr_ram_span(xr_recomp_current()->thread->memory,a,n):NULL;
     if(!p){memory_fault(a,n,true,"span");}return p;

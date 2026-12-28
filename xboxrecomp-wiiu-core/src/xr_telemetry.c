@@ -19,10 +19,12 @@ static Telemetry s;
 static OSMutex lock;
 static atomic_bool enabled,full_trace;
 static _Atomic uint32_t last_guest_va;
+enum { THREAD_TRACE_SLOTS=64 };
+static struct { _Atomic uint32_t thread,va,esp,calls; } thread_trace[THREAD_TRACE_SLOTS];
 bool xr_telemetry_active(void){return atomic_load_explicit(&enabled,memory_order_acquire);}
 bool xr_telemetry_begin(FILE *log){
     if(!log||xr_telemetry_active())return false;
-    memset(&s,0,sizeof s);atomic_store_explicit(&full_trace,false,memory_order_relaxed);atomic_store_explicit(&last_guest_va,0,memory_order_relaxed);OSInitMutex(&lock);s.log=log;s.start=xr_monotonic_ns();s.last_beat=s.start;
+    memset(&s,0,sizeof s);for(unsigned i=0;i<THREAD_TRACE_SLOTS;i++){atomic_store(&thread_trace[i].thread,0);atomic_store(&thread_trace[i].va,0);atomic_store(&thread_trace[i].esp,0);atomic_store(&thread_trace[i].calls,0);}atomic_store_explicit(&full_trace,false,memory_order_relaxed);atomic_store_explicit(&last_guest_va,0,memory_order_relaxed);OSInitMutex(&lock);s.log=log;s.start=xr_monotonic_ns();s.last_beat=s.start;
     atomic_store_explicit(&enabled,true,memory_order_release);return true;
 }
 void xr_telemetry_end(void){
@@ -89,6 +91,19 @@ void xr_telemetry_icall(uint32_t a,uint32_t esp,uint32_t kthread,uint32_t host_s
 }
 void xr_telemetry_guest_target(uint32_t va){
     if(xr_telemetry_active())atomic_store_explicit(&last_guest_va,va,memory_order_relaxed);
+}
+void xr_telemetry_thread_target(uint32_t thread,uint32_t va,uint32_t esp){
+    if(!thread||!xr_telemetry_active())return;
+    for(unsigned i=0;i<THREAD_TRACE_SLOTS;i++){
+        unsigned slot=(((thread>>4)^(thread>>12))+i)&(THREAD_TRACE_SLOTS-1);
+        uint32_t key=atomic_load_explicit(&thread_trace[slot].thread,memory_order_relaxed);
+        if(key==0&&!atomic_compare_exchange_strong(&thread_trace[slot].thread,&key,thread)&&key!=thread)continue;
+        if(key!=0&&key!=thread)continue;
+        atomic_store_explicit(&thread_trace[slot].va,va,memory_order_relaxed);
+        atomic_store_explicit(&thread_trace[slot].esp,esp,memory_order_relaxed);
+        atomic_fetch_add_explicit(&thread_trace[slot].calls,1,memory_order_release);
+        return;
+    }
 }
 void xr_telemetry_kernel_begin(unsigned o){
     if(!xr_telemetry_active())return;
@@ -198,5 +213,9 @@ void xr_telemetry_heartbeat(uint64_t pcm,unsigned frames,unsigned presented,bool
         " pb_accepted=%" PRIu64 " pb_rejected=%" PRIu64 " pb_last_result=%u xa2_samples_played=%" PRIu64 "\n",
         s.vfs_status,s.unimpl,s.unimpl_last,s.nv_ok,s.nv_fail,(unsigned)s.has_rejected,s.first_rejected,s.first_sub,s.first_data,
         (unsigned)s.has_unknown,s.first_unknown,s.pb_ok,s.pb_fail,s.walk_result,pcm);fflush(s.log);
+    for(unsigned i=0;i<THREAD_TRACE_SLOTS;i++){
+        uint32_t calls=atomic_load_explicit(&thread_trace[i].calls,memory_order_acquire);
+        if(calls)line("telemetry=thread_progress kthread=%08x va=%08x esp=%08x targets=%u",atomic_load(&thread_trace[i].thread),atomic_load(&thread_trace[i].va),atomic_load(&thread_trace[i].esp),calls);
+    }
     OSUnlockMutex(&lock);
 }

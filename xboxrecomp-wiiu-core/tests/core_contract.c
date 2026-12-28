@@ -42,6 +42,13 @@ int main(void){WHBProcInit();unsigned checks=0,fail=0;
             CHECK(xr_guest_load(&m,XR_APU_BASE+0x200c,4,&v));uint32_t clock=(uint32_t)v;
             xr_sleep_ns(2000000);CHECK(xr_guest_load(&m,XR_APU_BASE+0x200c,4,&v)&&(uint32_t)v-clock>0);
             CHECK(xr_guest_load(&m,XR_APU_BASE+0x20010,4,&v)&&v==0x80);
+            XrApuClock c0,c1;CHECK(xr_apu_clock(apu,&c0));
+            xr_sleep_ns(24000000);xr_apu_tick(apu);
+            CHECK(xr_apu_clock(apu,&c1)&&c1.vp_frames>=c0.vp_frames+32&&c1.gp_periods==c1.vp_frames&&c1.ep_periods==c1.vp_frames/8);
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x3fffc,4,3)&&xr_guest_store(&m,XR_APU_BASE+0x5fffc,4,1));
+            CHECK(xr_apu_clock(apu,&c1)&&c1.gp_reset==3&&c1.ep_reset==1);
+            CHECK(xr_guest_load(&m,XR_APU_BASE+0x20010,4,&v)&&v==0x80);
+
             bool stable=true;for(unsigned k=0;k<257;k++)if(!xr_guest_load(&m,XR_APU_BASE+0x20010,4,&v)||v!=0x80)stable=false;
             CHECK(stable);
             CHECK(!xr_guest_store(&m,XR_APU_BASE+0x20304,4,1));

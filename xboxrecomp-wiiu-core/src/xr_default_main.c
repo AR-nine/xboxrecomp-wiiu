@@ -131,7 +131,7 @@ int main(int argc,char **argv){
             HalInputSnapshot snapshot=hal_input_poll(0);
             HalFramePlan plan=hal_display_plan(&state);HalTouchEvent touch=hal_input_touch(&state,&snapshot);
             if(p->input)p->input(&snapshot,plan,touch,p->context);
-            xr_ac97_tick(ac97);hal_xr_audio_pump();
+            xr_apu_tick(apu);xr_ac97_tick(ac97);hal_xr_audio_pump();
             if(hal_xr_nv2a_present(plan,p->draw_extra,p->overlay,p->context))presented++;
             else if(!frames&&!hal_gx2_frame(plan,p->draw_extra,p->overlay,p->context))note(log,"error=gx2_initial_frame");
             if(!hal_gx2_healthy()){
@@ -141,7 +141,7 @@ int main(int argc,char **argv){
             frames++;
         }
         bool done=atomic_load_explicit(&guest_done,memory_order_acquire);
-        uint64_t now=xr_monotonic_ns();if(now>=next_beat){xr_telemetry_heartbeat(xa2_samples_played(),frames,presented,done,false);next_beat=now+UINT64_C(1000000000);}
+        uint64_t now=xr_monotonic_ns();if(now>=next_beat){XrApuClock clock;if(xr_apu_clock(apu,&clock))xr_telemetry_note("telemetry=apu_clock vp_frames=%llu gp_periods=%llu ep_periods=%llu gp_reset=%08x ep_reset=%08x",(unsigned long long)clock.vp_frames,(unsigned long long)clock.gp_periods,(unsigned long long)clock.ep_periods,clock.gp_reset,clock.ep_reset);xr_telemetry_heartbeat(xa2_samples_played(),frames,presented,done,false);next_beat=now+UINT64_C(1000000000);}
         if(done)break;
         uint64_t elapsed=xr_monotonic_ns()-start;
         if(elapsed<16666667u)xr_sleep_ns(16666667u-elapsed);

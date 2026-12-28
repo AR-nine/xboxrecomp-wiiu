@@ -1279,3 +1279,8 @@ Cemu 2.6: 7369/7369 checks, all eleven suites.
 
 Log repeated APU reads at logarithmic thresholds without modifying guest values, so a DSP initialization stall can be distinguished from an unsupported method or VFS failure.
 Cemu 2.6: 7370/7370 checks, all eleven suites.
+
+### DSP bring-up iteration 1
+
+Preserve NV1BA0_PIO_FREE as synchronous FIFO capacity 0x80; track time-based 1500 Hz VP/GP and 187.5 Hz EP scheduled periods independently of UI, log DSP reset/control writes and per-thread guest targets. DSP execution is not fabricated.
+Cemu 2.6: 7375/7375 checks, all eleven suites.
