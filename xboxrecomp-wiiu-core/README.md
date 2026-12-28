@@ -1344,3 +1344,8 @@ Cemu 2.6: 7487/7487 checks, all eleven suites.
 
 Accept NV2A texture address modes 1/2/3 for U and V only; the adapter queues and applies independent GX2 wrap/mirror/clamp-edge sampler modes. Border color is unused for these modes; true border addressing remains explicitly unsupported. Synthetic BC3 programmed quad and adapter stress exercise clamp/mirror.
 Cemu 2.6: 7487/7487 checks, all eleven suites.
+
+### Renderer bring-up iteration 9
+
+Kelvin OCCLUDE_ZSTENCIL_EN can be retained without forcing early testing when the native GX2 comparison has read-only depth and stencil disabled. No relaxation for writable depth or stencil. The connected program-mode BC3 quad exercises the read-only depth state.
+Cemu 2.6: 7487/7487 checks, all eleven suites.

@@ -288,9 +288,11 @@ static bool render_state_supported(const Subchannel *s){
         if(m==0x1b24&&texture_address_supported(g.tex.addr_u)&&texture_address_supported(g.tex.addr_v))continue;
         /* Single-sample GX2 has no MSAA state when NV2A AA is disabled. */
         if(m==0x1d7c&&!(s->value[i]&1u))continue;
-        /* Early depth/stencil occlusion is an optimization, not a change
-         * to fragment results when neither depth nor stencil is tested. */
-        if(m==0x1d84&&!v.depth_enable&&!v.stencil_enable)continue;
+        /* With no stencil side effects and a read-only depth buffer, early
+         * occlusion and the ordinary GX2 depth comparison produce the same
+         * fragment result. Retain the optimization bits but let GX2 choose
+         * its own test scheduling; do not broaden the writable-Z case. */
+        if(m==0x1d84&&!v.stencil_enable&&(!v.depth_enable||!v.depth_mask))continue;
         /* Shadow/dot stage selectors do not affect ordinary stage-0 sample. */
         if((m==0x1e68||m==0x1e6c||m==0x1e74||m==0x1e78)&&
            !(v.shader_prog&~1u))continue;
