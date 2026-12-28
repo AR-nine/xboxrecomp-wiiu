@@ -349,6 +349,9 @@ static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
      * Restrict to the small encoded width field, not an arbitrary word. */
     case 0x9f8:return p<=4||p==0xf;
     case 0x147c:if(p>1)return false;s->deferred[m/4]=p!=0;return true;
+    /* NV20TCL_LIGHT_MODEL_TWO_SIDE_ENABLE. The current backend has no
+     * fixed-function lighting evaluation; disabled is the neutral mode. */
+    case 0x17c4:if(p>1)return false;s->deferred[m/4]=p!=0;return true;
     /* Kelvin edge flag (0x16bc): retain the boolean state. The filled
      * triangle subset has no edge-mask implementation; a disabled edge
      * therefore remains deferred rather than silently rendering it. */
