@@ -5,7 +5,7 @@
 #include <stdatomic.h>
 #include <string.h>
 
-enum { ICALL,KBEGIN,KEND,VBEGIN,VEND,UNIMPL,NV_OK,NV_FAIL,WALK_FAIL,DOORBELL,WBC,SPIN,KINDS,LIMIT=20 };
+enum { ICALL,KBEGIN,KEND,VBEGIN,VEND,UNIMPL,NV_OK,NV_FAIL,WALK_FAIL,WALK_OBJECT_FAIL,DOORBELL,WBC,SPIN,KINDS,LIMIT=20 };
 typedef struct { unsigned count;uint64_t values[LIMIT]; } Seen;
 typedef struct {
     FILE *log;uint64_t start,last_beat;
@@ -147,6 +147,19 @@ void xr_telemetry_nv_method(uint32_t sub,uint32_t method,uint32_t data,bool ok,b
 void xr_telemetry_nv_walk(unsigned result,uint32_t words){
     if(!xr_telemetry_active())return;
     OSLockMutex(&lock);s.walk_result=result;if(result){s.pb_fail++;if(first(WALK_FAIL,result))line("telemetry=nv2a_walk_rejected result=%u words=%u",result,words);}else s.pb_ok++;
+    OSUnlockMutex(&lock);
+}
+void xr_telemetry_nv_walk_object(unsigned result,uint32_t words,uint32_t instance,const uint32_t inst[4],bool valid){
+    if(!xr_telemetry_active())return;
+    OSLockMutex(&lock);s.walk_result=result;
+    if(result){
+        s.pb_fail++;
+        uint64_t key=((uint64_t)instance<<32)|result;
+        for(unsigned i=0;i<4;i++)key=(key^inst[i])*UINT64_C(1099511628211);
+        if(first(WALK_OBJECT_FAIL,key))line("telemetry=nv2a_walk_rejected result=%u words=%u mode=object instance=%08" PRIx32
+            " inst_w0=%08" PRIx32 " inst_w1=%08" PRIx32 " inst_w2=%08" PRIx32 " inst_w3=%08" PRIx32 " inst_valid=%u",
+            result,words,instance,inst[0],inst[1],inst[2],inst[3],(unsigned)valid);
+    }else s.pb_ok++;
     OSUnlockMutex(&lock);
 }
 void xr_telemetry_nv_doorbell(uint32_t put,uint32_t get,uint32_t instance,const char *status,const char *mode,uint32_t words,uint32_t blocked){

@@ -25,6 +25,7 @@ void xr_telemetry_vfs(bool returned,unsigned ordinal,const char *path,uint32_t s
 void xr_telemetry_unimpl(uint32_t va,const char *text);
 void xr_telemetry_nv_method(uint32_t sub,uint32_t method,uint32_t data,bool accepted,bool unknown);
 void xr_telemetry_nv_walk(unsigned result,uint32_t words);
+void xr_telemetry_nv_walk_object(unsigned result,uint32_t words,uint32_t instance,const uint32_t inst[4],bool valid);
 void xr_telemetry_nv_doorbell(uint32_t put,uint32_t get,uint32_t instance,const char *status,const char *mode,uint32_t words,uint32_t blocked);
 void xr_telemetry_nv_pfb_wbc(uint32_t value);
 void xr_telemetry_spin_wait(uint32_t va);

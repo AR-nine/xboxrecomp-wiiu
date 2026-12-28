@@ -106,9 +106,9 @@ static bool method_impl(uint32_t sub,uint32_t m,uint32_t p,bool *unknown){if(fau
     }
 }
 static bool method(void *ctx,uint32_t sub,uint32_t m,uint32_t p){(void)ctx;bool unknown=false;bool ok=method_impl(sub,m,p,&unknown);xr_telemetry_nv_method(sub,m,p,ok,unknown);return ok;}
-static XrPbResult execute(uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words,bool relative){if(!device||fault){xr_telemetry_nv_walk(XR_PB_SINK_REJECTED,0);return XR_PB_SINK_REJECTED;}uint32_t n=0;XrPbResult r=relative?xr_nv2a_walk_dma(device,mem,lo,hi,get,put,budget,&n):xr_nv2a_walk(device,mem,lo,hi,get,put,budget,&n);if(words)*words=n;if(r)fault=true;xr_telemetry_nv_walk(r,n);return r;}
+static XrPbResult execute(uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words,bool relative){if(words)*words=0;if(!device||fault)return XR_PB_SINK_REJECTED;uint32_t n=0;XrPbResult r=relative?xr_nv2a_walk_dma(device,mem,lo,hi,get,put,budget,&n):xr_nv2a_walk(device,mem,lo,hi,get,put,budget,&n);if(words)*words=n;if(r)fault=true;return r;}
 static XrPbResult dma_execute(void *ctx,uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t *words,bool relative){(void)ctx;return execute(lo,hi,get,put,65536,words,relative);}
 bool xr_pb_init(XrMemory *m,NV2AState *gpu){if(mem||!m||!m->ram||!gpu)return false;mem=m;device=gpu;memset(&g,0,sizeof g);memset(&v,0,sizeof v);memset(matrix,0,sizeof matrix);for(unsigned i=0;i<4;i++)matrix[i][i]=1;matrix_mask=0;fault=texture_enabled=texture_offset_set=flip_armed=false;xr_nv2a_set_method_sink(gpu,method,NULL);xr_nv2a_set_dma_sink(gpu,dma_execute,NULL);return true;}
 void xr_pb_shutdown(void){if(device){xr_nv2a_set_dma_sink(device,NULL,NULL);xr_nv2a_set_method_sink(device,NULL,NULL);}device=NULL;mem=NULL;backend=NULL;}
 bool xr_pb_faulted(void){return fault;}
-XrPbResult xr_pb_execute(uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words){return execute(lo,hi,get,put,budget,words,false);}
+XrPbResult xr_pb_execute(uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words){uint32_t n=0;XrPbResult r=execute(lo,hi,get,put,budget,&n,false);if(words)*words=n;xr_telemetry_nv_walk(r,n);return r;}

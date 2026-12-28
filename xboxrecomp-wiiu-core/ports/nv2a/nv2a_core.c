@@ -69,31 +69,33 @@ void nv2a_update_irq(NV2AState *d)
  * DMA helpers (from xemu nv2a.c)
  * ============================================================ */
 
-DMAObject nv_dma_load(NV2AState *d, hwaddr dma_obj_address)
-{
+/* DMA_INSTANCE addresses 16-byte PRAMIN slots. Read all four words
+ * in guest byte order; do not silently treat an invalid slot as RAM. */
+static bool dma_object_words(NV2AState *d,hwaddr offset,uint32_t w[4]){
     uint64_t size=memory_region_size(&d->ramin);
-    if(dma_obj_address>size || size-dma_obj_address<12) return (DMAObject){0};
-    const uint8_t *dma_obj=d->ramin_ptr+dma_obj_address;
-    uint32_t flags = ldl_le_p(dma_obj);
-    uint32_t limit = ldl_le_p(dma_obj + 4);
-    uint32_t frame = ldl_le_p(dma_obj + 8);
-
+    if(!d->ramin_ptr||(offset&15)||offset>size||size-offset<16)return false;
+    for(unsigned i=0;i<4;i++)w[i]=ldl_le_p(d->ramin_ptr+offset+4*i);
+    return true;
+}
+static DMAObject dma_decode(const uint32_t w[4]){
     return (DMAObject){
-        .dma_class  = GET_MASK(flags, NV_DMA_CLASS),
-        .dma_target = GET_MASK(flags, NV_DMA_TARGET),
-        .address    = (frame & NV_DMA_ADDRESS) | GET_MASK(flags, NV_DMA_ADJUST),
-        .limit      = limit,
+        .dma_class=GET_MASK(w[0],NV_DMA_CLASS),
+        .dma_target=GET_MASK(w[0],NV_DMA_TARGET),
+        .address=((w[2]&NV_DMA_ADDRESS)|GET_MASK(w[0],NV_DMA_ADJUST))&0x07ffffffu,
+        .limit=w[1],
     };
 }
-
+DMAObject nv_dma_load(NV2AState *d, hwaddr dma_obj_address){
+    uint32_t w[4]={0};
+    return dma_object_words(d,dma_obj_address,w)?dma_decode(w):(DMAObject){0};
+}
 void *nv_dma_map(NV2AState *d, hwaddr dma_obj_address, hwaddr *len)
 {
     if(!len)return NULL;
     *len=0;
-    uint64_t size=memory_region_size(&d->ramin);
-    if(dma_obj_address>size||size-dma_obj_address<12)return NULL;
-    DMAObject dma = nv_dma_load(d, dma_obj_address);
-    dma.address &= 0x07FFFFFF;
+    uint32_t w[4]={0};
+    if(!dma_object_words(d,dma_obj_address,w))return NULL;
+    DMAObject dma=dma_decode(w);
 
     if (dma.address >= memory_region_size(d->vram)) {
         fprintf(stderr, "[NV2A] DMA map address 0x%llx out of VRAM range\n",
@@ -102,7 +104,7 @@ void *nv_dma_map(NV2AState *d, hwaddr dma_obj_address, hwaddr *len)
         return NULL;
     }
 
-    uint64_t bytes=dma.limit+1;
+    uint64_t bytes=(uint64_t)dma.limit+1;
     if(bytes>memory_region_size(d->vram)-dma.address)return NULL;
     void *span=xr_ram_span(d->guest_memory,(uint32_t)dma.address,(size_t)bytes);
     if(span)*len=bytes;
@@ -858,8 +860,19 @@ static uint32_t word_read(NV2AState *d,uint32_t a){
     const NV2ABlockInfo *b=known(a);return b?(uint32_t)b->ops.read(d,a-b->offset,4):shadow_read(d,a);
 }
 static void word_write(NV2AState *d,uint32_t a,uint32_t v){
-    uint32_t reg;if(user_alias(d,a,&reg)){d->pfifo.regs[reg]=v;return;}
-    if(a>=PRAMIN_BASE&&a<PRAMIN_BASE+memory_region_size(&d->ramin)){stl_le_p(d->ramin_ptr+a-PRAMIN_BASE,v);return;}
+    uint32_t reg;if(user_alias(d,a,&reg)){
+        if(reg==NV_PFIFO_CACHE1_DMA_GET&&!v)d->dma_physical=false;
+        d->pfifo.regs[reg]=v;return;
+    }
+    if(a>=PRAMIN_BASE&&a<PRAMIN_BASE+memory_region_size(&d->ramin)){
+        uint32_t offset=a-PRAMIN_BASE;
+        if((offset&~15u)==(d->pfifo.regs[NV_PFIFO_CACHE1_DMA_INSTANCE]&0xffff)*16&&
+           ldl_le_p(d->ramin_ptr+offset)!=v)d->dma_physical=false;
+        stl_le_p(d->ramin_ptr+offset,v);return;
+    }
+    if((a==0x2000+NV_PFIFO_CACHE1_DMA_INSTANCE||
+        a==0x2000+NV_PFIFO_CACHE1_PUSH1)&&word_read(d,a)!=v)d->dma_physical=false;
+    if(a==0x2000+NV_PFIFO_CACHE1_DMA_GET&&!v)d->dma_physical=false;
     const NV2ABlockInfo *b=known(a);if(b)b->ops.write(d,a-b->offset,v,4);else shadow_write(d,a,v);
 }
 static bool kick_reg(NV2AState *d,uint32_t a){uint32_t reg;if(user_alias(d,a,&reg))return reg==NV_PFIFO_CACHE1_DMA_PUT;
@@ -870,14 +883,18 @@ static bool kick_reg(NV2AState *d,uint32_t a){uint32_t reg;if(user_alias(d,a,&re
 static const char *dma_kick(NV2AState *d,uint32_t *words,const char **mode,uint32_t *blocked){
     uint32_t *r=d->pfifo.regs,raw_get=r[NV_PFIFO_CACHE1_DMA_GET],raw_put=r[NV_PFIFO_CACHE1_DMA_PUT];
     uint32_t instance=(r[NV_PFIFO_CACHE1_DMA_INSTANCE]&0xffff)*16;
-    DMAObject dma=nv_dma_load(d,instance);uint64_t bytes=dma.limit+1,base=dma.address;
-    bool linear=(dma.dma_class==NV_DMA_FROM_MEMORY_CLASS||dma.dma_class==NV_DMA_IN_MEMORY_CLASS)&&dma.dma_target==0&&
-       base<XR_RAM_BYTES&&bytes<=XR_RAM_BYTES-base&&bytes>=4&&!(base&3)&&!(bytes&3);
-    bool absent=!instance&&!ldl_le_p(d->ramin_ptr)&&!ldl_le_p(d->ramin_ptr+4)&&!ldl_le_p(d->ramin_ptr+8);
+    uint32_t inst[4]={0};bool inst_valid=dma_object_words(d,instance,inst);
+    DMAObject dma=dma_decode(inst);uint64_t bytes=(uint64_t)dma.limit+1,base=dma.address;
+    /* A descriptor can advertise a larger aperture than installed RAM;
+     * absolute DMA is still restricted to a pinned allocation in RAM. */
+    bool linear=inst_valid&&(dma.dma_class==NV_DMA_FROM_MEMORY_CLASS||dma.dma_class==NV_DMA_IN_MEMORY_CLASS)&&dma.dma_target==0&&
+       base<XR_RAM_BYTES&&bytes>=4&&!(base&3)&&!(bytes&3);
+    bool absent=inst_valid&&!instance&&!inst[0]&&!inst[1]&&!inst[2]&&!inst[3];
     uint32_t get=raw_get&0x0fffffffu,put=raw_put&0x0fffffffu;
     /* Prefer native object-relative offsets. Identity RAM descriptors and
      * clearly absolute pointers may use the physical allocation path. */
-    bool direct=d->user_pending&&(absent||(linear&&(!base||(raw_put>bytes&&put>=base&&put<=base+bytes))));
+    bool direct=(d->user_pending||d->dma_physical)&&(absent||(linear&&
+        (d->dma_physical||!base||(!raw_get&&put==base)||((raw_put>bytes||bytes>XR_RAM_BYTES-base)&&put>=base&&put<=base+bytes))));
     *mode=direct?"physical":"object";
     if(!d->dma_sink)return "no_sink";
     if(raw_get==raw_put){d->user_pending=false;return "idle";}
@@ -893,28 +910,39 @@ static const char *dma_kick(NV2AState *d,uint32_t *words,const char **mode,uint3
     if((require&DMA_PUSH)&&!(r[NV_PFIFO_CACHE1_DMA_PUSH]&NV_PFIFO_CACHE1_DMA_PUSH_ACCESS))*blocked|=DMA_PUSH;
     if((require&DMA_PULL0)&&!(r[NV_PFIFO_CACHE1_PULL0]&NV_PFIFO_CACHE1_PULL0_ACCESS))*blocked|=DMA_PULL0;
     if(*blocked)return "blocked";
-    XrPbResult result=XR_PB_BAD_ADDRESS;bool executed=false;
+    XrPbResult result=XR_PB_BAD_ADDRESS;
+    *words=0;
     if(direct){
         uint32_t lo=0,hi=0;
-        /* PUT is an exclusive end, not a start. With no GET, only a known
-         * allocator-owned run containing PUT-1 can supply the initial GET. */
-        if(put>0&&put<=XR_RAM_BYTES&&!(put&3)&&!(get&3)&&get<XR_RAM_BYTES&&
+        bool exact_base=false;
+        /* The first PUT may be an empty buffer's base rather than an end.
+         * Inspect PUT itself before PUT-1, which may belong to another run. */
+        if(!raw_get&&put>0&&put<XR_RAM_BYTES&&!(put&3)&&
+           xr_pages_dma_acquire(d->guest_pages,put,&lo,&hi)){
+            exact_base=put==lo;
+            bool covered=absent||(lo>=base&&hi<=base+bytes);
+            xr_pages_dma_release(d->guest_pages,lo,hi);
+            if(exact_base&&covered){
+                r[NV_PFIFO_CACHE1_DMA_GET]=raw_put;
+                d->dma_physical=true;d->user_pending=false;
+                return "done"; /* no walk, no accepted packet */
+            }
+        }
+        if(!exact_base&&put>0&&put<=XR_RAM_BYTES&&!(put&3)&&!(get&3)&&get<XR_RAM_BYTES&&
            xr_pages_dma_acquire(d->guest_pages,get?get:put-1,&lo,&hi)){
             uint32_t first=get?get:lo;
-            if(first>=lo&&first<hi&&put>=lo&&put<=hi&&(!linear||(lo>=base&&hi<=base+bytes))){
-                executed=true;
+            if(first>=lo&&first<hi&&put>=lo&&put<=hi&&(!linear||(lo>=base&&hi<=base+bytes)))
                 result=d->dma_sink(d->dma_context,lo,hi,first,put,words,false);
-            }
             xr_pages_dma_release(d->guest_pages,lo,hi);
         }
-    }else if(linear&&raw_get<=bytes&&raw_put<=bytes&&!(raw_get&3)&&!(raw_put&3)){
-        executed=true;
+    }else if(linear&&bytes<=XR_RAM_BYTES-base&&raw_get<=bytes&&raw_put<=bytes&&!(raw_get&3)&&!(raw_put&3)){
         result=d->dma_sink(d->dma_context,(uint32_t)base,(uint32_t)(base+bytes),(uint32_t)(base+raw_get),(uint32_t)(base+raw_put),words,true);
     }
     d->user_pending=false;
-    if(!executed)xr_telemetry_nv_walk(result,0);
-    if(result==XR_PB_DONE){r[NV_PFIFO_CACHE1_DMA_GET]=raw_put;return "done";}
-    SET_MASK(r[NV_PFIFO_CACHE1_DMA_STATE],NV_PFIFO_CACHE1_DMA_STATE_ERROR,result==XR_PB_BAD_ADDRESS?NV_PFIFO_CACHE1_DMA_STATE_ERROR_PROTECTION:NV_PFIFO_CACHE1_DMA_STATE_ERROR_RESERVED_CMD);
+    if(result&&!direct)xr_telemetry_nv_walk_object(result,*words,instance/16,inst,inst_valid);
+    else xr_telemetry_nv_walk(result,*words);
+    if(result==XR_PB_DONE){d->dma_physical=direct;r[NV_PFIFO_CACHE1_DMA_GET]=raw_put;return "done";}
+    SET_MASK(r[NV_PFIFO_CACHE1_DMA_STATE],NV_PFIFO_CACHE1_DMA_STATE_ERROR,(uint32_t)(result==XR_PB_BAD_ADDRESS?NV_PFIFO_CACHE1_DMA_STATE_ERROR_PROTECTION:NV_PFIFO_CACHE1_DMA_STATE_ERROR_RESERVED_CMD));
     d->pfifo.pending_interrupts|=NV_PFIFO_INTR_0_DMA_PUSHER;nv2a_update_irq(d);
     switch(result){case XR_PB_BAD_ADDRESS:return "bad_address";case XR_PB_BAD_COMMAND:return "bad_command";case XR_PB_LIMIT:return "budget";default:return "sink_rejected";}
 }

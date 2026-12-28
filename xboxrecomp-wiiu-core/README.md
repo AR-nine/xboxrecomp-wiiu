@@ -911,9 +911,16 @@ unmap, bounds, protection and alias capacity. No production game tested.
 The synchronous USER doorbell reports submit, completion, inactive channel,
 missing sink, disabled engines, latched errors, and packet rejection. With
 an absent DMA descriptor, or an identity/clearly absolute linear RAM
-descriptor, USER PUT can start a bounded physical-address walk. PUT is
-the exclusive end, not a command-buffer start. If GET is zero, a tracked
-committed data allocation containing PUT-1 provides the initial GET.
+descriptor, USER PUT can start a bounded physical-address walk. PUT normally
+is the exclusive end. For the first USER kick with GET=0,
+if PUT is exactly the start of a tracked committed data allocation covered
+by the linear DMA descriptor (or the descriptor is absent), synchronize
+GET=PUT without executing words or incrementing packet counters. Otherwise
+the tracked allocation containing PUT-1 provides the initial GET. The
+physical mode is retained for subsequent submissions until the descriptor,
+channel controls or explicit zero GET change. PRAMIN DMA slots are decoded
+as four little-endian words; the inclusive limit may exceed installed RAM,
+but the physical walk remains confined to the tracked allocation.
 The allocator pins the range during execution; free memory, guest stacks,
 GPU instance memory, invalid offsets and crossing allocation boundaries
 are rejected. An explicitly configured non-identity descriptor retains
@@ -931,6 +938,8 @@ switching or partial packet continuation is provided.
 
 Telemetry emits flushed, first-20-distinct doorbell states, PFB WBC writes
 and spin-wait addresses, plus existing method and walker counters.
+Object-mode rejection additionally reports the instance and raw PRAMIN
+words (`inst_w0` through `inst_w3`), with `inst_valid` for slot bounds.
 Explicit invalid submissions before the walker count as rejected PBs;
 blocked/inactive submits are logged but not falsely recorded as executed.
 The unknown-method line names the actual rejected method/data.
@@ -943,3 +952,9 @@ addresses, pinning, and first unsupported method. The independent
 default-main XBE presented one frame from an 18-word physical USER stream:
 GET=PUT=00027048, pb_accepted=1, nv2a_accepted=9, no rejected PBs,
 guest_done=1, exit=0. No production title was tested.
+
+The PRAMIN bootstrap contract covers instance 0x11c, a mirrored frame,
+an inclusive 0xffffffff limit, empty initial PUT, subsequent command
+execution, and rejection of a non-RAM target. The earlier Cemu counts
+above describe the previous revision; run the updated runtime suite to
+validate these new contracts on CafeOS.

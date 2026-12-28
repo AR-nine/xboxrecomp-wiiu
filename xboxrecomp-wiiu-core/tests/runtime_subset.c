@@ -176,6 +176,40 @@ int main(void){WHBProcInit();if(!WHBMountSdCard()){WHBProcShutdown();return 2;}
                 spin|=strstr(line,"telemetry=spin_wait va=00011000")!=NULL;
                 counts|=strstr(line,"pb_accepted=3 pb_rejected=3")&&strstr(line,"nv2a_accepted=3 nv2a_rejected=1")&&strstr(line,"nv2a_first_unsupported=1ffc");
             }fclose(trace);CHECK(submitted&&done&&blocked&&invalid&&wbc&&spin&&counts);}
+        /* PRAMIN instance 0x11c, inclusive wide limit, physical alias.
+         * First PUT is exactly the allocated base: no word may be consumed. */
+        snprintf(tracepath,sizeof tracepath,"%s/xr-nv2a-pramin.log",root);
+        trace=fopen(tracepath,"w");CHECK(trace&&xr_telemetry_begin(trace));
+        CHECK(xr_pages_alloc(pages,0,4096,4096,true,&dma,NULL));phys=dma&0x0fffffffu;
+        CHECK(xr_guest_store(&mem,0xfd7011c0,4,2)&&xr_guest_store(&mem,0xfd7011c4,4,0xffffffffu)&&
+              xr_guest_store(&mem,0xfd7011c8,4,dma)&&xr_guest_store(&mem,0xfd7011cc,4,0x13579bdf));
+        CHECK(xr_guest_load(&mem,0xfd7011c0,4,&v)&&v==2&&xr_guest_load(&mem,0xfd7011c4,4,&v)&&v==0xffffffffu);
+        CHECK(xr_guest_load(&mem,0xfd7011c8,4,&v)&&v==dma&&xr_guest_load(&mem,0xfd7011cc,4,&v)&&v==0x13579bdf);
+        CHECK(xr_guest_load(&mem,0xfd7011cd,1,&v)&&v==0x9b);
+        DMAObject desc=nv_dma_load(gpu,0x11c0);
+        CHECK(desc.dma_class==2&&desc.dma_target==0&&desc.address==phys&&desc.limit==0xffffffffu);
+        CHECK(xr_guest_store(&mem,0xfd00322c,4,0x11c)&&xr_guest_store(&mem,0xfd003244,4,0));
+        CHECK(xr_guest_store(&mem,0xfd003200,4,1)&&xr_guest_store(&mem,0xfd003204,4,0x100)&&xr_guest_store(&mem,0xfd003220,4,1)&&xr_guest_store(&mem,0xfd003250,4,1));
+        /* Poison the first word to detect accidental walk on empty sync. */
+        CHECK(xr_guest_store(&mem,phys,4,0xffffffffu));
+        CHECK(xr_guest_store(&mem,0xfd800040,4,phys)&&xr_guest_load(&mem,0xfd800044,4,&v)&&v==phys&&!xr_pb_faulted());
+        CHECK(xr_guest_load(&mem,0xfd003240,4,&v)&&v==phys&&xr_guest_load(&mem,0xfd003244,4,&v)&&v==phys);
+        CHECK(xr_guest_store(&mem,phys,4,(1u<<18)|0x200)&&xr_guest_store(&mem,phys+4,4,640u<<16));
+        CHECK(xr_guest_store(&mem,0xfd800040,4,phys+8)&&xr_guest_load(&mem,0xfd800044,4,&v)&&v==phys+8&&!xr_pb_faulted());
+        /* A non-RAM target is rejected even with an exact allocation base. */
+        CHECK(xr_guest_store(&mem,0xfd7011c0,4,0x00030002)&&xr_guest_store(&mem,0xfd003244,4,0));
+        CHECK(xr_guest_store(&mem,0xfd800040,4,phys)&&xr_guest_load(&mem,0xfd800044,4,&v)&&v==0&&!xr_pb_faulted());
+        CHECK(xr_guest_load(&mem,0xfd003228,4,&v)&&(v&0xe0000000u));
+        CHECK(xr_guest_store(&mem,0xfd003228,4,0)&&xr_guest_store(&mem,0xfd002100,4,0xffffffff)&&
+              xr_guest_store(&mem,0xfd003240,4,0)&&xr_pages_free(pages,dma,true));
+        if(trace){xr_telemetry_heartbeat(0,0,0,false,true);xr_telemetry_end();fclose(trace);}
+        trace=fopen(tracepath,"r");CHECK(trace!=NULL);
+        if(trace){char line[2048];bool empty=false,detail=false,counts=false;
+            while(fgets(line,sizeof line,trace)){
+                empty|=strstr(line,"status=done mode=physical")&&strstr(line,"instance=0000011c words=0");
+                detail|=strstr(line,"mode=object instance=0000011c inst_w0=00030002 inst_w1=ffffffff")&&strstr(line,"inst_w2=")&&strstr(line,"inst_w3=13579bdf inst_valid=1");
+                counts|=strstr(line,"pb_accepted=1 pb_rejected=1")&&strstr(line,"nv2a_accepted=1 nv2a_rejected=0");
+            }fclose(trace);CHECK(empty&&detail&&counts);}
         /* Linear DMA object at PRAMIN+0x100. Object-relative jump to +8. */
         CHECK(xr_guest_store(&mem,0xfd700100,4,2)&&xr_guest_store(&mem,0xfd700104,4,0xff)&&xr_guest_store(&mem,0xfd700108,4,0x4000));
         CHECK(xr_guest_store(&mem,0x4000,4,9)&&xr_guest_store(&mem,0x4008,4,(1u<<18)|0x200)&&xr_guest_store(&mem,0x400c,4,640u<<16));
