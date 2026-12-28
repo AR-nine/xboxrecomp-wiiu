@@ -1202,3 +1202,5 @@ Cemu 2.6: 7232/7232 checks, all eleven suites.
 
 Cooperative GPU IRQ servicing during blocking guest waits, preserving interrupted registers and IRQL and dispatching the connected vector-3 ISR with its original context. ISR acknowledges hardware and signals guest objects; no forced wait completion or asynchronous codegen preemption.
 Cemu 2.6: 7240/7240 checks, all eleven suites.
+
+Final eight-iteration result: 7240/7240 contract checks; eight DMA streams completed, 700 accepted methods, zero rejected methods. Ordinal 159 completed; guarded guest write to 0xF2DD6000 halted bring-up before a presented frame. No asynchronous guest preemption or packed stencil readback is claimed.

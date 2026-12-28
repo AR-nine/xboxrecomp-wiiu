@@ -321,3 +321,24 @@ compression, bounded XF program/constants, NV04 pattern, current
 vertex attributes, transform-mode selection and line/polygon settings.
 Programmable rendering, native compressed depth readback and nonfilled
 primitive rendering are not implemented. See the core README for contracts.
+
+### Eight-iteration second-buffer bring-up
+
+Cemu 2.6 passed **7240/7240** checks across eleven suites. The external
+program advanced from 270 to 700 accepted NV2A methods and from one to
+eight fully executed DMA streams, with zero rejected or unknown methods.
+The second stream completed all 857 words (GET=PUT=0x026BEFE4).
+Stencil/alpha byte masks, swath width, stipple, two-sided lighting and
+the two-bit Z/stencil occlusion selector are retained. Combined clear
+updates a bounded logical Z24S8 stencil plane and forwards depth clear
+to GX2; packed RAM readback and stencil-enabled rasterization remain
+unsupported. GPU IRQ delivery at blocking guest waits runs the connected
+ISR on the guest worker, preserving registers and IRQL; it is not
+asynchronous instruction-level preemption.
+
+The final game run returned STATUS_SUCCESS from KeWaitForSingleObject,
+completed 577 kernel calls, and ended on a protected guest memory write
+fault (VA 0xF2DD6000, size 4). No guest frame was presented; no PCM
+frames were submitted. There were 11 VFS opens (10 successful, one
+invalid path) and no observed successful optical-disc data-file opens.
+The runtime shut down with exit=1, not a native Cemu access violation.
