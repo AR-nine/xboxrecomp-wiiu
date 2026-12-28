@@ -71,6 +71,14 @@ static void class_copy_test(XrMemory *mem,XrGuestPages *pages,const char *root){
     CHECK(xr_nv2a_method(gpu,5,0,0x106)&&xr_nv2a_method(gpu,5,0x300,0x00020001)&&xr_nv2a_method(gpu,5,0x304,0x00100010));
     CHECK(xr_nv2a_method(gpu,6,0,0x108)&&xr_nv2a_method(gpu,6,0x300,0xff804020));
     CHECK(xr_nv2a_method(gpu,7,0,0x10b)&&xr_nv2a_method(gpu,7,0x300,0x40000000));
+    uint32_t pat=0;
+    CHECK(xr_nv2a_method(gpu,5,0,0x10d)&&xr_nv2a_method(gpu,5,0x300,3)&&xr_nv2a_method(gpu,5,0x304,2)&&
+          xr_nv2a_method(gpu,5,0x308,0)&&xr_nv2a_method(gpu,5,0x30c,1));
+    CHECK(xr_nv2a_method(gpu,5,0x310,0x12345678)&&xr_nv2a_method(gpu,5,0x314,0xabcdef00)&&
+          xr_nv2a_method(gpu,5,0x318,0x55555555)&&xr_nv2a_method(gpu,5,0x31c,0xaaaaaaaa));
+    CHECK(xr_pb_method_state(5,0x310,&pat)&&pat==0x12345678&&xr_pb_method_state(5,0x31c,&pat)&&pat==0xaaaaaaaa);
+    CHECK(!xr_nv2a_method(gpu,5,0x30c,3)&&xr_pb_method_state(5,0x30c,&pat)&&pat==1);
+    CHECK(!xr_nv2a_method(gpu,5,0x320,0));
     uint8_t pattern[64],fill[64],readback[64];
     for(unsigned i=0;i<sizeof pattern;i++)pattern[i]=(uint8_t)(0x80+i);
     memset(fill,0x55,sizeof fill);

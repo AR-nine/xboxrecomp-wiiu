@@ -418,6 +418,17 @@ static bool method_impl(uint32_t sub,uint32_t m,uint32_t p,bool *unknown,uint32_
         if(m==0x308)return blit(s,p);
     }
     if(klass==0x43&&m==0x300)return p<=0xff;
+    /* NV04 context pattern: colors and the two halves of the 64-bit
+     * monochrome bitmap are object-local, not Kelvin render registers.
+     * Non-SRCCOPY raster execution remains rejected by blit(). */
+    if(klass==0x44){
+        switch(m){case 0x300:return p>=1&&p<=3;
+        case 0x304:return p==1||p==2;
+        case 0x308:return p<=2;
+        case 0x30c:return p==1||p==2;
+        case 0x310:case 0x314:case 0x318:case 0x31c:return true;
+        default:break;}
+    }
     if(klass==0x19&&(m==0x300||m==0x304))return true;
     if((klass==0x12||klass==0x72)&&m==0x300)return true;
     /* 0x89 is scaled image from memory; 0x8a is image from CPU.

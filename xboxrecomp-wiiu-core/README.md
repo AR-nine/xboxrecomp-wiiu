@@ -1142,3 +1142,8 @@ Cemu 2.6: 7153/7153 checks, all eleven suites.
 
 Implement 0xB00 and 0xB80 upload windows and XF load/start controls with row advancement and bounds. Programmable execution remains rejected; composite rows feed the logical fixed renderer. Tests cover state preservation and overflow.
 Cemu 2.6: 7159/7159 checks, all eleven suites.
+
+### Kelvin bring-up iteration 3
+
+Support NV04 class 0x44 pattern format, shape, selection, two colors and two bitmap words. Layout cross-checked with upstream NV044 color0 and Nouveau class definitions. Non-SRCCOPY execution remains explicitly unsupported.
+Cemu 2.6: 7164/7164 checks, all eleven suites.
