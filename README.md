@@ -667,3 +667,7 @@ future bring-up should also optimize generated decoder hot paths.
 
 Build and regression ran using the isolated Cemu profile under the local
 autonomous-cycle directory. Reports and binaries remain local, uncommitted.
+
+### Indexed inline draws and flat shading
+
+Indexed inline vertex streams now retain explicit indices with bounds checks. Triangle fan is triangulated; strips retain ordering and repeated indices. Programmable flat shading expands primitives with first/last provoking color and preserves strip winding. Vertex program failures identify the precise failing operation in telemetry. Cemu 2.6: 7755/7755 checks across 11 suites.

@@ -128,9 +128,23 @@ static void render_test(void){
         cmd(0x17fc,0);cmd(0x12c,0);cmd(0x130,0);
         CHECK(run());s=hal_xr_nv2a_stats();CHECK(s.accepted==11&&s.frames==11&&!s.rejected);
         CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+        /* Indexed inline strip with repeated indices, then fan. The
+         * program consumes v0/v3/v9; varying colors exercise flat shading. */
+        for(unsigned topology=6;topology<=7;topology++){
+            pos=0x4000;cmd(0x1e94,6);cmd(0x1ea0,0);cmd(0x37c,0x1d00);cmd(0x9fc,topology-6);
+            cmd(0x17fc,topology);
+            if(topology==6){cmd(0x1800,0x00010000);cmd(0x1800,0x00020002);cmd(0x1800,0x00030001);}
+            push(0x40000000u|(20u<<18)|0x1818);
+            for(unsigned j=0;j<4;j++){push(word((j==0||j==3)?60.f:540.f));push(word(j<2?60.f:400.f));push(0xff000000u|(0x555555u*j));push(word((j==0||j==3)?0.f:1.f));push(word(j<2?0.f:1.f));}
+            if(topology==7){cmd(0x1800,0x00010000);cmd(0x1800,0x00030002);}
+            cmd(0x17fc,0);cmd(0x12c,0);cmd(0x130,0);
+            CHECK(run());s=hal_xr_nv2a_stats();CHECK(s.accepted==topology+6&&s.frames==topology+6&&!s.rejected);
+            CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+        }
+        cmd(0x37c,0x1d01);
         pos=0x4000;cmd(0x1e94,6);cmd(0x1ea0,135);CHECK(run()&&!xr_pb_faulted());
         pos=0x4000;cmd(0x17fc,5);cmd(0x1810,0x02000000);cmd(0x17fc,0);CHECK(!run()&&xr_pb_faulted());
-        CHECK(hal_xr_nv2a_stats().frames==11&&hal_xr_nv2a_stats().draws_presented==11);
+        CHECK(hal_xr_nv2a_stats().frames==13&&hal_xr_nv2a_stats().draws_presented==13);
         s=hal_xr_nv2a_stats();CHECK(s.probe_attempts>0&&s.probe_attempts<=4);if(report)fprintf(report,"probe_readable=%u probe_samples=%u probe_changed=%u probe_nonblack=%u probe_nonuniform=%u probe_hash=%08x\n",s.probe_ok,s.probe.samples,s.probe.changed,s.probe.nonblack,s.probe.nonuniform,s.probe.hash);
         /* Synthetic YUY2: two rows, padded stride; base and offset distinct.
          * 0x8900 is BASE0, 0x8700 is the hardware buffer doorbell. */

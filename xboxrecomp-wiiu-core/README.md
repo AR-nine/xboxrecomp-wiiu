@@ -1419,3 +1419,7 @@ Cemu 2.6: 7736/7736 checks across 11 suites.
 
 Release counters now pause while locked/paused; idle scan avoids walking lists without a pending stop. Additional release tests confirm register state, lock freeze, notifier and invalid handle. VM reserve failure telemetry distinguishes free physical ranges from uncommitted reservations without changing status.
 Cemu 2.6: 7749/7749 checks across 11 suites.
+
+### Indexed inline draw and flat shading
+
+Indexed inline vertex streams now retain explicit indices with bounds checks. Triangle fan is triangulated; strips retain ordering and repeated indices. Programmable flat shading expands primitives with first/last provoking color and preserves strip winding. Vertex program failures identify the precise failing operation in telemetry. Cemu 2.6: 7755/7755 checks across 11 suites.

@@ -12,7 +12,7 @@
 #include <string.h>
 static struct nv2a_pb_gpu g;
 static uint16_t quad_indices[NV_MAX_INDICES];
-static uint32_t program_vertices[NV_MAX_INLINE];
+static uint32_t program_vertices[NV_MAX_INLINE], flat_vertices[NV_MAX_INLINE];
 static struct nv2a_pb_vsh v;
 static const struct nv2a_pb_backend *backend;
 static XrMemory *mem;static NV2AState *device;
@@ -361,37 +361,52 @@ static bool program_input(const VertexAttr *a,unsigned idx,bool inl,float o[4]){
 }
 /* Execute the actual uploaded vertex program, converting its output to the
  * screen-space ABI consumed by GX2. Do not infer a shader from its inputs. */
-static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat){
+static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,bool first){
     unsigned pc=v.start;bool final=false;
     for(;pc<NV2A_VSH_SLOTS;pc++){
         const uint32_t *w=v.prog[pc];
-        if(NV2A_VSH_MAC(w)>13)return false;
+        if(NV2A_VSH_MAC(w)>13){xr_telemetry_note("telemetry=nv2a_vsh_failure reason=mac pc=%u",pc);return false;}
         if(NV2A_VSH_FINAL(w)){final=true;break;}
     }
-    if(!final||d->idx_count>NV_MAX_INLINE/10)return false;
+    if(!final||d->idx_count>NV_MAX_INLINE/10){xr_telemetry_note("telemetry=nv2a_vsh_failure reason=program_bounds final=%u count=%u",final,d->idx_count);return false;}
     float c[NV2A_VSH_CONSTANTS][4];memcpy(c,v.c,sizeof c);
     for(unsigned i=0;i<d->idx_count;i++){
         float input[16][4];Nv2aVshOut out;
         for(unsigned k=0;k<16;k++){
             memcpy(input[k],v.inl[k],sizeof input[k]);
-            if(d->attr[k].size&&!program_input(&d->attr[k],d->idx[i],d->inline_data,input[k]))return false;
+            if(d->attr[k].size&&!program_input(&d->attr[k],d->idx[i],d->inline_data,input[k])){xr_telemetry_note("telemetry=nv2a_vsh_failure reason=input vertex=%u attr=%u",i,k);return false;}
         }
         nv2a_vsh_run(v.prog,v.start,c,0,input,&out);
         float *p=out.o[NV2A_VSH_O_POS],*col=out.o[NV2A_VSH_O_D0],*uv=out.o[NV2A_VSH_O_T0];
-        if(!out.ok||!isfinite(p[3])||p[3]<0)return false;
+        if(!out.ok||!isfinite(p[3])||p[3]<0){xr_telemetry_note("telemetry=nv2a_vsh_failure reason=position vertex=%u ok=%u w=%08x",i,out.ok,as_word(p[3]));return false;}
         float data[10]={p[0],p[1],p[2],p[3]?1.f/p[3]:1.f,
             fminf(1.f,fmaxf(0.f,col[0])),fminf(1.f,fmaxf(0.f,col[1])),
             fminf(1.f,fmaxf(0.f,col[2])),fminf(1.f,fmaxf(0.f,col[3])),uv[0],uv[1]};
-        for(unsigned k=0;k<10;k++){if(!isfinite(data[k]))return false;program_vertices[i*10+k]=as_word(data[k]);}
+        for(unsigned k=0;k<10;k++){if(!isfinite(data[k])){xr_telemetry_note("telemetry=nv2a_vsh_failure reason=nonfinite vertex=%u component=%u",i,k);return false;}program_vertices[i*10+k]=as_word(data[k]);}
     }
-    /* A flat color is exactly representable by the existing interpolating
-     * pixel shader only when all colors of each original primitive agree. */
-    if(flat){unsigned group=d->prim==8?4:d->prim==NV_PRIM_TRIANGLES?3:d->idx_count;
-        for(unsigned i=0;i<d->idx_count;i++)if(memcmp(program_vertices+i*10+4,program_vertices+(i/group*group)*10+4,16))return false;}
+    /* Replicate the provoking color on each triangle without modifying
+     * position/UV or the strip's alternating winding. */
+    if(flat){
+        unsigned n=d->idx_count, out=0;
+        unsigned groups=d->prim==8?n/4:d->prim==5?n/3:n-2;
+        for(unsigned i=0;i<groups;i++){
+            unsigned t[6], count=3, provoking;
+            if(d->prim==8){unsigned j=i*4;t[0]=j;t[1]=j+1;t[2]=j+2;t[3]=j;t[4]=j+2;t[5]=j+3;count=6;provoking=j+(first?0:3);}
+            else if(d->prim==5){t[0]=i*3;t[1]=t[0]+1;t[2]=t[0]+2;provoking=t[first?0:2];}
+            else if(d->prim==6){t[0]=i;t[1]=i+1;t[2]=i+2;provoking=t[first?0:2];if(i&1){unsigned a=t[0];t[0]=t[1];t[1]=a;}}
+            else {t[0]=0;t[1]=i+1;t[2]=i+2;provoking=t[first?0:2];}
+            if(out+count>NV_MAX_INLINE/10||out+count>NV_MAX_INDICES)return false;
+            for(unsigned j=0;j<count;j++,out++){
+                memcpy(flat_vertices+out*10,program_vertices+t[j]*10,40);
+                memcpy(flat_vertices+out*10+4,program_vertices+provoking*10+4,16);
+            }
+        }
+        d->prim=NV_PRIM_TRIANGLES;d->idx_count=out;
+    }
     memset(attrs,0,16*sizeof *attrs);
     attrs[0]=(VertexAttr){0,2,4,40};attrs[3]=(VertexAttr){16,2,4,40};attrs[9]=(VertexAttr){32,2,2,40};
     for(unsigned i=0;i<d->idx_count;i++)g.idx[i]=(uint16_t)i;
-    d->inline_data=1;d->inline_buf=program_vertices;d->inline_bytes=d->idx_count*40;
+    d->inline_data=1;d->inline_buf=flat?flat_vertices:program_vertices;d->inline_bytes=d->idx_count*40;
     return true;
 }
 static bool emit(const Subchannel *s){
@@ -408,40 +423,48 @@ static bool emit(const Subchannel *s){
         if(!stride)return false;
         for(unsigned i=0;i<16;i++)if(attrs[i].size)attrs[i].stride=stride;
     }
-    if(inl){if(g.idx_count||(g.inline_count*4)%stride)return false;g.idx_count=g.inline_count*4/stride;if(g.idx_count>65536)return false;
-        for(unsigned i=0;i<g.idx_count;i++)g.idx[i]=(uint16_t)i;
+    unsigned source_vertices=0;
+    if(inl){if((g.inline_count*4)%stride)return false;source_vertices=g.inline_count*4/stride;
+        if(!source_vertices||source_vertices>65536)return false;
+        if(g.idx_count){for(unsigned i=0;i<g.idx_count;i++)if(g.idx[i]>=source_vertices)return false;}
+        else {if(source_vertices>NV_MAX_INDICES)return false;g.idx_count=source_vertices;for(unsigned i=0;i<g.idx_count;i++)g.idx[i]=(uint16_t)i;}
     }else if(xf){if(g.idx_count>65536||g.idx_count>NV_MAX_INLINE/(stride/4))return false;
         for(unsigned i=0;i<g.idx_count;i++)for(unsigned j=0;j<16;j++)if(attrs[j].size){uint64_t p=(uint64_t)g.attr[j].offset+(uint64_t)g.idx[i]*g.attr[j].stride;
             if(p>UINT32_MAX||!read_words((uint32_t)p,attr_bytes(attrs[j]),g.inline_buf+i*(stride/4)+attrs[j].offset/4))return false;}
         for(unsigned i=0;i<g.idx_count;i++)g.idx[i]=(uint16_t)i;
-        g.inline_count=g.idx_count*(stride/4);inl=true;
+        g.inline_count=g.idx_count*(stride/4);source_vertices=g.idx_count;inl=true;
     }
     if(g.idx_count<3||(g.prim==NV_PRIM_TRIANGLES&&g.idx_count%3))return false;
     bool quads=g.prim==8;
     if(quads&&(g.idx_count%4||g.idx_count/4>NV_MAX_INDICES/6))return false;
-    if(xf){if(attrs[0].size!=4)return false;for(unsigned i=0;i<g.idx_count;i++)if(!transform(g.inline_buf+i*(stride/4)+attrs[0].offset/4,4))return false;}
+    if(xf){if(attrs[0].size!=4)return false;for(unsigned i=0;i<source_vertices;i++)if(!transform(g.inline_buf+i*(stride/4)+attrs[0].offset/4,4))return false;}
     if(!inl){for(unsigned j=0;j<16;j++)if(attrs[j].size){unsigned bytes=attr_bytes(attrs[j]);if(!bytes)return false;
         for(unsigned i=0;i<g.idx_count;i++){uint64_t p=(uint64_t)attrs[j].offset+(uint64_t)g.idx[i]*attrs[j].stride;if(p>UINT32_MAX||!addr((uint32_t)p)||!xr_ram_span(mem,(uint32_t)p,bytes))return false;}}}
     g.tex.valid=texture_enabled&&texture_offset_set&&g.tex.width&&g.tex.height;
     if(texture_enabled&&(!texture_format_supported||!texture_address_supported(g.tex.addr_u)||!texture_address_supported(g.tex.addr_v)||!g.tex.valid||!texture_span()))return false;
     struct nv2a_pb_draw d={.prim=g.prim,.attr=attrs,.idx=g.idx,.idx_count=g.idx_count,.inline_data=inl,.inline_buf=g.inline_buf,.inline_bytes=g.inline_count*4};
-    if(program&&!program_batch(&d,attrs,s->value[0x37c/4]==0x1d00)){
+    if(program&&!program_batch(&d,attrs,s->value[0x37c/4]==0x1d00,s->value[0x9fc/4]==1)){
         xr_telemetry_note("telemetry=nv2a_program_rejected start=%u dwords=%u vertices=%u",v.start,v.prog_dwords,d.idx_count);return false;
     }
-    if(quads){
+    if(d.prim==8){
         /* Each ordered quad becomes two triangles sharing the 0-2 edge.
          * Preserve vertex order, and keep the original index stream intact. */
-        for(unsigned i=0,j=0;i<g.idx_count;i+=4,j+=6){
+        for(unsigned i=0,j=0;i<d.idx_count;i+=4,j+=6){
             quad_indices[j]=g.idx[i];quad_indices[j+1]=g.idx[i+1];
             quad_indices[j+2]=g.idx[i+2];
             quad_indices[j+3]=g.idx[i];quad_indices[j+4]=g.idx[i+2];quad_indices[j+5]=g.idx[i+3];
         }
-        d.prim=NV_PRIM_TRIANGLES;d.idx=quad_indices;d.idx_count=g.idx_count/4*6;
+        d.prim=NV_PRIM_TRIANGLES;d.idx=quad_indices;d.idx_count=d.idx_count/4*6;
+    }
+    if(d.prim==7){
+        if(d.idx_count-2>NV_MAX_INDICES/3)return false;
+        for(unsigned i=0;i<d.idx_count-2;i++){quad_indices[i*3]=d.idx[0];quad_indices[i*3+1]=d.idx[i+1];quad_indices[i*3+2]=d.idx[i+2];}
+        d.prim=NV_PRIM_TRIANGLES;d.idx=quad_indices;d.idx_count=(d.idx_count-2)*3;
     }
     if(g.tex.valid&&!texture_seen[g.tex.color]){texture_seen[g.tex.color]=true;xr_telemetry_note("telemetry=nv2a_texture_draw format=%02x width=%u height=%u pitch=%u offset=%08x filter=%08x",g.tex.color,g.tex.width,g.tex.height,g.tex.pitch,g.tex.offset,g.tex.filter);}
     backend->on_draw(&d);g.draws++;return true;
 }
-static bool add_index(uint32_t i){if(!g.prim||g.inline_count||i>65535||g.idx_count>=NV_MAX_INDICES)return false;g.idx[g.idx_count++]=(uint16_t)i;return true;}
+static bool add_index(uint32_t i){if(!g.prim||i>65535||g.idx_count>=NV_MAX_INDICES)return false;g.idx[g.idx_count++]=(uint16_t)i;return true;}
 /* SET_VERTEX_DATA* current values; byte order and signed short conversion
  * follow the upstream vsh_inline_attr implementation. Not immediate draws. */
 static bool inline_attr(uint32_t m,uint32_t p){
@@ -570,7 +593,7 @@ static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
         if(backend->on_zclear)backend->on_zclear(p&~2u);
         if(backend->on_clear)backend->on_clear(p);
         return true;
-    case 0x17fc:if(p){if(g.prim||(p!=NV_PRIM_TRIANGLES&&p!=NV_PRIM_TRIANGLE_STRIP&&p!=8))return false;g.prim=p;g.idx_count=g.inline_count=0;return true;}
+    case 0x17fc:if(p){if(g.prim||(p!=NV_PRIM_TRIANGLES&&p!=NV_PRIM_TRIANGLE_STRIP&&p!=7&&p!=8))return false;g.prim=p;g.idx_count=g.inline_count=0;return true;}
         if(!g.prim)return true;
         if(!render_state_supported(s)||!emit(s)){
             xr_telemetry_note("telemetry=nv2a_draw_rejected prim=%u indices=%u inline_words=%u clip=%u,%u,%u,%u mode=%08x stencil=%u cull=%u fog=%u color_keep=%08x blend=%u sf=%08x df=%08x eq=%08x matrix_mask=%04x pos_type=%u pos_size=%u tex_enabled=%u tex_format=%u",
@@ -582,8 +605,8 @@ static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
         }
         g.prim=g.idx_count=g.inline_count=0;return true;
     case 0x1810:{uint32_t count=(p>>24)+1,start=p&0xffffff;if(start>65535||count>65536-start||count>NV_MAX_INDICES-g.idx_count)return false;for(unsigned i=0;i<count;i++)if(!add_index(start+i))return false;return true;}
-    case 0x1800:return add_index(p&65535)&&add_index(p>>16);case 0x1808:return add_index(p);
-    case 0x1818:if(!g.prim||g.idx_count||g.inline_count==NV_MAX_INLINE)return false;g.inline_buf[g.inline_count++]=p;return true;
+    case 0x1800:if(g.idx_count>NV_MAX_INDICES-2)return false;return add_index(p&65535)&&add_index(p>>16);case 0x1808:return add_index(p);
+    case 0x1818:if(!g.prim||g.inline_count==NV_MAX_INLINE)return false;g.inline_buf[g.inline_count++]=p;return true;
     case 0x12c:if(flip_armed)return false;flip_armed=true;if(g.flip_modulo)g.flip_write=(g.flip_write+1)%g.flip_modulo;return true;
     case 0x130:if(!flip_armed||!surface_context_supported(s)||!backend||!backend->on_flip)return false;flip_armed=false;backend->on_flip(g.color_offset,g.pitch);return true;
     default:
