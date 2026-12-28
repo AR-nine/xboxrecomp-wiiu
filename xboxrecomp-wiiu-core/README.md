@@ -1349,3 +1349,8 @@ Cemu 2.6: 7487/7487 checks, all eleven suites.
 
 Kelvin OCCLUDE_ZSTENCIL_EN can be retained without forcing early testing when the native GX2 comparison has read-only depth and stencil disabled. No relaxation for writable depth or stencil. The connected program-mode BC3 quad exercises the read-only depth state.
 Cemu 2.6: 7487/7487 checks, all eleven suites.
+
+### Renderer bring-up iteration 10
+
+PVIDEO register map matches upstream: BUFFER at 0x8700, BASE at 0x8900/04, LIMIT at 0x8908/0c. Validated double-buffer YUY2 snapshot, fixed-point nearest sampling, W1C and GX2 owner-thread video queue. Synthetic limited-range BT.601 color test exercises two banks, pitch, IRQ and STOP. Color-keyed overlays and full VP audio stream processing remain outside this subset.
+Cemu 2.6: 7529/7529 checks, all eleven suites.

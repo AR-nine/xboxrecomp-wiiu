@@ -2,6 +2,8 @@
 #include "xr_apu_port.h"
 #include "xr_icall.h"
 #include "hal/xboxrecomp_adapter.h"
+#include "hal/pvideo.h"
+#include "xr_pvideo.h"
 #include "apu_xaudio2.h"
 #include <whb/proc.h>
 #include <whb/sdcard.h>
@@ -18,6 +20,15 @@ static int capture(const int16_t *p,int n){memcpy(last_pcm,p,(size_t)n*4);receiv
 static int reject_pcm(const int16_t *p,int n){(void)p;(void)n;return 0;}
 static bool guest_fn(XrGuestThread *t,void *ctx){uint64_t a;if(!xr_fs_load(t,0x28,4,&a)||a!=t->kthread)return false;t->frame.eax=*(uint32_t *)ctx;return true;}
 static int guest_thread_probe(void *arg){XrGuestThread *t=arg;if(!xr_guest_attach(t,OS_THREAD_SPECIFIC_10))return 0;bool ok=xr_guest_current(OS_THREAD_SPECIFIC_10)==t&&xr_guest_detach(t,OS_THREAD_SPECIFIC_10);return ok;}
+static unsigned video_samples;
+static bool video_test_sink(void *unused,uint8_t *rgba,unsigned w,unsigned h,unsigned x,unsigned y){
+    (void)unused;
+    CHECK(w==2&&h==2&&x==0&&y==0);
+    CHECK(rgba[0]==0&&rgba[1]==0&&rgba[2]==0&&rgba[3]==255);
+    CHECK(rgba[4]==255&&rgba[5]==255&&rgba[6]==255&&rgba[7]==255);
+    CHECK(rgba[8]>245&&rgba[9]<10&&rgba[10]<10&&rgba[11]==255);
+    video_samples++;return hal_xr_pvideo_submit(NULL,rgba,w,h,x,y);
+}
 static void render_test(void){
     NV2AState *gpu=xr_nv2a_create(&mem);CHECK(gpu!=NULL);if(!gpu)return;
     bool gx=hal_gx2_init();CHECK(gx);WHBGfxShaderGroup shader={0};bool loaded=gx&&hal_xr_shader_load(&shader);CHECK(loaded);
@@ -77,6 +88,34 @@ static void render_test(void){
         pos=0x4000;cmd(0x17fc,5);cmd(0x1810,0x02000000);cmd(0x17fc,0);CHECK(!run()&&xr_pb_faulted());
         CHECK(hal_xr_nv2a_stats().frames==5&&hal_xr_nv2a_stats().draws_presented==5);
         s=hal_xr_nv2a_stats();CHECK(s.probe_attempts>0&&s.probe_attempts<=4);if(report)fprintf(report,"probe_readable=%u probe_samples=%u probe_changed=%u probe_nonblack=%u probe_nonuniform=%u probe_hash=%08x\n",s.probe_ok,s.probe.samples,s.probe.changed,s.probe.nonblack,s.probe.nonuniform,s.probe.hash);
+        /* Synthetic YUY2: two rows, padded stride; base and offset distinct.
+         * 0x8900 is BASE0, 0x8700 is the hardware buffer doorbell. */
+        XrMmioDevice bus=xr_nv2a_bus(gpu);xr_pvideo_set_sink(gpu,video_test_sink,NULL);
+        CHECK(xr_guest_store(&mem,0x8608,4,0x80eb8010));
+        CHECK(xr_guest_store(&mem,0x8610,4,0xf0515a51));
+        uint64_t reg=0;
+        for(unsigned bank=0;bank<2;bank++){
+            unsigned i=bank*4,bit=1u<<(bank*4);
+            CHECK(bus.write(bus.ctx,0x8900+i,4,0x8600));
+            CHECK(bus.write(bus.ctx,0x8908+i,4,0xff));
+            CHECK(bus.write(bus.ctx,0x8920+i,4,8));
+            CHECK(bus.write(bus.ctx,0x8928+i,4,0x20002));
+            CHECK(bus.write(bus.ctx,0x8950+i,4,0x20002));
+            CHECK(bus.write(bus.ctx,0x8958+i,4,0x10008));
+            CHECK(bus.write(bus.ctx,0x8140,4,bit));
+            CHECK(bus.write(bus.ctx,0x8700,4,bit));
+            CHECK(bus.read(bus.ctx,0x8700,4,&reg)&&reg==bit);
+            xr_nv2a_tick(gpu);
+            CHECK(bus.read(bus.ctx,0x8700,4,&reg)&&reg==0);
+            CHECK(bus.read(bus.ctx,0x8100,4,&reg)&&(reg&bit));
+            CHECK(bus.write(bus.ctx,0x8100,1,bit));
+            CHECK(bus.read(bus.ctx,0x8100,4,&reg)&&!(reg&bit));
+            CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+        }
+        CHECK(video_samples==2&&hal_xr_pvideo_frames()==2);
+        CHECK(bus.write(bus.ctx,0x8704,4,1));CHECK(bus.write(bus.ctx,0x8700,4,1));xr_nv2a_tick(gpu);
+        CHECK(video_samples==2&&!hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+        xr_pvideo_set_sink(gpu,NULL,NULL);
         hal_xr_nv2a_unregister();
     }
     if(exec)xr_pb_shutdown();if(loaded)hal_xr_shader_free(&shader);if(gx)hal_gx2_shutdown();xr_nv2a_destroy(gpu);

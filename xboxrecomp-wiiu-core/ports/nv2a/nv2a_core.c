@@ -12,6 +12,7 @@
 #include "xr_nv2a_port.h"
 #include "xr_guest_pages.h"
 #include "xr_telemetry.h"
+#include "xr_pvideo.h"
 
 /* ============================================================
  * Global state
@@ -24,6 +25,7 @@ static MemoryRegion g_ramin_region;
 #define PRAMIN_BASE 0x00700000u
 #define USER_BASE 0x00800000u
 #define XR_PGRAPH_STATUS 0x700u
+#define PMC_PVIDEO_PENDING (1u<<4)
 static uint32_t shadow_read(NV2AState *d,uint32_t a){return d->mmio_shadow[a/4];}
 static void shadow_write(NV2AState *d,uint32_t a,uint32_t v){d->mmio_shadow[a/4]=v;}
 static void pcrtc_update(NV2AState *d);
@@ -41,7 +43,7 @@ NV2AState *nv2a_get_state(void) {
 
 void nv2a_update_irq(NV2AState *d)
 {
-    const uint32_t sources=NV_PMC_INTR_0_PFIFO|NV_PMC_INTR_0_PCRTC|NV_PMC_INTR_0_PGRAPH;
+    const uint32_t sources=NV_PMC_INTR_0_PFIFO|NV_PMC_INTR_0_PCRTC|NV_PMC_INTR_0_PGRAPH|PMC_PVIDEO_PENDING;
     uint32_t raw=d->pmc.pending_interrupts&~sources;
     uint32_t enabled=raw;
     /* Preserve the existing PFIFO mask-dependent summary. Display/graphics
@@ -53,6 +55,8 @@ void nv2a_update_irq(NV2AState *d)
     if(d->pcrtc.pending_interrupts&d->pcrtc.enabled_interrupts)enabled|=NV_PMC_INTR_0_PCRTC;
     if(d->pgraph.pending_interrupts)raw|=NV_PMC_INTR_0_PGRAPH;
     if(d->pgraph.pending_interrupts&d->pgraph.enabled_interrupts)enabled|=NV_PMC_INTR_0_PGRAPH;
+    if(d->pvideo.regs[NV_PVIDEO_INTR])raw|=PMC_PVIDEO_PENDING;
+    if(d->pvideo.regs[NV_PVIDEO_INTR]&d->pvideo.regs[NV_PVIDEO_INTR_EN])enabled|=PMC_PVIDEO_PENDING;
     d->pmc.pending_interrupts=raw;
     /* Polling visibility does not bypass the source masks or existing PMC
      * master gate. This remains a modeled IRQ level, not IRQ injection. */
@@ -549,7 +553,7 @@ void pramdac_write(void *opaque, hwaddr addr, uint64_t val, unsigned int size)
 }
 
 /* ============================================================
- * PVIDEO - video overlay (stub)
+ * PVIDEO - double-buffered YUY2 overlay
  * ============================================================ */
 
 uint64_t pvideo_read(void *opaque, hwaddr addr, unsigned int size)
@@ -562,10 +566,70 @@ uint64_t pvideo_read(void *opaque, hwaddr addr, unsigned int size)
 
 void pvideo_write(void *opaque, hwaddr addr, uint64_t val, unsigned int size)
 {
-    NV2AState *d = (NV2AState *)opaque;
+    NV2AState *d = opaque;
     nv2a_reg_log_write(NV_PVIDEO, addr, size, val);
-    d->pvideo.regs[addr] = val;
+    uint32_t *r=d->pvideo.regs;
+    if(d->pvideo.trace++<64)xr_telemetry_note("telemetry=pvideo_write reg=%04x value=%08x",(unsigned)addr,(uint32_t)val);
+    switch(addr){
+    case NV_PVIDEO_INTR:r[addr]&=~(uint32_t)val;nv2a_update_irq(d);break;
+    case NV_PVIDEO_INTR_EN:r[addr]=(uint32_t)val&0x11u;nv2a_update_irq(d);break;
+    case NV_PVIDEO_STOP:r[addr]=(uint32_t)val;if(val&1)r[NV_PVIDEO_BUFFER]=0;break;
+    case NV_PVIDEO_BUFFER:r[addr]=(uint32_t)val&0x11u;break;
+    default:r[addr]=(uint32_t)val;break;
+    }
 }
+static uint8_t rgb8(int x){return x<0?0:x>255?255:(uint8_t)x;}
+static void yuy2_pixel(const uint8_t *p,unsigned odd,uint8_t *dst){
+    int y=(int)p[odd?2:0]-16,u=(int)p[1]-128,v=(int)p[3]-128;
+    if(y<0)y=0;
+    dst[0]=rgb8((298*y+409*v+128)>>8);
+    dst[1]=rgb8((298*y-100*u-208*v+128)>>8);
+    dst[2]=rgb8((298*y+516*u+128)>>8);dst[3]=255;
+}
+/* An overlay request is retired on the owner tick, after snapshotting RAM.
+ * Input and output are independent. Fixed-point coordinates and steps select
+ * a nearest-neighbor source sample; the GX2 draw scales to the host viewport.
+ * The decoder never receives an unchecked address or a live guest pointer. */
+static bool pvideo_submit(NV2AState *d,unsigned bank){
+    uint32_t *r=d->pvideo.regs;unsigned i=bank*4;
+    uint32_t fmt=r[NV_PVIDEO_FORMAT+i],in=r[NV_PVIDEO_SIZE_IN+i],out=r[NV_PVIDEO_SIZE_OUT+i];
+    unsigned w=in&2047,h=(in>>16)&2047,ow=out&4095,oh=(out>>16)&4095;
+    unsigned x=r[NV_PVIDEO_POINT_OUT+i]&4095,y=(r[NV_PVIDEO_POINT_OUT+i]>>16)&4095;
+    uint32_t pitch=fmt&NV_PVIDEO_FORMAT_PITCH,ds=r[NV_PVIDEO_DS_DX+i],dt=r[NV_PVIDEO_DT_DY+i];
+    uint32_t point=r[NV_PVIDEO_POINT_IN+i];
+    uint64_t sx=(uint64_t)(point&0x7fff)<<16,sy=(uint64_t)((point>>17)&0x7fff)<<17;
+    if(!ds)ds=1u<<20;
+    if(!dt)dt=1u<<20;
+    if(in==UINT32_MAX){w=(unsigned)((sx+(uint64_t)(ow?ow-1:0)*ds)>>20)+1;h=(unsigned)((sy+(uint64_t)(oh?oh-1:0)*dt)>>20)+1;w=(w+1)&~1u;}
+    uint64_t base=r[NV_PVIDEO_BASE+i],off=r[NV_PVIDEO_OFFSET+i],addr=base+off;
+    uint64_t span=h?(uint64_t)(h-1)*pitch+2ull*w:0;
+    if(!d->pvideo.sink||!w||!h||(w&1)||w>2048||h>2048||!ow||!oh||ow>2048||oh>2048||
+       pitch<2u*w||(fmt&NV_PVIDEO_FORMAT_COLOR)!=0x10000u||(fmt&NV_PVIDEO_FORMAT_DISPLAY)||
+       addr>=XR_RAM_BYTES||span>XR_RAM_BYTES-addr||off+span>(uint64_t)r[NV_PVIDEO_LIMIT+i]+1)return false;
+    const uint8_t *src=xr_ram_span(d->guest_memory,(uint32_t)addr,(size_t)span);
+    if(!src)return false;
+    size_t bytes=(size_t)ow*oh*4;uint8_t *rgba=malloc(bytes);if(!rgba)return false;
+    for(unsigned j=0;j<oh;j++){
+        uint64_t row=(sy+(uint64_t)j*dt)>>20;if(row>=h)row=h-1;
+        for(unsigned k=0;k<ow;k++){
+            uint64_t col=(sx+(uint64_t)k*ds)>>20;if(col>=w)col=w-1;
+            yuy2_pixel(src+row*pitch+(col&~1ull)*2,(unsigned)col&1,rgba+((size_t)j*ow+k)*4);
+        }
+    }
+    if(!d->pvideo.sink(d->pvideo.context,rgba,ow,oh,x,y)){free(rgba);return false;}
+    return true;
+}
+static void pvideo_tick(NV2AState *d){
+    uint32_t *r=d->pvideo.regs;if(r[NV_PVIDEO_STOP]&1)return;
+    unsigned bank=(r[NV_PVIDEO_BUFFER]&1)?0:1;uint32_t bit=1u<<(bank*4);
+    if(!(r[NV_PVIDEO_BUFFER]&bit))return;
+    bool ok=pvideo_submit(d,bank);
+    if(ok)d->pvideo.submitted++;else d->pvideo.rejected++;
+    if((ok?d->pvideo.submitted:d->pvideo.rejected)<=20)
+        xr_telemetry_note("telemetry=pvideo_submit bank=%u ok=%u base=%08x offset=%08x in=%08x out=%08x format=%08x",bank,ok,r[NV_PVIDEO_BASE+bank*4],r[NV_PVIDEO_OFFSET+bank*4],r[NV_PVIDEO_SIZE_IN+bank*4],r[NV_PVIDEO_SIZE_OUT+bank*4],r[NV_PVIDEO_FORMAT+bank*4]);
+    r[NV_PVIDEO_BUFFER]&=~bit;r[NV_PVIDEO_INTR]|=bit;nv2a_update_irq(d);
+}
+void xr_pvideo_set_sink(NV2AState *d,XrPvideoSink sink,void *ctx){if(d){d->pvideo.sink=sink;d->pvideo.context=ctx;}}
 
 /* ============================================================
  * PGRAPH - graphics engine (stub for Phase 1)
@@ -897,7 +961,7 @@ void xr_nv2a_destroy(NV2AState *d){if(!d||d!=g_nv2a)return;free(d->ramin_ptr);fr
 void xr_nv2a_tick(NV2AState *d){
     if(!d)return;
     qemu_mutex_lock(&d->pfifo.lock);
-    pcrtc_update(d);
+    pcrtc_update(d);pvideo_tick(d);
     qemu_mutex_unlock(&d->pfifo.lock);
 }
 bool xr_nv2a_is_bound(XrMemory *mem){return mem&&g_nv2a&&g_nv2a->guest_memory==mem&&mem->nv2a.ctx==g_nv2a;}
@@ -926,7 +990,7 @@ static bool user_alias(NV2AState *d,uint32_t a,uint32_t *reg){
     if(!active_user(d,a))return false;
     switch(a&0xffff){case NV_USER_DMA_PUT:*reg=NV_PFIFO_CACHE1_DMA_PUT;return true;case NV_USER_DMA_GET:*reg=NV_PFIFO_CACHE1_DMA_GET;return true;default:return false;}
 }
-static bool is_w1c(uint32_t a){return a==NV_PMC_INTR_0||a==0x2000+NV_PFIFO_INTR_0||a==0x9000+NV_PTIMER_INTR_0||a==0x400000+NV_PGRAPH_INTR||a==0x600000+NV_PCRTC_INTR_0;}
+static bool is_w1c(uint32_t a){return a==NV_PMC_INTR_0||a==0x8000+NV_PVIDEO_INTR||a==0x2000+NV_PFIFO_INTR_0||a==0x9000+NV_PTIMER_INTR_0||a==0x400000+NV_PGRAPH_INTR||a==0x600000+NV_PCRTC_INTR_0;}
 static const NV2ABlockInfo *known(uint32_t a){
     for(unsigned i=0;i<NV_NUM_BLOCKS;i++){const NV2ABlockInfo *b=&blocktable[i];if(b->name&&b->ops.read!=nv2a_stub_read&&a>=b->offset&&(uint64_t)a+4<=b->offset+b->size)return b;}return NULL;
 }

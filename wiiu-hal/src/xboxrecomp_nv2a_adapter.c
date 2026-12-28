@@ -1,4 +1,5 @@
 #include "hal/xboxrecomp_adapter.h"
+#include "hal/pvideo.h"
 #include "nv2a_pb_state.h"
 #include "nv2a_combiner.h"
 #include "nv2a_backend_common.h"
@@ -11,8 +12,8 @@
 enum { BUDGET=16*1024*1024, MAX_COMMANDS=1024, MAX_PENDING=64, QUEUE_BUDGET=64*1024*1024 };
 typedef enum { COLOR, DEPTH, DRAW } Kind;
 typedef struct Cmd {struct Cmd *next;Kind kind;uint32_t surface;float rgba[4],depth;HalNvDrawState state;uint8_t *vertices,*indices,*tex;uint32_t vc,ic;HalTexMipLevel mip;bool filtered,guest_draw;GX2TexClampMode clamp_u,clamp_v;} Cmd;
-typedef struct {Cmd *head,*tail;size_t bytes;unsigned count;bool bad;uint32_t surface;} Frame;
-static struct {OSMutex lock;bool registered;HalXrNvConfig cfg;Frame pending[MAX_PENDING],build;unsigned pending_head,pending_count;size_t pending_bytes;HalXrNvStats stats;const struct nv2a_pb_backend *previous;} a;
+typedef struct {Cmd *head,*tail;size_t bytes;unsigned count;bool bad,video;uint32_t surface;} Frame;
+static struct {OSMutex lock;bool registered;HalXrNvConfig cfg;Frame pending[MAX_PENDING],build;unsigned pending_head,pending_count,video_frames;size_t pending_bytes;HalXrNvStats stats;const struct nv2a_pb_backend *previous;} a;
 static void free_cmd(Cmd *c){if(c){free(c->vertices);free(c->indices);free(c->tex);free(c);}}
 static void free_frame(Frame *f){Cmd *c=f->head;while(c){Cmd *next=c->next;free_cmd(c);c=next;}memset(f,0,sizeof *f);}
 enum {REJECT_BUDGET=1,REJECT_DRAW_STATE,REJECT_COMBINER,REJECT_SHADER,REJECT_CLIP,REJECT_ALLOC,REJECT_VERTEX,REJECT_TEXTURE,REJECT_CLEAR};
@@ -151,6 +152,36 @@ static void on_flip(uint32_t surface,uint32_t pitch){
     }
     OSUnlockMutex(&a.lock);
 }
+/* A video-only flip owns a separate command list; it never completes or
+ * corrupts an in-progress Kelvin frame. Host GX2 calls remain on CPU1. */
+bool hal_xr_pvideo_submit(void *unused,uint8_t *rgba,unsigned w,unsigned h,unsigned x,unsigned y){
+    (void)unused;
+    if(!a.registered||!rgba||!w||!h||x>=a.cfg.width||y>=a.cfg.height||w>2048||h>2048)return false;
+    unsigned cw=w<a.cfg.width-x?w:a.cfg.width-x,ch=h<a.cfg.height-y?h:a.cfg.height-y;
+    size_t bytes=(size_t)w*h*4+172;if(bytes>BUDGET)return false;
+    Cmd *c=calloc(1,sizeof *c);if(!c)return false;
+    c->kind=DRAW;c->vc=4;c->ic=6;c->vertices=malloc(160);c->indices=malloc(12);
+    if(!c->vertices||!c->indices){free_cmd(c);return false;}
+    const unsigned indices[]={0,1,2,0,2,3};
+    for(unsigned i=0;i<6;i++){c->indices[2*i]=indices[i];c->indices[2*i+1]=0;}
+    for(unsigned i=0;i<4;i++){
+        float px=(float)(x+(i==0||i==3?0:cw)),py=(float)(y+(i<2?0:ch));
+        float q[10]={2*px/a.cfg.width-1,1-2*py/a.cfg.height,0,1,
+                     i==0||i==3?0:(float)cw/w,i<2?0:(float)ch/h,1,1,1,1};
+        for(unsigned j=0;j<10;j++)putf(c->vertices+i*40+j*4,q[j]);
+    }
+    c->mip=(HalTexMipLevel){{HAL_TEX_RGBA8,w,h,rgba,(size_t)w*h*4,(size_t)w*4},false};
+    c->clamp_u=c->clamp_v=GX2_TEX_CLAMP_MODE_CLAMP;c->filtered=true;
+    c->state=(HalNvDrawState){.guest_clip=true,.clip_x=x,.clip_y=y,.clip_w=cw,.clip_h=ch,.source_w=a.cfg.width,.source_h=a.cfg.height,.depth_compare=GX2_COMPARE_FUNC_ALWAYS,.alpha_compare=GX2_COMPARE_FUNC_ALWAYS,.primitive=HAL_NV_TRIANGLES};
+    OSLockMutex(&a.lock);
+    if(a.pending_count==MAX_PENDING||bytes>QUEUE_BUDGET-a.pending_bytes){a.stats.queue_overflow++;a.stats.dropped++;OSUnlockMutex(&a.lock);free_cmd(c);return false;}
+    c->tex=rgba;unsigned tail=(a.pending_head+a.pending_count)%MAX_PENDING;
+    a.pending[tail]=(Frame){.head=c,.tail=c,.bytes=bytes,.count=1,.video=true};
+    a.pending_bytes+=bytes;a.pending_count++;a.stats.frames++;a.stats.queue_depth=a.pending_count;
+    if(a.pending_count>a.stats.queue_peak)a.stats.queue_peak=a.pending_count;
+    OSUnlockMutex(&a.lock);return true;
+}
+unsigned hal_xr_pvideo_frames(void){if(!a.registered)return 0;OSLockMutex(&a.lock);unsigned n=a.video_frames;OSUnlockMutex(&a.lock);return n;}
 static const struct nv2a_pb_backend backend={.on_clear=on_clear,.on_zclear=on_zclear,.on_draw=on_draw,.on_flip=on_flip};
 bool hal_xr_nv2a_register(const HalXrNvConfig *cfg){if(a.registered||!cfg||!cfg->read||!cfg->shader||!cfg->width||!cfg->height)return false;memset(&a,0,sizeof a);OSInitMutex(&a.lock);a.cfg=*cfg;a.previous=nv2a_pb_get_backend();a.registered=true;nv2a_pb_set_backend(&backend);return true;}
 void hal_xr_nv2a_unregister(void){if(!a.registered)return;nv2a_pb_set_backend(a.previous);for(unsigned i=0;i<MAX_PENDING;i++)free_frame(&a.pending[i]);free_frame(&a.build);a.registered=false;}
@@ -166,4 +197,4 @@ static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIM
     hal_gx2_texture_destroy(&white_tex);if(p->extra)p->extra(view,p->context);
 }
 static void overlay(void *ctx){Present *p=ctx;if(p->overlay)p->overlay(p->context);}
-bool hal_xr_nv2a_present(HalFramePlan plan,HalDrawView extra,HalDrawOverlay ov,void *context){if(!hal_gx2_owner()||!a.registered)return false;Present p={.extra=extra,.overlay=ov,.context=context};OSLockMutex(&a.lock);if(a.pending_count){p.frame=a.pending[a.pending_head];memset(&a.pending[a.pending_head],0,sizeof(Frame));a.pending_head=(a.pending_head+1)%MAX_PENDING;a.pending_count--;a.pending_bytes-=p.frame.bytes;a.stats.queue_depth=a.pending_count;}OSUnlockMutex(&a.lock);if(!p.frame.head)return false;if(!hal_nv2a_frame(plan,render,overlay,&p))p.errors++;free_frame(&p.frame);OSLockMutex(&a.lock);a.stats.render_errors+=p.errors;if(!p.errors)a.stats.draws_presented+=p.draws;OSUnlockMutex(&a.lock);return !p.errors;}
+bool hal_xr_nv2a_present(HalFramePlan plan,HalDrawView extra,HalDrawOverlay ov,void *context){if(!hal_gx2_owner()||!a.registered)return false;Present p={.extra=extra,.overlay=ov,.context=context};OSLockMutex(&a.lock);if(a.pending_count){p.frame=a.pending[a.pending_head];memset(&a.pending[a.pending_head],0,sizeof(Frame));a.pending_head=(a.pending_head+1)%MAX_PENDING;a.pending_count--;a.pending_bytes-=p.frame.bytes;a.stats.queue_depth=a.pending_count;}OSUnlockMutex(&a.lock);if(!p.frame.head)return false;if(!hal_nv2a_frame(plan,render,overlay,&p))p.errors++;bool video=p.frame.video;free_frame(&p.frame);OSLockMutex(&a.lock);a.stats.render_errors+=p.errors;if(!p.errors){a.stats.draws_presented+=p.draws;if(video)a.video_frames++;}OSUnlockMutex(&a.lock);return !p.errors;}

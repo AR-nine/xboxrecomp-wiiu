@@ -124,6 +124,9 @@ typedef struct NV2AState {
 
     struct {
         uint32_t regs[0x1000];
+        bool (*sink)(void *,uint8_t *,unsigned,unsigned,unsigned,unsigned);
+        void *context;
+        uint32_t submitted,rejected,trace;
     } pvideo;
 
     struct {
