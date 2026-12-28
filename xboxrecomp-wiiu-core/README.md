@@ -1137,3 +1137,8 @@ this register. Cemu 2.6 regression: 7146/7146 checks (942 NV2A), 11/11 suites.
 
 Validate and retain boolean Z compression request 0x1D80. Logical GX2 depth is uncompressed; no native compressed readback is implemented. Confirm existing Z/color clear values and clear rectangle storage.
 Cemu 2.6: 7153/7153 checks, all eleven suites.
+
+### Kelvin bring-up iteration 2
+
+Implement 0xB00 and 0xB80 upload windows and XF load/start controls with row advancement and bounds. Programmable execution remains rejected; composite rows feed the logical fixed renderer. Tests cover state preservation and overflow.
+Cemu 2.6: 7159/7159 checks, all eleven suites.

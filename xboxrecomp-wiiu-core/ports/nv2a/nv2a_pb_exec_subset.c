@@ -279,6 +279,13 @@ static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
     if(m>=0x1760&&m<0x17a0){if(g.prim)return false;VertexAttr *a=&g.attr[(m-0x1760)/4];a->type=p&15;a->size=(p>>4)&15;a->stride=(p>>8)&255;return !a->size||attr_bytes(*a);}
     if(m>=0x680&&m<0x6c0){if(g.prim)return false;unsigned i=(m-0x680)/4;float f=as_float(p);if(!isfinite(f))return false;matrix[i/4][i%4]=f;matrix_mask|=1u<<i;return xf_context(m,p);}
     if(g.prim&&m!=0x17fc&&m!=0x1810&&m!=0x1818&&m!=0x1800&&m!=0x1808)return false;
+    /* The program and constant upload windows advance their current row
+     * after component W (including repeated packet method addresses). */
+    if(m>=0xb00&&m<0xb80){unsigned k=((m-0xb00)/4)&3;if(v.load>=NV2A_VSH_SLOTS)return false;
+        v.prog[v.load][k]=p;v.prog_dwords++;if(k==3)v.load++;return true;}
+    if(m>=0xb80&&m<0xc00){unsigned k=((m-0xb80)/4)&3;if(v.cload>=NV2A_VSH_CONSTANTS)return false;
+        float f=as_float(p);if(v.cload<4){if(!isfinite(f))return false;matrix[v.cload][k]=f;matrix_mask|=1u<<(v.cload*4+k);}
+        v.c[v.cload][k]=f;v.const_dwords++;if(k==3)v.cload++;return true;}
     if(xf_context(m,p)){s->deferred[m/4]=p!=0;return true;}
     switch(m){
     case 0x200:g.clip_x=p&65535;g.clip_w=p>>16;return true;
@@ -314,6 +321,10 @@ static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
      * therefore remains deferred rather than silently rendering it. */
     case 0x16bc:if(p>1)return false;s->deferred[m/4]=p==0;return true;
     case 0x1e94:v.mode=p&3;return p==0; /* fixed only */
+    case 0x1e98:if(p>1)return false;v.cxt_write=p!=0;s->deferred[m/4]=p!=0;return true;
+    case 0x1e9c:if(p>=NV2A_VSH_SLOTS)return false;v.load=p;v.prog_loads++;return true;
+    case 0x1ea0:if(p>=NV2A_VSH_SLOTS)return false;v.start=p;v.prog_starts++;return true;
+    case 0x1ea4:if(p>=NV2A_VSH_CONSTANTS)return false;v.cload=p;v.const_loads++;return true;
     case 0x1b00:if(!addr(p))return false;g.tex.offset=p;texture_offset_set=true;return true;
     case 0x1b04:g.tex.color=(p>>8)&255;g.tex.width=g.tex.height=0;
         texture_format_supported=!(p&4)&&((p>>16)&15)<=1&&((p>>4)&15)<=2;
