@@ -530,3 +530,44 @@ not 0x24/0x25; zero YUV draws and PVIDEO frames were observed. PCM counter
 framebuffer readback remained unavailable. Reports: autonomous-cycle/
 reports/iteration-60 and iteration-60-extended, with last_run.log holding
 the final extended run.
+
+### Xbox XID input over MCPX OHCI
+
+The default entry attaches one virtual Xbox Controller S to USB0 port 0.
+The OHCI subset handles bounded non-isochronous ED/TD traversal, control
+SETUP/data/status, USB and XID descriptors, configuration/address,
+GET_REPORT/capabilities, periodic interrupt IN and completion writeback.
+DMA buffers may span two physical pages and are validated against guest RAM;
+resident low-page buffers are reached through the physical mirror, not CPU
+virtual NULL. Fixed image/kernel DMA pages are not reclaimable allocations.
+Rumble OUT payloads are accepted but no native motor output is implemented.
+The VXID input callback constructs little-endian reports from VPAD or a
+compatible KPAD using the existing A/Start edge latch, D-pad, face buttons,
+shoulders, triggers and signed stick axes. VPAD/Pro triggers are digital;
+Classic analog trigger values are retained. The guest still controls when
+it consumes input; no synthetic or automatic button press is inserted.
+
+The RGBA upload path retains meaningful A8 alpha and handles LIN_X8R8G8B8
+(0x1e) as opaque. For LIN_A8R8G8B8 (0x12), opacity is forced only when blend
+and alpha test are disabled and guest alpha writes are masked. Sampled RGB
+and A=0 counts are available in kelvin_linear telemetry. Contract tests
+exercise real GX2 draws, the XID device and configuration descriptors,
+SET_ADDRESS, XID descriptor, interrupt distribution, done-head/IRQ and
+synthetic A/Start/stick values including in the physical low-page buffer.
+
+Cemu 2.6: 7670/7670 checks, eleven suites in both iterations 61 and 62.
+In the final isolated 45-second launch (last heartbeat 41256 ms), the guest
+completed enumeration at address 1 with one port reset, one configuration,
+8 logged neutral input reports (logging is capped), and no ordinal 175 pin
+errors or memory faults. One correctly reported short-data underrun (CC=9)
+occurred during the oversized configuration descriptor request; enumeration
+continued. USB IRQ execution exposed untranslated CLI/STI (9976 calls),
+which remain a code-generator/interrupt-semantics task. No physical button
+press or menu/race control was verified in the isolated profile.
+The XMV linear texture samples initially had zero RGB, later 699/1200 and
+317/1200 nonblack pixels; all sampled alpha bytes were nonzero. This does
+not establish visible video because framebuffer readback remained unavailable.
+Final counts: 159 presented frames, 625 draws, 91888 NV2A methods, 324
+pushbuffers, zero GPU rejects/drops/render errors, 8576 PCM samples and 54
+VFS operations. See autonomous-cycle/reports/iteration-61 and iteration-62
+(including extended log); last_run.log contains the final run.
