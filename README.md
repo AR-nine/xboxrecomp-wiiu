@@ -671,3 +671,37 @@ autonomous-cycle directory. Reports and binaries remain local, uncommitted.
 ### Indexed inline draws and flat shading
 
 Indexed inline vertex streams now retain explicit indices with bounds checks. Triangle fan is triangulated; strips retain ordering and repeated indices. Programmable flat shading expands primitives with first/last provoking color and preserves strip winding. Vertex program failures identify the precise failing operation in telemetry. Cemu 2.6: 7755/7755 checks across 11 suites.
+
+
+#### Cemu menu-stage verification (iteration 69)
+
+The previous live report rejected the vertex-program batch at BEGIN_END
+(primitive 6, 1280 inline words, 256 synthesized sequential indices).
+Triangle strips were already routed to GX2; the programmable flat-color
+restriction was removed without skipping the vertex program. Explicit
+inline indices are now independently validated, and fans are triangulated.
+The contract executes indexed inline strips with repeated indices and fans,
+including varying flat colors and both provoking-vertex conventions.
+
+| Heartbeat (ms) | Last VFS path | Presented | NV2A accepted | NV2A rejected | PB accepted |
+|---:|---|---:|---:|---:|---:|
+| 60429 | D:/tracks/_femain.rws | 321 | 208752 | 0 | 649 |
+| 61445 | D:/tracks/_FEMain.xmv | 323 | 218034 | 0 | 653 |
+| 74551 | D:/tracks/_FEMain.xmv | 336 | 277925 | 0 | 681 |
+
+At the final heartbeat, 1790 draws were presented; no GX2 rejects, drops,
+render errors, unsupported NV2A methods, pushbuffer rejects, memory faults,
+or unimplemented instructions were reported. 59 VFS calls, 2280938 ICALLs,
+97513 kernel calls, and 13056 AX samples. Cemu reported an audio-device
+enumeration warning and the earlier nonfatal 2 MiB guest VM reserve failure
+still occurred; neither blocked this run. Framebuffer readback is not
+available under this Cemu profile, and the fully interactive menu has not
+been visually verified. The menu background movie was reached.
+
+A local-only input fixture issued normal XID A/Start reports after the
+title movie opened; the fixture was removed from HAL sources and the
+normal RPX/WUHB was rebuilt and restored to the isolated SD card. No game
+content or code was changed. The run recorded in last_run.log is the input
+fixture run, not a separate visual test of the restored normal artifact.
+Cemu 2.6 contract regression: 7755/7755 checks, 11/11 suites (6720d48).
+The report and artifacts remain local.
