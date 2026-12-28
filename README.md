@@ -307,3 +307,17 @@ regression passed **7146/7146** across eleven suites, with 942 NV2A checks.
 The external runtime still rejects Kelvin method 0x1D80 (parameter 1);
 no complete pushbuffer or presented frame was observed in this run.
 See the core README for the rendering subset restrictions.
+
+### Six-iteration Kelvin bring-up
+
+Cemu 2.6 regressions passed 7178/7178 checks across eleven suites.
+The first real 160-word DMA stream completed (physical GET=PUT), and
+the guest proceeded into the next submission. Accepted NV2A methods
+increased from 34 to 270; the second stream reached word 216 before
+rejecting Kelvin 0x036C with parameter 0xFFFFFFFF (stencil read mask).
+The last run had one accepted and one rejected stream, zero presented
+frames and zero unimplemented instructions. New state includes Z
+compression, bounded XF program/constants, NV04 pattern, current
+vertex attributes, transform-mode selection and line/polygon settings.
+Programmable rendering, native compressed depth readback and nonfilled
+primitive rendering are not implemented. See the core README for contracts.
