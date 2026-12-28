@@ -4,7 +4,7 @@
 #include "xr_telemetry.h"
 #include "apu_regs.h"
 #include <stdlib.h>
-struct XrApuMmio {XrMemory *m;OSMutex lock;uint32_t reg[0x80000/4];unsigned trace,reserved_trace;uint32_t hrtf[HRTF_ENTRY_COUNT][16],ssl[MCPX_HW_MAX_VOICES][2];bool voice_lock[MCPX_HW_MAX_VOICES];};
+struct XrApuMmio {XrMemory *m;OSMutex lock;uint32_t reg[0x80000/4];unsigned trace,reserved_trace;struct {uint32_t address,count;} polls[128];uint32_t hrtf[HRTF_ENTRY_COUNT][16],ssl[MCPX_HW_MAX_VOICES][2];bool voice_lock[MCPX_HW_MAX_VOICES];};
 static bool valid(uint32_t off,unsigned n){return (n==1||n==2||n==4)&&!(off&(n-1))&&off<0x80000&&n<=0x80000-off;}
 static bool rd(void *ctx,uint32_t off,unsigned n,uint64_t *v){
     XrApuMmio *a=ctx;if(!v||!valid(off,n))return false;
@@ -12,6 +12,12 @@ static bool rd(void *ctx,uint32_t off,unsigned n,uint64_t *v){
     if(base==NV_PAPU_XGSCNT)w=(uint32_t)(xr_monotonic_ns()/100);
     if(base==0x20000+NV1BA0_PIO_FREE)w=0x80;
     *v=(w>>(8*(off&3)))&(UINT32_MAX>>(32-8*n));
+    /* Diagnostic-only, logarithmic volume even for a tight DSP poll. */
+    unsigned slot=((off>>2)^(off>>9))&127;
+    if(a->polls[slot].address!=off){a->polls[slot].address=off;a->polls[slot].count=0;}
+    uint32_t reads=++a->polls[slot].count;
+    if(reads==256||reads==4096||reads==65536||reads==1048576)
+        xr_telemetry_note("telemetry=apu_poll off=%05x size=%u data=%08x reads=%u",off,n,(uint32_t)*v,reads);
     OSUnlockMutex(&a->lock);return true;
 }
 static bool dma_word(XrApuMmio *a,uint64_t dest,uint32_t word){

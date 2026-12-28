@@ -42,6 +42,8 @@ int main(void){WHBProcInit();unsigned checks=0,fail=0;
             CHECK(xr_guest_load(&m,XR_APU_BASE+0x200c,4,&v));uint32_t clock=(uint32_t)v;
             xr_sleep_ns(2000000);CHECK(xr_guest_load(&m,XR_APU_BASE+0x200c,4,&v)&&(uint32_t)v-clock>0);
             CHECK(xr_guest_load(&m,XR_APU_BASE+0x20010,4,&v)&&v==0x80);
+            bool stable=true;for(unsigned k=0;k<257;k++)if(!xr_guest_load(&m,XR_APU_BASE+0x20010,4,&v)||v!=0x80)stable=false;
+            CHECK(stable);
             CHECK(!xr_guest_store(&m,XR_APU_BASE+0x20304,4,1));
             CHECK(xr_guest_store(&m,XR_APU_BASE+0x202a4,4,0xfff)&&xr_guest_load(&m,XR_APU_BASE+0x202a4,4,&v)&&v==0xfff);
             CHECK(xr_guest_store(&m,XR_APU_BASE+0x2030,4,0x6000)&&xr_guest_store(&m,XR_APU_BASE+0x20804,4,2));

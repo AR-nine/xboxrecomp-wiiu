@@ -1274,3 +1274,8 @@ Cemu 2.6: 7366/7366 checks, all eleven suites.
 
 VOICE_PAUSE sets or clears PAUSED in the validated voice descriptor using the upstream bit-18 action; no audio rendering is claimed.
 Cemu 2.6: 7369/7369 checks, all eleven suites.
+
+### AC97 bring-up iteration 7
+
+Log repeated APU reads at logarithmic thresholds without modifying guest values, so a DSP initialization stall can be distinguished from an unsupported method or VFS failure.
+Cemu 2.6: 7370/7370 checks, all eleven suites.
