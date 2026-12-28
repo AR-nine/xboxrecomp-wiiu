@@ -397,3 +397,32 @@ fault was logged. Both final runs reached the same stage without
 material forward progress, so the cycle stopped as requested.
 No native GPU command-buffer error, exception or OSExitThread
 holding-mutexes warning in the final Cemu log. No code generator changes.
+
+## DSP bring-up cycle (Cemu 2.6)
+
+Five complete build/regression/game iterations (44–48), 7393/7393
+contract checks in all eleven suites; synchronized three core trees.
+NV1BA0_PIO_FREE at 0xFE820010 is FIFO capacity (0x80), not the frame
+counter. Monotonic scheduled VP/GP and EP periods run at 1500 and 187.5 Hz.
+GP scratch command 2/3 loads checked 24-bit state words through GPSADDR
+scatter/gather entries into the GP X window, then clears the doorbell.
+This is not DSP instruction execution or effects/audio rendering.
+Two real guest state loads (2529 and 604 words) completed.
+The backend handles zero VTXBUF_VALIDATE and triangulates ordered quads;
+an inline quad with GX2 draw/present is covered by the connected contract.
+
+Final game heartbeat (6215 ms): 48603 ICALL, 8844 kernel calls,
+15 VFS opens (13 successful), 1059 NV2A methods accepted, 8 completed
+pushbuffers, 2027 rejected/retried pushbuffers after the latched error,
+0 unknown methods, 0 unimplemented instructions, 359 host-loop frames,
+0 guest frames presented, 4096 PCM frames.
+Successful D: opens: D:\Sound\DSP\B3XboxFx.bin and D:\Data\Global.txd.
+The final two runs rejected END (0x17FC=0) at word 466 of the same
+pushbuffer, with identical accepted count. Detailed deferred-state
+diagnostics show a 2F position, inline attributes 0/1/2, partial matrix,
+nonzero viewport origin, transform mode 6 and DXT5 texture state;
+the current renderer explicitly rejects this state. Stopped per
+the repeated-blocker rule without silently bypassing render validation.
+No new guarded memory fault or native GPU command-buffer error and
+no code generator changes. Cemu uses the isolated portable test profile;
+last_run.log and per-iteration logs are retained in the build workspace.
