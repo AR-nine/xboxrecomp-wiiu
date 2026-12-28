@@ -144,7 +144,12 @@ HalXrNvStats hal_xr_nv2a_stats(void){if(!a.registered)return (HalXrNvStats){0};O
 typedef struct {Frame frame;HalDrawView extra;HalDrawOverlay overlay;void *context;unsigned errors,draws;} Present;
 static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIMARY){if(p->extra)p->extra(view,p->context);return;}float m[16];hal_mvp_identity(m);static const uint8_t white[4]={255,255,255,255};HalGX2Texture white_tex={0};HalTexImage image={HAL_TEX_RGBA8,1,1,white,4,0};if(!hal_gx2_texture_create(&white_tex,&image,false)){p->errors++;return;}
     for(Cmd *c=p->frame.head;c;c=c->next){if(c->surface!=p->frame.surface)continue;if(c->kind!=DRAW){hal_nv2a_clear(view,c->kind==COLOR,c->kind==DEPTH,c->rgba,c->depth);continue;}HalNvMesh mesh={0};HalGX2Texture tex={0};bool ok=hal_nv2a_mesh_upload(&mesh,c->vertices,(size_t)c->vc*40,c->vc,c->indices,(size_t)c->ic*2,c->ic,2);if(ok&&c->tex)ok=hal_gx2_texture_create_mips(&tex,&c->mip,1,c->filtered);c->state.texture=c->tex?&tex:&white_tex;if(ok)ok=hal_nv2a_draw(&mesh,a.cfg.shader,&c->state,m);if(!ok)p->errors++;else if(c->guest_draw)p->draws++;hal_nv2a_mesh_destroy(&mesh);hal_gx2_texture_destroy(&tex);}
-    if(!hal_gx2_sync()){p->errors++;return;} hal_gx2_texture_destroy(&white_tex);if(p->extra)p->extra(view,p->context);
+    if(!hal_gx2_sync()){p->errors++;return;}
+    if(a.cfg.probe_frames&&p->draws){
+        OSLockMutex(&a.lock);bool probe=a.stats.probe_attempts<4&&!a.stats.probe.nonuniform;if(probe)a.stats.probe_attempts++;OSUnlockMutex(&a.lock);
+        if(probe){HalGX2Probe result={0};bool readable=hal_gx2_probe(&result);OSLockMutex(&a.lock);a.stats.probe_ok=readable;a.stats.probe=result;OSUnlockMutex(&a.lock);}
+    }
+    hal_gx2_texture_destroy(&white_tex);if(p->extra)p->extra(view,p->context);
 }
 static void overlay(void *ctx){Present *p=ctx;if(p->overlay)p->overlay(p->context);}
 bool hal_xr_nv2a_present(HalFramePlan plan,HalDrawView extra,HalDrawOverlay ov,void *context){if(!hal_gx2_owner()||!a.registered)return false;Present p={.extra=extra,.overlay=ov,.context=context};OSLockMutex(&a.lock);p.frame=a.pending;memset(&a.pending,0,sizeof a.pending);OSUnlockMutex(&a.lock);if(!p.frame.head)return false;if(!hal_nv2a_frame(plan,render,overlay,&p))p.errors++;free_frame(&p.frame);OSLockMutex(&a.lock);a.stats.render_errors+=p.errors;if(!p.errors)a.stats.draws_presented+=p.draws;OSUnlockMutex(&a.lock);return !p.errors;}

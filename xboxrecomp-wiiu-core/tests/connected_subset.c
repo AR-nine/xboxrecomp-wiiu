@@ -22,7 +22,7 @@ static void render_test(void){
     NV2AState *gpu=xr_nv2a_create(&mem);CHECK(gpu!=NULL);if(!gpu)return;
     bool gx=hal_gx2_init();CHECK(gx);WHBGfxShaderGroup shader={0};bool loaded=gx&&hal_xr_shader_load(&shader);CHECK(loaded);
     bool exec=xr_pb_init(&mem,gpu);CHECK(exec);bool reg=false;
-    if(loaded&&exec){HalXrNvConfig cfg={.context=&mem,.read=xr_memory_read,.width=640,.height=480,.shader=&shader};reg=hal_xr_nv2a_register(&cfg);CHECK(reg);}
+    if(loaded&&exec){HalXrNvConfig cfg={.context=&mem,.read=xr_memory_read,.width=640,.height=480,.probe_frames=true,.shader=&shader};reg=hal_xr_nv2a_register(&cfg);CHECK(reg);}
     if(reg){
         const float verts[3][4]={{60,60,0,1},{540,80,0,1},{160,400,0,1}};
         for(unsigned i=0;i<3;i++)for(unsigned j=0;j<4;j++)CHECK(xr_guest_store(&mem,0x8000+16*i+4*j,4,word(verts[i][j])));
@@ -76,6 +76,7 @@ static void render_test(void){
         pos=0x4000;cmd(0x1e94,6);cmd(0x1ea0,135);CHECK(run()&&!xr_pb_faulted());
         pos=0x4000;cmd(0x17fc,5);cmd(0x1810,0x02000000);cmd(0x17fc,0);CHECK(!run()&&xr_pb_faulted());
         CHECK(hal_xr_nv2a_stats().frames==5&&hal_xr_nv2a_stats().draws_presented==5);
+        s=hal_xr_nv2a_stats();CHECK(s.probe_attempts>0&&s.probe_attempts<=4);if(report)fprintf(report,"probe_readable=%u probe_samples=%u probe_changed=%u probe_nonblack=%u probe_nonuniform=%u probe_hash=%08x\n",s.probe_ok,s.probe.samples,s.probe.changed,s.probe.nonblack,s.probe.nonuniform,s.probe.hash);
         hal_xr_nv2a_unregister();
     }
     if(exec)xr_pb_shutdown();if(loaded)hal_xr_shader_free(&shader);if(gx)hal_gx2_shutdown();xr_nv2a_destroy(gpu);

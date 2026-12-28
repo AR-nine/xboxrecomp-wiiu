@@ -7,6 +7,8 @@
 #include <gx2/mem.h>
 #include <gx2/state.h>
 #include <stdatomic.h>
+#include <gx2r/surface.h>
+#include <string.h>
 #include "hal/gx2_wiiu.h"
 
 /* Only the CPU1 owner is allowed to submit GX2 work. No mutex can make a
@@ -15,6 +17,41 @@ static _Atomic(OSThread *) owner;
 static atomic_uint rejected;
 static bool in_frame, fault; static unsigned fault_code;
 static unsigned frames,target_w,target_h;
+static GX2ColorBuffer *target_color;
+bool hal_gx2_probe(HalGX2Probe *p){
+    if(!p||!hal_gx2_owner()||!in_frame||!target_color)return false;
+    memset(p,0,sizeof *p);
+    const GX2Surface *src=&target_color->surface;
+    if(src->format!=GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8||src->aa!=GX2_AA_MODE1X||!src->width||!src->height)return false;
+    GX2Surface dst={.dim=GX2_SURFACE_DIM_TEXTURE_2D,.width=src->width,.height=src->height,.depth=1,.mipLevels=1,.format=src->format,.aa=GX2_AA_MODE1X,.tileMode=GX2_TILE_MODE_LINEAR_ALIGNED};
+    GX2RResourceFlags flags=GX2R_RESOURCE_BIND_TEXTURE|GX2R_RESOURCE_USAGE_CPU_READ|GX2R_RESOURCE_USAGE_CPU_WRITE|GX2R_RESOURCE_USAGE_GPU_WRITE;
+    if(!GX2RCreateSurface(&dst,flags))return false;
+    bool ok=false;
+    uint8_t *data=GX2RLockSurfaceEx(&dst,0,GX2R_RESOURCE_USAGE_CPU_WRITE);
+    if(data){
+        memset(data,0x5a,dst.imageSize);GX2RUnlockSurfaceEx(&dst,0,GX2R_RESOURCE_USAGE_CPU_WRITE);
+        GX2CopySurface(src,0,0,&dst,0,0);
+        if(hal_gx2_sync()){
+            data=GX2RLockSurfaceEx(&dst,0,GX2R_RESOURCE_USAGE_CPU_READ);
+            if(data){
+                p->width=dst.width;p->height=dst.height;p->hash=2166136261u;
+                uint32_t first=0;bool have_first=false;
+                for(unsigned y=0;y<18;y++)for(unsigned x=0;x<32;x++){
+                    size_t off=((size_t)((2*y+1)*dst.height/36)*dst.pitch+(2*x+1)*dst.width/64)*4;
+                    if(off+4>dst.imageSize)continue;
+                    uint32_t rgb=(uint32_t)data[off]<<16|(uint32_t)data[off+1]<<8|data[off+2];
+                    p->samples++;p->hash=(p->hash^rgb)*16777619u;
+                    if(rgb==0x5a5a5a&&data[off+3]==0x5a)continue;
+                    p->changed++;p->nonblack+=rgb!=0;
+                    if(!have_first){first=rgb;have_first=true;}else p->nonuniform+=rgb!=first;
+                }
+                GX2RUnlockSurfaceEx(&dst,0,GX2R_RESOURCE_USAGE_CPU_READ);
+                ok=p->changed!=0;
+            }
+        }
+    }
+    GX2RDestroySurfaceEx(&dst,0);return ok;
+}
 bool hal_gx2_target_size(unsigned *w,unsigned *h){
     if(!hal_gx2_owner()||!in_frame||!target_w||!target_h||!w||!h)return false;
     *w=target_w;*h=target_h;return true;
@@ -94,7 +131,7 @@ bool hal_gx2_frame(HalFramePlan plan,HalDrawView draw,HalDrawOverlay overlay,voi
     clear_target(WHBGfxGetTVColourBuffer(),WHBGfxGetTVDepthBuffer());
     if(!hal_gx2_healthy())goto failed;
     GX2SetContextState(tv.state);
-    target_w=WHBGfxGetTVColourBuffer()->surface.width;target_h=WHBGfxGetTVColourBuffer()->surface.height;
+    target_color=WHBGfxGetTVColourBuffer();target_w=WHBGfxGetTVColourBuffer()->surface.width;target_h=WHBGfxGetTVColourBuffer()->surface.height;
     if(draw)draw(plan.tv_view,ctx);
     WHBGfxFinishRenderTV();
     if(!hal_gx2_healthy())goto failed;
@@ -102,16 +139,16 @@ bool hal_gx2_frame(HalFramePlan plan,HalDrawView draw,HalDrawOverlay overlay,voi
     clear_target(WHBGfxGetDRCColourBuffer(),WHBGfxGetDRCDepthBuffer());
     if(!hal_gx2_healthy())goto failed;
     GX2SetContextState(drc.state);
-    target_w=WHBGfxGetDRCColourBuffer()->surface.width;target_h=WHBGfxGetDRCColourBuffer()->surface.height;
+    target_color=WHBGfxGetDRCColourBuffer();target_w=WHBGfxGetDRCColourBuffer()->surface.width;target_h=WHBGfxGetDRCColourBuffer()->surface.height;
     if(draw)draw(plan.drc_view,ctx);
     if(plan.drc_view==HAL_VIEW_AUXILIARY&&plan.overlay&&overlay)overlay(ctx);
     if(!hal_gx2_healthy())goto failed;
     WHBGfxFinishRenderDRC();
     WHBGfxFinishRender(); /* swap, flush and fence in WHB */
     bool ok=hal_gx2_sync();
-    in_frame=false;
+    in_frame=false;target_color=NULL;
     if(ok)frames++;else {fault_code=3;fault=true;}
     return ok;
 failed:
-    in_frame=false;return false;
+    in_frame=false;target_color=NULL;return false;
 }

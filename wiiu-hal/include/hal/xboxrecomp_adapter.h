@@ -8,9 +8,10 @@ typedef struct {
     void *context;
     HalGuestRead read;
     unsigned width,height; /* source viewport, screen-space input */
+    bool probe_frames; /* diagnostic readback, up to four draws */
     const WHBGfxShaderGroup *shader; /* borrowed, owner thread */
 } HalXrNvConfig;
-typedef struct {uint32_t accepted,rejected,frames,dropped,render_errors,draws_presented,first_reject,last_reject,reject_detail,rc_words[6];} HalXrNvStats;
+typedef struct {uint32_t accepted,rejected,frames,dropped,render_errors,draws_presented,first_reject,last_reject,reject_detail,rc_words[6],probe_attempts,probe_ok;HalGX2Probe probe;} HalXrNvStats;
 /* Start/stop only with executor stopped. Pump on GX2 owner thread. */
 bool hal_xr_shader_load(WHBGfxShaderGroup *out);
 void hal_xr_shader_free(WHBGfxShaderGroup *group);
