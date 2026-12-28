@@ -36,7 +36,12 @@ bool xr_pb_subchannel_object(uint32_t sub,XrNv2aObject *out){
     *out=subs[sub].object;return true;
 }
 static bool graphics_class(uint32_t c){
-    switch(c){case 0x97:case 0x62:case 0x39:case 0x43:case 0x5f:case 0x30:return true;default:return false;}
+    switch(c){
+    case 0x97:case 0x62:case 0x39:case 0x43:case 0x5f:case 0x9f:
+    case 0x19:case 0x12:case 0x42:case 0x72:case 0x89:case 0x8a:
+    case 0x30:case 0x44:case 0x52:case 0x93:return true;
+    default:return false;
+    }
 }
 static bool dma_class(uint32_t c){return c==NV_DMA_FROM_MEMORY_CLASS||c==NV_DMA_TO_MEMORY_CLASS||c==NV_DMA_IN_MEMORY_CLASS;}
 static bool dma_binding(Subchannel *s,uint32_t m,uint32_t p){
@@ -47,6 +52,95 @@ static bool dma_binding(Subchannel *s,uint32_t m,uint32_t p){
     }
     if(!dma_class(o.dma_class)||o.engine>1||o.target!=0||o.base>=XR_RAM_BYTES)return false;
     s->dma[i]=o;s->dma_mask|=1u<<i;return true;
+}
+/* DMA offsets are relative to the descriptor, not virtual CPU pointers.
+ * Bounds are inclusive in RAMIN and all rows are checked before copying. */
+static bool dma_range(const XrNv2aObject *o,int64_t off,uint32_t bytes,bool write,uint32_t *address){
+    if(!bytes||off<0||(uint64_t)off>o->limit||bytes-1>o->limit-(uint64_t)off||
+       o->target!=0||o->base>=XR_RAM_BYTES||(uint64_t)off>=XR_RAM_BYTES-o->base||
+       bytes>XR_RAM_BYTES-o->base-(uint64_t)off||
+       (write?o->dma_class==NV_DMA_FROM_MEMORY_CLASS:o->dma_class==NV_DMA_TO_MEMORY_CLASS))return false;
+    *address=o->base+(uint32_t)off;
+    return xr_memory_access(mem,*address,bytes,write?XR_ACCESS_WRITE:XR_ACCESS_READ);
+}
+static bool copy_rows(const XrNv2aObject *src,const XrNv2aObject *dst,
+                      uint32_t in,uint32_t out,int32_t ipitch,int32_t opitch,
+                      uint32_t length,uint32_t count){
+    if(!length||!count||count>65536||((uint64_t)length*count)>XR_RAM_BYTES)return false;
+    uint32_t slo=XR_RAM_BYTES,shi=0,dlo=XR_RAM_BYTES,dhi=0;
+    for(uint32_t i=0;i<count;i++){
+        uint32_t a,b;
+        if(!dma_range(src,(int64_t)in+(int64_t)i*ipitch,length,false,&a)||
+           !dma_range(dst,(int64_t)out+(int64_t)i*opitch,length,true,&b))return false;
+        if(a<slo)slo=a;
+        if(a+length>shi)shi=a+length;
+        if(b<dlo)dlo=b;
+        if(b+length>dhi)dhi=b+length;
+    }
+    /* Snapshot overlapping rectangles (including negative pitches) before
+     * writes. Disjoint rectangles need only a single scratch row. */
+    bool overlap=slo<dhi&&dlo<shi;
+    size_t scratch=overlap?(size_t)length*count:length;
+    if(scratch>8u*1024u*1024u)return false;
+    uint8_t *buf=malloc(scratch);if(!buf)return false;
+    bool ok=true;
+    if(overlap)for(uint32_t i=0;i<count&&ok;i++)
+        ok=xr_memory_ram_read(mem,(uint32_t)((int64_t)src->base+in+(int64_t)i*ipitch),buf+(size_t)i*length,length);
+    for(uint32_t i=0;i<count&&ok;i++){
+        if(!overlap)ok=xr_memory_ram_read(mem,(uint32_t)((int64_t)src->base+in+(int64_t)i*ipitch),buf,length);
+        if(ok)ok=xr_memory_ram_write(mem,(uint32_t)((int64_t)dst->base+out+(int64_t)i*opitch),buf+(overlap?(size_t)i*length:0),length);
+    }
+    free(buf);return ok;
+}
+static bool m2mf(Subchannel *s,uint32_t notify){
+    uint32_t record;
+    if(notify>1||(s->dma_mask&7)!=7||s->value[NV039_FORMAT/4]!=0x101||
+       !dma_range(&s->dma[0],0x10,16,true,&record))return false;
+    for(uint32_t m=NV039_OFFSET_IN;m<=NV039_FORMAT;m+=4)if(!s->valid[m/4])return false;
+    uint32_t length=s->value[NV039_LINE_LENGTH_IN/4],count=s->value[NV039_LINE_COUNT/4];
+    if(count>2047||!copy_rows(&s->dma[1],&s->dma[2],s->value[NV039_OFFSET_IN/4],s->value[NV039_OFFSET_OUT/4],
+           (int32_t)s->value[NV039_PITCH_IN/4],(int32_t)s->value[NV039_PITCH_OUT/4],length,count))return false;
+    uint64_t time=xr_nv2a_notifier_time(device);
+    if(!xr_guest_store(mem,record,8,time)||!xr_guest_store(mem,record+8,4,0)||
+       !xr_guest_store(mem,record+12,4,0))return false;
+    if(notify)xr_nv2a_buffer_notify(device);
+    return true;
+}
+static bool surface_binding(uint32_t handle,XrNv2aObject *o){
+    return xr_nv2a_resolve_object(device,handle,o)&&o->engine==1&&o->klass==0x62;
+}
+static bool blit(Subchannel *s,uint32_t size){
+    /* Only linear unscaled SRCCOPY. Other raster ops must not silently
+     * produce a source copy; keep their setup but reject execution. */
+    if(!s->valid[0x19c/4]||!s->valid[0x2fc/4]||s->value[0x2fc/4]!=3||
+       !s->valid[0x300/4]||!s->valid[0x304/4])return false;
+    XrNv2aObject o;
+    if(!surface_binding(s->value[0x19c/4],&o))return false;
+    const Subchannel *surf=NULL;
+    for(unsigned i=0;i<8;i++)if(subs[i].bound&&subs[i].object.klass==0x62&&subs[i].object.instance==o.instance){
+        if(surf)return false; /* no ambiguous duplicated surface state */
+        surf=&subs[i];
+    }
+    if(!surf||(surf->dma_mask&6)!=6)return false;
+    for(uint32_t m=0x300;m<=0x30c;m+=4)if(!surf->valid[m/4])return false;
+    /* Reject active clip/key contexts until their compositing is supported. */
+    for(uint32_t m=0x184;m<=0x188;m+=4)if(s->valid[m/4]&&s->value[m/4]){
+        XrNv2aObject context;
+        if(!xr_nv2a_resolve_object(device,s->value[m/4],&context)||context.klass!=0x30)return false;
+    }
+    unsigned bpp;
+    switch(surf->value[0x300/4]){
+    case 1:bpp=1;break;case 4:bpp=2;break;
+    case 6:case 7:case 0xa:case 0xb:bpp=4;break;default:return false;
+    }
+    uint32_t pitch=surf->value[0x304/4],ipitch=pitch&0xffff,opitch=pitch>>16;
+    uint32_t src=s->value[0x300/4],dst=s->value[0x304/4],length=(size&0xffff)*bpp,count=size>>16;
+    uint32_t sx=(src&0xffff)*bpp,dx=(dst&0xffff)*bpp;
+    if(sx>ipitch||length>ipitch-sx||dx>opitch||length>opitch-dx)return false;
+    uint64_t in=(uint64_t)surf->value[0x308/4]+(uint64_t)(src>>16)*ipitch+sx;
+    uint64_t out=(uint64_t)surf->value[0x30c/4]+(uint64_t)(dst>>16)*opitch+dx;
+    if(in>UINT32_MAX||out>UINT32_MAX)return false;
+    return copy_rows(&surf->dma[1],&surf->dma[2],(uint32_t)in,(uint32_t)out,ipitch,opitch,length,count);
 }
 static bool semaphore(Subchannel *s,bool release,uint32_t p){
     unsigned i=(NV097_SET_CONTEXT_DMA_SEMAPHORE-DMA_FIRST)/4;
@@ -213,12 +307,16 @@ static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
         *unknown=true;return false;
     }
 }
-static bool method_impl(uint32_t sub,uint32_t m,uint32_t p,bool *unknown){
+static bool method_impl(uint32_t sub,uint32_t m,uint32_t p,bool *unknown,uint32_t *klass_out){
     if(fault||sub>=8||xr_nv2a_channel(device)!=channel)return false;
     Subchannel *s=&subs[sub];
+    if(m!=0)*klass_out=s->bound?s->object.klass:(sub==0&&!kelvin_bound?0x97:0xffff);
     if(m==0){
         XrNv2aObject o;
-        if(g.prim||!xr_nv2a_resolve_object(device,p,&o)||o.engine!=1||!graphics_class(o.klass))return false;
+        if(!xr_nv2a_resolve_object(device,p,&o))return false;
+        *klass_out=o.klass;
+        if(!graphics_class(o.klass)){*unknown=true;return false;}
+        if(g.prim||o.engine!=1)return false;
         if(!s->bound||s->object.instance!=o.instance||s->object.klass!=o.klass)memset(s,0,sizeof *s);
         s->bound=true;s->object=o;
         if(o.klass==0x97&&!kelvin_bound){kelvin_bound=true;kelvin_instance=o.instance;kelvin_sub=sub;}
@@ -244,15 +342,48 @@ static bool method_impl(uint32_t sub,uint32_t m,uint32_t p,bool *unknown){
         return kelvin_method(s,m,p,unknown);
     }
     if(klass==0x62){
-        if(m==0x184||m==0x188)return dma_binding(s,m,p);
+        if(m==0x180||m==0x184||m==0x188)return dma_binding(s,m,p);
         if(m==0x300||m==0x304||m==0x308||m==0x30c)return true;
     }
+    if(klass==0x39){
+        if(m>=0x180&&m<=0x188)return dma_binding(s,m,p);
+        if(m>=NV039_OFFSET_IN&&m<=NV039_FORMAT)return true;
+        if(m==NV039_BUFFER_NOTIFY)return m2mf(s,p);
+    }
+    if(klass==0x5f||klass==0x9f){
+        if(m==0x180)return dma_binding(s,m,p);
+        if(m==0x19c){XrNv2aObject o;return surface_binding(p,&o);}
+        if(m>=0x184&&m<=0x198){
+            XrNv2aObject o;
+            if(!p)return true;
+            if(!xr_nv2a_resolve_object(device,p,&o)||o.engine!=1)return false;
+            if(o.klass==0x30)return true;
+            switch(m){case 0x184:return o.klass==0x17||o.klass==0x57;
+            case 0x188:return o.klass==0x19;case 0x18c:return o.klass==0x44;
+            case 0x190:return o.klass==0x43;case 0x194:return o.klass==0x12;
+            case 0x198:return o.klass==0x72;default:return false;}
+        }
+        if(m==0x2fc||m==0x300||m==0x304)return true;
+        if(m==0x308)return blit(s,p);
+    }
+    if(klass==0x43&&m==0x300)return p<=0xff;
+    if(klass==0x19&&(m==0x300||m==0x304))return true;
+    if((klass==0x12||klass==0x72)&&m==0x300)return true;
+    /* 0x89 is scaled image from memory; 0x8a is image from CPU.
+     * Retain known setup methods only, reject actual scale/inline uploads. */
+    if(klass==0x89||klass==0x8a){
+        if(m==0x180||(klass==0x89&&m==0x184))return dma_binding(s,m,p);
+        if(m==0x2fc||m==0x300||m==0x304||m==0x308||m==0x30c||
+           (klass==0x89&&(m==0x310||m==0x314||m==0x400||m==0x404||m==0x408)))return true;
+    }
+    if(m==0x180&&klass!=0x30)return dma_binding(s,m,p);
     *unknown=true;return false;
 }
 static bool method(void *ctx,uint32_t sub,uint32_t m,uint32_t p){
-    (void)ctx;bool unknown=false;bool ok=method_impl(sub,m,p,&unknown);
+    (void)ctx;bool unknown=false;uint32_t klass=0xffff;
+    bool ok=method_impl(sub,m,p,&unknown,&klass);
     if(ok){subs[sub].value[m/4]=p;subs[sub].valid[m/4]=1;}
-    xr_telemetry_nv_method(sub,m,p,ok,unknown);return ok;
+    xr_telemetry_nv_method(sub,klass,m,p,ok,unknown);return ok;
 }
 static XrPbResult execute(uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words,bool relative){if(words)*words=0;if(!device||fault)return XR_PB_SINK_REJECTED;uint32_t n=0;XrPbResult r=relative?xr_nv2a_walk_dma(device,mem,lo,hi,get,put,budget,&n):xr_nv2a_walk(device,mem,lo,hi,get,put,budget,&n);if(words)*words=n;if(r)fault=true;return r;}
 static XrPbResult dma_execute(void *ctx,uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t *words,bool relative){(void)ctx;return execute(lo,hi,get,put,65536,words,relative);}

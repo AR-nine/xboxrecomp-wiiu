@@ -245,6 +245,13 @@ static uint64_t ptimer_get_clock(NV2AState *d)
                     d->ptimer.denominator,
                     d->ptimer.numerator);
 }
+uint64_t xr_nv2a_notifier_time(NV2AState *d){
+    return (ptimer_get_clock(d)&UINT64_C(0x00ffffffffffffff))<<5;
+}
+void xr_nv2a_buffer_notify(NV2AState *d){
+    d->pgraph.pending_interrupts|=NV_PGRAPH_INTR_BUFFER_NOTIFY;
+    nv2a_update_irq(d);
+}
 
 uint64_t ptimer_read(void *opaque, hwaddr addr, unsigned int size)
 {

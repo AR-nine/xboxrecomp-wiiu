@@ -1064,3 +1064,42 @@ zero rejected, and DMA GET=PUT=00200280. Negative tests cover wrong channel,
 ambiguous/invalid handles, wrong object class, out-of-range semaphores
 and rejected methods preserving the last completed GET. No commercial XBE
 was executed for this verification.
+
+### Additional subchannel classes and linear transfers
+
+SET_OBJECT now also binds 9F/19/12/42/72/89/8A/44/52/93 (hex), in
+addition to 97/62/39/43/5F/30. Resolution still validates RAMHT and
+graphics engine; binding is not a claim that the entire class is emulated.
+The verified beta1 class is 12, beta4 is 72; 42 is binding-only. The
+89 class is scaled image from memory and 8A is image from CPU. Their
+setup is partial; scalable blits and inline data upload are not executed.
+ROP, clip and beta setup retain the submitted state. ImageBlit 5F/9F
+executes linear unscaled SRCCOPY with a bound 62 surface and valid source
+and destination DMA descriptors. Other operation modes and active
+color-key/clip contexts are rejected, not silently ignored.
+
+NV039 uses the real method map (Nouveau cl0039.h): offsets 30C/310,
+pitches 314/318, line length/count 31C/320, format 324 and trigger 328.
+Linear byte copies require format 0101, at most 2047 rows, valid input,
+output and notifier DMA objects with correct directions and permissions.
+Every row is validated up front, including signed pitches; overlap uses
+a snapshot, bounded to 8 MiB of scratch. The notifier is written at
+DMA_NOTIFY+10 only after copy success (PTIMER timestamp, zero status);
+notify mode 1 latches PGRAPH BUFFER_NOTIFY. This is a synchronous
+RAM-only implementation, not a GX2 fence or physical interrupt injection.
+Nonunit element formats, tiled DMA and other unimplemented operations
+remain rejected. Method logs now include class=, FFFF for unresolved
+handles. A valid unknown class reports unknown=1; missing descriptors
+remain unknown=0. Known method logs deduplicate by class/subchannel/method.
+
+Cemu 2.6: 7129/7129 checks across 11 independent suites, including 925/925
+NV2A runtime and 156/156 connected renderer/audio. Synthetic contracts
+bind 16 classes on each of eight subchannels, copy three pitched rows
+and verify untouched gaps, completion notifier/interrupt, negative pitch,
+overlap, bounds, direction and protection failures, and both ImageBlit
+classes. All suites exited normally. No commercial XBE was executed.
+
+Register references:
+- https://linux.googlesource.com/linux/kernel/git/tip/tip/+/refs/heads/perf/urgent/drivers/gpu/drm/nouveau/include/nvhw/class/cl0039.h
+- https://envytools.readthedocs.io/en/latest/hw/graph/2d/ctxobj.html
+- https://envytools.readthedocs.io/en/latest/hw/graph/intro.html
