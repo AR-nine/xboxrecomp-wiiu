@@ -1289,3 +1289,8 @@ Cemu 2.6: 7375/7375 checks, all eleven suites.
 
 Resolve GP scratch through GPSADDR/SGE; validate command 2/3 and load 24-bit state into GP X memory, then acknowledge the doorbell. DSP execution remains unmodeled.
 Cemu 2.6: 7388/7388 checks, all eleven suites.
+
+### DSP bring-up iteration 3
+
+Handle Kelvin VTXBUF_VALIDATE 0x1710 zero command as an ordering boundary: the subset reads vertex RAM anew per draw and has no persistent vertex cache. Reject nonzero payload.
+Cemu 2.6: 7390/7390 checks, all eleven suites.

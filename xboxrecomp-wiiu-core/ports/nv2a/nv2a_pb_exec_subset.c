@@ -355,6 +355,10 @@ static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
         v.c[v.cload][k]=f;v.const_dwords++;if(k==3)v.cload++;return true;}
     if(xf_context(m,p)){s->deferred[m/4]=p!=0;return true;}
     switch(m){
+    /* NV20 VTXBUF_VALIDATE (0x1710): vertex fetch reads guest RAM
+     * directly on every draw, so no cached vertex array needs invalidation.
+     * Preserve the ordering boundary and require the documented zero word. */
+    case 0x1710:if(p)return false;__atomic_thread_fence(__ATOMIC_SEQ_CST);return true;
     case 0x200:g.clip_x=p&65535;g.clip_w=p>>16;return true;
     case 0x204:g.clip_y=p&65535;g.clip_h=p>>16;return true;
     case 0x208:g.format=p;return true;case 0x20c:g.pitch=p&65535;return true;

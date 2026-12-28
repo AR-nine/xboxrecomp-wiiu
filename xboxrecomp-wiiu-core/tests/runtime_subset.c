@@ -225,6 +225,8 @@ static void object_setup_test(XrMemory *mem,XrGuestPages *pages,const char *root
     CHECK(xr_nv2a_method(gpu,0,0xa20,0x3f800000)&&xf->vp_off[0]==1.f&&xf->c[0x3b][0]==1.f);
     CHECK(xr_nv2a_method(gpu,0,0xaf4,0x40000000)&&xf->vp_scale[1]==2.f&&xf->c[0x3a][1]==2.f);
     CHECK(xr_nv2a_method(gpu,0,0x4c0,0x40400000)&&xf->c[0x10][0]==3.f);
+    CHECK(xr_nv2a_method(gpu,0,0x1710,0)&&xr_pb_method_state(0,0x1710,&stored)&&stored==0);
+    CHECK(!xr_nv2a_method(gpu,0,0x1710,1)&&xr_pb_method_state(0,0x1710,&stored)&&stored==0);
     CHECK(xr_nv2a_method(gpu,0,0x16bc,1)&&xr_pb_method_state(0,0x16bc,&stored)&&stored==1);
     CHECK(!xr_nv2a_method(gpu,0,0x16bc,2)&&xr_pb_method_state(0,0x16bc,&stored)&&stored==1);
     CHECK(xr_nv2a_method(gpu,0,0x16bc,0)&&xr_pb_method_state(0,0x16bc,&stored)&&stored==0);
