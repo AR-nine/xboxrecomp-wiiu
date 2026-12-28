@@ -4,6 +4,7 @@
 #include "recomp_types.h"
 #include "xr_pb_exec.h"
 #include "xr_ohci.h"
+#include "xr_nvnet.h"
 #include "xr_apu_mmio.h"
 #include "xr_ac97.h"
 #include "xr_worker_lifecycle.h"
@@ -57,7 +58,7 @@ static bool relative(const char *p){
 }
 int main(int argc,char **argv){
     (void)argc;(void)argv;const XrDefaultProgram *p=&xr_default_program;
-    XrMemory memory={0};XrXbeImage image={0};XrNt *nt=NULL;XrIcallTable *calls=NULL;NV2AState *gpu=NULL;XrOhci *ohci=NULL;XrApuMmio *apu=NULL;XrAc97 *ac97=NULL;XrThread *worker=NULL;
+    XrMemory memory={0};XrXbeImage image={0};XrNt *nt=NULL;XrIcallTable *calls=NULL;NV2AState *gpu=NULL;XrOhci *ohci=NULL;XrNvNet *nic=NULL;XrApuMmio *apu=NULL;XrAc97 *ac97=NULL;XrThread *worker=NULL;
     WHBGfxShaderGroup shader={0};bool mounted=false,gx=false,input=false,ax=false,shader_ok=false,exec=false,backend=false;
     FILE *log=NULL,*file=NULL;int result=1,guest_status=1;unsigned frames=0,presented=0;
     char root[512],path[512],log_path[512];
@@ -112,7 +113,7 @@ int main(int argc,char **argv){
     xr_memory_bind(&memory,xr_nv2a_bus(gpu),(XrMmioDevice){0});
     apu=xr_apu_mmio_create(&memory);if(!apu){note(log,"error=apu_init");goto cleanup;}
     ac97=xr_ac97_create(&memory,xa2_submit_samples);if(!ac97){note(log,"error=ac97_init");goto cleanup;}
-    ohci=xr_ohci_create(&memory);if(!ohci){note(log,"error=ohci_init");goto cleanup;}note(log,"gx2=1 input=1 ax=1 nv2a_subset=1 ohci=1");
+    ohci=xr_ohci_create(&memory);if(!ohci){note(log,"error=ohci_init");goto cleanup;}nic=xr_nvnet_create(&memory);if(!nic){note(log,"error=nvnet_init");goto cleanup;}note(log,"gx2=1 input=1 ax=1 nv2a_subset=1 ohci=1 nvnet=1 link=down");
     XrImports imports={&memory,nt,image.pages};GuestJob job={&image,&imports,calls};
     uint64_t cache_partitions=0;xr_guest_load(&memory,xr_kernel_data_address(&memory,40),4,&cache_partitions);
     note(log,"ke_tick_count=%u cache_partitions=%u",xr_kernel_data_update_clock(&memory),(unsigned)cache_partitions);
@@ -141,7 +142,7 @@ int main(int argc,char **argv){
             frames++;
         }
         bool done=atomic_load_explicit(&guest_done,memory_order_acquire);
-        uint64_t now=xr_monotonic_ns();if(now>=next_beat){XrApuClock clock;if(xr_apu_clock(apu,&clock))xr_telemetry_note("telemetry=apu_clock vp_frames=%llu gp_periods=%llu ep_periods=%llu gp_reset=%08x ep_reset=%08x gp_commands=%llu",(unsigned long long)clock.vp_frames,(unsigned long long)clock.gp_periods,(unsigned long long)clock.ep_periods,clock.gp_reset,clock.ep_reset,(unsigned long long)clock.gp_commands);HalXrNvStats rs=hal_xr_nv2a_stats();xr_telemetry_note("telemetry=gx2_frames accepted=%u rejected=%u queued=%u dropped=%u render_errors=%u draws_presented=%u first_reject=%u last_reject=%u detail=%08x",rs.accepted,rs.rejected,rs.frames,rs.dropped,rs.render_errors,rs.draws_presented,rs.first_reject,rs.last_reject,rs.reject_detail);if(rs.first_reject==3||rs.last_reject==3)xr_telemetry_note("telemetry=gx2_combiner final0=%08x final1=%08x cicw=%08x aicw=%08x cocw=%08x aocw=%08x",rs.rc_words[0],rs.rc_words[1],rs.rc_words[2],rs.rc_words[3],rs.rc_words[4],rs.rc_words[5]);if(rs.probe_attempts)xr_telemetry_note("telemetry=gx2_framebuffer attempts=%u readable=%u width=%u height=%u samples=%u changed=%u nonblack=%u nonuniform=%u hash=%08x",rs.probe_attempts,rs.probe_ok,rs.probe.width,rs.probe.height,rs.probe.samples,rs.probe.changed,rs.probe.nonblack,rs.probe.nonuniform,rs.probe.hash);xr_telemetry_heartbeat(xa2_samples_played(),frames,presented,done,false);next_beat=now+UINT64_C(1000000000);}
+        uint64_t now=xr_monotonic_ns();if(now>=next_beat){XrApuClock clock;if(xr_apu_clock(apu,&clock))xr_telemetry_note("telemetry=apu_clock vp_frames=%llu gp_periods=%llu ep_periods=%llu gp_reset=%08x ep_reset=%08x gp_commands=%llu",(unsigned long long)clock.vp_frames,(unsigned long long)clock.gp_periods,(unsigned long long)clock.ep_periods,clock.gp_reset,clock.ep_reset,(unsigned long long)clock.gp_commands);HalXrNvStats rs=hal_xr_nv2a_stats();xr_telemetry_note("telemetry=gx2_frames accepted=%u rejected=%u queued=%u dropped=%u render_errors=%u draws_presented=%u first_reject=%u last_reject=%u detail=%08x queue_depth=%u queue_peak=%u queue_overflow=%u",rs.accepted,rs.rejected,rs.frames,rs.dropped,rs.render_errors,rs.draws_presented,rs.first_reject,rs.last_reject,rs.reject_detail,rs.queue_depth,rs.queue_peak,rs.queue_overflow);if(rs.first_reject==3||rs.last_reject==3)xr_telemetry_note("telemetry=gx2_combiner final0=%08x final1=%08x cicw=%08x aicw=%08x cocw=%08x aocw=%08x",rs.rc_words[0],rs.rc_words[1],rs.rc_words[2],rs.rc_words[3],rs.rc_words[4],rs.rc_words[5]);if(rs.probe_attempts)xr_telemetry_note("telemetry=gx2_framebuffer attempts=%u readable=%u width=%u height=%u samples=%u changed=%u nonblack=%u nonuniform=%u hash=%08x",rs.probe_attempts,rs.probe_ok,rs.probe.width,rs.probe.height,rs.probe.samples,rs.probe.changed,rs.probe.nonblack,rs.probe.nonuniform,rs.probe.hash);xr_telemetry_heartbeat(xa2_samples_played(),frames,presented,done,false);next_beat=now+UINT64_C(1000000000);}
         if(done)break;
         uint64_t elapsed=xr_monotonic_ns()-start;
         if(elapsed<16666667u)xr_sleep_ns(16666667u-elapsed);
@@ -163,6 +164,7 @@ cleanup:
     }
     if(file)fclose(file);
     if(memory.ram)xr_memory_bind(&memory,(XrMmioDevice){0},(XrMmioDevice){0});
+    if(nic)xr_nvnet_destroy(nic);
     if(ohci)xr_ohci_destroy(ohci);
     if(apu)xr_apu_mmio_destroy(apu);
     if(ac97)xr_ac97_destroy(ac97);

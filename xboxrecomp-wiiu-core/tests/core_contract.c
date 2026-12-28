@@ -1,5 +1,6 @@
 #include "xr_cafe_platform.h"
 #include "xr_ohci.h"
+#include "xr_nvnet.h"
 #include "xr_apu_mmio.h"
 #include "xr_ac97.h"
 #include <whb/proc.h>
@@ -30,6 +31,27 @@ int main(void){WHBProcInit();unsigned checks=0,fail=0;
             CHECK(xr_guest_store(&m,XR_OHCI0_BASE+0x0c,4,4)&&xr_guest_load(&m,XR_OHCI0_BASE+0x0c,4,&v)&&!(v&4));
             CHECK(xr_guest_store(&m,XR_OHCI0_BASE+0x54,4,0x10)&&xr_guest_load(&m,XR_OHCI0_BASE+0x54,4,&v)&&!(v&3));
             xr_ohci_destroy(ohci);CHECK(!xr_guest_load(&m,XR_OHCI0_BASE,4,&v));
+        }
+        XrNvNet *nic=xr_nvnet_create(&m);CHECK(nic!=NULL);
+        if(nic){
+            uint32_t n=XR_NIC_BASE;
+            CHECK(xr_guest_store(&m,n+0x110,4,0x10064)&&xr_guest_load(&m,n+0x110,4,&v)&&v==0x10064);
+            CHECK(xr_guest_store(&m,n+0x101,2,0x1234)&&xr_guest_load(&m,n+0x100,4,&v)&&v==0x123400);
+            CHECK(xr_guest_store(&m,n+0x108,4,0x001f000f)&&xr_guest_load(&m,n+0x108,4,&v)&&v==0x001f000f);
+            CHECK(xr_guest_store(&m,n+0x190,4,0x8021)&&xr_guest_load(&m,n+0x190,4,&v)&&!(v&0x8000));
+            CHECK(xr_guest_load(&m,n+0x194,2,&v)&&v==0x7809&&!(v&0x24));
+            CHECK(xr_guest_store(&m,n+0x190,4,0x8041)&&xr_guest_load(&m,n+0x180,4,&v)&&(v&1));
+            CHECK(xr_guest_store(&m,n+0x180,1,1)&&xr_guest_load(&m,n+0x180,4,&v)&&!(v&1));
+            CHECK(xr_guest_store(&m,n+0x194,2,0x8000)&&xr_guest_store(&m,n+0x190,4,0x8420));
+            CHECK(xr_guest_store(&m,n+0x190,4,0x8020)&&xr_guest_load(&m,n+0x194,2,&v)&&!(v&0x8000));
+            CHECK(xr_guest_store(&m,n+0x84,4,1)&&xr_guest_store(&m,n+0x144,4,1)&&xr_guest_load(&m,n,4,&v)&&v==8);
+            CHECK(xr_guest_store(&m,n,1,8)&&xr_guest_load(&m,n,4,&v)&&v==0);
+            CHECK(xr_guest_store(&m,n+0x188,4,4)&&xr_guest_load(&m,n+0x188,4,&v)&&!(v&4));
+            CHECK(xr_guest_store(&m,n+0xfffb,4,0xdeadbeef)&&xr_guest_load(&m,n+0xfffb,4,&v)&&v==0xdeadbeef);
+            CHECK(!xr_guest_store(&m,n+0xfffe,4,1));
+            uint32_t alias=0;CHECK(xr_memory_map_mmio(&m,n,0x10000,4,&alias)&&xr_guest_load(&m,alias+0x110,4,&v)&&v==0x10064);
+            CHECK(xr_memory_unmap_mmio(&m,alias,0x10000));
+            xr_nvnet_destroy(nic);CHECK(!xr_guest_load(&m,n,4,&v));
         }
         xr_memory_bind_device(&m,XR_MMIO_APU,(XrMmioDevice){0});
         XrApuMmio *apu=xr_apu_mmio_create(&m);CHECK(apu!=NULL);

@@ -8,11 +8,11 @@
 #include <string.h>
 #include <math.h>
 /* All pushbuffer data is copied on the ack thread. Only the presenter calls GX2. */
-enum { BUDGET=16*1024*1024, MAX_COMMANDS=1024 };
+enum { BUDGET=16*1024*1024, MAX_COMMANDS=1024, MAX_PENDING=64, QUEUE_BUDGET=64*1024*1024 };
 typedef enum { COLOR, DEPTH, DRAW } Kind;
 typedef struct Cmd {struct Cmd *next;Kind kind;uint32_t surface;float rgba[4],depth;HalNvDrawState state;uint8_t *vertices,*indices,*tex;uint32_t vc,ic;HalTexMipLevel mip;bool filtered,guest_draw;} Cmd;
 typedef struct {Cmd *head,*tail;size_t bytes;unsigned count;bool bad;uint32_t surface;} Frame;
-static struct {OSMutex lock;bool registered;HalXrNvConfig cfg;Frame pending,build;HalXrNvStats stats;const struct nv2a_pb_backend *previous;} a;
+static struct {OSMutex lock;bool registered;HalXrNvConfig cfg;Frame pending[MAX_PENDING],build;unsigned pending_head,pending_count;size_t pending_bytes;HalXrNvStats stats;const struct nv2a_pb_backend *previous;} a;
 static void free_cmd(Cmd *c){if(c){free(c->vertices);free(c->indices);free(c->tex);free(c);}}
 static void free_frame(Frame *f){Cmd *c=f->head;while(c){Cmd *next=c->next;free_cmd(c);c=next;}memset(f,0,sizeof *f);}
 enum {REJECT_BUDGET=1,REJECT_DRAW_STATE,REJECT_COMBINER,REJECT_SHADER,REJECT_CLIP,REJECT_ALLOC,REJECT_VERTEX,REJECT_TEXTURE,REJECT_CLEAR};
@@ -136,10 +136,21 @@ static void queue_clear(bool depth,uint32_t mask){
 }
 static void on_clear(uint32_t p){if(p&0xf0)queue_clear(false,p&0xf0);}
 static void on_zclear(uint32_t p){if(p&2){reject(REJECT_CLEAR,p);return;}if(p&1)queue_clear(true,0);}
-static void on_flip(uint32_t surface,uint32_t pitch){(void)pitch;OSLockMutex(&a.lock);if(a.build.bad||a.pending.head){a.stats.dropped++;free_frame(&a.build);}else if(a.build.head){a.build.surface=surface;a.pending=a.build;memset(&a.build,0,sizeof a.build);a.stats.frames++;}OSUnlockMutex(&a.lock);}
+static void on_flip(uint32_t surface,uint32_t pitch){
+    (void)pitch;OSLockMutex(&a.lock);
+    if(a.build.bad||a.pending_count==MAX_PENDING||a.build.bytes>QUEUE_BUDGET-a.pending_bytes){
+        a.stats.dropped++;if(!a.build.bad)a.stats.queue_overflow++;free_frame(&a.build);
+    }else if(a.build.head){
+        a.build.surface=surface;unsigned tail=(a.pending_head+a.pending_count)%MAX_PENDING;
+        a.pending[tail]=a.build;a.pending_bytes+=a.build.bytes;a.pending_count++;
+        if(a.pending_count>a.stats.queue_peak)a.stats.queue_peak=a.pending_count;
+        a.stats.queue_depth=a.pending_count;memset(&a.build,0,sizeof a.build);a.stats.frames++;
+    }
+    OSUnlockMutex(&a.lock);
+}
 static const struct nv2a_pb_backend backend={.on_clear=on_clear,.on_zclear=on_zclear,.on_draw=on_draw,.on_flip=on_flip};
 bool hal_xr_nv2a_register(const HalXrNvConfig *cfg){if(a.registered||!cfg||!cfg->read||!cfg->shader||!cfg->width||!cfg->height)return false;memset(&a,0,sizeof a);OSInitMutex(&a.lock);a.cfg=*cfg;a.previous=nv2a_pb_get_backend();a.registered=true;nv2a_pb_set_backend(&backend);return true;}
-void hal_xr_nv2a_unregister(void){if(!a.registered)return;nv2a_pb_set_backend(a.previous);free_frame(&a.pending);free_frame(&a.build);a.registered=false;}
+void hal_xr_nv2a_unregister(void){if(!a.registered)return;nv2a_pb_set_backend(a.previous);for(unsigned i=0;i<MAX_PENDING;i++)free_frame(&a.pending[i]);free_frame(&a.build);a.registered=false;}
 HalXrNvStats hal_xr_nv2a_stats(void){if(!a.registered)return (HalXrNvStats){0};OSLockMutex(&a.lock);HalXrNvStats r=a.stats;OSUnlockMutex(&a.lock);return r;}
 typedef struct {Frame frame;HalDrawView extra;HalDrawOverlay overlay;void *context;unsigned errors,draws;} Present;
 static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIMARY){if(p->extra)p->extra(view,p->context);return;}float m[16];hal_mvp_identity(m);static const uint8_t white[4]={255,255,255,255};HalGX2Texture white_tex={0};HalTexImage image={HAL_TEX_RGBA8,1,1,white,4,0};if(!hal_gx2_texture_create(&white_tex,&image,false)){p->errors++;return;}
@@ -152,4 +163,4 @@ static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIM
     hal_gx2_texture_destroy(&white_tex);if(p->extra)p->extra(view,p->context);
 }
 static void overlay(void *ctx){Present *p=ctx;if(p->overlay)p->overlay(p->context);}
-bool hal_xr_nv2a_present(HalFramePlan plan,HalDrawView extra,HalDrawOverlay ov,void *context){if(!hal_gx2_owner()||!a.registered)return false;Present p={.extra=extra,.overlay=ov,.context=context};OSLockMutex(&a.lock);p.frame=a.pending;memset(&a.pending,0,sizeof a.pending);OSUnlockMutex(&a.lock);if(!p.frame.head)return false;if(!hal_nv2a_frame(plan,render,overlay,&p))p.errors++;free_frame(&p.frame);OSLockMutex(&a.lock);a.stats.render_errors+=p.errors;if(!p.errors)a.stats.draws_presented+=p.draws;OSUnlockMutex(&a.lock);return !p.errors;}
+bool hal_xr_nv2a_present(HalFramePlan plan,HalDrawView extra,HalDrawOverlay ov,void *context){if(!hal_gx2_owner()||!a.registered)return false;Present p={.extra=extra,.overlay=ov,.context=context};OSLockMutex(&a.lock);if(a.pending_count){p.frame=a.pending[a.pending_head];memset(&a.pending[a.pending_head],0,sizeof(Frame));a.pending_head=(a.pending_head+1)%MAX_PENDING;a.pending_count--;a.pending_bytes-=p.frame.bytes;a.stats.queue_depth=a.pending_count;}OSUnlockMutex(&a.lock);if(!p.frame.head)return false;if(!hal_nv2a_frame(plan,render,overlay,&p))p.errors++;free_frame(&p.frame);OSLockMutex(&a.lock);a.stats.render_errors+=p.errors;if(!p.errors)a.stats.draws_presented+=p.draws;OSUnlockMutex(&a.lock);return !p.errors;}

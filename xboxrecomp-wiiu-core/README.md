@@ -1329,3 +1329,8 @@ Cemu 2.6: 7400/7400 checks, all eleven suites.
 
 Bounded owner-thread diagnostic copy to a linear GX2 surface, fenced and sampled for RGB variation and sentinel replacement. No game assets are recorded. Probe only up to four draws; reports unavailable readback distinctly.
 Cemu 2.6: 7401/7401 checks, all eleven suites.
+
+### Renderer bring-up iteration 6
+
+Offline MCPX NIC implements byte/halfword/word MMIO, MDIO and W1C, with no external network or descriptor DMA. Guard redundant void RtlLeaveCriticalSection without unlocking another owner; record guard separately. Bounded 64-frame/64 MiB FIFO preserves GPU ownership and reports pressure; VFS tracks 256 distinct paths.
+Cemu 2.6: 7430/7430 checks, all eleven suites.

@@ -149,7 +149,7 @@ static XrMmioDevice *region_device(XrMemory *m,XrMmioRegion r){
 bool xr_memory_bind_device(XrMemory *m,XrMmioRegion r,XrMmioDevice d){XrMmioDevice *dst=region_device(m,r);if(!dst)return false;*dst=d;return true;}
 static XrMmioDevice *device(XrMemory *m,uint32_t a,unsigned n,bool write,uint32_t *off){
     uint32_t phys;if(!mmio_resolve(m,a,n,write,&phys))return NULL;
-    const MmioRange *r=mmio_range(phys,n);if(!r||(r->region!=XR_MMIO_NV2A&&r->region!=XR_MMIO_AC97&&(phys&(n-1))))return NULL;
+    const MmioRange *r=mmio_range(phys,n);if(!r||(r->region!=XR_MMIO_NV2A&&r->region!=XR_MMIO_AC97&&r->region!=XR_MMIO_NIC&&(phys&(n-1))))return NULL;
     *off=phys-r->base;return region_device(m,r->region);
 }
 bool xr_memory_read(void *ctx,uint32_t a,void *p,size_t n){

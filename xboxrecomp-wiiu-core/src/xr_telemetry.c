@@ -5,7 +5,7 @@
 #include <stdatomic.h>
 #include <string.h>
 
-enum { ICALL,KBEGIN,KEND,VBEGIN,VEND,UNIMPL,NV_OK,NV_FAIL,WALK_FAIL,WALK_OBJECT_FAIL,DOORBELL,WBC,SPIN,KINDS,LIMIT=20 };
+enum { ICALL,KBEGIN,KEND,VBEGIN,VEND,UNIMPL,NV_OK,NV_FAIL,WALK_FAIL,WALK_OBJECT_FAIL,DOORBELL,WBC,SPIN,CS_LEAVE,KINDS,LIMIT=20 };
 typedef struct { unsigned count;uint64_t values[LIMIT]; } Seen;
 typedef struct {
     FILE *log;uint64_t start,last_beat;
@@ -13,7 +13,8 @@ typedef struct {
     uint32_t kernel_last,kernel_return,eax,unimpl_last,first_rejected,first_unknown,first_sub,first_data,walk_result;
     bool dispatched,has_rejected,has_unknown;
     char vfs_path[1024],vfs_return_path[1024];uint32_t vfs_status;
-    Seen seen[KINDS];unsigned kernel_error_lines;
+    Seen seen[KINDS];unsigned kernel_error_lines;uint64_t cs_leave_guarded;
+    uint64_t vfs_seen[2][256];unsigned vfs_seen_count[2];
 } Telemetry;
 static Telemetry s;
 static OSMutex lock;
@@ -133,13 +134,25 @@ void xr_telemetry_kernel_error(unsigned o,bool dispatched,uint32_t eax,const XrK
     }
     OSUnlockMutex(&lock);
 }
+void xr_telemetry_critical_leave(uint32_t address,uint32_t status){
+    if(!xr_telemetry_active())return;
+    OSLockMutex(&lock);s.cs_leave_guarded++;
+    if(first(CS_LEAVE,address))line("telemetry=critical_leave_guarded address=%08x status=%08x",address,status);
+    OSUnlockMutex(&lock);
+}
+static bool vfs_first(bool returned,uint64_t key){
+    unsigned k=returned?1:0,n=s.vfs_seen_count[k];
+    for(unsigned i=0;i<n;i++)if(s.vfs_seen[k][i]==key)return false;
+    if(n==256)return false;
+    s.vfs_seen[k][s.vfs_seen_count[k]++]=key;return true;
+}
 void xr_telemetry_vfs(bool returned,unsigned o,const char *path,uint32_t status){
     if(!xr_telemetry_active())return;
     if(!path)path="(unavailable)";
     OSLockMutex(&lock);
     char *dest=returned?s.vfs_return_path:s.vfs_path;snprintf(dest,1024,"%s",path);
     if(returned){s.vfs_returns++;s.vfs_status=status;}else s.vfs_calls++;
-    if(first(returned?VEND:VBEGIN,path_key(o,path))){
+    if(vfs_first(returned,path_key(o,path)^((uint64_t)status<<32))){
         fprintf(s.log,"telemetry=vfs_%s ordinal=%u path=",returned?"return":"open",o);quote(dest);
         if(returned)fprintf(s.log," status=%08" PRIx32,status);
         fputc('\n',s.log);fflush(s.log);
@@ -210,9 +223,9 @@ void xr_telemetry_heartbeat(uint64_t pcm,unsigned frames,unsigned presented,bool
     fprintf(s.log," vfs_status=%08" PRIx32 " unimpl_count=%" PRIu64 " unimpl_last=%08" PRIx32
         " nv2a_accepted=%" PRIu64 " nv2a_rejected=%" PRIu64 " nv2a_has_rejected=%u nv2a_first_rejected=%04" PRIx32
         " nv2a_first_sub=%u nv2a_first_data=%08" PRIx32 " nv2a_has_unsupported=%u nv2a_first_unsupported=%04" PRIx32
-        " pb_accepted=%" PRIu64 " pb_rejected=%" PRIu64 " pb_last_result=%u xa2_samples_played=%" PRIu64 "\n",
+        " cs_leave_guarded=%" PRIu64 " pb_accepted=%" PRIu64 " pb_rejected=%" PRIu64 " pb_last_result=%u xa2_samples_played=%" PRIu64 "\n",
         s.vfs_status,s.unimpl,s.unimpl_last,s.nv_ok,s.nv_fail,(unsigned)s.has_rejected,s.first_rejected,s.first_sub,s.first_data,
-        (unsigned)s.has_unknown,s.first_unknown,s.pb_ok,s.pb_fail,s.walk_result,pcm);fflush(s.log);
+        (unsigned)s.has_unknown,s.first_unknown,s.cs_leave_guarded,s.pb_ok,s.pb_fail,s.walk_result,pcm);fflush(s.log);
     for(unsigned i=0;i<THREAD_TRACE_SLOTS;i++){
         uint32_t calls=atomic_load_explicit(&thread_trace[i].calls,memory_order_acquire);
         if(calls)line("telemetry=thread_progress kthread=%08x va=%08x esp=%08x targets=%u",atomic_load(&thread_trace[i].thread),atomic_load(&thread_trace[i].va),atomic_load(&thread_trace[i].esp),calls);

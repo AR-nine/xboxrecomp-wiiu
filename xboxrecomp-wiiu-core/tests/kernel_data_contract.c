@@ -712,7 +712,8 @@ static void critical_tests(XrImports *r){
         CHECK(call(r,294,1,(uint32_t[]){0x6000})==0);
         int rc=-1;CHECK(xr_thread_join(&t,&rc)&&rc==0&&atomic_load(&job.stage)==2);
     }else{call(r,294,1,(uint32_t[]){0x6000});call(r,294,1,(uint32_t[]){0x6000});}
-    CHECK(call(r,294,1,(uint32_t[]){0x6000})==XR_NT_INVALID_PARAMETER);
+    CHECK(xr_nt_critical_leave(r->nt,0x6000)==XR_NT_INVALID_PARAMETER);
+    CHECK(call(r,294,1,(uint32_t[]){0x6000})==0); /* VOID ABI, redundant leave guarded */
 }
 static void timer_tests(XrImports *r){
     uint64_t due=(uint64_t)(int64_t)-30000;int64_t timeout=-1000000,zero=0;

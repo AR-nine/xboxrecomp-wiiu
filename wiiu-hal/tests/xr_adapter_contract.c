@@ -65,6 +65,12 @@ int main(void){
         nv2a_rc_eval(&rc,col,zero,zero,tex,out);CHECK(fabsf(out[0]-.1f)<.001f&&fabsf(out[3]-.4f)<.001f);
         hooks->on_draw(&d);hooks->on_flip(16,2560);s=hal_xr_nv2a_stats();CHECK(s.accepted==2&&s.frames==2&&s.rejected==0);
         CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+        /* Multiple producer flips before the owner drains: preserve FIFO occupancy. */
+        unsigned before=s.frames;
+        for(unsigned i=0;i<8;i++){hooks->on_draw(&d);hooks->on_flip(16,2560);}
+        s=hal_xr_nv2a_stats();CHECK(s.frames==before+8&&s.queue_depth==8&&s.queue_peak>=8&&!s.dropped);
+        for(unsigned i=0;i<8;i++)CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+        s=hal_xr_nv2a_stats();CHECK(!s.queue_depth&&!s.queue_overflow);
         /* Stress real indexed draws, depth/color clears, resource reuse and
          * both display contexts for at least six seconds. */
         CHECK(OSGetCoreId()==1);

@@ -337,7 +337,15 @@ static uint32_t invoke(XrImports *r,unsigned ord,const uint32_t *a){
          * Valid packed structures and aliases share a single shadow lock. */
         p=a[0]&(XR_RAM_BYTES-1);
         if(!p||p>XR_KERNEL_DATA_BASE-20||!ptr(m,a[0],20))return XR_NT_INVALID_PARAMETER;
-        return ord==277?xr_nt_critical_enter(nt,p):ord==291?xr_nt_critical_init(nt,p):xr_nt_critical_leave(nt,p);
+        if(ord==294){
+            /* VOID export: a redundant leave from cleanup must never release
+             * another thread's native mutex. Preserve the strict NT helper
+             * status for diagnostics, not as a fabricated guest NTSTATUS. */
+            st=xr_nt_critical_leave(nt,p);
+            if(st)xr_telemetry_critical_leave(p,st);
+            return 0;
+        }
+        return ord==277?xr_nt_critical_enter(nt,p):xr_nt_critical_init(nt,p);
     case 260:case 279:case 286:case 287:case 290:case 301:case 304:case 305:case 308:case 320:return xr_rtl_import(r,ord,a);
     case 335: case 336: case 337: case 338: case 339: case 340: case 344: case 345: case 346: case 347: case 349:return xr_crypto_import(m,ord,a);
     default:return XR_NT_NOT_SUPPORTED;

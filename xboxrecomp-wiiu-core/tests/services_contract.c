@@ -210,10 +210,10 @@ static void run(XrMemory *m,const char *root){
         CHECK(xr_memory_mmio_region(bases[i]+sizes[i]-4,8)==XR_MMIO_NONE&&!xr_guest_load(m,bases[i],4,&raw));
         CHECK(xr_memory_bind_device(m,ids[i],(XrMmioDevice){&devices[i],bus_read,bus_write}));
         MEM_WRITE32(bases[i]+4,0x12340000+i);CHECK(MEM_READ32(bases[i]+4)==0x12340000+i&&devices[i].offset==4&&devices[i].reads==1&&devices[i].writes==1);
-        CHECK(!xr_ram_span(m,bases[i],4)&&xr_guest_store(m,bases[i]+1,4,1)==(i==0));
+        CHECK(!xr_ram_span(m,bases[i],4)&&xr_guest_store(m,bases[i]+1,4,1)==(i==0||i==3));
         uint32_t va=0;CHECK(xr_pages_map_io(pages,bases[i],sizes[i],4,&va)&&va>=XR_MMIO_ALIAS_BASE);
         MEM_WRITE32(va+8,0x56780000+i);CHECK(MEM_READ32(va+8)==0x56780000+i&&devices[i].offset==8);
-        CHECK(!xr_guest_load(m,va+sizes[i]-2,4,&raw)&&xr_guest_store(m,va+1,4,1)==(i==0));
+        CHECK(!xr_guest_load(m,va+sizes[i]-2,4,&raw)&&xr_guest_store(m,va+1,4,1)==(i==0||i==3));
         CHECK(xr_pages_unmap_io(pages,va,sizes[i])&&!xr_guest_load(m,va,4,&raw));
         CHECK(xr_memory_bind_device(m,ids[i],(XrMmioDevice){0})&&!xr_guest_load(m,bases[i],4,&raw));
     }

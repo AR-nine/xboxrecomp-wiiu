@@ -22,6 +22,7 @@ void xr_telemetry_kernel_begin(unsigned ordinal);
 void xr_telemetry_kernel_end(unsigned ordinal,bool dispatched,uint32_t eax);
 typedef struct {uint32_t esp,ecx,edx,args[9],valid,vm_base,vm_size,vm_valid;} XrKernelArgs;
 void xr_telemetry_kernel_error(unsigned ordinal,bool dispatched,uint32_t eax,const XrKernelArgs *args);
+void xr_telemetry_critical_leave(uint32_t address,uint32_t status);
 void xr_telemetry_vfs(bool returned,unsigned ordinal,const char *path,uint32_t status);
 void xr_telemetry_unimpl(uint32_t va,const char *text);
 void xr_telemetry_nv_method(uint32_t sub,uint32_t klass,uint32_t method,uint32_t data,bool accepted,bool unknown);
