@@ -10,13 +10,19 @@
 /* All pushbuffer data is copied on the ack thread. Only the presenter calls GX2. */
 enum { BUDGET=16*1024*1024, MAX_COMMANDS=1024 };
 typedef enum { COLOR, DEPTH, DRAW } Kind;
-typedef struct Cmd {struct Cmd *next;Kind kind;uint32_t surface;float rgba[4],depth;HalNvDrawState state;uint8_t *vertices,*indices,*tex;uint32_t vc,ic;HalTexMipLevel mip;bool filtered;} Cmd;
+typedef struct Cmd {struct Cmd *next;Kind kind;uint32_t surface;float rgba[4],depth;HalNvDrawState state;uint8_t *vertices,*indices,*tex;uint32_t vc,ic;HalTexMipLevel mip;bool filtered,guest_draw;} Cmd;
 typedef struct {Cmd *head,*tail;size_t bytes;unsigned count;bool bad;uint32_t surface;} Frame;
 static struct {OSMutex lock;bool registered;HalXrNvConfig cfg;Frame pending,build;HalXrNvStats stats;const struct nv2a_pb_backend *previous;} a;
 static void free_cmd(Cmd *c){if(c){free(c->vertices);free(c->indices);free(c->tex);free(c);}}
 static void free_frame(Frame *f){Cmd *c=f->head;while(c){Cmd *next=c->next;free_cmd(c);c=next;}memset(f,0,sizeof *f);}
-static void reject(void){a.build.bad=true;OSLockMutex(&a.lock);a.stats.rejected++;OSUnlockMutex(&a.lock);}
-static bool append(Cmd *c,size_t bytes){if(a.build.bad||a.build.count==MAX_COMMANDS||bytes>BUDGET-a.build.bytes){free_cmd(c);reject();return false;}if(a.build.tail)a.build.tail->next=c;else a.build.head=c;a.build.tail=c;a.build.count++;a.build.bytes+=bytes;return true;}
+enum {REJECT_BUDGET=1,REJECT_DRAW_STATE,REJECT_COMBINER,REJECT_SHADER,REJECT_CLIP,REJECT_ALLOC,REJECT_VERTEX,REJECT_TEXTURE,REJECT_CLEAR};
+static void reject(unsigned reason,uint32_t detail){
+    a.build.bad=true;OSLockMutex(&a.lock);
+    if(!a.stats.rejected)a.stats.first_reject=reason;
+    a.stats.last_reject=reason;a.stats.reject_detail=detail;a.stats.rejected++;
+    OSUnlockMutex(&a.lock);
+}
+static bool append(Cmd *c,size_t bytes){if(a.build.bad||a.build.count==MAX_COMMANDS||bytes>BUDGET-a.build.bytes){free_cmd(c);reject(REJECT_BUDGET,0);return false;}if(a.build.tail)a.build.tail->next=c;else a.build.head=c;a.build.tail=c;a.build.count++;a.build.bytes+=bytes;return true;}
 static uint32_t le32(const uint8_t *b){return (uint32_t)b[0]|(uint32_t)b[1]<<8|(uint32_t)b[2]<<16|(uint32_t)b[3]<<24;}
 static void put32(uint8_t *b,uint32_t v){for(unsigned i=0;i<4;i++)b[i]=(uint8_t)(v>>(8*i));}
 static void putf(uint8_t *b,float f){uint32_t v;memcpy(&v,&f,4);put32(b,v);}
@@ -72,13 +78,13 @@ static void on_draw(const struct nv2a_pb_draw *d){
     const struct nv2a_pb_gpu *g=nv2a_pb_gpu_state();const struct nv2a_pb_vsh *v=nv2a_pb_vsh_state();
     if(!d||!d->attr||!d->idx||!d->idx_count||d->idx_count>NV_MAX_INDICES||d->program||d->attr[0].type!=2||d->attr[0].size<2||
        (d->prim!=NV_PRIM_TRIANGLES&&d->prim!=NV_PRIM_TRIANGLE_STRIP)||v->stencil_enable||v->cull_enable||v->fog_enable||v->poly_offset||
-       (g->blend_enable&&(g->blend_sfactor!=0x302||g->blend_dfactor!=0x303||(g->blend_equation&&g->blend_equation!=0x8006)))){reject();return;}
-    Rc rc=classify(v,g->tex.valid);if(rc==RC_UNKNOWN||(rc!=RC_COLOR&&(!g->tex.valid||!d->attr[9].size))){reject();return;}
-    if(v->shader_set&&(v->shader_prog&~31u)){reject();return;}
-    if(rc!=RC_COLOR&&v->shader_set&&(v->shader_prog&31u)!=1){reject();return;}
-    if(!g->clip_w||!g->clip_h||g->clip_x>a.cfg.width||g->clip_w>a.cfg.width-g->clip_x||g->clip_y>a.cfg.height||g->clip_h>a.cfg.height-g->clip_y){reject();return;}
+       (g->blend_enable&&(g->blend_sfactor!=0x302||g->blend_dfactor!=0x303||(g->blend_equation&&g->blend_equation!=0x8006)))){reject(REJECT_DRAW_STATE,0);return;}
+    Rc rc=classify(v,g->tex.valid);if(rc==RC_UNKNOWN||(rc!=RC_COLOR&&(!g->tex.valid||!d->attr[9].size))){reject(REJECT_COMBINER,v->rc_ctl);return;}
+    if(v->shader_set&&(v->shader_prog&~31u)){reject(REJECT_SHADER,v->shader_prog);return;}
+    if(rc!=RC_COLOR&&v->shader_set&&(v->shader_prog&31u)!=1){reject(REJECT_SHADER,v->shader_prog);return;}
+    if(!g->clip_w||!g->clip_h||g->clip_x>a.cfg.width||g->clip_w>a.cfg.width-g->clip_x||g->clip_y>a.cfg.height||g->clip_h>a.cfg.height-g->clip_y){reject(REJECT_CLIP,g->clip_h);return;}
     unsigned lo=65535,hi=0;for(unsigned i=0;i<d->idx_count;i++){unsigned x=d->idx[i];if(x<lo)lo=x;if(x>hi)hi=x;}
-    Cmd *c=calloc(1,sizeof *c);if(!c){reject();return;}c->kind=DRAW;c->surface=g->color_offset;c->vc=hi-lo+1;c->ic=d->idx_count;
+    Cmd *c=calloc(1,sizeof *c);if(!c){reject(REJECT_ALLOC,0);return;}c->kind=DRAW;c->guest_draw=true;c->surface=g->color_offset;c->vc=hi-lo+1;c->ic=d->idx_count;
     size_t bytes=(size_t)c->vc*40+(size_t)c->ic*2;if(bytes>BUDGET-a.build.bytes)goto fail;
     c->vertices=malloc((size_t)c->vc*40);c->indices=malloc((size_t)c->ic*2);if(!c->vertices||!c->indices)goto fail;
     /* Decode only indexed vertices, including sparse buffers. Position 0 is
@@ -95,23 +101,49 @@ static void on_draw(const struct nv2a_pb_draw *d){
         float q[10]={(2*p[0]/a.cfg.width-1)*w,(1-2*p[1]/a.cfg.height)*w,z*w,w,uv[0],uv[1],col[0],col[1],col[2],col[3]};
         for(unsigned k=0;k<10;k++){if(!isfinite(q[k])){free(seen);goto fail;}putf(c->vertices+(size_t)j*40+k*4,q[k]);}
     }free(seen);
-    if(rc!=RC_COLOR){if(!texture(c,&g->tex))goto fail;bytes+=c->mip.image.length;}
+    if(rc!=RC_COLOR){if(!texture(c,&g->tex)){free_cmd(c);reject(REJECT_TEXTURE,g->tex.filter);return;}bytes+=c->mip.image.length;}
     c->state=(HalNvDrawState){.guest_clip=true,.clip_x=g->clip_x,.clip_y=g->clip_y,.clip_w=g->clip_w,.clip_h=g->clip_h,.source_w=a.cfg.width,.source_h=a.cfg.height,.color_keep=g->color_keep,.depth_test=v->depth_enable,.depth_write=v->depth_mask,.blend=g->blend_enable,.alpha_test=v->atest_enable,
       .depth_compare=(GX2CompareFunction)(v->depth_func>=0x200&&v->depth_func<=0x207?v->depth_func-0x200:7),.alpha_compare=(GX2CompareFunction)(v->atest_func>=0x200&&v->atest_func<=0x207?v->atest_func-0x200:7),.alpha_ref=(v->atest_ref&255)/255.f,.primitive=d->prim==NV_PRIM_TRIANGLES?HAL_NV_TRIANGLES:HAL_NV_TRIANGLE_STRIP};
     if(append(c,bytes)){OSLockMutex(&a.lock);a.stats.accepted++;OSUnlockMutex(&a.lock);}return;
-fail:free_cmd(c);reject();
+fail:free_cmd(c);reject(REJECT_VERTEX,0);
 }
-static void on_clear(uint32_t p){if(!(p&0xf0)||a.build.bad)return;const struct nv2a_pb_gpu *g=nv2a_pb_gpu_state();uint32_t box[4];if(!nv2a_clear_box(g,a.cfg.width,a.cfg.height,box))return;if((p&0xf0)!=0xf0||box[0]||box[1]||box[2]!=a.cfg.width||box[3]!=a.cfg.height){reject();return;}Cmd *c=calloc(1,sizeof *c);if(!c){reject();return;}c->kind=COLOR;c->surface=g->color_offset;color(g->clear_color,c->rgba);append(c,0);}
-static void on_zclear(uint32_t p){if(!(p&3)||a.build.bad)return;const struct nv2a_pb_gpu *g=nv2a_pb_gpu_state();const struct nv2a_pb_vsh *v=nv2a_pb_vsh_state();uint32_t box[4];if(!nv2a_clear_box(g,a.cfg.width,a.cfg.height,box))return;if((p&2)||box[0]||box[1]||box[2]!=a.cfg.width||box[3]!=a.cfg.height){reject();return;}Cmd *c=calloc(1,sizeof *c);if(!c){reject();return;}c->kind=DEPTH;c->surface=g->color_offset;c->depth=nv2a_zclear_depth(g->format,v->zclear);append(c,0);}
+static void queue_clear(bool depth,uint32_t mask){
+    if(a.build.bad)return;
+    const struct nv2a_pb_gpu *g=nv2a_pb_gpu_state();const struct nv2a_pb_vsh *v=nv2a_pb_vsh_state();
+    uint32_t box[4];if(!nv2a_clear_box(g,a.cfg.width,a.cfg.height,box))return;
+    Cmd *c=calloc(1,sizeof *c);if(!c){reject(REJECT_ALLOC,0);return;}
+    c->surface=g->color_offset;
+    color(g->clear_color,c->rgba);c->depth=nv2a_zclear_depth(g->format,v->zclear);
+    if(!box[0]&&!box[1]&&box[2]==a.cfg.width&&box[3]==a.cfg.height&&(depth||mask==0xf0)){
+        c->kind=depth?DEPTH:COLOR;append(c,0);return;
+    }
+    /* GX2 native clear is whole-surface. Partial clear uses a rectangle
+     * with depth ALWAYS and the precise channel write mask. */
+    c->kind=DRAW;c->vc=4;c->ic=6;
+    c->vertices=malloc(160);c->indices=malloc(12);
+    if(!c->vertices||!c->indices){free_cmd(c);reject(REJECT_ALLOC,0);return;}
+    const unsigned idx[]={0,1,2,0,2,3};
+    for(unsigned i=0;i<6;i++){c->indices[2*i]=idx[i];c->indices[2*i+1]=0;}
+    for(unsigned i=0;i<4;i++){
+        float p[10]={(i==0||i==3)?-1.f:1.f,i<2?1.f:-1.f,depth?c->depth:0.f,1,0,0,c->rgba[0],c->rgba[1],c->rgba[2],c->rgba[3]};
+        for(unsigned j=0;j<10;j++)putf(c->vertices+40*i+4*j,p[j]);
+    }
+    c->state=(HalNvDrawState){.guest_clip=true,.clip_x=box[0],.clip_y=box[1],.clip_w=box[2]-box[0],.clip_h=box[3]-box[1],
+        .source_w=a.cfg.width,.source_h=a.cfg.height,.color_keep=depth?0xffffffffu:~((mask&0x10?0xffu:0)|(mask&0x20?0xff00u:0)|(mask&0x40?0xff0000u:0)|(mask&0x80?0xff000000u:0)),
+        .depth_test=depth,.depth_write=depth,.depth_compare=GX2_COMPARE_FUNC_ALWAYS,.alpha_compare=GX2_COMPARE_FUNC_ALWAYS,.primitive=HAL_NV_TRIANGLES};
+    append(c,172);
+}
+static void on_clear(uint32_t p){if(p&0xf0)queue_clear(false,p&0xf0);}
+static void on_zclear(uint32_t p){if(p&2){reject(REJECT_CLEAR,p);return;}if(p&1)queue_clear(true,0);}
 static void on_flip(uint32_t surface,uint32_t pitch){(void)pitch;OSLockMutex(&a.lock);if(a.build.bad||a.pending.head){a.stats.dropped++;free_frame(&a.build);}else if(a.build.head){a.build.surface=surface;a.pending=a.build;memset(&a.build,0,sizeof a.build);a.stats.frames++;}OSUnlockMutex(&a.lock);}
 static const struct nv2a_pb_backend backend={.on_clear=on_clear,.on_zclear=on_zclear,.on_draw=on_draw,.on_flip=on_flip};
 bool hal_xr_nv2a_register(const HalXrNvConfig *cfg){if(a.registered||!cfg||!cfg->read||!cfg->shader||!cfg->width||!cfg->height)return false;memset(&a,0,sizeof a);OSInitMutex(&a.lock);a.cfg=*cfg;a.previous=nv2a_pb_get_backend();a.registered=true;nv2a_pb_set_backend(&backend);return true;}
 void hal_xr_nv2a_unregister(void){if(!a.registered)return;nv2a_pb_set_backend(a.previous);free_frame(&a.pending);free_frame(&a.build);a.registered=false;}
 HalXrNvStats hal_xr_nv2a_stats(void){if(!a.registered)return (HalXrNvStats){0};OSLockMutex(&a.lock);HalXrNvStats r=a.stats;OSUnlockMutex(&a.lock);return r;}
-typedef struct {Frame frame;HalDrawView extra;HalDrawOverlay overlay;void *context;unsigned errors;} Present;
+typedef struct {Frame frame;HalDrawView extra;HalDrawOverlay overlay;void *context;unsigned errors,draws;} Present;
 static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIMARY){if(p->extra)p->extra(view,p->context);return;}float m[16];hal_mvp_identity(m);static const uint8_t white[4]={255,255,255,255};HalGX2Texture white_tex={0};HalTexImage image={HAL_TEX_RGBA8,1,1,white,4,0};if(!hal_gx2_texture_create(&white_tex,&image,false)){p->errors++;return;}
-    for(Cmd *c=p->frame.head;c;c=c->next){if(c->surface!=p->frame.surface)continue;if(c->kind!=DRAW){hal_nv2a_clear(view,c->kind==COLOR,c->kind==DEPTH,c->rgba,c->depth);continue;}HalNvMesh mesh={0};HalGX2Texture tex={0};bool ok=hal_nv2a_mesh_upload(&mesh,c->vertices,(size_t)c->vc*40,c->vc,c->indices,(size_t)c->ic*2,c->ic,2);if(ok&&c->tex)ok=hal_gx2_texture_create_mips(&tex,&c->mip,1,c->filtered);c->state.texture=c->tex?&tex:&white_tex;if(ok)ok=hal_nv2a_draw(&mesh,a.cfg.shader,&c->state,m);if(!ok)p->errors++;hal_nv2a_mesh_destroy(&mesh);hal_gx2_texture_destroy(&tex);}
+    for(Cmd *c=p->frame.head;c;c=c->next){if(c->surface!=p->frame.surface)continue;if(c->kind!=DRAW){hal_nv2a_clear(view,c->kind==COLOR,c->kind==DEPTH,c->rgba,c->depth);continue;}HalNvMesh mesh={0};HalGX2Texture tex={0};bool ok=hal_nv2a_mesh_upload(&mesh,c->vertices,(size_t)c->vc*40,c->vc,c->indices,(size_t)c->ic*2,c->ic,2);if(ok&&c->tex)ok=hal_gx2_texture_create_mips(&tex,&c->mip,1,c->filtered);c->state.texture=c->tex?&tex:&white_tex;if(ok)ok=hal_nv2a_draw(&mesh,a.cfg.shader,&c->state,m);if(!ok)p->errors++;else if(c->guest_draw)p->draws++;hal_nv2a_mesh_destroy(&mesh);hal_gx2_texture_destroy(&tex);}
     if(!hal_gx2_sync()){p->errors++;return;} hal_gx2_texture_destroy(&white_tex);if(p->extra)p->extra(view,p->context);
 }
 static void overlay(void *ctx){Present *p=ctx;if(p->overlay)p->overlay(p->context);}
-bool hal_xr_nv2a_present(HalFramePlan plan,HalDrawView extra,HalDrawOverlay ov,void *context){if(!hal_gx2_owner()||!a.registered)return false;Present p={.extra=extra,.overlay=ov,.context=context};OSLockMutex(&a.lock);p.frame=a.pending;memset(&a.pending,0,sizeof a.pending);OSUnlockMutex(&a.lock);if(!p.frame.head)return false;if(!hal_nv2a_frame(plan,render,overlay,&p))p.errors++;free_frame(&p.frame);OSLockMutex(&a.lock);a.stats.render_errors+=p.errors;OSUnlockMutex(&a.lock);return !p.errors;}
+bool hal_xr_nv2a_present(HalFramePlan plan,HalDrawView extra,HalDrawOverlay ov,void *context){if(!hal_gx2_owner()||!a.registered)return false;Present p={.extra=extra,.overlay=ov,.context=context};OSLockMutex(&a.lock);p.frame=a.pending;memset(&a.pending,0,sizeof a.pending);OSUnlockMutex(&a.lock);if(!p.frame.head)return false;if(!hal_nv2a_frame(plan,render,overlay,&p))p.errors++;free_frame(&p.frame);OSLockMutex(&a.lock);a.stats.render_errors+=p.errors;if(!p.errors)a.stats.draws_presented+=p.draws;OSUnlockMutex(&a.lock);return !p.errors;}

@@ -1314,3 +1314,8 @@ Cemu 2.6: 7400/7400 checks, all eleven suites.
 
 Preserve inactive texture stage, wrap border, non-MSAA, disabled depth occlusion, and program-mode viewport-scale registers without false draw rejection. Keep active unsupported paths gated; synthetic program contract covers inactive state.
 Cemu 2.6: 7400/7400 checks, all eleven suites.
+
+### Renderer bring-up iteration 3
+
+Use GX2 rectangle draw for partial color/depth clears; keep full clears native. Count presented guest geometry separately and log precise adapter rejection codes. Connected contract exercises clipped clear and counts five submitted guest draws.
+Cemu 2.6: 7400/7400 checks, all eleven suites.

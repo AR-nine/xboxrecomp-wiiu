@@ -51,7 +51,7 @@ static void render_test(void){
         /* BC3 block with opaque alpha and uniform red color; no game assets. */
         CHECK(xr_guest_store(&mem,0x8400,4,0x0000ffff)&&xr_guest_store(&mem,0x8404,4,0)&&xr_guest_store(&mem,0x8408,4,0xf800f800)&&xr_guest_store(&mem,0x840c,4,0));
         pos=0x4000;for(unsigned i=0;i<16;i++)cmd(0x680+4*i,word(i%5==0?1.f:0.f));
-        cmd(0x204,(448u<<16)|16);cmd(0x1760,0x22);cmd(0x176c,0x40);cmd(0x1784,0x22);
+        cmd(0x204,(448u<<16)|16);cmd(0x1d94,0xf1);cmd(0x1760,0x22);cmd(0x176c,0x40);cmd(0x1784,0x22);
         cmd(0x358,0x00010101);cmd(0x304,1);cmd(0x344,0x302);cmd(0x348,0x303);cmd(0x350,0x8006);
         cmd(0x1b00,0x8400);cmd(0x1b04,(2u<<24)|(2u<<20)|0x0f00);cmd(0x1b08,0x101);cmd(0x1b0c,0x40000000);cmd(0x1b1c,0x40004);
         cmd(0x17fc,8);push(0x40000000u|(20u<<18)|0x1818);
@@ -73,7 +73,7 @@ static void render_test(void){
         CHECK(run());s=hal_xr_nv2a_stats();CHECK(s.accepted==5&&s.frames==5&&s.rejected==0);CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
         pos=0x4000;cmd(0x1e94,6);cmd(0x1ea0,135);CHECK(run()&&!xr_pb_faulted());
         pos=0x4000;cmd(0x17fc,5);cmd(0x1810,0x02000000);cmd(0x17fc,0);CHECK(!run()&&xr_pb_faulted());
-        CHECK(hal_xr_nv2a_stats().frames==5);
+        CHECK(hal_xr_nv2a_stats().frames==5&&hal_xr_nv2a_stats().draws_presented==5);
         hal_xr_nv2a_unregister();
     }
     if(exec)xr_pb_shutdown();if(loaded)hal_xr_shader_free(&shader);if(gx)hal_gx2_shutdown();xr_nv2a_destroy(gpu);
