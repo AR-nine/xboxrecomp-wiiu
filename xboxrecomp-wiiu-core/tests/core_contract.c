@@ -11,6 +11,7 @@ static bool rd(void *ctx,uint32_t off,unsigned n,uint64_t *v){if(ctx!=&reg||off!
 static bool wr(void *ctx,uint32_t off,unsigned n,uint64_t v){if(ctx!=&reg)return false;reg.off=off;reg.width=n;reg.value=v;reg.writes++;return true;}
 static OSMutex mutex;static int counter;
 static int worker(void *p){xr_mutex_lock(&mutex);counter+=*(int *)p;xr_mutex_unlock(&mutex);return 17;}
+static int pcm_reject(const int16_t *s,int n){(void)s;(void)n;return 0;}
 static int pcm_frames;static int16_t pcm_first;static int pcm_submit(const int16_t *s,int n){pcm_first=s[0];pcm_frames+=n;return 1;}
 int main(void){WHBProcInit();unsigned checks=0,fail=0;
 #define CHECK(x) do{checks++;if(!(x))fail++;}while(0)
@@ -111,6 +112,21 @@ int main(void){WHBProcInit();unsigned checks=0,fail=0;
             CHECK(xr_guest_store(&m,XR_APU_BASE+0x20140,4,0x40001)&&xr_guest_load(&m,0x70d4,4,&v)&&(v&0x40000));
             CHECK(xr_guest_store(&m,XR_APU_BASE+0x20140,4,1)&&xr_guest_load(&m,0x70d4,4,&v)&&!(v&0x40000));
             CHECK(!xr_guest_store(&m,XR_APU_BASE+0x20140,4,0xffff));
+            /* Actual S16 stereo stream DMA; success must follow sink acceptance. */
+            CHECK(xr_guest_store(&m,0x7084,4,0x59810000));
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x2034,4,0x9000));
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x115c,4,0x9800));
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x1004,4,0x61));
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x20320,4,1));
+            CHECK(xr_guest_store(&m,0x9000,4,0xe000)&&xr_guest_store(&m,0x9004,4,0x00850020));
+            for(unsigned j=0;j<32;j++)CHECK(xr_guest_store(&m,0xe000+j*4,4,0x10001000));
+            CHECK(xr_guest_store(&m,0x986e,2,0x8000));
+            xr_apu_stream_set_sink(apu,pcm_reject);CHECK(xr_apu_stream_step(apu)==0);
+            CHECK(xr_guest_load(&m,0x986e,2,&v)&&v==0x8000&&!xr_apu_irq_pending(&m));
+            xr_apu_stream_set_sink(apu,pcm_submit);CHECK(xr_apu_stream_step(apu)==32&&pcm_frames==32&&pcm_first==0x1000);
+            CHECK(xr_guest_load(&m,0x986e,2,&v)&&v==0x0101&&xr_apu_irq_pending(&m));
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x1000,4,0x61)&&!xr_apu_irq_pending(&m));
+            CHECK(xr_apu_stream_step(apu)==0);pcm_frames=0;pcm_first=0;
             xr_apu_mmio_destroy(apu);CHECK(!xr_guest_load(&m,XR_APU_BASE+0x1100,1,&v));
         }
         XrAc97 *ac=xr_ac97_create(&m,pcm_submit);CHECK(ac!=NULL);

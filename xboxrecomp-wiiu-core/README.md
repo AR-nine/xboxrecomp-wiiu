@@ -1354,3 +1354,8 @@ Cemu 2.6: 7487/7487 checks, all eleven suites.
 
 PVIDEO register map matches upstream: BUFFER at 0x8700, BASE at 0x8900/04, LIMIT at 0x8908/0c. Validated double-buffer YUY2 snapshot, fixed-point nearest sampling, W1C and GX2 owner-thread video queue. Synthetic limited-range BT.601 color test exercises two banks, pitch, IRQ and STOP. Color-keyed overlays and full VP audio stream processing remain outside this subset.
 Cemu 2.6: 7529/7529 checks, all eleven suites.
+
+### Renderer bring-up iteration 11
+
+Limited persistent S16 mono/stereo SSL DMA path mixes bounded 32-frame slices into AX; updates DMA cursor and hardware notifier only after accepted PCM. APU interrupt level 1 is aggregated with the existing cooperative IRQ pump. Rejects unsupported or invalid descriptors; no fabricated XMEDIAPACKET status or DSP effects. Contract checks failed sink, PCM copy, completion and interrupt ACK.
+Cemu 2.6: 7574/7574 checks, all eleven suites.

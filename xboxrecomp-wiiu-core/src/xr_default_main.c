@@ -114,7 +114,7 @@ int main(int argc,char **argv){
     backend=hal_xr_nv2a_register(&cfg);if(!backend){note(log,"error=nv2a_backend");goto cleanup;}
     xr_pvideo_set_sink(gpu,hal_xr_pvideo_submit,NULL);
     xr_memory_bind(&memory,xr_nv2a_bus(gpu),(XrMmioDevice){0});
-    apu=xr_apu_mmio_create(&memory);if(!apu){note(log,"error=apu_init");goto cleanup;}
+    apu=xr_apu_mmio_create(&memory);if(!apu){note(log,"error=apu_init");goto cleanup;}xr_apu_stream_set_sink(apu,xa2_submit_samples);
     ac97=xr_ac97_create(&memory,xa2_submit_samples);if(!ac97){note(log,"error=ac97_init");goto cleanup;}
     ohci=xr_ohci_create(&memory);if(!ohci){note(log,"error=ohci_init");goto cleanup;}nic=xr_nvnet_create(&memory);if(!nic){note(log,"error=nvnet_init");goto cleanup;}note(log,"gx2=1 input=1 ax=1 nv2a_subset=1 ohci=1 nvnet=1 link=down");
     XrImports imports={&memory,nt,image.pages};GuestJob job={&image,&imports,calls};

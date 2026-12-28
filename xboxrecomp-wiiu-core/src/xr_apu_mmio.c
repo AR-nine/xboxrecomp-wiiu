@@ -1,10 +1,13 @@
 /* MCPX front-end register subset, based on upstream apu_core.c and apu_regs.h.
- * Voice playback and DSP instruction execution are not modeled; GP state loads are supported. */
+ * Linear PCM stream playback is a subset; DSP execution and general voice mixing are not modeled. */
 #include "xr_apu_mmio.h"
 #include "xr_telemetry.h"
 #include "apu_regs.h"
 #include <stdlib.h>
-struct XrApuMmio {XrMemory *m;OSMutex lock;uint64_t clock_start,clock_last;XrApuClock clock;uint32_t gp_stage[4096],gp_bad_cmd,gp_bad_sge;uint32_t reg[0x80000/4];unsigned trace,reserved_trace;struct {uint32_t address,count;} polls[128];uint32_t hrtf[HRTF_ENTRY_COUNT][16],ssl[MCPX_HW_MAX_VOICES][2];bool voice_lock[MCPX_HW_MAX_VOICES];};
+#include <math.h>
+#include <string.h>
+typedef struct {unsigned bank,seg;uint64_t cursor;bool live;} PcmStream;
+struct XrApuMmio {XrMemory *m;OSMutex lock;uint64_t clock_start,clock_last;XrApuClock clock;uint32_t gp_stage[4096],gp_bad_cmd,gp_bad_sge;uint32_t reg[0x80000/4];unsigned trace,reserved_trace;struct {uint32_t address,count;} polls[128];uint32_t hrtf[HRTF_ENTRY_COUNT][16],ssl[MCPX_HW_MAX_VOICES][2];bool voice_lock[MCPX_HW_MAX_VOICES];PcmStream streams[MCPX_HW_MAX_VOICES];XrApuStreamSubmit submit;uint64_t stream_period;unsigned stream_done,stream_trace;};
 /* Calculate scheduled periods from a fixed time origin; no drift,
  * no dependency on the UI thread's presentation frequency. */
 static void clock_locked(XrApuMmio *a){
@@ -61,7 +64,11 @@ static void gp_service_locked(XrApuMmio *a){
         if(a->clock.gp_commands<=20)xr_telemetry_note("telemetry=apu_gp_ack cmd=%u door=%08x dst=%u src=%08x words=%u execution=state_load",cmd,door,dst,src,count);
     }
 }
-void xr_apu_tick(XrApuMmio *a){if(a){OSLockMutex(&a->lock);clock_locked(a);gp_service_locked(a);OSUnlockMutex(&a->lock);}}
+static unsigned stream_locked(XrApuMmio *a);
+void xr_apu_tick(XrApuMmio *a){if(a){OSLockMutex(&a->lock);clock_locked(a);gp_service_locked(a);
+    uint64_t now=a->clock.vp_frames;if(now-a->stream_period>64)a->stream_period=now-64;
+    while(a->stream_period<now){if(!stream_locked(a)){a->stream_period=now;break;}a->stream_period++;}
+    OSUnlockMutex(&a->lock);}}
 bool xr_apu_clock(XrApuMmio *a,XrApuClock *out){
     if(!a||!out)return false;
     OSLockMutex(&a->lock);clock_locked(a);*out=a->clock;OSUnlockMutex(&a->lock);return true;
@@ -101,6 +108,64 @@ static bool voice_addr(XrApuMmio *a,unsigned h,uint32_t *out){
 }
 static uint32_t vg(XrApuMmio *a,uint32_t va,unsigned off){uint64_t v=0;xr_guest_load(a->m,va+off,4,&v);return (uint32_t)v;}
 static void vs(XrApuMmio *a,uint32_t va,unsigned off,uint32_t mask,uint32_t v){xr_guest_store(a->m,va+off,4,(vg(a,va,off)&~mask)|(v&mask));}
+/* Only ordinary persistent mono/stereo S16 SSL streams are supported here.
+ * Packet completion belongs to the hardware notifier, not an invented
+ * XMEDIAPACKET address. Output is mixed at unity gain (no GP effects).
+ * Commit cursor and notifier only after AX accepts the PCM slice. */
+static void apu_irq_update(XrApuMmio *a){uint32_t *r=a->reg;uint32_t en=r[NV_PAPU_IEN/4];
+    if((en&1)&&(r[NV_PAPU_ISTS/4]&en&~1u))r[NV_PAPU_ISTS/4]|=1;else r[NV_PAPU_ISTS/4]&=~1u;
+}
+static int16_t clip_pcm(int x){return x>32767?32767:x<-32768?-32768:(int16_t)x;}
+static unsigned stream_locked(XrApuMmio *a){
+    if(!a->submit)return 0;
+    typedef struct {unsigned h;uint32_t va,notify;uint64_t cursor;bool end,packet;} Advance;
+    Advance changes[MCPX_HW_MAX_VOICES];unsigned count=0;int mix[64]={0};
+    for(unsigned h=0;h<MCPX_HW_MAX_VOICES;h++){
+        PcmStream *s=&a->streams[h];uint32_t va;
+        if(!s->live||a->voice_lock[h]||!voice_addr(a,h,&va))continue;
+        uint32_t state=vg(a,va,NV_PAVS_VOICE_PAR_STATE),fmt=vg(a,va,NV_PAVS_VOICE_CFG_FMT);
+        if(!(state&NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE)||(state&NV_PAVS_VOICE_PAR_STATE_PAUSED))continue;
+        unsigned ch=(fmt&NV_PAVS_VOICE_CFG_FMT_STEREO)?2:1;
+        if(!(fmt&NV_PAVS_VOICE_CFG_FMT_DATA_TYPE)||!(fmt&NV_PAVS_VOICE_CFG_FMT_PERSIST)||
+           (fmt&(NV_PAVS_VOICE_CFG_FMT_LOOP|NV_PAVS_VOICE_CFG_FMT_MULTIPASS))||((fmt>>28)&15)!=5||1+((fmt>>16)&31)!=ch)continue;
+        uint32_t cfg=a->ssl[h][s->bank],n=cfg&255;if(!n||s->seg>=n)continue;
+        uint64_t ent=(uint64_t)a->reg[NV_PAPU_VPSSLADDR/4]+8ull*((cfg>>8)+s->seg);
+        uint64_t pa,len;
+        if(!a->reg[NV_PAPU_VPSSLADDR/4]||ent>XR_RAM_BYTES-8||!xr_guest_load(a->m,(uint32_t)ent,4,&pa)||!xr_guest_load(a->m,(uint32_t)ent+4,4,&len))continue;
+        unsigned frames=(unsigned)len&65535;
+        if(!frames||((len>>16)&3)!=1||1+((len>>18)&31)!=ch||((len>>23)&1)!=(ch==2)||pa>=XR_RAM_BYTES||2ull*ch*frames>XR_RAM_BYTES-pa)continue;
+        const uint8_t *pcm=xr_ram_span(a->m,(uint32_t)pa,2u*ch*frames);if(!pcm)continue;
+        int16_t pitch=(int16_t)(vg(a,va,NV_PAVS_VOICE_TAR_PITCH_LINK)>>16);
+        float rate=exp2f(pitch/4096.f);if(rate<0.125f||rate>8.f)continue;
+        uint64_t cur=s->cursor,step=(uint32_t)(rate*65536.f),end=(uint64_t)frames<<16;
+        uint32_t notify=0;bool packet=s->seg+1==n;
+        if(packet){uint64_t addr=(uint64_t)a->reg[NV_PAPU_FENADDR/4]+16ull*(MCPX_HW_NOTIFIER_BASE_OFFSET+h*MCPX_HW_NOTIFIER_COUNT+s->bank)+14;
+            if(!a->reg[NV_PAPU_FENADDR/4]||addr>XR_RAM_BYTES-2||!xr_ram_span(a->m,(uint32_t)addr,2))continue;
+            notify=(uint32_t)addr;
+        }
+        if(cur>=end)continue;
+        for(unsigned j=0;j<32&&cur<end;j++,cur+=step){unsigned k=(unsigned)(cur>>16)*2*ch;
+            int16_t l=(int16_t)(pcm[k]|pcm[k+1]<<8),r=ch==2?(int16_t)(pcm[k+2]|pcm[k+3]<<8):l;mix[2*j]+=l;mix[2*j+1]+=r;}
+        changes[count++]=(Advance){h,va,notify,cur,cur>=end,packet};
+    }
+    if(!count)return 0;
+    int16_t pcm[64];for(unsigned i=0;i<64;i++)pcm[i]=clip_pcm(mix[i]);
+    if(!a->submit(pcm,32))return 0;
+    for(unsigned i=0;i<count;i++){
+        Advance *p=&changes[i];PcmStream *s=&a->streams[p->h];s->cursor=p->cursor;
+        if(p->end){s->cursor=0;s->seg++;
+            if(p->packet){unsigned bank=s->bank;a->ssl[p->h][bank]=0;s->bank^=1;s->seg=0;
+                xr_guest_store(a->m,p->notify,2,0x0101);a->reg[NV_PAPU_ISTS/4]|=NV_PAPU_ISTS_FEVINTSTS|NV_PAPU_ISTS_FENINTSTS;apu_irq_update(a);
+                if(a->stream_done++<20)xr_telemetry_note("telemetry=apu_ssl_done voice=%04x bank=%u notify=%08x",p->h,bank,p->notify);
+            }
+        }
+        vs(a,p->va,NV_PAVS_VOICE_PAR_OFFSET,0xffffffu,(uint32_t)(s->cursor>>16));
+    }
+    return 32;
+}
+void xr_apu_stream_set_sink(XrApuMmio *a,XrApuStreamSubmit cb){if(a){OSLockMutex(&a->lock);a->submit=cb;a->stream_period=a->clock.vp_frames;OSUnlockMutex(&a->lock);}}
+unsigned xr_apu_stream_step(XrApuMmio *a){if(!a)return 0;OSLockMutex(&a->lock);unsigned n=stream_locked(a);OSUnlockMutex(&a->lock);return n;}
+bool xr_apu_irq_pending(XrMemory *m){if(!m||!m->apu.ctx||m->apu.read!=rd)return false;XrApuMmio *a=m->apu.ctx;OSLockMutex(&a->lock);bool pending=(a->reg[NV_PAPU_ISTS/4]&1)!=0;OSUnlockMutex(&a->lock);return pending;}
 static bool voice_on(XrApuMmio *a,uint32_t arg){
     uint32_t *r=a->reg,va,prev=0,head,feav=r[NV_PAPU_FEAV/4];
     unsigned h=arg&0xffffu,list=(feav>>16)&3,antecedent=feav&0xffffu;
@@ -126,6 +191,7 @@ static bool voice_on(XrApuMmio *a,uint32_t arg){
         uint32_t t=ef==2?0:((vg(a,va,ef==1?NV_PAVS_VOICE_CFG_ENV1:NV_PAVS_VOICE_CFG_ENVF)>>12)&0xfff)*16;
         vs(a,va,NV_PAVS_VOICE_CUR_ECNT,0xffff0000u,t<<16);
     }
+    a->streams[h]=(PcmStream){.live=true};
     xr_telemetry_note("telemetry=apu_voice_on handle=%04x list=%u format=%08x renderer=unmodeled",h,list,vg(a,va,NV_PAVS_VOICE_CFG_FMT));
     return true;
 }
@@ -184,7 +250,7 @@ static bool vp_write(XrApuMmio *a,uint32_t m,uint32_t v){
         a->voice_lock[r[NV_PAPU_FECV/4]]=(v&1)!=0;return true;
     case NV1BA0_PIO_SET_VOICE_SSL_A:case NV1BA0_PIO_SET_VOICE_SSL_B:
         if(r[NV_PAPU_FECV/4]>=MCPX_HW_MAX_VOICES)return false;
-        a->ssl[r[NV_PAPU_FECV/4]][m==NV1BA0_PIO_SET_VOICE_SSL_B]=v;return true;
+        a->ssl[r[NV_PAPU_FECV/4]][m==NV1BA0_PIO_SET_VOICE_SSL_B]=v;if(a->stream_trace++<24)xr_telemetry_note("telemetry=apu_ssl_config voice=%04x bank=%u value=%08x",r[NV_PAPU_FECV/4],m==NV1BA0_PIO_SET_VOICE_SSL_B,v);return true;
     case NV1BA0_PIO_SET_VOICE_CFG_VBIN:return voice_word(a,NV_PAVS_VOICE_CFG_VBIN,UINT32_MAX,v);
     case NV1BA0_PIO_SET_VOICE_CFG_FMT:return voice_word(a,NV_PAVS_VOICE_CFG_FMT,UINT32_MAX,v);
     case NV1BA0_PIO_SET_VOICE_CFG_ENV0:return voice_word(a,NV_PAVS_VOICE_CFG_ENV0,UINT32_MAX,v);
@@ -220,7 +286,8 @@ static bool wr(void *ctx,uint32_t off,unsigned n,uint64_t value){
     uint32_t old=a->reg[base/4],bits=((uint32_t)value<<s)&mask,word=(old&~mask)|bits;
     bool ok=true;
     if(a->trace++<48)xr_telemetry_note("telemetry=apu_write off=%05x size=%u data=%08x",off,n,(uint32_t)value);
-    if(base==NV_PAPU_ISTS)a->reg[base/4]=old&~bits;
+    if(base==NV_PAPU_ISTS){a->reg[base/4]=old&~bits;apu_irq_update(a);}
+    else if(base==NV_PAPU_IEN){a->reg[base/4]=word;apu_irq_update(a); }
     else if(base==NV_PAPU_XGSCNT||base==0x20000+NV1BA0_PIO_FREE){}
     else if(base==NV_PAPU_FEMEMDATA){
         uint32_t dest=a->reg[NV_PAPU_FEMEMADDR/4];
