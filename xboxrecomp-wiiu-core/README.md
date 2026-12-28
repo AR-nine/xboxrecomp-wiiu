@@ -1157,3 +1157,8 @@ Cemu 2.6: 7169/7169 checks, all eleven suites.
 
 Validate fixed/program selection and range bit 0x1E94 and preserve the full register. The connected test now permits mode setup but proves programmable draw execution is rejected without a new presented frame.
 Cemu 2.6: 7174/7174 checks, all eleven suites.
+
+### Kelvin bring-up iteration 6
+
+Retain Kelvin LINE_WIDTH (0x380), validated from NV20TCL class map. Validate smooth/flat and point/line/fill modes, deferring nonfilled or flat rendering while allowing the supported neutral smooth filled mode. Line execution remains unsupported.
+Cemu 2.6: 7178/7178 checks, all eleven suites.

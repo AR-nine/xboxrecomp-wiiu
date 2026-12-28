@@ -329,6 +329,11 @@ static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
     case 0x368:v.stencil_ref=p&255;return p<=255;
     case 0x36c:v.stencil_rmask=p&255;return p<=255;
     case 0x370:case 0x374:case 0x378:v.stencil_op[(m-0x370)/4]=p;return true;
+    /* LINE_WIDTH belongs to line rasterization; no line primitives or
+     * polygon-line mode are rendered by this triangle-only backend. */
+    case 0x380:return true;
+    case 0x37c:if(p!=0x1d00&&p!=0x1d01)return false;s->deferred[m/4]=p==0x1d00;return true;
+    case 0x38c:case 0x390:if(p<0x1b00||p>0x1b02)return false;s->deferred[m/4]=p!=0x1b02;return true;
     case 0x39c:v.cull_face=p;return true;
     case 0x3a0:v.front_face=p;return true;
     case 0x29c:v.fog_mode=p;return true;
