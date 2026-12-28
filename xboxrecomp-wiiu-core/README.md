@@ -1192,3 +1192,8 @@ Cemu 2.6: 7227/7227 checks, all eleven suites.
 
 Supersede the provisional boolean restriction for 0x1D84. The two-bit selector retains observed values 0, 1 and 3 (xemu issue 711) and accepts 2 without losing state. Values outside the two-bit mask are rejected. Nonzero modes remain deferred.
 Cemu 2.6: 7229/7229 checks, all eleven suites.
+
+### Second-buffer bring-up iteration 7
+
+Support Z24S8 stencil clear using bounded per-surface logical planes; forward only depth to GX2. Stencil rasterization and packed guest readback remain unsupported. Contract checks cover combined depth/stencil clear and edge samples.
+Cemu 2.6: 7232/7232 checks, all eleven suites.

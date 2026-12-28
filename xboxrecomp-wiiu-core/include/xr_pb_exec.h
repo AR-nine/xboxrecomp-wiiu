@@ -15,6 +15,8 @@ bool xr_pb_faulted(void);
 /* Introspection of successfully submitted methods (current channel).
  * Returns false for unprogrammed slots. */
 bool xr_pb_method_state(uint32_t sub,uint32_t method,uint32_t *value);
+/* Defined pixels in the logical Z24S8 stencil plane, not guest RAM readback. */
+bool xr_pb_stencil_sample(uint32_t offset,uint32_t pitch,uint32_t format,uint32_t x,uint32_t y,uint8_t *value);
 bool xr_pb_subchannel_object(uint32_t sub,XrNv2aObject *out);
 #ifdef __cplusplus
 }

@@ -4,6 +4,7 @@
 #include "xr_pb_exec.h"
 #include "xr_telemetry.h"
 #include "nv2a_pb_state.h"
+#include "nv2a_backend_common.h"
 #include "nv2a_regs.h"
 #include <math.h>
 #include <stdlib.h>
@@ -27,6 +28,51 @@ typedef struct {
     bool sem_set;
 } Subchannel;
 static Subchannel subs[8];
+static bool addr(uint32_t a);
+/* GX2 uses a depth-only host surface. Keep a separate logical stencil plane
+ * for each Z24S8 surface rather than scribbling over tiled/compressed guest
+ * RAM. Stencil-enabled rasterization and packed guest readback remain gated.
+ * Only pixels actually cleared have defined values. */
+typedef struct {uint32_t offset,pitch,format,width,height;uint8_t *pixels,*known;} StencilPlane;
+static StencilPlane stencil[8];
+static void stencil_reset(void){
+    for(unsigned i=0;i<8;i++){free(stencil[i].pixels);free(stencil[i].known);}
+    memset(stencil,0,sizeof stencil);
+}
+static StencilPlane *stencil_find(uint32_t offset,uint32_t pitch,uint32_t format){
+    for(unsigned i=0;i<8;i++)if(stencil[i].pixels&&stencil[i].offset==offset&&
+        stencil[i].pitch==pitch&&stencil[i].format==format)return &stencil[i];
+    return NULL;
+}
+bool xr_pb_stencil_sample(uint32_t offset,uint32_t pitch,uint32_t format,uint32_t x,uint32_t y,uint8_t *value){
+    StencilPlane *t=stencil_find(offset,pitch,format);
+    if(!value||!t||x>=t->width||y>=t->height||!t->known[y*t->width+x])return false;
+    *value=t->pixels[y*t->width+x];return true;
+}
+static bool stencil_clear(const Subchannel *s){
+    uint32_t zeta=(g.format>>4)&15,pitch=s->value[0x20c/4]>>16;
+    if(zeta==1)return true; /* Z16 has no stencil component. */
+    uint32_t w=g.clip_x+g.clip_w,h=g.clip_y+g.clip_h,box[4];
+    if(zeta!=2||!addr(v.zeta_offset)||!pitch||(pitch&3)||w>pitch/4||h>2048||
+       (uint64_t)pitch*h>XR_RAM_BYTES-(v.zeta_offset&0x03ffffffu))return false;
+    if(!nv2a_clear_box(&g,w,h,box))return true;
+    w=pitch/4;
+    if((uint64_t)w*h>1024u*1024u)return false;
+    StencilPlane *t=stencil_find(v.zeta_offset,pitch,g.format);
+    if(!t){for(unsigned i=0;i<8;i++)if(!stencil[i].pixels){t=&stencil[i];break;}}
+    if(!t)return false;
+    if(!t->pixels||t->height<h){
+        uint8_t *p=calloc((size_t)w*h,1),*k=calloc((size_t)w*h,1);
+        if(!p||!k){free(p);free(k);return false;}
+        if(t->pixels){memcpy(p,t->pixels,(size_t)t->width*t->height);memcpy(k,t->known,(size_t)t->width*t->height);}
+        free(t->pixels);free(t->known);*t=(StencilPlane){v.zeta_offset,pitch,g.format,w,h,p,k};
+    }
+    for(uint32_t y=box[1];y<box[3];y++){
+        size_t at=(size_t)y*w+box[0],n=box[2]-box[0];
+        memset(t->pixels+at,v.zclear&255,n);memset(t->known+at,1,n);
+    }
+    return true;
+}
 static uint32_t channel,kelvin_instance,kelvin_sub;
 static bool kelvin_bound;
 static unsigned dma_bind_logs;
@@ -382,8 +428,9 @@ static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
     case 0x1d84:if(p&~3u)return false;s->deferred[m/4]=p!=0;return true;
     case 0x1d8c:v.zclear=p;return true;case 0x1d90:g.clear_color=p;return true;
     case 0x1d98:g.clear_rect_h=p;g.clear_rect_set=1;return true;case 0x1d9c:g.clear_rect_v=p;g.clear_rect_set=1;return true;
-    case 0x1d94:if(!backend||!surface_context_supported(s)||(p&~0xf1u)||((p&0xf0)&&((p&0xf0)!=0xf0)))return false;
-        if(backend->on_zclear)backend->on_zclear(p);
+    case 0x1d94:if(!backend||!surface_context_supported(s)||(p&~0xf3u)||((p&0xf0)&&((p&0xf0)!=0xf0)))return false;
+        if((p&2)&&!stencil_clear(s)){xr_telemetry_note("telemetry=nv2a_stencil_clear_rejected format=%08x pitch=%08x offset=%08x clip=%ux%u",g.format,s->value[0x20c/4],v.zeta_offset,g.clip_w,g.clip_h);return false;}
+        if(backend->on_zclear)backend->on_zclear(p&~2u);
         if(backend->on_clear)backend->on_clear(p);
         return true;
     case 0x17fc:if(p){if(g.prim||(p!=NV_PRIM_TRIANGLES&&p!=NV_PRIM_TRIANGLE_STRIP))return false;g.prim=p;g.idx_count=g.inline_count=0;return true;}
@@ -492,6 +539,6 @@ static bool method(void *ctx,uint32_t sub,uint32_t m,uint32_t p){
 static XrPbResult execute(uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words,bool relative){if(words)*words=0;if(!device||fault)return XR_PB_SINK_REJECTED;uint32_t n=0;XrPbResult r=relative?xr_nv2a_walk_dma(device,mem,lo,hi,get,put,budget,&n):xr_nv2a_walk(device,mem,lo,hi,get,put,budget,&n);if(words)*words=n;if(r)fault=true;return r;}
 static XrPbResult dma_execute(void *ctx,uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t *words,bool relative){(void)ctx;return execute(lo,hi,get,put,65536,words,relative);}
 bool xr_pb_init(XrMemory *m,NV2AState *gpu){if(mem||!m||!m->ram||!gpu)return false;mem=m;device=gpu;memset(&g,0,sizeof g);memset(&v,0,sizeof v);memset(subs,0,sizeof subs);channel=xr_nv2a_channel(gpu);kelvin_bound=false;kelvin_instance=kelvin_sub=dma_bind_logs=0;memset(matrix,0,sizeof matrix);for(unsigned i=0;i<4;i++)matrix[i][i]=1;matrix_mask=inline_attr_mask=0;fault=texture_enabled=texture_offset_set=texture_format_supported=flip_armed=false;xr_nv2a_set_method_sink(gpu,method,NULL);xr_nv2a_set_dma_sink(gpu,dma_execute,NULL);return true;}
-void xr_pb_shutdown(void){if(device){xr_nv2a_set_dma_sink(device,NULL,NULL);xr_nv2a_set_method_sink(device,NULL,NULL);}device=NULL;mem=NULL;backend=NULL;}
+void xr_pb_shutdown(void){if(device){xr_nv2a_set_dma_sink(device,NULL,NULL);xr_nv2a_set_method_sink(device,NULL,NULL);}stencil_reset();device=NULL;mem=NULL;backend=NULL;}
 bool xr_pb_faulted(void){return fault;}
 XrPbResult xr_pb_execute(uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words){uint32_t n=0;XrPbResult r=execute(lo,hi,get,put,budget,&n,false);if(words)*words=n;xr_telemetry_nv_walk(r,n);return r;}
