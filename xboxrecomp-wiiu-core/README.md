@@ -1162,3 +1162,8 @@ Cemu 2.6: 7174/7174 checks, all eleven suites.
 
 Retain Kelvin LINE_WIDTH (0x380), validated from NV20TCL class map. Validate smooth/flat and point/line/fill modes, deferring nonfilled or flat rendering while allowing the supported neutral smooth filled mode. Line execution remains unsupported.
 Cemu 2.6: 7178/7178 checks, all eleven suites.
+
+### Second-buffer bring-up iteration 1
+
+Match upstream stencil read/write mask, stencil reference and alpha reference low-byte semantics. Accept full 32-bit method words and retain raw state; stencil drawing remains unsupported.
+Cemu 2.6: 7183/7183 checks, all eleven suites.

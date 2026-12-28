@@ -256,6 +256,11 @@ static void object_setup_test(XrMemory *mem,XrGuestPages *pages,const char *root
     CHECK(xr_nv2a_method(gpu,0,0x380,8)&&xr_pb_method_state(0,0x380,&stored)&&stored==8);
     CHECK(xr_nv2a_method(gpu,0,0x37c,0x1d01)&&!xr_nv2a_method(gpu,0,0x37c,0x1d02)&&xr_pb_method_state(0,0x37c,&stored)&&stored==0x1d01);
     CHECK(xr_nv2a_method(gpu,0,0x38c,0x1b02)&&xr_nv2a_method(gpu,0,0x390,0x1b01)&&!xr_nv2a_method(gpu,0,0x390,0x1b03)&&xr_pb_method_state(0,0x390,&stored)&&stored==0x1b01);
+    CHECK(xr_nv2a_method(gpu,0,0x36c,0xffffffffu)&&xf->stencil_rmask==0xff&&xr_pb_method_state(0,0x36c,&stored)&&stored==0xffffffffu);
+    CHECK(xr_nv2a_method(gpu,0,0x360,0xffffffffu)&&xf->stencil_wmask==0xff);
+    CHECK(xr_nv2a_method(gpu,0,0x368,0x12345678u)&&xf->stencil_ref==0x78);
+    CHECK(xr_nv2a_method(gpu,0,0x340,0xffffffffu)&&xf->atest_ref==0xff);
+    CHECK(xr_nv2a_method(gpu,0,0x36c,0x87654321u)&&xf->stencil_rmask==0x21);
     /* No accepting nonexistent handles, unimplemented class methods, or
      * out-of-range semaphore writes. Preserve previous state on rejection. */
     CHECK(!xr_nv2a_method(gpu,0,0,0x1234)&&xr_pb_subchannel_object(0,&obj)&&obj.klass==0x97);

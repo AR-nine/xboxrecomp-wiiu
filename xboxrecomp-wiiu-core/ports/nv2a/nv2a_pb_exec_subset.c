@@ -314,7 +314,9 @@ static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
     case 0x300:v.atest_enable=p!=0;return p<=1;case 0x304:g.blend_enable=p;return p<=1;
     case 0x30c:v.depth_enable=p!=0;return p<=1;case 0x35c:v.depth_mask=p!=0;return p<=1;
     case 0x354:v.depth_func=p;return p>=0x200&&p<=0x207;case 0x33c:v.atest_func=p;return p>=0x200&&p<=0x207;
-    case 0x340:v.atest_ref=p&255;return p<=255;
+    /* The hardware consumes the low byte, including when the XDK sends
+     * a full 32-bit mask/reference. Retain the raw method word separately. */
+    case 0x340:v.atest_ref=p&0xffu;return true;
     case 0x344:case 0x348:
         if(!(p<=1||(p>=0x300&&p<=0x308)||(p>=0x8001&&p<=0x8004)))return false;
         if(m==0x344)g.blend_sfactor=p;else g.blend_dfactor=p;return true;
@@ -324,10 +326,10 @@ static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
     case 0x32c:v.stencil_enable=p!=0;return p<=1;
     case 0x2a4:v.fog_enable=p!=0;return p<=1;
     case 0x34c:g.blend_color=p;return true;
-    case 0x360:v.stencil_wmask=p&255;return p<=255;
+    case 0x360:v.stencil_wmask=p&0xffu;return true;
     case 0x364:v.stencil_func=p&15;return p>=0x200&&p<=0x207;
-    case 0x368:v.stencil_ref=p&255;return p<=255;
-    case 0x36c:v.stencil_rmask=p&255;return p<=255;
+    case 0x368:v.stencil_ref=p&0xffu;return true;
+    case 0x36c:v.stencil_rmask=p&0xffu;return true;
     case 0x370:case 0x374:case 0x378:v.stencil_op[(m-0x370)/4]=p;return true;
     /* LINE_WIDTH belongs to line rasterization; no line primitives or
      * polygon-line mode are rendered by this triangle-only backend. */
