@@ -1172,3 +1172,8 @@ Cemu 2.6: 7183/7183 checks, all eleven suites.
 
 Recognize NV097_SET_SWATH_WIDTH 0x09F8 as a raster scheduling hint; retain a bounded selector without pretending to emulate physical NV2A tiling. Register identification cross-checked against xemu issue 702; selector range is conservative.
 Cemu 2.6: 7186/7186 checks, all eleven suites.
+
+### Second-buffer bring-up iteration 3
+
+Recognize NV20 polygon stipple enable and exactly 32 bitmap words (0x147C, 0x1480..0x14FC). The bitmap is inert when disabled; enabled stipple defers rendering. Tests verify every word and invalid boolean rejection.
+Cemu 2.6: 7221/7221 checks, all eleven suites.

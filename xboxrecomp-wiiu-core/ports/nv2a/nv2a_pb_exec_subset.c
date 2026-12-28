@@ -296,6 +296,9 @@ static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
     if(m>=0x1760&&m<0x17a0){if(g.prim)return false;VertexAttr *a=&g.attr[(m-0x1760)/4];a->type=p&15;a->size=(p>>4)&15;a->stride=(p>>8)&255;return !a->size||attr_bytes(*a);}
     if(m>=0x680&&m<0x6c0){if(g.prim)return false;unsigned i=(m-0x680)/4;float f=as_float(p);if(!isfinite(f))return false;matrix[i/4][i%4]=f;matrix_mask|=1u<<i;return xf_context(m,p);}
     if(g.prim&&m!=0x17fc&&m!=0x1810&&m!=0x1818&&m!=0x1800&&m!=0x1808)return false;
+    /* 32 rows of the polygon stipple bitmap are inert when stipple is
+     * disabled. Only the enable state gates this non-stipple renderer. */
+    if(m>=0x1480&&m<0x1500)return true;
     if(inline_attr(m,p))return true;
     /* The program and constant upload windows advance their current row
      * after component W (including repeated packet method addresses). */
@@ -345,6 +348,7 @@ static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
      * primitives. Keep the selector in method state; GX2 tiles internally.
      * Restrict to the small encoded width field, not an arbitrary word. */
     case 0x9f8:return p<=4||p==0xf;
+    case 0x147c:if(p>1)return false;s->deferred[m/4]=p!=0;return true;
     /* Kelvin edge flag (0x16bc): retain the boolean state. The filled
      * triangle subset has no edge-mask implementation; a disabled edge
      * therefore remains deferred rather than silently rendering it. */
