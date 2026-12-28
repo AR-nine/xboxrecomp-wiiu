@@ -56,7 +56,7 @@ bool xr_memory_access(XrMemory *m,uint32_t a,size_t n,unsigned access){
 void *xr_ram_span(XrMemory *m,uint32_t a,size_t n){uint32_t off;if(!m||!m->ram||!ram_range(a,n,&off)||n>XR_RAM_BYTES-off||!xr_memory_access(m,a,n,XR_ACCESS_READ|XR_ACCESS_WRITE))return NULL;xr_kernel_data_refresh(m,off,n);return m->ram+off;}
 static bool ram_copy(XrMemory *m,uint32_t a,void *p,size_t n,bool write){
     uint32_t off;if(!m||!m->ram||(!p&&n)||!ram_range(a,n,&off)||!xr_memory_access(m,a,n,write?XR_ACCESS_WRITE:XR_ACCESS_READ))return false;
-    uint8_t *b=p;while(n){size_t chunk=XR_RAM_BYTES-off;if(chunk>n)chunk=n;if(write)memcpy(m->ram+off,b,chunk);else {xr_kernel_data_refresh(m,off,chunk);memcpy(b,m->ram+off,chunk);}n-=chunk;b+=chunk;off=0;}return true;
+    uint8_t *b=p;while(n){size_t chunk=XR_RAM_BYTES-off;if(chunk>n)chunk=n;if(write)memcpy(m->ram+off,b,chunk);else xr_kernel_data_copy_read(m,off,b,chunk);n-=chunk;b+=chunk;off=0;}return true;
 }
 bool xr_memory_read(void *m,uint32_t a,void *p,size_t n){return ram_copy(m,a,p,n,false);}
 bool xr_memory_write(XrMemory *m,uint32_t a,const void *p,size_t n){return ram_copy(m,a,(void *)p,n,true);}

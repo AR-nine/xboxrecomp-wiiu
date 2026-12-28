@@ -107,10 +107,13 @@ int main(int argc,char **argv){
     xr_memory_bind(&memory,xr_nv2a_bus(gpu),(XrMmioDevice){0});
     note(log,"gx2=1 input=1 ax=1 nv2a_subset=1");
     XrImports imports={&memory,nt,image.pages};GuestJob job={&image,&imports,calls};
+    uint64_t cache_partitions=0;xr_guest_load(&memory,xr_kernel_data_address(&memory,40),4,&cache_partitions);
+    note(log,"ke_tick_count=%u cache_partitions=%u",xr_kernel_data_update_clock(&memory),(unsigned)cache_partitions);
     worker=xr_thread_start_affinity(guest_run,&job,2*1024*1024,16,OS_THREAD_ATTRIB_AFFINITY_CPU2);
     if(!worker){note(log,"error=thread_create");goto cleanup;}
     note(log,"guest_thread=started");HalDisplayState state=hal_display_init();uint64_t next_beat=xr_monotonic_ns()+UINT64_C(1000000000);
     for(;;){
+        xr_kernel_data_update_clock(&memory);
         bool running=WHBProcIsRunning()!=0;
         if(!running||xr_nt_shutdown_pending(nt)){atomic_store_explicit(&stop_requested,true,memory_order_release);}
         uint64_t start=xr_monotonic_ns();

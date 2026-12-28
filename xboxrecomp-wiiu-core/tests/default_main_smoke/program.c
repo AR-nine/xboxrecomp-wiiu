@@ -5,6 +5,7 @@
 #include <stdatomic.h>
 #include <coreinit/core.h>
 #include "xr_telemetry.h"
+#include "xr_kernel_data.h"
 /* Original contract fixture. No main, no generated game code, no game assets. */
 static atomic_uint samples,mode_checks;
 static atomic_bool wrong_main_core;
@@ -22,18 +23,24 @@ static void input(const HalInputSnapshot *snapshot,HalFramePlan plan,HalTouchEve
 /* A deliberately CPU-bound registered guest function, not a sleep loop.
  * The last ICALL is a thunk; heartbeat must still show this guest VA. */
 static bool spin(XrGuestThread *thread,void *unused){
-    (void)thread;(void)unused;
+    (void)unused;
     if(OSGetCoreId()!=2||OSGetThreadAffinity(OSGetCurrentThread())!=OS_THREAD_ATTRIB_AFFINITY_CPU2)return false;
     PUSH32(g_esp,0x11044);RECOMP_ICALL(0xfe000000u+127*4);
     xr_telemetry_note("guest_spin=begin core=%u",OSGetCoreId());
     unsigned before=atomic_load(&samples);
+    uint32_t tick=xr_kernel_data_address(thread->memory,156);
+    uint32_t *word=(uint32_t *)(void *)(thread->memory->ram+tick);
+    uint32_t old=__builtin_bswap32(__atomic_load_n(word,__ATOMIC_RELAXED));
     uint64_t start=xr_monotonic_ns();
     while(!xr_default_stop_requested()&&xr_monotonic_ns()-start<UINT64_C(2300000000)){
         atomic_signal_fence(memory_order_seq_cst);
     }
     unsigned advanced=atomic_load(&samples)-before;
     xr_telemetry_note("guest_spin=end frames_advanced=%u",advanced);
-    g_esp+=4;return advanced>30&&!atomic_load(&wrong_main_core)&&!xr_default_stop_requested();
+    uint32_t now=__builtin_bswap32(__atomic_load_n(word,__ATOMIC_RELAXED));
+    bool ticking=old&&now&&(uint32_t)(now-old)>1000&&(uint32_t)(now-old)<5000;
+    xr_telemetry_note("tick_clock_probe ok=%u before=%u after=%u delta=%u",ticking,old,now,now-old);
+    g_esp+=4;return ticking&&advanced>30&&!atomic_load(&wrong_main_core)&&!xr_default_stop_requested();
 }
 static bool tls_child(XrGuestThread *thread,void *unused){
     (void)unused;

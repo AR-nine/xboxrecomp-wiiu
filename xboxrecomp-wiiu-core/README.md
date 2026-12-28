@@ -789,3 +789,28 @@ Independent Cemu 2.6 regression: 5913/5913 across nine suites. The tests
 check root and managed child headroom and guard permissions, RAM alias
 protection, optional MMIO routing/width/boundary checks, and 13 intentional
 faults including an invalid ESP, without host exceptions.
+
+### Live kernel data clock and cache partition count
+
+KeTickCount (156) is initialized in the Kernel Data Region and refreshed
+before publishing the XBE, before guest launch, on each default-main loop
+and on any checked RAM read overlapping that word (including mirrors).
+It uses monotonic OSGetSystemTime milliseconds, truncated to ULONG, with zero
+skipped at startup/wrap. Aligned LE atomic publication and resampling on
+CAS contention prevent a stale competing update; checked reads copy a
+coherent snapshot even for byte/word reads spanning the tick. Raw spans
+refresh when requested and see main-loop updates thereafter. KeTimeIncrement
+(157) remains 10000 in 100 ns units.
+
+HalDiskCachePartitionCount (40) now reports the upstream retail count 3
+(X/Y/Z), not zero. The existing virtual partition table represents these
+logical partitions, although the cache mounts still share Z backing.
+XboxHardwareInfo is retail flags 0 with revisions A1/B1; XboxKrnlVersion
+is 1.0.5849.0. LaunchDataPage and stock HalBootSMCVideoMode legitimately
+remain zero, as do reserved fields. Optional keys remain unavailable unless
+provisioned; no blanket nonzero initialization is performed.
+
+Independent Cemu 2.6 regression: 5944/5944 across nine suites, including
+initial nonzero raw storage, thunk indirection for ordinals 40/156,
+monotonic read/explicit update, RAM mirrors, concurrent reader/updater,
+and multi-byte LE snapshots.

@@ -257,3 +257,10 @@ include a checked ESP word and validity flag. The bus also supports explicit
 AC97/OHCI/NIC backend bindings; default-main still has only the NV2A subset
 attached, so absent devices fault rather than pretend to work. Independent
 Cemu 2.6 regression: **5913/5913** across nine suites.
+
+KeTickCount (156) is live from initialization, updated each default-main
+loop and on checked reads, with coherent LE atomic snapshots and zero
+skipped on ULONG wrap. HalDiskCachePartitionCount (40) reports the upstream
+retail count of 3 logical cache partitions. Other retail metadata keeps
+valid zero fields. Independent Cemu 2.6 regression: **5944/5944** across
+nine suites.

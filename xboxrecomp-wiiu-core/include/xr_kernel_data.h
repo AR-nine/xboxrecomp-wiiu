@@ -24,7 +24,13 @@ uint32_t xr_kernel_data_type(const XrMemory *memory,unsigned ordinal);
 #define XR_OBJECT_REGION_STRIDE 32u
 #define XR_OBJECT_REGION_CAPACITY ((XR_KERNEL_DATA_BYTES-XR_OBJECT_REGION_OFFSET)/XR_OBJECT_REGION_STRIDE)
 bool xr_kernel_data_set_image_path(XrMemory *memory,const char *path);
+/* Monotonic CafeOS milliseconds, modulo ULONG with zero skipped. Publish
+ * to the guest LE word atomically; safe with concurrent readers/updaters. */
+uint32_t xr_kernel_data_update_clock(XrMemory *memory);
 void xr_kernel_data_refresh(XrMemory *memory,uint32_t physical_offset,size_t bytes);
+/* Checked contiguous RAM chunk, including a coherent tick snapshot if it
+ * overlaps the volatile export. Caller validates range and permissions. */
+void xr_kernel_data_copy_read(XrMemory *memory,uint32_t physical_offset,void *dst,size_t bytes);
 #ifdef __cplusplus
 }
 #endif

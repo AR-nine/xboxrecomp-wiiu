@@ -114,6 +114,7 @@ XrXbeStatus xr_xbe_load(FILE *f,XrMemory *mem,XrXbeImage *out,XrXbeDiagnostic *d
     }
     OSInitMutex(&backing.lock);backing.owner=mem;backing.bytes=stage;backing.sections=sections;backing.table=table;backing.count=count;
     stage=NULL;sections=NULL;
+    xr_kernel_data_update_clock(mem);
     *out=x;
 done:
     if(st!=XR_XBE_OK){xr_thread_guest_destroy(&x.initial_thread);xr_pages_destroy(x.pages);if(copied)memset(xr_ram_span(mem,BASE,size),0,size);}

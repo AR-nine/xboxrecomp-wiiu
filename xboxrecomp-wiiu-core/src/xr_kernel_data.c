@@ -33,7 +33,7 @@ void xr_kernel_data_init(XrMemory *m){
     uint8_t *p=region(m);memset(p,0,XR_KERNEL_DATA_BYTES);
     m->kernel_data_mask=0;m->kernel_start_ns=xr_monotonic_ns();
     for(unsigned i=0;i<sizeof entries/sizeof *entries;i++)if(entries[i].mode==DEFAULT)m->kernel_data_mask|=UINT32_C(1)<<i;
-    /* Virtual profile: no physical cache partition model; one millisecond
+    /* Virtual profile: three logical cache partitions (shared VFS backing); one millisecond
      * clock; no incoming launch payload; synthetic, documented retail
      * compatibility metadata, not information from real console hardware. */
     /* Opaque type descriptors for the supported event/file object classes.
@@ -41,9 +41,10 @@ void xr_kernel_data_init(XrMemory *m){
     put32(p+0x000,XR_KERNEL_DATA_BASE+0x980);put32(p+0x980,0x45564e54);
     put32(p+0x040,XR_KERNEL_DATA_BASE+0x990);put32(p+0x990,0x46494c45);
     put32(p+0x070,XR_KERNEL_DATA_BASE+0x9a0);put32(p+0x9a0,0x54485244);
-    put32(p+0x010,0);
+    put32(p+0x010,3); /* HalDiskCachePartitionCount: X/Y/Z */
     string_data(m,0x020,MODEL_BUFFER,64,"XR VIRTUAL DISK");
     string_data(m,0x030,SERIAL_BUFFER,64,"XR0000000000");
+    xr_kernel_data_update_clock(m);
     put32(p+0x054,10000);
     put32(p+0x060,0);
     put32(p+0x090,0);p[0x094]=0xa1;p[0x095]=0xb1;
@@ -65,12 +66,41 @@ bool xr_kernel_data_supply(XrMemory *m,unsigned ordinal,const void *bytes,size_t
     const uint8_t *key=bytes;uint8_t nonzero=0;for(size_t j=0;j<n;j++)nonzero|=key[j];if(!nonzero)return false;
     memcpy(region(m)+entries[i].offset,bytes,n);m->kernel_data_mask|=UINT32_C(1)<<(unsigned)i;return true;
 }
+static uint32_t *tick_word(XrMemory *m){return (uint32_t *)(void *)(region(m)+TICK_OFFSET);}
+uint32_t xr_kernel_data_update_clock(XrMemory *m){
+    if(!m||!m->ram)return 0;
+    uint32_t *word=tick_word(m);
+    /* OSGetSystemTime (via xr_monotonic_ns), like GetTickCount, is a
+     * monotonic uptime source rather than the adjustable calendar clock.
+     * Convert before truncating to ULONG; skip zero on startup and wrap. */
+    uint32_t prior=__atomic_load_n(word,__ATOMIC_RELAXED);
+    for(;;){
+        uint32_t ms=(uint32_t)(xr_monotonic_ns()/UINT64_C(1000000));
+        if(!ms)ms=1;
+        uint32_t encoded=__builtin_bswap32(ms);
+        if(prior==encoded||__atomic_compare_exchange_n(word,&prior,encoded,false,__ATOMIC_RELAXED,__ATOMIC_RELAXED))return ms;
+        /* Another core published after our sample. Re-sample instead of
+         * overwriting their newer tick with a stale one. */
+    }
+}
+static bool overlaps_tick(uint32_t off,size_t n){
+    const uint32_t tick=XR_KERNEL_DATA_BASE+TICK_OFFSET;
+    return n&&off<=tick+3&&(uint64_t)off+n>tick;
+}
 void xr_kernel_data_refresh(XrMemory *m,uint32_t off,size_t n){
-    uint32_t tick=XR_KERNEL_DATA_BASE+TICK_OFFSET;
-    if(!m||!m->ram||!n||off>tick+3||(uint64_t)off+n<=tick)return;
-    uint32_t ms=(uint32_t)((xr_monotonic_ns()-m->kernel_start_ns)/1000000u);
-    /* Aligned single-word store preserves LE layout on big-endian Wii U. */
-    __atomic_store_n((uint32_t *)(void *)(m->ram+tick),__builtin_bswap32(ms),__ATOMIC_RELAXED);
+    if(overlaps_tick(off,n))xr_kernel_data_update_clock(m);
+}
+void xr_kernel_data_copy_read(XrMemory *m,uint32_t off,void *dst,size_t n){
+    if(!overlaps_tick(off,n)){memcpy(dst,m->ram+off,n);return;}
+    /* A plain memcpy of the volatile word can tear across a CPU1 update.
+     * Split out the overlapping bytes from one aligned atomic snapshot. */
+    const uint32_t tick=XR_KERNEL_DATA_BASE+TICK_OFFSET;
+    uint8_t *out=dst;
+    if(off<tick){size_t prefix=tick-off;memcpy(out,m->ram+off,prefix);out+=prefix;off+=prefix;n-=prefix;}
+    uint32_t snapshot=__builtin_bswap32(xr_kernel_data_update_clock(m));
+    size_t part=tick+4-off;if(part>n)part=n;
+    memcpy(out,(const uint8_t *)&snapshot+(off-tick),part);
+    if(n>part)memcpy(out+part,m->ram+off+part,n-part);
 }
 uint32_t xr_kernel_data_type(const XrMemory *m,unsigned ordinal){
     if(!xr_kernel_data_address(m,ordinal))return 0;

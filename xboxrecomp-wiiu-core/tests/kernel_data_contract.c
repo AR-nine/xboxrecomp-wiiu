@@ -22,14 +22,37 @@ static uint64_t load(XrMemory *m,uint32_t a,unsigned n){uint64_t v=0;CHECK(xr_gu
 static void string_desc(XrMemory *m,uint32_t a,uint32_t p,unsigned len,unsigned cap){
     CHECK(xr_guest_store(m,a,2,len)&&xr_guest_store(m,a+2,2,cap)&&xr_guest_store(m,a+4,4,p));
 }
+static uint32_t raw_tick(XrMemory *m,uint32_t a){return __builtin_bswap32(__atomic_load_n((uint32_t *)(void *)(m->ram+a),__ATOMIC_RELAXED));}
+static bool tick_forward(uint32_t a,uint32_t b){return a&&b&&(uint32_t)(b-a)<0x80000000u;}
+static int tick_reader(void *arg){
+    XrMemory *m=arg;uint32_t a=xr_kernel_data_address(m,156),prev=0;uint64_t v=0;
+    uint64_t start=xr_monotonic_ns();
+    do{if(!xr_guest_load(m,a|0x80000000u,4,&v)||!v||(prev&&!tick_forward(prev,(uint32_t)v)))return 1;prev=(uint32_t)v;}
+    while(xr_monotonic_ns()-start<UINT64_C(20000000));return 0;
+}
 static void data_tests(XrMemory *m){
     uint32_t tick=xr_kernel_data_address(m,156),ver=xr_kernel_data_address(m,324),image=xr_kernel_data_address(m,326);
     CHECK(tick>=XR_KERNEL_DATA_BASE&&ver>=XR_KERNEL_DATA_BASE&&image>=XR_KERNEL_DATA_BASE);
     CHECK(xr_kernel_data_address(m,323)==0&&xr_kernel_data_address(m,16)!=0&&xr_kernel_data_address(m,357)==XR_KERNEL_DATA_BASE+0x400);
     CHECK(!xr_import_supported(156)&&!xr_import_supported(324));
     CHECK(load(m,xr_kernel_data_address(m,357)+0x28,4)==XR_KERNEL_DATA_BASE+0x428&&load(m,xr_kernel_data_address(m,357)+0x2c,4)==XR_KERNEL_DATA_BASE+0x428);
-    uint64_t before=load(m,tick,4);xr_sleep_ns(5000000);CHECK(load(m,tick,4)>before);
-    CHECK(load(m,ver,2)==1&&load(m,ver+4,2)==5849);
+    CHECK(raw_tick(m,tick)!=0); /* init, before the first lazy read */
+    uint32_t before=(uint32_t)load(m,tick,4);xr_sleep_ns(5000000);
+    uint32_t after=(uint32_t)load(m,tick,4);CHECK(tick_forward(before,after)&&before!=after);
+    uint32_t published=raw_tick(m,tick);xr_sleep_ns(5000000);
+    uint32_t update=xr_kernel_data_update_clock(m);CHECK(tick_forward(published,update)&&published!=update&&raw_tick(m,tick)==update);
+    uint32_t alias=(uint32_t)load(m,tick|0x80000000u,4);CHECK(tick_forward(update,alias));
+    CHECK(tick_forward(alias,(uint32_t)load(m,tick+XR_RAM_BYTES,4)));
+    uint64_t combined=load(m,tick,8);CHECK((uint32_t)combined!=0&&(combined>>32)==10000);
+    uint8_t partial[6];CHECK(xr_memory_read(m,tick+2,partial,sizeof partial)&&partial[2]==0x10&&partial[3]==0x27&&partial[4]==0&&partial[5]==0);
+    XrThread *reader=xr_thread_start_affinity(tick_reader,m,65536,16,OS_THREAD_ATTRIB_AFFINITY_CPU2);CHECK(reader!=NULL);
+    uint64_t start=xr_monotonic_ns();while(xr_monotonic_ns()-start<UINT64_C(20000000))xr_kernel_data_update_clock(m);
+    int code=1;if(reader)CHECK(xr_thread_join(&reader,&code)&&code==0);
+    CHECK(load(m,xr_kernel_data_address(m,40),4)==3);
+    CHECK(load(m,xr_kernel_data_address(m,157),4)==10000);
+    uint32_t hw=xr_kernel_data_address(m,322);CHECK(load(m,hw,4)==0&&load(m,hw+4,1)==0xa1&&load(m,hw+5,1)==0xb1);
+    CHECK(load(m,ver,2)==1&&load(m,ver+2,2)==0&&load(m,ver+4,2)==5849&&load(m,ver+6,2)==0);
+    CHECK(load(m,xr_kernel_data_address(m,164),4)==0&&load(m,xr_kernel_data_address(m,356),4)==0);
     CHECK(xr_kernel_data_set_image_path(m,"D:\\contract.xbe"));
     CHECK(load(m,image,2)==15&&load(m,image+2,2)==16);
     uint32_t buf=(uint32_t)load(m,image+4,4);CHECK(!strcmp(xr_ram_span(m,buf,16),"D:\\contract.xbe"));
@@ -41,6 +64,9 @@ static void data_tests(XrMemory *m){
     CHECK(xr_kernel_data_supply(m,323,sample,sizeof sample));
     CHECK(xr_thunks_bind(m,0x2500,3));
     CHECK(load(m,0x2500,4)==tick&&load(m,0x2504,4)==0xfe0001fc&&load(m,0x2508,4)==xr_kernel_data_address(m,323));
+    CHECK(load(m,(uint32_t)load(m,0x2500,4),4)!=0);
+    CHECK(xr_guest_store(m,0x2510,4,0x80000028)&&xr_thunks_bind(m,0x2510,1));
+    CHECK(load(m,(uint32_t)load(m,0x2510,4),4)==3);
     CHECK(!memcmp(xr_ram_span(m,xr_kernel_data_address(m,323),16),sample,16));
 }
 static void key_file_tests(XrImports *r,const char *root){
