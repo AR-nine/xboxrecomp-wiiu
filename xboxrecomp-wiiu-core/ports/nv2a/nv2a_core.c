@@ -644,13 +644,31 @@ void pgraph_method(NV2AState *d, uint32_t subchannel,
  * Full PFIFO with push buffer processing comes in Phase 2-3.
  * ============================================================ */
 
+/* The subset drains DMA synchronously under the PFIFO lock. Outstanding
+ * GET/PUT work (including blocked work) must not look like a drained FIFO.
+ * STATE and the low-water marks are status, not guest-writable controls. */
+static bool pfifo_dma_idle(const NV2AState *d)
+{
+    return d->pfifo.regs[NV_PFIFO_CACHE1_DMA_GET] ==
+           d->pfifo.regs[NV_PFIFO_CACHE1_DMA_PUT];
+}
+
 uint64_t pfifo_read(void *opaque, hwaddr addr, unsigned int size)
 {
     NV2AState *d = (NV2AState *)opaque;
 
     uint64_t r = 0;
     switch (addr) {
-    case NV_PFIFO_CACHE1_STATUS:r=d->pfifo.regs[NV_PFIFO_CACHE1_DMA_GET]==d->pfifo.regs[NV_PFIFO_CACHE1_DMA_PUT]?NV_PFIFO_CACHE1_STATUS_LOW_MARK:0;break;
+    case NV_PFIFO_CACHE1_STATUS:
+        r = pfifo_dma_idle(d) ? NV_PFIFO_CACHE1_STATUS_LOW_MARK : 0;
+        break;
+    case NV_PFIFO_RUNOUT_STATUS:
+        r = pfifo_dma_idle(d) ? NV_PFIFO_RUNOUT_STATUS_LOW_MARK : 0;
+        break;
+    case NV_PFIFO_CACHE1_DMA_PUSH:
+        r = d->pfifo.regs[addr] & ~NV_PFIFO_CACHE1_DMA_PUSH_STATE;
+        if (!pfifo_dma_idle(d)) r |= NV_PFIFO_CACHE1_DMA_PUSH_STATE;
+        break;
     case NV_PFIFO_INTR_0:
         r = d->pfifo.pending_interrupts;
         break;
@@ -673,7 +691,12 @@ void pfifo_write(void *opaque, hwaddr addr, uint64_t val, unsigned int size)
     nv2a_reg_log_write(NV_PFIFO, addr, size, val);
 
     switch (addr) {
-    case NV_PFIFO_CACHE1_STATUS:break;
+    case NV_PFIFO_CACHE1_STATUS:
+    case NV_PFIFO_RUNOUT_STATUS:
+        break;
+    case NV_PFIFO_CACHE1_DMA_PUSH:
+        d->pfifo.regs[addr] = (uint32_t)val & ~NV_PFIFO_CACHE1_DMA_PUSH_STATE;
+        break;
     case NV_PFIFO_INTR_0:
         d->pfifo.pending_interrupts &= ~val;
         nv2a_update_irq(d);

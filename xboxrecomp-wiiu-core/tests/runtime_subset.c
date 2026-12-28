@@ -94,6 +94,8 @@ int main(void){WHBProcInit();if(!WHBMountSdCard()){WHBProcShutdown();return 2;}
         CHECK(xr_guest_load(&mem,0xfd680504,4,&v)&&v==0xef22aa44&&xr_guest_load(&mem,0xfd680508,1,&v)&&v==0xbe);
         CHECK(xr_guest_store(&mem,0xfd6805f0,4,0x12345678)&&xr_guest_load(&mem,0xfd6805f1,2,&v)&&v==0x3456);
         CHECK(xr_guest_load(&mem,0xfd003214,1,&v)&&v==0x10&&xr_guest_load(&mem,0xfd003214,2,&v)&&v==0x10);
+        CHECK(xr_guest_load(&mem,0xfd002400,1,&v)&&v==0x10);
+        CHECK(xr_guest_load(&mem,0xfd003220,1,&v)&&!(v&0x10));
         CHECK(xr_guest_store(&mem,0xfd003228,4,0x00112233)&&xr_guest_store(&mem,0xfd003229,1,0x77)&&xr_guest_load(&mem,0xfd003228,4,&v)&&v==0x00117733);
         CHECK(xr_guest_store(&mem,0xfd003228,4,0));
         CHECK(xr_guest_load(&mem,0xfd009400,4,&v));uint64_t t0=v;xr_sleep_ns(2000000);
@@ -174,10 +176,30 @@ int main(void){WHBProcInit();if(!WHBMountSdCard()){WHBProcShutdown();return 2;}
         xbox_SpinWait(0x11000);
         CHECK(xr_guest_store(&mem,alias+0x800040,4,phys+8)&&xr_guest_load(&mem,alias+0x800044,4,&v)&&v==phys+8&&!xr_pb_faulted());
         CHECK(xr_guest_load(&mem,0xfd003240,4,&v)&&v==phys+8&&xr_guest_load(&mem,0xfd003244,4,&v)&&v==phys+8);
+        /* BlockUntilIdle polls two low-water marks and the DMA push
+         * state. A guest write to STATE cannot make an idle FIFO busy. */
+        CHECK(xr_guest_store(&mem,0xfd003220,4,0x11));
+        CHECK(xr_guest_load(&mem,0xfd003214,1,&v)&&v==0x10);
+        CHECK(xr_guest_load(&mem,0xfd002400,1,&v)&&v==0x10);
+        CHECK(xr_guest_load(&mem,0xfd003220,1,&v)&&v==1);
+        CHECK(xr_guest_load(&mem,0xfd003220,4,&v)&&v==1);
+        CHECK(xr_guest_store(&mem,0xfd003220,1,0x10)&&xr_guest_load(&mem,0xfd003220,4,&v)&&v==0);
+        CHECK(xr_guest_store(&mem,0xfd003220,1,0x11)&&xr_guest_load(&mem,0xfd003220,4,&v)&&v==1);
+        CHECK(xr_guest_store(&mem,0xfd003214,4,0)&&xr_guest_store(&mem,0xfd002400,4,0));
+        CHECK(xr_guest_load(&mem,0xfd003214,4,&v)&&v==0x10);
+        CHECK(xr_guest_load(&mem,0xfd002400,4,&v)&&v==0x10);
         /* Explicitly disabled PUSH0 must block, then resume when enabled. */
         CHECK(xr_guest_store(&mem,phys+8,4,(1u<<18)|0x204)&&xr_guest_store(&mem,phys+12,4,480u<<16));
         CHECK(xr_guest_store(&mem,0xfd003200,4,0)&&xr_guest_store(&mem,0xfd800040,4,phys+16)&&xr_guest_load(&mem,0xfd800044,4,&v)&&v==phys+8);
+        CHECK(xr_guest_load(&mem,0xfd003214,1,&v)&&!(v&0x10));
+        CHECK(xr_guest_load(&mem,0xfd002400,1,&v)&&!(v&0x10));
+        CHECK(xr_guest_load(&mem,0xfd003220,1,&v)&&v==0x11);
         CHECK(xr_guest_store(&mem,0xfd003200,4,1)&&xr_guest_load(&mem,0xfd800044,4,&v)&&v==phys+16);
+        uint64_t idle_cache=0,idle_runout=0,idle_push=0;
+        CHECK(xr_guest_load(&mem,0xfd003214,1,&idle_cache)&&idle_cache==0x10);
+        CHECK(xr_guest_load(&mem,0xfd002400,1,&idle_runout)&&idle_runout==0x10);
+        CHECK(xr_guest_load(&mem,0xfd003220,1,&idle_push)&&idle_push==1);
+        if(report)fprintf(report,"pfifo_idle_cache1=%08x pfifo_idle_runout=%08x pfifo_idle_dma_push=%08x\n",(uint32_t)idle_cache,(uint32_t)idle_runout,(uint32_t)idle_push);
         /* Identity linear descriptor and absolute branch in the same allocation. */
         CHECK(xr_guest_store(&mem,0xfd700000,4,2)&&xr_guest_store(&mem,0xfd700004,4,XR_RAM_BYTES-1)&&xr_guest_store(&mem,0xfd700008,4,0));
         CHECK(xr_guest_store(&mem,phys+16,4,(phys+24)|1)&&xr_guest_store(&mem,phys+24,4,(1u<<18)|0x208)&&xr_guest_store(&mem,phys+28,4,0x20));

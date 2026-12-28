@@ -1016,3 +1016,18 @@ within the same frame, subsequent polling and background tick relatch.
 
 Verified Cemu 2.6: 6437/6437 checks, 11/11 suites; NV2A runtime 233/233.
 PMC VBlank pending/ack/next: 01000000 / 00000000 / 01000000.
+
+### PFIFO DMA idle status
+
+The synchronous PFIFO subset derives CACHE1_STATUS (FD003214) and
+RUNOUT_STATUS (FD002400) low-water marks from DMA GET == PUT. CACHE1_DMA_PUSH
+(FD003220) preserves ACCESS and other control bits but masks guest-written
+STATE (bit 4); reads report it only while DMA work is outstanding. Blocked
+or rejected work remains pending rather than fabricating completion.
+Once a valid kick drains the stream, the three guest byte reads are
+10 / 10 / 01 with ACCESS enabled. This is a conservative synchronous
+approximation, not cycle-accurate emulation of hardware FIFO occupancy.
+
+Cemu 2.6: 6455/6455 checks across 11 independent suites, including
+251/251 NV2A runtime checks (initial idle, 32-bit and 8-bit DMA_PUSH writes,
+read-only status, blocked work and successful drain).
