@@ -1239,3 +1239,8 @@ Cemu 2.6: 7301/7301 checks, all eleven suites.
 
 Correct XDK pseudo-root -3 for DOS-device paths, keep legacy -2 with explicit drive syntax, retain named-object root -2. Test lowercase U root and dollar path through -3.
 Cemu 2.6: 7313/7313 checks, all eleven suites.
+
+### WC bring-up iteration 8
+
+Port upstream VP configuration methods, SGE and SSL guest DMA tables, voice descriptor masked writes and HRTF coefficient storage. Log undocumented 0x2A0-0x2B0 setup register effects as unmodeled, retain their values only. Voice playback methods remain explicit failures.
+Cemu 2.6: 7320/7320 checks, all eleven suites.

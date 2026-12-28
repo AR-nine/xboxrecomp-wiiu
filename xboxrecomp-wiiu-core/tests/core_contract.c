@@ -41,6 +41,13 @@ int main(void){WHBProcInit();unsigned checks=0,fail=0;
             xr_sleep_ns(2000000);CHECK(xr_guest_load(&m,XR_APU_BASE+0x200c,4,&v)&&(uint32_t)v-clock>0);
             CHECK(xr_guest_load(&m,XR_APU_BASE+0x20010,4,&v)&&v==0x80);
             CHECK(!xr_guest_store(&m,XR_APU_BASE+0x20304,4,1));
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x202a4,4,0xfff)&&xr_guest_load(&m,XR_APU_BASE+0x202a4,4,&v)&&v==0xfff);
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x2030,4,0x6000)&&xr_guest_store(&m,XR_APU_BASE+0x20804,4,2));
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x20808,4,0x12345)&&xr_guest_load(&m,0x6010,4,&v)&&v==0x12000);
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x20804,4,0xffffffff)&&!xr_guest_store(&m,XR_APU_BASE+0x20808,4,0x12345));
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x202c,4,0x7000)&&xr_guest_store(&m,XR_APU_BASE+0x202f8,4,1));
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x20304,4,0x12345678)&&xr_guest_load(&m,0x7084,4,&v)&&v==0x12345678);
+            CHECK(!xr_guest_store(&m,XR_APU_BASE+0x20124,4,1)); /* VOICE_ON still requires execution backend */
             xr_apu_mmio_destroy(apu);CHECK(!xr_guest_load(&m,XR_APU_BASE+0x1100,1,&v));
         }
         xr_memory_shutdown(&m);CHECK(!m.ram);}

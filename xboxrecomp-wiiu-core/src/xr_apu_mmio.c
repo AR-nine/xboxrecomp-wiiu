@@ -4,7 +4,7 @@
 #include "xr_telemetry.h"
 #include "apu_regs.h"
 #include <stdlib.h>
-struct XrApuMmio {XrMemory *m;OSMutex lock;uint32_t reg[0x80000/4];unsigned trace;};
+struct XrApuMmio {XrMemory *m;OSMutex lock;uint32_t reg[0x80000/4];unsigned trace;uint32_t hrtf[HRTF_ENTRY_COUNT][16],ssl[MCPX_HW_MAX_VOICES][2];bool voice_lock[MCPX_HW_MAX_VOICES];};
 static bool valid(uint32_t off,unsigned n){return (n==1||n==2||n==4)&&!(off&(n-1))&&off<0x80000&&n<=0x80000-off;}
 static bool rd(void *ctx,uint32_t off,unsigned n,uint64_t *v){
     XrApuMmio *a=ctx;if(!v||!valid(off,n))return false;
@@ -13,6 +13,85 @@ static bool rd(void *ctx,uint32_t off,unsigned n,uint64_t *v){
     if(base==0x20000+NV1BA0_PIO_FREE)w=0x80;
     *v=(w>>(8*(off&3)))&(UINT32_MAX>>(32-8*n));
     OSUnlockMutex(&a->lock);return true;
+}
+static bool dma_word(XrApuMmio *a,uint64_t dest,uint32_t word){
+    return dest<=XR_RAM_BYTES-4&&!(dest&3)&&xr_guest_store(a->m,(uint32_t)dest,4,word);
+}
+static bool voice_word(XrApuMmio *a,unsigned off,uint32_t mask,uint32_t value){
+    uint32_t voice=a->reg[NV_PAPU_FECV/4],base=a->reg[NV_PAPU_VPVADDR/4];
+    uint64_t address=(uint64_t)base+voice*UINT64_C(128)+off,old;
+    if(!base||voice>=MCPX_HW_MAX_VOICES||address>XR_RAM_BYTES-4||!xr_guest_load(a->m,(uint32_t)address,4,&old))return false;
+    return dma_word(a,address,((uint32_t)old&~mask)|(value&mask));
+}
+/* Port the upstream VP configuration methods, not playback/voice execution. */
+static bool vp_write(XrApuMmio *a,uint32_t m,uint32_t v){
+    uint32_t *r=a->reg,*vp=r+0x20000/4;
+    if(m>=0x2a0&&m<=0x2b0){
+        /* Undocumented setup registers: upstream ignores these writes.
+         * Retain the raw configuration and log that effects are unmodeled. */
+        if(vp[m/4]!=v)xr_telemetry_note("telemetry=apu_vp_config_unmodeled method=%04x data=%08x",m,v);
+        vp[m/4]=v;return true;
+    }
+    if(m>=NV1BA0_PIO_SET_SUBMIX_HEADROOM&&m<NV1BA0_PIO_SET_SUBMIX_HEADROOM+4*NUM_MIXBINS){vp[m/4]=v&7;return true;}
+    if(m>=NV1BA0_PIO_SET_HRIR&&m<=NV1BA0_PIO_SET_HRIR_X){
+        uint32_t index=vp[NV1BA0_PIO_SET_CURRENT_HRTF_ENTRY/4];
+        if(index>=HRTF_ENTRY_COUNT)return false;
+        a->hrtf[index][(m-NV1BA0_PIO_SET_HRIR)/4]=v;return true;
+    }
+    if(m>=NV1BA0_PIO_SET_SSL_SEGMENT_OFFSET&&m<NV1BA0_PIO_SET_SSL_SEGMENT_OFFSET+8*64){
+        uint32_t base=r[NV_PAPU_VPSSLADDR/4];
+        return base&&dma_word(a,(uint64_t)base+8ull*vp[NV1BA0_PIO_SET_CURRENT_SSL/4]+m-NV1BA0_PIO_SET_SSL_SEGMENT_OFFSET,v);
+    }
+    if(m>=NV1BA0_PIO_SET_OUTBUF_BA&&m<NV1BA0_PIO_SET_OUTBUF_BA+32){vp[m/4]=v&0x007fff00u;return true;}
+    switch(m){
+    case NV1BA0_PIO_SET_CURRENT_INBUF_SGE:
+    case NV1BA0_PIO_SET_CURRENT_OUTBUF_SGE:vp[m/4]=v;return true;
+    case NV1BA0_PIO_SET_CURRENT_INBUF_SGE_OFFSET:
+    case NV1BA0_PIO_SET_CURRENT_OUTBUF_SGE_OFFSET:{
+        uint32_t index=vp[(m==NV1BA0_PIO_SET_CURRENT_INBUF_SGE_OFFSET?NV1BA0_PIO_SET_CURRENT_INBUF_SGE:NV1BA0_PIO_SET_CURRENT_OUTBUF_SGE)/4],base=r[NV_PAPU_VPSGEADDR/4];
+        return base&&dma_word(a,(uint64_t)base+8ull*index,v&0xfffff000u);
+    }
+    case NV1BA0_PIO_SET_CURRENT_SSL:
+        if((v&63)||v>=MCPX_HW_MAX_SSL_PRDS*NV_PSGE_SIZE)return false;
+        vp[m/4]=v;return true;
+    case NV1BA0_PIO_SET_CONTEXT_DMA_NOTIFY:
+    case NV1BA0_PIO_SET_CURRENT_SSL_CONTEXT_DMA:vp[m/4]=v;return true;
+    case NV1BA0_PIO_SET_CURRENT_HRTF_ENTRY:
+        if((v&0xffff)>=HRTF_ENTRY_COUNT)return false;
+        vp[m/4]=v&0xffff;return true;
+    case NV1BA0_PIO_SET_HRTF_HEADROOM:vp[m/4]=v&7;return true;
+    case NV1BA0_PIO_SET_HRTF_SUBMIXES:vp[m/4]=v&0x1f1f1f1f;return true;
+    case NV1BA0_PIO_SET_CURRENT_VOICE:
+        if(v>=MCPX_HW_MAX_VOICES)return false;
+        r[NV_PAPU_FECV/4]=v;return true;
+    case NV1BA0_PIO_SET_ANTECEDENT_VOICE:r[NV_PAPU_FEAV/4]=v;return true;
+    case NV1BA0_PIO_VOICE_LOCK:
+        if(r[NV_PAPU_FECV/4]>=MCPX_HW_MAX_VOICES)return false;
+        a->voice_lock[r[NV_PAPU_FECV/4]]=(v&1)!=0;return true;
+    case NV1BA0_PIO_SET_VOICE_SSL_A:case NV1BA0_PIO_SET_VOICE_SSL_B:
+        if(r[NV_PAPU_FECV/4]>=MCPX_HW_MAX_VOICES)return false;
+        a->ssl[r[NV_PAPU_FECV/4]][m==NV1BA0_PIO_SET_VOICE_SSL_B]=v;return true;
+    case NV1BA0_PIO_SET_VOICE_CFG_VBIN:return voice_word(a,NV_PAVS_VOICE_CFG_VBIN,UINT32_MAX,v);
+    case NV1BA0_PIO_SET_VOICE_CFG_FMT:return voice_word(a,NV_PAVS_VOICE_CFG_FMT,UINT32_MAX,v);
+    case NV1BA0_PIO_SET_VOICE_CFG_ENV0:return voice_word(a,NV_PAVS_VOICE_CFG_ENV0,UINT32_MAX,v);
+    case NV1BA0_PIO_SET_VOICE_CFG_ENVA:return voice_word(a,NV_PAVS_VOICE_CFG_ENVA,UINT32_MAX,v);
+    case NV1BA0_PIO_SET_VOICE_CFG_ENV1:return voice_word(a,NV_PAVS_VOICE_CFG_ENV1,UINT32_MAX,v);
+    case NV1BA0_PIO_SET_VOICE_CFG_ENVF:return voice_word(a,NV_PAVS_VOICE_CFG_ENVF,UINT32_MAX,v);
+    case NV1BA0_PIO_SET_VOICE_CFG_MISC:return voice_word(a,NV_PAVS_VOICE_CFG_MISC,UINT32_MAX,v);
+    case NV1BA0_PIO_SET_VOICE_TAR_HRTF:return voice_word(a,NV_PAVS_VOICE_CFG_HRTF_TARGET,0xffff,v);
+    case NV1BA0_PIO_SET_VOICE_TAR_VOLA:return voice_word(a,NV_PAVS_VOICE_TAR_VOLA,UINT32_MAX,v);
+    case NV1BA0_PIO_SET_VOICE_TAR_VOLB:return voice_word(a,NV_PAVS_VOICE_TAR_VOLB,UINT32_MAX,v);
+    case NV1BA0_PIO_SET_VOICE_TAR_VOLC:return voice_word(a,NV_PAVS_VOICE_TAR_VOLC,UINT32_MAX,v);
+    case NV1BA0_PIO_SET_VOICE_LFO_ENV:return voice_word(a,NV_PAVS_VOICE_TAR_LFO_ENV,UINT32_MAX,v);
+    case NV1BA0_PIO_SET_VOICE_TAR_FCA:return voice_word(a,NV_PAVS_VOICE_TAR_FCA,UINT32_MAX,v);
+    case NV1BA0_PIO_SET_VOICE_TAR_FCB:return voice_word(a,NV_PAVS_VOICE_TAR_FCB,UINT32_MAX,v);
+    case NV1BA0_PIO_SET_VOICE_TAR_PITCH:return voice_word(a,NV_PAVS_VOICE_TAR_PITCH_LINK,0xffff0000u,v);
+    case NV1BA0_PIO_SET_VOICE_CFG_BUF_BASE:return voice_word(a,NV_PAVS_VOICE_CUR_PSL_START,0x00ffffff,v);
+    case NV1BA0_PIO_SET_VOICE_CFG_BUF_LBO:return voice_word(a,NV_PAVS_VOICE_CUR_PSH_SAMPLE,0x00ffffff,v);
+    case NV1BA0_PIO_SET_VOICE_BUF_CBO:return voice_word(a,NV_PAVS_VOICE_PAR_OFFSET,0x00ffffff,v);
+    case NV1BA0_PIO_SET_VOICE_CFG_BUF_EBO:return voice_word(a,NV_PAVS_VOICE_PAR_NEXT,0x00ffffff,v);
+    default:return false;
+    }
 }
 static bool wr(void *ctx,uint32_t off,unsigned n,uint64_t value){
     XrApuMmio *a=ctx;if(!valid(off,n))return false;
@@ -27,8 +106,10 @@ static bool wr(void *ctx,uint32_t off,unsigned n,uint64_t value){
         ok=dest<XR_RAM_BYTES&&xr_guest_store(a->m,dest,4,word);
         if(ok)a->reg[base/4]=word;
     }else if(base>=0x20000&&base<0x30000){
-        xr_telemetry_note("telemetry=apu_vp_unsupported off=%05x data=%08x",off,word);
-        ok=false;
+        a->reg[NV_PAPU_FEDECMETH/4]=base-0x20000;
+        a->reg[NV_PAPU_FEDECPARAM/4]=word;
+        ok=n==4&&vp_write(a,base-0x20000,word);
+        if(!ok)xr_telemetry_note("telemetry=apu_vp_unsupported off=%05x data=%08x",off,word);
     }else a->reg[base/4]=word; /* configuration and GP/EP upload storage only */
     OSUnlockMutex(&a->lock);return ok;
 }
