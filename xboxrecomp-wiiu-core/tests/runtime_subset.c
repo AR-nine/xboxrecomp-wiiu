@@ -261,6 +261,9 @@ static void object_setup_test(XrMemory *mem,XrGuestPages *pages,const char *root
     CHECK(xr_nv2a_method(gpu,0,0x368,0x12345678u)&&xf->stencil_ref==0x78);
     CHECK(xr_nv2a_method(gpu,0,0x340,0xffffffffu)&&xf->atest_ref==0xff);
     CHECK(xr_nv2a_method(gpu,0,0x36c,0x87654321u)&&xf->stencil_rmask==0x21);
+    CHECK(xr_nv2a_method(gpu,0,0x9f8,4)&&xr_pb_method_state(0,0x9f8,&stored)&&stored==4);
+    CHECK(!xr_nv2a_method(gpu,0,0x9f8,0x100)&&xr_pb_method_state(0,0x9f8,&stored)&&stored==4);
+    CHECK(xr_nv2a_method(gpu,0,0x9f8,0xf)&&xr_pb_method_state(0,0x9f8,&stored)&&stored==0xf);
     /* No accepting nonexistent handles, unimplemented class methods, or
      * out-of-range semaphore writes. Preserve previous state on rejection. */
     CHECK(!xr_nv2a_method(gpu,0,0,0x1234)&&xr_pb_subchannel_object(0,&obj)&&obj.klass==0x97);

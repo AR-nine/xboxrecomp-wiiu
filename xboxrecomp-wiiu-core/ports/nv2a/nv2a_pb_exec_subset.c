@@ -341,6 +341,10 @@ static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
     case 0x29c:v.fog_mode=p;return true;
     case 0x2a0:v.fog_gen=p;return true;
     case 0x2a8:v.fog_color=p;return true;
+    /* NV097_SET_SWATH_WIDTH controls raster scheduling, not the logical
+     * primitives. Keep the selector in method state; GX2 tiles internally.
+     * Restrict to the small encoded width field, not an arbitrary word. */
+    case 0x9f8:return p<=4||p==0xf;
     /* Kelvin edge flag (0x16bc): retain the boolean state. The filled
      * triangle subset has no edge-mask implementation; a disabled edge
      * therefore remains deferred rather than silently rendering it. */

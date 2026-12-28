@@ -1167,3 +1167,8 @@ Cemu 2.6: 7178/7178 checks, all eleven suites.
 
 Match upstream stencil read/write mask, stencil reference and alpha reference low-byte semantics. Accept full 32-bit method words and retain raw state; stencil drawing remains unsupported.
 Cemu 2.6: 7183/7183 checks, all eleven suites.
+
+### Second-buffer bring-up iteration 2
+
+Recognize NV097_SET_SWATH_WIDTH 0x09F8 as a raster scheduling hint; retain a bounded selector without pretending to emulate physical NV2A tiling. Register identification cross-checked against xemu issue 702; selector range is conservative.
+Cemu 2.6: 7186/7186 checks, all eleven suites.
