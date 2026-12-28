@@ -195,12 +195,13 @@ void xr_telemetry_unimpl(uint32_t va,const char *text){
 void xr_telemetry_nv_method(uint32_t sub,uint32_t klass,uint32_t method,uint32_t data,bool ok,bool unknown){
     if(!xr_telemetry_active())return;
     OSLockMutex(&lock);
+    bool first_rejected=!ok&&!s.has_rejected;
     if(ok)s.nv_ok++;else{
         s.nv_fail++;
         if(!s.has_rejected){s.has_rejected=true;s.first_rejected=method;s.first_sub=sub;s.first_data=data;}
         if(unknown&&!s.has_unknown){s.has_unknown=true;s.first_unknown=method;line("telemetry=nv2a_first_unsupported sub=%u method=%04" PRIx32 " data=%08" PRIx32 " class=%04" PRIx32,sub,method,data,klass);}
     }
-    if(first(ok?NV_OK:NV_FAIL,((uint64_t)klass<<32)|((uint64_t)sub<<16)|method))line("telemetry=nv2a_method accepted=%u sub=%u method=%04" PRIx32 " data=%08" PRIx32 " unknown=%u class=%04" PRIx32,(unsigned)ok,sub,method,data,(unsigned)unknown,klass);
+    if(first_rejected||first(ok?NV_OK:NV_FAIL,((uint64_t)klass<<32)|((uint64_t)sub<<16)|method))line("telemetry=nv2a_method accepted=%u sub=%u method=%04" PRIx32 " data=%08" PRIx32 " unknown=%u class=%04" PRIx32,(unsigned)ok,sub,method,data,(unsigned)unknown,klass);
     OSUnlockMutex(&lock);
 }
 void xr_telemetry_nv_walk(unsigned result,uint32_t words){

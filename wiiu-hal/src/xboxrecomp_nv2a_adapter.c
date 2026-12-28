@@ -68,8 +68,12 @@ static Rc classify(const struct nv2a_pb_vsh *v,bool tex){
 static bool clamp_mode(unsigned mode,GX2TexClampMode *out){
     switch(mode){case 1:*out=GX2_TEX_CLAMP_MODE_WRAP;return true;case 2:*out=GX2_TEX_CLAMP_MODE_MIRROR;return true;case 3:*out=GX2_TEX_CLAMP_MODE_CLAMP;return true;default:return false;}
 }
+static bool packed_font(uint32_t f){switch(f){
+    case 0x00:case 0x13:case 0x19:case 0x1f:case 0x02:case 0x04:case 0x05:
+    case 0x1a:case 0x10:case 0x11:case 0x1d:case 0x20:return true;
+    default:return false;}}
 static bool texture(Cmd *c,const Texture *t,bool opaque){
-    HalTexFormat fmt;bool morton=false;switch(t->color){case 0x06:case 0x0b:fmt=HAL_TEX_BGRA8;morton=true;break;case 0x12:case 0x1e:fmt=HAL_TEX_BGRA8;break;case 0x0c:fmt=HAL_TEX_BC1;break;case 0x0e:fmt=HAL_TEX_BC2;break;case 0x0f:fmt=HAL_TEX_BC3;break;case 0x24:case 0x25:fmt=HAL_TEX_RGBA8;c->yuv=true;break;default:return false;}
+    HalTexFormat fmt;bool morton=false;switch(t->color){case 0x06:case 0x0b:fmt=HAL_TEX_BGRA8;morton=true;break;case 0x12:case 0x1e:fmt=HAL_TEX_BGRA8;break;case 0x0c:fmt=HAL_TEX_BC1;break;case 0x0e:fmt=HAL_TEX_BC2;break;case 0x0f:fmt=HAL_TEX_BC3;break;case 0x24:case 0x25:fmt=HAL_TEX_RGBA8;c->yuv=true;break;default:if(!packed_font(t->color))return false;fmt=HAL_TEX_RGBA8;morton=nv2a_tex_size_from_format(t->color)!=0;break;}
     HalTexLayout lay;if(t->face_stride||!clamp_mode(t->addr_u,&c->clamp_u)||!clamp_mode(t->addr_v,&c->clamp_v)||nv2a_tex_filter_mip(t->filter)||nv2a_tex_signed_mask(t->filter)||!hal_tex_layout(fmt,t->width,t->height,&lay))return false;
     if(t->color==0x0b){
         /* P8 indices and expanded BGRA pixels have identical Morton order.
@@ -85,6 +89,21 @@ static bool texture(Cmd *c,const Texture *t,bool opaque){
             else{dst[0]=255;dst[1]=0;dst[2]=255;dst[3]=255;} /* upstream invalid-palette sentinel */
         }free(indices);
         c->mip=(HalTexMipLevel){{fmt,t->width,t->height,c->tex,count*4,0},true};
+        unsigned min=(t->filter>>16)&63,mag=(t->filter>>24)&15;c->filtered=min==2||min==4||min==6||mag==2;return true;
+    }
+    if(packed_font(t->color)){
+        uint32_t lin=nv2a_tex_linear_twin(t->color),bpp=nv2a_tex_texel_bytes(lin);
+        size_t packed=(size_t)t->width*bpp,pitch=morton?packed:t->pitch;
+        if(!bpp||pitch<packed||pitch>BUDGET||t->height>BUDGET/pitch||lay.rows>BUDGET/lay.row_bytes||lay.rows*lay.row_bytes>BUDGET-a.build.bytes)return false;
+        size_t bytes=lay.rows*lay.row_bytes;c->tex=malloc(bytes);uint8_t *row=malloc(packed);
+        if(!c->tex||!row){free(row);return false;}
+        /* For swizzled inputs, expand in Morton order; GX2 upload unswizzles. */
+        for(unsigned y=0;y<t->height;y++){
+            uint64_t address=(uint64_t)t->offset+y*(uint64_t)pitch;
+            if(address>UINT32_MAX||!read_guest((uint32_t)address,row,packed)){free(row);return false;}
+            for(unsigned x=0;x<t->width;x++){uint32_t argb;if(!nv2a_tex_decode_texel(lin,row,x,NULL,0,&argb)){free(row);return false;}
+                uint8_t *out=c->tex+(size_t)y*lay.row_bytes+4*x;out[0]=argb>>16;out[1]=argb>>8;out[2]=argb;out[3]=argb>>24;}
+        }free(row);c->mip=(HalTexMipLevel){{fmt,t->width,t->height,c->tex,bytes,morton?0:lay.row_bytes},morton};
         unsigned min=(t->filter>>16)&63,mag=(t->filter>>24)&15;c->filtered=min==2||min==4||min==6||mag==2;return true;
     }
     if(c->yuv){
@@ -153,7 +172,7 @@ static void on_draw(const struct nv2a_pb_draw *d){
         /* The executor stores screen-space Z in depth units. */
         float z=p[2]/zmax;
         /* NV2A linear image coordinates are in texels, not normalized UVs. */
-        if(rc!=RC_COLOR&&(g->tex.color==0x24||g->tex.color==0x25||g->tex.color==0x12||g->tex.color==0x1e)){
+        if(rc!=RC_COLOR&&(g->tex.color==0x24||g->tex.color==0x25||g->tex.color==0x12||g->tex.color==0x1e||(packed_font(g->tex.color)&&!nv2a_tex_size_from_format(g->tex.color)))){
             uv[0]/=g->tex.width;uv[1]/=g->tex.height;
         }
         float q[10]={(2*p[0]/a.cfg.width-1)*w,(1-2*p[1]/a.cfg.height)*w,z*w,w,uv[0],uv[1],col[0],col[1],col[2],col[3]};

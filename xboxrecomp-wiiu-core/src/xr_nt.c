@@ -537,14 +537,14 @@ static XrNtStatus provision_partition0(XrNt *nt,const char *path){
 
 XrNtStatus xr_nt_create_file_shared_ex(XrNt *nt,const char *guest,unsigned access,unsigned disp,unsigned share,XrHandle *out,uint32_t *information){
     if(information)*information=0;
-    if(!nt||!out||!access||(access&~3u)||(share&~3u)||disp>XR_FILE_OVERWRITE_IF)return XR_NT_INVALID_PARAMETER;
+    if(!nt||!out||!access||(access&~7u)||(share&~7u)||disp>XR_FILE_OVERWRITE_IF)return XR_NT_INVALID_PARAMETER;
     bool may_create=disp==XR_FILE_SUPERSEDE||disp==XR_FILE_CREATE||disp==XR_FILE_OPEN_IF||disp==XR_FILE_OVERWRITE_IF;
     bool truncate=disp==XR_FILE_SUPERSEDE||disp==XR_FILE_OVERWRITE||disp==XR_FILE_OVERWRITE_IF;
     if(truncate&&!(access&XR_FILE_WRITE))return XR_NT_ACCESS_DENIED;
     char path[PATH_CAP];ResolvedMount mount;
     /* A creation-capable disposition requires a writable namespace even
      * for a read-only returned handle. CD paths never reach host mutation. */
-    XrNtStatus r=resolve_path(nt,guest,path,sizeof path,disp!=XR_FILE_OPEN||(access&XR_FILE_WRITE)!=0,&mount,true);if(r)return r;
+    XrNtStatus r=resolve_path(nt,guest,path,sizeof path,disp!=XR_FILE_OPEN||(access&(XR_FILE_WRITE|XR_FILE_DELETE))!=0,&mount,true);if(r)return r;
     if(mount.root)return XR_NT_FILE_IS_A_DIRECTORY;
     if(mount.partition0&&disp!=XR_FILE_OPEN&&disp!=XR_FILE_OPEN_IF)return XR_NT_NOT_SUPPORTED;
     Object *o=make_object(FILE_OBJECT);if(!o)return XR_NT_NO_MEMORY;
@@ -779,12 +779,12 @@ static XrNtStatus directory_open_error(const char *path,int error){
 }
 XrNtStatus xr_nt_create_directory_shared(XrNt *nt,const char *guest,unsigned access,unsigned disp,unsigned share,XrHandle *out,uint32_t *information){
     if(information)*information=0;
-    if(!nt||!out||!access||(access&~3u)||(share&~3u)||disp<XR_FILE_OPEN||disp>XR_FILE_OPEN_IF)return XR_NT_INVALID_PARAMETER;
+    if(!nt||!out||!access||(access&~7u)||(share&~7u)||disp<XR_FILE_OPEN||disp>XR_FILE_OPEN_IF)return XR_NT_INVALID_PARAMETER;
     bool create=disp!=XR_FILE_OPEN,created=false;
     char path[PATH_CAP];ResolvedMount mount;
     /* Creating a directory needs a writable namespace, not write access
      * on the returned handle (FILE_LIST_DIRECTORY alone is valid). */
-    XrNtStatus st=resolve_path(nt,guest,path,sizeof path,create||(access&XR_FILE_WRITE)!=0,&mount,true);if(st)return st;
+    XrNtStatus st=resolve_path(nt,guest,path,sizeof path,create||(access&(XR_FILE_WRITE|XR_FILE_DELETE))!=0,&mount,true);if(st)return st;
     if(mount.partition0)return XR_NT_NOT_A_DIRECTORY;
     Object *o=make_object(DIRECTORY_OBJECT);if(!o)return XR_NT_NO_MEMORY;
     o->read_only_volume=mount.drive==0;
@@ -883,7 +883,7 @@ XrNtStatus xr_nt_delete_file(XrNt *nt,const char *guest){
     struct stat st;if(stat(host,&st))return from_errno(errno);
     if(!S_ISREG(st.st_mode))return XR_NT_ACCESS_DENIED;
     OSLockMutex(&nt->lock);
-    if(!compatible_share(nt,host,4,3)){OSUnlockMutex(&nt->lock);return XR_NT_SHARING_VIOLATION;}
+    if(!compatible_share(nt,host,XR_FILE_DELETE,7)){OSUnlockMutex(&nt->lock);return XR_NT_SHARING_VIOLATION;}
     r=unlink(host)?from_errno(errno):XR_NT_OK;OSUnlockMutex(&nt->lock);return r;
 }
 /* Supported bodies are an event dispatcher header or an opaque file token.

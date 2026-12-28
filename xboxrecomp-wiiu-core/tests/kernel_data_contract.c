@@ -419,6 +419,25 @@ static void regular_create_tests(XrImports *r,const char *root){
     regular_size(&tmp,h,0);CHECK(h&&xr_nt_close(nt,h)==0&&xr_nt_delete_file(nt,path)==0);
     h=regular_call(&tmp,path,rw,0x6,3,XR_FILE_CREATE,0x60,0,XR_FILE_CREATED);
     regular_write(&tmp,h,"last",4);CHECK(h&&xr_nt_close(nt,h)==0);
+    /* SaveGame uses a non-null allocation hint and a DELETE-only directory
+     * handle; neither flag tuple should be mistaken for unsupported I/O. */
+    const char *save_dir="U:\\xr-profile",*save_meta="U:\\xr-profile\\SaveMeta.xbx";
+    XrMemory *m=tmp.memory;
+    h=directory_call(&tmp,save_dir,0x10,XR_FILE_OPEN_IF,0x21,3,0,XR_FILE_CREATED);CHECK(h&&xr_nt_close(nt,h)==0);
+    CHECK(xr_memory_write(m,0x6a00,save_meta,strlen(save_meta)));string_desc(m,0x6a40,0x6a00,strlen(save_meta),strlen(save_meta));
+    CHECK(xr_guest_store(m,0x6aa0,8,4096));
+    CHECK(call(&tmp,190,9,(uint32_t[]){0x6a60,rw,0x6a50,0x6a90,0x6aa0,4,0,3,0x22})==0&&load(m,0x6a94,4)==XR_FILE_CREATED);
+    h=load(m,0x6a60,4);regular_size(&tmp,h,0);regular_write(&tmp,h,"meta",4);CHECK(xr_nt_close(nt,h)==0);
+    CHECK(call(&tmp,190,9,(uint32_t[]){0x6a60,rw,0x6a50,0x6a90,0x6aa0,4,0,3,0x22})==0&&load(m,0x6a94,4)==XR_FILE_OPENED);
+    h=load(m,0x6a60,4);regular_read(&tmp,h,"meta",4);CHECK(xr_nt_close(nt,h)==0);
+    CHECK(xr_guest_store(m,0x6aa0,8,UINT64_MAX));CHECK(call(&tmp,190,9,(uint32_t[]){0x6a60,rw,0x6a50,0x6a90,0x6aa0,4,0,3,0x22})==XR_NT_INVALID_PARAMETER);
+    CHECK(xr_memory_write(m,0x6a00,save_dir,strlen(save_dir)));string_desc(m,0x6a40,0x6a00,strlen(save_dir),strlen(save_dir));
+    CHECK(call(&tmp,202,6,(uint32_t[]){0x6a60,0x00110000,0x6a50,0x6a90,7,0x4021})==0&&load(m,0x6a94,4)==XR_FILE_OPENED);
+    h=load(m,0x6a60,4);CHECK(h&&xr_nt_close(nt,h)==0);
+    CHECK(xr_nt_open_directory_shared(nt,save_dir,XR_FILE_READ,3,&h)==0);
+    CHECK(call(&tmp,202,6,(uint32_t[]){0x6a60,0x00110000,0x6a50,0x6a90,7,0x4021})==XR_NT_SHARING_VIOLATION);CHECK(xr_nt_close(nt,h)==0);
+    CHECK(xr_nt_delete_file(nt,save_meta)==0);snprintf(host,sizeof host,"%s/xr-profile",dirs[2]);CHECK(rmdir(host)==0);
+    if(report)fprintf(report,"save_meta_options=22 directory_options=4021 allocation_hint=validated delete_share=checked\n");
     /* Both other writeable mount roots are lazily provisioned. Read-only
      * creation never grants the resulting guest handle write permission. */
     h=regular_call(&tmp,"T:\\test.bin",ro,0x2,3,XR_FILE_CREATE,0x60,0,XR_FILE_CREATED);

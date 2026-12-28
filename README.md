@@ -750,3 +750,35 @@ Test input fixture was removed after each build, the original HAL input
 source restored byte-for-byte, and the normal RPX/WUHB rebuilt and copied
 back to the isolated SD. last_run.log contains run 71 with test input.
 User's primary Cemu profile and saves were not modified.
+
+### Save-game ABI and font/mesh draw compatibility
+
+The save-game requests in the bring-up trace used CreateOptions 0x22 and
+OpenOptions 0x4021, both already in the allowed mask. Xbox's 0x4000 is the
+free-space-query hint; backup intent is 0x800000. NtCreateFile now validates
+an optional nonnegative LE64 AllocationSize (a reservation hint, not an EOF
+change; no FAT preallocation, matching upstream). NtOpenFile accepts DELETE
+access and FILE_SHARE_DELETE separately from READ/WRITE, enforces sharing
+conflicts, and denies mutating access to the CD mount. A synthetic save-game
+fixture verifies creation, write, nontruncating reopen, DELETE-only directory
+open and share conflict with the reported call shapes.
+
+Kelvin now expands A8, L8, A8Y8, A4R4G4B4, A1R5G5B5 and R5G6B5 and their
+linear twins to RGBA8 via the upstream texel decoder, preserving alpha,
+linear pitch and Morton order. Linear UVs are normalized as for existing
+linear textures; the existing GX2 alpha test retains the actual compare/ref.
+FLOAT2/3 fixed transforms expand positions to homogeneous FLOAT4 before
+perspective division, preserving accompanying attributes. Connected GX2
+contracts exercise programmable FLOAT3, normals, diffuse and UV, indexed
+inline geometry, alpha-test and the above font formats plus BC1/BC2. This is
+not a complete RenderWare fixed-function lighting or shader implementation.
+
+Reject telemetry is emitted at the method boundary for 0x17FC BEGIN/END,
+including early context failures, with full state irrespective of trace mode.
+The first rejected method also bypasses the unique-event limit. The connected
+contract verifies the flushed END rejection record with tracing disabled.
+Framebuffer readback is unavailable in the contract Cemu profile; actual
+keyboard glyph appearance, successful profile save and menu transition need
+interactive verification. Primary user saves are not modified by fixtures.
+
+Cemu 2.6 regression 73: **7979/7979 checks**, 11/11 suites; zero unexpected Cemu errors. Save-game fixture and trace-disabled draw rejection record verified.

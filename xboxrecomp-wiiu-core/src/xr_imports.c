@@ -46,7 +46,7 @@ static uint32_t open_file(XrImports *r,uint32_t out,uint32_t desired,uint32_t at
      * not access grants; no host cache-mode, write-through, EA, network-tree
      * or reparse-point semantics are implemented. The ordinary buffered
      * path is still used (also for unbuffered requests, as in upstream). */
-    const uint32_t read_mask=0x80000089u,write_mask=0x40000116u,extra=0x00120000u;
+    const uint32_t read_mask=0x80000089u,write_mask=0x40000116u,extra=0x00130000u;
     const uint32_t mode_options=0x71u;
     const uint32_t hint_options=0x2u       /* FILE_WRITE_THROUGH */
                                |0x4u       /* FILE_SEQUENTIAL_ONLY */
@@ -58,8 +58,8 @@ static uint32_t open_file(XrImports *r,uint32_t out,uint32_t desired,uint32_t at
                                |0x200000u  /* FILE_OPEN_REPARSE_POINT */
                                |0x800000u; /* FILE_OPEN_FOR_BACKUP_INTENT */
     const uint32_t supported_options=mode_options|hint_options;
-    unsigned access=(desired&read_mask?XR_FILE_READ:0)|(desired&write_mask?XR_FILE_WRITE:0);
-    if((desired&~(read_mask|write_mask|extra))||!access||(share&~3u)||(options&~supported_options)||
+    unsigned access=(desired&read_mask?XR_FILE_READ:0)|(desired&write_mask?XR_FILE_WRITE:0)|(desired&0x10000u?XR_FILE_DELETE:0);
+    if((desired&~(read_mask|write_mask|extra))||!access||(share&~7u)||(options&~supported_options)||
        (options&0x41u)==0x41u||(options&0x30u)==0x30u)return open_error(r,io,XR_NT_NOT_SUPPORTED);
     return xr_nt_guest_open_shared(r->nt,r->memory,out,attrs,io,access,disposition,share,(options&1)?1:(options&0x40)?2:0);
 }
@@ -262,7 +262,10 @@ static uint32_t invoke(XrImports *r,unsigned ord,const uint32_t *a){
         if(!st)put32(m,a[0],h);
         return st;
     case 190:
-        if(a[4])return open_error(r,a[3],XR_NT_NOT_SUPPORTED);
+        /* AllocationSize is an optional signed LARGE_INTEGER reservation hint.
+         * FAT host VFS, like upstream kernel_file.c, does not preallocate.
+         * Validate the pointer/value without changing EOF or existing data. */
+        if(a[4]){uint64_t allocation;if(!xr_memory_access(m,a[4],8,XR_ACCESS_READ)||!xr_guest_load(m,a[4],8,&allocation)||(allocation>>63))return open_error(r,a[3],XR_NT_INVALID_PARAMETER);}
         if(a[7]>XR_FILE_OVERWRITE_IF||(a[7]!=XR_FILE_OPEN&&
             ((a[8]&1u)?((a[7]!=XR_FILE_CREATE&&a[7]!=XR_FILE_OPEN_IF)||(a[5]&~0x96u)):(a[5]&~0xa6u))))
             return open_error(r,a[3],XR_NT_NOT_SUPPORTED);

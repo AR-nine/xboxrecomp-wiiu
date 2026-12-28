@@ -1,4 +1,5 @@
 #include "xr_pb_exec.h"
+#include "xr_telemetry.h"
 #include "xr_apu_port.h"
 #include "xr_icall.h"
 #include "hal/xboxrecomp_adapter.h"
@@ -178,9 +179,29 @@ static void render_test(void){
             CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
             CHECK(hal_xr_nv2a_stats().render_errors==0);
         }
+        /* FONT and BC textures through real GX2: FLOAT3 with a normal,
+         * diffuse and UV, vertex-program mode, indices into inline vertices. */
+        const unsigned formats[]={0x19,0x00,0x13,0x1a,0x04,0x02,0x05,0x0c,0x0e};
+        for(unsigned i=0;i<sizeof formats/sizeof formats[0];i++){
+            unsigned fmt=formats[i],linear=fmt==0x13;
+            CHECK(xr_guest_store(&mem,0x8e00,8,UINT64_C(0xffffffffffffffff))&&xr_guest_store(&mem,0x8e08,8,UINT64_C(0xffffffffffffffff)));
+            pos=0x4000;cmd(0x300,1);cmd(0x33c,0x204);cmd(0x340,0x80);cmd(0x350,0x8006);
+            cmd(0x1b00,0x8e00);cmd(0x1b04,(linear?0:((1u<<24)|(1u<<20)))|(fmt<<8));cmd(0x1b10,4u<<16);cmd(0x1b1c,0x20002);
+            cmd(0x1760,0x32);cmd(0x1768,0x32);cmd(0x17fc,5);cmd(0x1800,0x00010000);cmd(0x1808,2);
+            push(0x40000000u|(27u<<18)|0x1818);
+            for(unsigned j=0;j<3;j++){push(word(j==1?540.f:60.f));push(word(j==2?400.f:60.f));push(word(0.f));push(word(0.f));push(word(0.f));push(word(1.f));push(0xffffffff);push(word(j==1?1.f:0.f));push(word(j==2?1.f:0.f));}
+            cmd(0x17fc,0);cmd(0x12c,0);cmd(0x130,0);
+            CHECK(run());s=hal_xr_nv2a_stats();CHECK(s.accepted==19+i&&s.frames==19+i&&!s.rejected);
+            CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));CHECK(hal_xr_nv2a_stats().render_errors==0);
+        }
+        pos=0x4000;cmd(0x1760,0x1042);cmd(0x1768,0);cmd(0x300,0);CHECK(run());
         pos=0x4000;cmd(0x37c,0x1d01);cmd(0x1e94,6);cmd(0x1ea0,135);CHECK(run()&&!xr_pb_faulted());
+        long log_start=report?ftell(report):-1;CHECK(report&&xr_telemetry_begin(report));
         pos=0x4000;cmd(0x17fc,5);cmd(0x1810,0x02000000);cmd(0x17fc,0);CHECK(!run()&&xr_pb_faulted());
-        CHECK(hal_xr_nv2a_stats().frames==18&&hal_xr_nv2a_stats().draws_presented==18);
+        xr_telemetry_end();bool logged=false;
+        if(report&&log_start>=0&&fseek(report,log_start,SEEK_SET)==0){char line[1024];while(fgets(line,sizeof line,report))if(strstr(line,"telemetry=nv2a_draw_rejected phase=end")&&strstr(line,"pos_type=")&&strstr(line,"tex_format="))logged=true;fseek(report,0,SEEK_END);}
+        CHECK(logged);
+        CHECK(hal_xr_nv2a_stats().frames==27&&hal_xr_nv2a_stats().draws_presented==27);
         s=hal_xr_nv2a_stats();CHECK(s.probe_attempts>0&&s.probe_attempts<=4);if(report)fprintf(report,"probe_readable=%u probe_samples=%u probe_changed=%u probe_nonblack=%u probe_nonuniform=%u probe_hash=%08x\n",s.probe_ok,s.probe.samples,s.probe.changed,s.probe.nonblack,s.probe.nonuniform,s.probe.hash);
         /* Synthetic YUY2: two rows, padded stride; base and offset distinct.
          * 0x8900 is BASE0, 0x8700 is the hardware buffer doorbell. */
@@ -295,4 +316,4 @@ static void input_latch_test(void){
     CHECK(hal_button_latch_read(&l)==3&&hal_button_latch_read(&l)==3);
     hal_button_latch_update(&l,0,0);CHECK(hal_button_latch_read(&l)==0);
 }
-int main(void){WHBProcInit();if(!WHBMountSdCard()){WHBProcShutdown();return 2;}const char *root=WHBGetSdCardMountPath();char path[512];snprintf(path,sizeof path,"%s/xr-connected-subset.txt",root);report=fopen(path,"w");CHECK(xr_memory_init(&mem));if(mem.ram){input_latch_test();render_test();audio_test();adpcm_test();icall_test(root);xr_memory_shutdown(&mem);}if(report){fprintf(report,"checks=%u\nfail=%u\n",checks,fail);fclose(report);}WHBUnmountSdCard();WHBProcShutdown();return fail?1:0;}
+int main(void){WHBProcInit();if(!WHBMountSdCard()){WHBProcShutdown();return 2;}const char *root=WHBGetSdCardMountPath();char path[512];snprintf(path,sizeof path,"%s/xr-connected-subset.txt",root);report=fopen(path,"w+");CHECK(xr_memory_init(&mem));if(mem.ram){input_latch_test();render_test();audio_test();adpcm_test();icall_test(root);xr_memory_shutdown(&mem);}if(report){fprintf(report,"checks=%u\nfail=%u\n",checks,fail);fclose(report);}WHBUnmountSdCard();WHBProcShutdown();return fail?1:0;}
