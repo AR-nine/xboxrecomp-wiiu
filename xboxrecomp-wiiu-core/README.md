@@ -1254,3 +1254,8 @@ Cemu 2.6: 7349/7349 checks, all eleven suites.
 
 KeInitializeInterrupt consumes byte KIRQL and BOOLEAN, MCPX digital AC97 DMA mapped at 0x170 as well as 0x140, digital control storage and status-driven vector 6 PCM completion delivery.
 Cemu 2.6: 7354/7354 checks, all eleven suites.
+
+### AC97 bring-up iteration 3
+
+Correct MCPX digital DMA interrupt summary bit 0x10 (not ICH4 bit 26). Permit only zero reset of upstream-undocumented VP register 0x350, with telemetry and strict rejection of nonzero writes.
+Cemu 2.6: 7357/7357 checks, all eleven suites.

@@ -49,6 +49,8 @@ int main(void){WHBProcInit();unsigned checks=0,fail=0;
             CHECK(xr_guest_store(&m,XR_APU_BASE+0x20804,4,0xffffffff)&&!xr_guest_store(&m,XR_APU_BASE+0x20808,4,0x12345));
             CHECK(xr_guest_store(&m,XR_APU_BASE+0x202c,4,0x7000)&&xr_guest_store(&m,XR_APU_BASE+0x202f8,4,1));
             CHECK(xr_guest_store(&m,XR_APU_BASE+0x20304,4,0x12345678)&&xr_guest_load(&m,0x7084,4,&v)&&v==0x12345678);
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x20350,4,0)&&xr_guest_load(&m,XR_APU_BASE+0x20350,4,&v)&&v==0);
+            CHECK(!xr_guest_store(&m,XR_APU_BASE+0x20350,4,1));
             CHECK(!xr_guest_store(&m,XR_APU_BASE+0x20124,4,1)); /* VOICE_ON still requires execution backend */
             xr_apu_mmio_destroy(apu);CHECK(!xr_guest_load(&m,XR_APU_BASE+0x1100,1,&v));
         }
@@ -75,6 +77,7 @@ int main(void){WHBProcInit();unsigned checks=0,fail=0;
             CHECK(xr_guest_store(&m,a+0x17c,4,0x02000000)&&xr_guest_load(&m,a+0x17c,4,&v)&&v==0x02000000);
             CHECK(xr_guest_store(&m,a+0x17b,1,0x11)&&!xr_ac97_irq_pending(&m));
             xr_ac97_step(ac,2);CHECK(xr_ac97_irq_pending(&m)&&xr_guest_load(&m,a+0x176,2,&v)&&(v&8));
+            CHECK(xr_guest_load(&m,a+0x130,4,&v)&&(v&0x10));
             CHECK(xr_guest_store(&m,a+0x176,1,12)&&!xr_ac97_irq_pending(&m));
             xr_ac97_destroy(ac);CHECK(!xr_guest_load(&m,a+0x130,4,&v));
         }

@@ -23,7 +23,7 @@ static Channel *channel(XrAc97 *a,uint32_t off,uint32_t *reg){
 }
 static uint32_t status(XrAc97 *a){
     uint32_t v=0x300;
-    for(unsigned i=0;i<4;i++){Channel *c=&a->c[i];if(((c->sr&BCIS)&&(c->cr&16))||((c->sr&LVBCI)&&(c->cr&4))||((c->sr&FIFOE)&&(c->cr&8)))v|=1u<<(i==3?26:5+i);}
+    for(unsigned i=0;i<4;i++){Channel *c=&a->c[i];if(((c->sr&BCIS)&&(c->cr&16))||((c->sr&LVBCI)&&(c->cr&4))||((c->sr&FIFOE)&&(c->cr&8)))v|=1u<<(i==3?4:5+i);}
     return v;
 }
 static uint8_t read_byte(XrAc97 *a,uint32_t off){

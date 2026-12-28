@@ -26,6 +26,11 @@ static bool voice_word(XrApuMmio *a,unsigned off,uint32_t mask,uint32_t value){
 /* Port the upstream VP configuration methods, not playback/voice execution. */
 static bool vp_write(XrApuMmio *a,uint32_t m,uint32_t v){
     uint32_t *r=a->reg,*vp=r+0x20000/4;
+    /* Upstream has no operation mapped to this reserved VP setup word.
+     * Permit only the observed zero reset; keep nonzero unknown writes strict. */
+    if(m==0x350&&v==0){
+        vp[m/4]=0;xr_telemetry_note("telemetry=apu_vp_reserved_reset method=%04x",m);return true;
+    }
     if(m>=0x2a0&&m<=0x2b0){
         /* Undocumented setup registers: upstream ignores these writes.
          * Retain the raw configuration and log that effects are unmodeled. */
