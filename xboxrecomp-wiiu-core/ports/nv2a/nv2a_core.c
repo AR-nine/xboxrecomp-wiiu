@@ -293,7 +293,7 @@ uint64_t pfb_read(void *opaque, hwaddr addr, unsigned int size)
         r = memory_region_size(d->vram);
         break;
     case NV_PFB_WBC:
-        r = 0; /* Flush not pending */
+        r = d->pfb.regs[addr] & ~NV_PFB_WBC_FLUSH; /* Flush not pending */
         break;
     default:
         r = d->pfb.regs[addr];
@@ -311,7 +311,10 @@ void pfb_write(void *opaque, hwaddr addr, uint64_t val, unsigned int size)
     nv2a_reg_log_write(NV_PFB, addr, size, val);
 
     switch (addr) {
-    case NV_PFB_CSTATUS:case NV_PFB_WBC:break;
+    case NV_PFB_CSTATUS:break;
+    case NV_PFB_WBC: /* Flush/calibration completes synchronously in this model. */
+        d->pfb.regs[addr] = (uint32_t)val & ~NV_PFB_WBC_FLUSH;
+        break;
     default:
         d->pfb.regs[addr] = val;
         break;

@@ -368,6 +368,24 @@ static void run(XrMemory *m,const char *root){
     CHECK(xr_nt_pci_access(nt,m,0,256,0,0x7600,4,false)==XR_NT_INVALID_PARAMETER);
     xr_memory_bind_ports(m,(XrPortBus){0});CHECK(xbox_PortIn(0xcfc,1)==0xff);
     CHECK(xr_nt_pci_access(nt,m,0,2,0x10,0x7600,4,false)==XR_NT_NOT_SUPPORTED);
+    /* Default NV2A PCI config through the actual six-argument import. */
+    uint32_t pci_args[]={1,0,0,0x7600,4,0};
+    for(unsigned i=6;i;i--){PUSH32(g_esp,pci_args[i-1]);}PUSH32(g_esp,0);
+    CHECK(xr_recomp_try_icall(0xfe000000u+46*4)&&g_eax==0&&g_esp==sp&&MEM32(0x7600)==0x02a010deu);
+    pci_args[2]=0x4c;pci_args[5]=1;MEM32(0x7600)=0x12345678;
+    for(unsigned i=6;i;i--){PUSH32(g_esp,pci_args[i-1]);}PUSH32(g_esp,0);
+    CHECK(xr_recomp_try_icall(0xfe000000u+46*4)&&g_eax==0&&g_esp==sp);
+    pci_args[5]=0;MEM32(0x7600)=0;
+    for(unsigned i=6;i;i--){PUSH32(g_esp,pci_args[i-1]);}PUSH32(g_esp,0);
+    CHECK(xr_recomp_try_icall(0xfe000000u+46*4)&&g_eax==0&&g_esp==sp&&MEM32(0x7600)==0x12345678);
+    MEM16(0x7600)=0xaabb;
+    CHECK(xr_nt_pci_access(nt,m,1,0,0x4d,0x7600,2,true)==0);
+    CHECK(xr_nt_pci_access(nt,m,1,0,0x4c,0x7600,4,false)==0&&MEM32(0x7600)==0x12aabb78);
+    MEM32(0x7600)=0xffffffff;
+    CHECK(xr_nt_pci_access(nt,m,1,0,0,0x7600,4,true)==0&&xr_nt_pci_access(nt,m,1,0,0,0x7600,4,false)==0&&MEM32(0x7600)==0x02a010deu);
+    CHECK(xr_nt_pci_access(nt,m,1,0,255,0x7600,2,false)==XR_NT_INVALID_PARAMETER);
+    CHECK(xr_nt_pci_access(nt,m,1,0,0,0,4,false)==XR_NT_INVALID_PARAMETER);
+    CHECK(xr_nt_pci_access(nt,m,1,1,0,0x7600,4,false)==XR_NT_NOT_SUPPORTED);
     MEM16(0x1000)=5;MEM16(0x1002)=6;MEM32(0x1004)=0x1010;memcpy(XBOX_PTR_BYTES(0x1010,5),"hello",5);
     char buf[256];unsigned prev=xr_recomp_last_diagnostic(buf,sizeof buf);recomp_debug_service(1,0x1000);CHECK(xr_recomp_last_diagnostic(buf,sizeof buf)==prev+1&&strstr(buf,"hello"));
     recomp_debug_service(1,0);CHECK(xr_recomp_last_diagnostic(buf,sizeof buf)==prev+2&&strstr(buf,"invalid"));

@@ -850,3 +850,25 @@ PRAMDAC byte and cross-word accesses, CACHE1_STATUS/DMA_STATE, timer,
 physical bounds, W1C, DMA descriptor and relative jump. Default-main
 fixture now submits its synthetic render commands through USER DMA_PUT
 instead of a direct walker call; no production title assets were used.
+
+### PFB flush trigger and virtual NV2A PCI configuration
+
+PFB WBC (FD100410) retains written bits except NV_PFB_WBC_FLUSH
+(bit 16), which completes synchronously. Partial and unaligned accesses
+use the same masked register handlers. PMC/PFIFO/PGRAPH/PCRTC interrupt
+registers use W1C; PMC aggregate source bits may reassert while the
+underlying enabled source is pending, and PCRTC may latch a new VBlank.
+
+HalReadWritePCISpace (46) supports six stdcall arguments and a per-XrNt
+256-byte PCI configuration image for bus 1/device 0/function 0 when
+no explicit virtual port bus is bound. Vendor/device ID 02A010DE is
+read-only, bytes 04..FF persist across calls (including 4C); accesses
+are checked against guest buffer permissions and configuration bounds.
+An explicitly bound port bus remains authoritative; unsupported devices
+are rejected. Configuration writes do not implement AGP address
+translation, BAR relocation or real hardware effects. The upstream
+export is VOID; the runtime keeps its diagnostic NTSTATUS in EAX.
+
+The optional wbinvd.patch lowers privileged guest WBINVD in CafeOS mode
+to a sequentially consistent host memory fence (not a physical cache
+flush); regenerate translated sources to obtain it.

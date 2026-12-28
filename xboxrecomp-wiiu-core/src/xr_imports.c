@@ -108,7 +108,10 @@ static uint32_t invoke(XrImports *r,unsigned ord,const uint32_t *a){
         v=ord==50?a[3]:0;st=xr_nt_smbus(nt,a[0],a[1],a[2]!=0,ord==50,&v);
         if(!st&&ord==45)put32(m,a[3],v);
         return st;
-    case 46:if(a[5]>1)return XR_NT_INVALID_PARAMETER;return xr_nt_pci_access(nt,m,a[0],a[1],a[2],a[3],a[4],a[5]!=0);
+    case 46: /* HalReadWritePCISpace: six stdcall arguments; upstream VOID.
+              * Return diagnostic NTSTATUS in the runtime's thunk ABI. */
+        if(a[5]>1)return XR_NT_INVALID_PARAMETER;
+        return xr_nt_pci_access(nt,m,a[0],a[1],a[2],a[3],a[4],a[5]!=0);
     case 49:return xr_recomp_firmware_return(r,a[0]);
     case 358:return xr_nt_shutdown_pending(nt);
     case 360:return xr_recomp_firmware_return(r,0);

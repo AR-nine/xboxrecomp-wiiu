@@ -1,0 +1,19 @@
+diff --git a/tools/recomp/lifter.py b/tools/recomp/lifter.py
+--- a/tools/recomp/lifter.py
++++ b/tools/recomp/lifter.py
+@@ -467,5 +467,5 @@
+     # cpuid writes eax..edx and no flags.
+     "cpuid",
+-    "sgdt", "ljmp", "sfence",
++    "sgdt", "ljmp", "sfence", "wbinvd",
+     # SSE scalar float
+     "movss", "movsd",
+@@ -1803,4 +1803,8 @@
+         # interpreter over coherent host memory. Named so they stop showing up
+         # in the unimplemented report as if they were missing work.
++        if getattr(self, "cafeos_tls", False) and m == "wbinvd":
++            # Guest RAM is coherent; serialize accesses without invalidating
++            # unrelated host caches or issuing a privileged host instruction.
++            return ["__atomic_thread_fence(__ATOMIC_SEQ_CST); /* wbinvd */"]
+         if m.startswith("prefetch") or m in ("sfence", "lfence", "mfence"):
+             return [f"(void)0; /* {m}: cache/ordering hint, nothing to model */"]

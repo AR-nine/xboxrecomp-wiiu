@@ -1,5 +1,5 @@
 #include "xr_imports.h"
-#include "xr_nv2a_port.h"
+#include "../ports/nv2a/nv2a_state.h"
 #include "xr_pb_exec.h"
 #include "xr_apu_port.h"
 #include "xr_device_sync.h"
@@ -82,6 +82,18 @@ int main(void){WHBProcInit();if(!WHBMountSdCard()){WHBProcShutdown();return 2;}
         CHECK(xr_guest_load(&mem,0xfd10020c,4,&v)&&v==XR_RAM_BYTES&&xr_guest_load(&mem,0xfd400700,4,&v)&&v==0);
         CHECK(xr_guest_load(&mem,0xfd400720,4,&v)&&v==1);
         CHECK(xr_guest_store(&mem,0xfd100200,4,3)&&xr_guest_load(&mem,0xfd100200,1,&v)&&v==3);
+        CHECK(xr_guest_store(&mem,0xfd100410,4,0xaabbccdd)&&xr_guest_load(&mem,0xfd100410,4,&v)&&v==0xaabaccdd);
+        CHECK(xr_guest_store(&mem,0xfd100412,1,0x57)&&xr_guest_load(&mem,0xfd100410,4,&v)&&v==0xaa56ccdd);
+        CHECK(xr_guest_store(&mem,0xfd100411,2,0x13ef)&&xr_guest_load(&mem,0xfd100410,4,&v)&&v==0xaa12efdd);
+        nv2a_mmio_write(gpu,0x100410,0x10000,4);CHECK(nv2a_mmio_read(gpu,0x100410,4)==0);
+        /* Seed sources under test; CPU writes may acknowledge, never raise. */
+        gpu->pgraph.pending_interrupts=0x101;
+        CHECK(xr_guest_store(&mem,0xfd400100,1,1)&&xr_guest_load(&mem,0xfd400100,4,&v)&&v==0x100);
+        CHECK(xr_guest_store(&mem,0xfd400100,2,0x100)&&xr_guest_load(&mem,0xfd400100,4,&v)&&v==0);
+        gpu->pmc.pending_interrupts|=0x3u;
+        CHECK(xr_guest_store(&mem,0xfd000100,1,1)&&xr_guest_load(&mem,0xfd000100,4,&v)&&(v&3)==2);
+        CHECK(xr_guest_store(&mem,0xfd000100,4,2)&&xr_guest_load(&mem,0xfd000100,4,&v)&&!(v&3));
+        CHECK(xr_guest_store(&mem,0xfd600100,1,1)&&xr_guest_load(&mem,0xfd600100,4,&v)&&!(v&1));
         CHECK(xr_guest_store(&mem,0xfd400140,4,0x1234)&&xr_guest_load(&mem,0xfd400141,1,&v)&&v==0x12);
         CHECK(xr_guest_load(&mem,0xfd600808,4,&v)&&v<525);xr_sleep_ns(20000000);
         CHECK(xr_guest_load(&mem,0xfd600100,4,&v)&&(v&1));
@@ -105,8 +117,12 @@ int main(void){WHBProcInit();if(!WHBMountSdCard()){WHBProcShutdown();return 2;}
         CHECK(xr_guest_store(&mem,0xfd800040,4,0x104)&&xr_guest_load(&mem,0xfd800044,4,&v)&&v==16);
         CHECK(xr_guest_load(&mem,0xfd003228,4,&v)&&(v&0xe0000000));
         CHECK(xr_guest_load(&mem,0xfd002100,4,&v)&&(v&0x1000));
+        CHECK(xr_guest_store(&mem,0xfd002140,4,0x1000)&&xr_guest_load(&mem,0xfd000100,4,&v)&&(v&0x100));
+        /* PMC's aggregate bit reasserts while the source remains pending. */
+        CHECK(xr_guest_store(&mem,0xfd000101,1,1)&&xr_guest_load(&mem,0xfd000100,4,&v)&&(v&0x100));
         CHECK(xr_guest_store(&mem,0xfd002100,1,0xff)&&xr_guest_load(&mem,0xfd002100,4,&v)&&(v&0x1000));
         CHECK(xr_guest_store(&mem,0xfd002101,1,0x10)&&xr_guest_load(&mem,0xfd002100,4,&v)&&!(v&0x1000));
+        CHECK(xr_guest_load(&mem,0xfd000100,4,&v)&&!(v&0x100));
         xr_pb_shutdown();xr_memory_bind(&mem,(XrMmioDevice){0},(XrMmioDevice){0});xr_nv2a_destroy(gpu);
     }
     uint8_t sample[]={0x34,0x12,0x00,0x80};CHECK(xr_apu_dma_write(&mem,0x80005001,sample,sizeof sample));

@@ -22,3 +22,7 @@ Single-channel linear DMA descriptors drive the bounded fixed-function
 executor subset through USER PUT; this is not a full PFIFO scheduler. The
 upstream `nv2a_pb_exec.c` is not ported here. No complete GPU/PGRAPH emulation
 or guest IRQ injection is claimed.
+
+PFB WBC (0x410) now stores non-trigger bits and clears NV_PFB_WBC_FLUSH
+on every write; no asynchronous calibration/flush is modeled. W1C lane
+tests cover the four requested IRQ blocks, including PMC aggregation.

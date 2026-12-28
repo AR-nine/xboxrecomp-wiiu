@@ -37,7 +37,7 @@ typedef struct {XrMemory *memory;XrGuestPages *pages;uint32_t address,size,refs,
 typedef struct {uint32_t address,routine,context,vector,irql;bool connected,share;} Interrupt;
 typedef struct {XrDpcCall call;bool queued,active;} Dpc;
 typedef struct Critical {struct Critical *next;uint32_t guest;OSMutex mutex;OSThread *owner;unsigned depth,entrants;} Critical;
-struct XrNt { OSMutex lock,interrupt_lock;XrIoState *io;XrShutdownCall notifications[32];unsigned notification_count;bool notifications_taken;XrMemory *notification_memory;Interrupt interrupts[32];uint32_t av_saved,av_mode,av_step,av_format,av_pitch,av_frame;bool shutdown_requested,clock_override;uint64_t clock_value,clock_anchor;uint8_t smc_led_override,smc_led_states,smc_scratch,smc_version_index;Device devices[32];Critical *critical;unsigned critical_count; Slot slot[SLOTS];Object *links[26];Object *running[SLOTS];Object *owned_mutants;Ref reference[SLOTS];uint32_t next_reference;XrMemory *reference_memory; char mount[4][PATH_CAP]; Waiter *first,*last; Dpc dpc[SLOTS];uint8_t dpc_queue[SLOTS];unsigned dpc_count;bool dpc_pumping;XrMemory *dpc_memory; };
+struct XrNt { OSMutex lock,interrupt_lock;XrIoState *io;XrShutdownCall notifications[32];unsigned notification_count;bool notifications_taken;XrMemory *notification_memory;Interrupt interrupts[32];uint32_t av_saved,av_mode,av_step,av_format,av_pitch,av_frame;bool shutdown_requested,clock_override;uint64_t clock_value,clock_anchor;uint8_t nv2a_pci[256];uint8_t smc_led_override,smc_led_states,smc_scratch,smc_version_index;Device devices[32];Critical *critical;unsigned critical_count; Slot slot[SLOTS];Object *links[26];Object *running[SLOTS];Object *owned_mutants;Ref reference[SLOTS];uint32_t next_reference;XrMemory *reference_memory; char mount[4][PATH_CAP]; Waiter *first,*last; Dpc dpc[SLOTS];uint8_t dpc_queue[SLOTS];unsigned dpc_count;bool dpc_pumping;XrMemory *dpc_memory; };
 
 static Object *thread_for_host(XrNt *nt,OSThread *host);
 static Object *make_object(Kind kind){
@@ -90,6 +90,9 @@ XrNt *xr_nt_create(const XrMounts *m){
     if(!m)return NULL;
     const char *paths[]={m->d,m->t,m->u,m->z};XrNt *nt=calloc(1,sizeof *nt);if(!nt)return NULL;
     for(unsigned i=0;i<4;i++){if(!paths[i]||!*paths[i]||strlen(paths[i])>=PATH_CAP){free(nt);return NULL;}strcpy(nt->mount[i],paths[i]);}
+    /* Bus 1, device 0, function 0: NVIDIA NV2A, display/VGA controller. */
+    nt->nv2a_pci[0]=0xde;nt->nv2a_pci[1]=0x10;nt->nv2a_pci[2]=0xa0;nt->nv2a_pci[3]=0x02;
+    nt->nv2a_pci[0x0b]=0x03;
     OSInitMutex(&nt->lock);OSInitMutex(&nt->interrupt_lock);nt->io=xr_io_create();if(!nt->io){free(nt);return NULL;}return nt;
 }
 XrNt *xr_nt_create_app_mounts(const char *root){
@@ -1191,8 +1194,20 @@ XrNtStatus xr_nt_set_system_time(XrNt *nt,uint64_t v,uint64_t *previous){
  * Never reaches host PCI hardware. Reads publish only after every access
  * succeeds; writes may be partial if a device rejects a later transaction. */
 XrNtStatus xr_nt_pci_access(XrNt *nt,XrMemory *m,uint32_t bus,uint32_t slot,uint32_t reg,uint32_t buffer,uint32_t bytes,bool write){
-    if(!nt||!m||bus>255||slot>255||reg>=256||!bytes||bytes>256-reg||!buffer||!xr_ram_span(m,buffer,bytes))return XR_NT_INVALID_PARAMETER;
+    if(!nt||!m||bus>255||slot>255||reg>=256||!bytes||bytes>256-reg||!buffer||!xr_memory_access(m,buffer,bytes,write?XR_ACCESS_READ:XR_ACCESS_WRITE))return XR_NT_INVALID_PARAMETER;
     uint8_t data[256];if(write&&!xr_memory_read(m,buffer,data,bytes))return XR_NT_INVALID_PARAMETER;
+    /* A supplied port bus owns PCI configuration. Without one, provide
+     * the virtual NV2A endpoint only; never access physical PCI hardware. */
+    if(!m->ports.write&&!m->ports.read){
+        if(bus!=1||slot!=0)return XR_NT_NOT_SUPPORTED;
+        OSLockMutex(&nt->lock);
+        XrNtStatus st=XR_NT_OK;
+        if(write){
+            /* Vendor/device ID is immutable, even across mixed-width writes. */
+            for(uint32_t i=0;i<bytes;i++)if(reg+i>=4)nt->nv2a_pci[reg+i]=data[i];
+        }else if(!xr_memory_write(m,buffer,nt->nv2a_pci+reg,bytes))st=XR_NT_INVALID_PARAMETER;
+        OSUnlockMutex(&nt->lock);return st;
+    }
     if(!m->ports.write||(!write&&!m->ports.read))return XR_NT_NOT_SUPPORTED;
     OSLockMutex(&nt->lock);XrNtStatus st=XR_NT_OK;
     for(uint32_t i=0;i<bytes;){

@@ -49,3 +49,17 @@ The seven lexical-lowering tests, three MXCSR tests and 20/20 generated
 Cemu contract checks passed. The pass is designed for the emitted
 statement syntax; it rejects unsupported assignment expressions rather
 than silently translating those expressions incorrectly.
+
+### WBINVD addition
+
+After the previous patches, apply wbinvd.patch to the compatible checkout
+(CRLF snapshots may require --ignore-space-change for git apply).
+
+    git apply --check /path/to/xboxrecomp-wiiu/tools/recomp-cafeos/wbinvd.patch
+    git apply /path/to/xboxrecomp-wiiu/tools/recomp-cafeos/wbinvd.patch
+    python /path/to/xboxrecomp-wiiu/tools/recomp-cafeos/test_wbinvd_codegen.py .
+
+The CafeOS lifter emits a GCC sequentially consistent atomic fence, not a
+privileged cache invalidation. WBINVD preserves x86 EFLAGS; desktop lowering
+remains unchanged. The independent generated fixture includes opcode 0F 09.
+Regenerate C sources after applying the patch.

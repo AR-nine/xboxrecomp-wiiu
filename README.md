@@ -271,3 +271,11 @@ PCRTC polling. USER DMA_PUT can invoke the bounded single-channel linear
 RAM DMA subset with validated PRAMIN descriptors. Unknown registers use
 private shadow storage, not full hardware behavior. Cemu 2.6 independent
 regression: **6072/6072** across ten suites.
+
+NV2A PFB WBC (FD100410) self-clears the flush trigger (bit 16) while
+preserving other written bits. HalReadWritePCISpace (46) provides a
+checked virtual bus 1/device 0 PCI configuration image without a
+bound port bus. Optional wbinvd.patch adds a CafeOS memory fence.
+Independent Cemu 2.6 regression: **6093/6093** across ten suites,
+including the regenerated WBINVD fixture. PCI configuration storage
+does not emulate AGP mappings or real hardware writes.
