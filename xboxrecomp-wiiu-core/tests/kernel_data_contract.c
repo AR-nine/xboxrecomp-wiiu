@@ -140,6 +140,9 @@ static void reference_tests(XrImports *r){
         CHECK(call(r,24,5,(uint32_t[]){0x103+i,ts,0xffffffff,4,len})==XR_NT_INVALID_PARAMETER);
     }
     CHECK(call(r,24,5,(uint32_t[]){0x105,ts,val,4,len})==XR_NT_NAME_NOT_FOUND);
+    const uint8_t mac[]={2,0,0,0,0,1};
+    CHECK(call(r,24,5,(uint32_t[]){0x101,ts,val,6,len})==0&&load(m,ts,4)==3&&load(m,len,4)==6&&!memcmp(xr_ram_span(m,val,6),mac,6));
+    CHECK(call(r,24,5,(uint32_t[]){0x101,ts,val,5,len})==XR_NT_BUFFER_TOO_SMALL&&load(m,len,4)==6);
 
     uint32_t pool=call(r,14,1,(uint32_t[]){19});CHECK(pool&&call(r,23,1,(uint32_t[]){pool})==19&&call(r,17,1,(uint32_t[]){pool})==0);
 }
@@ -537,6 +540,13 @@ static void partition0_tests(XrImports *r,const char *root){
     CHECK(xr_guest_store(m,0x5200,8,0xf00)&&xr_memory_write(m,0x5800,"saved",5));
     CHECK(h&&call(&tmp,236,8,(uint32_t[]){h,0,0,0,0x5000,0x5800,5,0x5200})==0&&load(m,0x5004,4)==5);
     CHECK(call(&tmp,211,5,(uint32_t[]){h,0x5000,0x5100,8,14})==0&&load(m,0x5100,8)==0xf05);
+    XrHandle completed=0;int64_t immediate=0;CHECK(xr_nt_create_event(nt,false,false,&completed)==0);
+    CHECK(call(&tmp,236,8,(uint32_t[]){h,completed,0,0x5000,0x5000,0x5800,5,0x5200})==0&&load(m,0x5004,4)==5);
+    CHECK(xr_nt_wait_many(nt,&completed,1,false,false,&immediate)==0);
+    CHECK(xr_nt_wait_many(nt,&completed,1,false,false,&immediate)==XR_NT_TIMEOUT);
+    CHECK(call(&tmp,236,8,(uint32_t[]){h,0xffffffff,0,0,0x5000,0x5800,5,0x5200})==XR_NT_INVALID_HANDLE&&load(m,0x5004,4)==0);
+    CHECK(call(&tmp,236,8,(uint32_t[]){h,completed,0x1234,0,0x5000,0x5800,5,0x5200})==XR_NT_NOT_SUPPORTED);
+    CHECK(xr_nt_close(nt,completed)==0);
     CHECK(xr_memory_write(m,0x5800,"!",1));
     CHECK(call(&tmp,236,8,(uint32_t[]){h,0,0,0,0x5000,0x5800,1,0})==0&&load(m,0x5000,4)==0&&load(m,0x5004,4)==1);
     CHECK(call(&tmp,211,5,(uint32_t[]){h,0x5000,0x5100,8,14})==0&&load(m,0x5100,8)==0xf06);
@@ -618,7 +628,9 @@ static void page_tests(XrImports *r){
     uint32_t stat_pool=call(r,15,2,(uint32_t[]){4097,0});CHECK(stat_pool!=0);
     CHECK(call(r,181,1,(uint32_t[]){0x4010})==0&&load(m,0x4018,4)==510&&load(m,0x4028,4)==2);
     CHECK(call(r,17,1,(uint32_t[]){stat_pool})==0);
-    CHECK(xr_guest_store(m,0x4010,4,4));CHECK(call(r,181,1,(uint32_t[]){0x4010})==XR_NT_INVALID_PARAMETER);
+    /* The caller supplies a full fixed-size output, even if not initialized. */
+    CHECK(xr_guest_store(m,0x4010,4,0));CHECK(call(r,181,1,(uint32_t[]){0x4010})==0&&load(m,0x4010,4)==36);
+    CHECK(call(r,181,1,(uint32_t[]){0xffffffff})==XR_NT_INVALID_PARAMETER);
     CHECK(call(r,1,0,NULL)==0);CHECK(call(r,4,1,(uint32_t[]){0x4800})==0&&call(r,1,0,NULL)==0x4800);
     CHECK(call(r,4,1,(uint32_t[]){0xffffffff})==XR_NT_INVALID_PARAMETER&&call(r,1,0,NULL)==0x4800);
     CHECK(call(r,4,1,(uint32_t[]){0})==0&&call(r,1,0,NULL)==0);

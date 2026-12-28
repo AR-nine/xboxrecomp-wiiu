@@ -53,10 +53,10 @@ XrNtStatus xr_nt_guest_open_object_directory(XrNt *nt,XrMemory *m,uint32_t out,u
     char path[1024];XrNtStatus st=object_path(nt,m,attrs,path,true);if(st)return st;
     XrHandle h;st=xr_nt_open_object_directory(nt,path,&h);if(!st)xr_guest_store(m,out,4,h);return st;
 }
-XrNtStatus xr_nt_guest_transfer(XrNt *nt,XrMemory *m,XrHandle h,uint32_t io,uint32_t buffer,uint32_t n,uint32_t offset,bool write){
+XrNtStatus xr_nt_guest_transfer_event(XrNt *nt,XrMemory *m,XrHandle h,XrHandle event,uint32_t io,uint32_t buffer,uint32_t n,uint32_t offset,bool write){
     const unsigned ordinal=write?236:219;
     bool trace=xr_telemetry_full_trace();
-    uint64_t raw=0;int64_t off=0;size_t done=0;XrNtStatus r=XR_NT_INVALID_PARAMETER;
+    uint64_t raw=0;int64_t off=0;size_t done=0;XrNtStatus r=XR_NT_INVALID_PARAMETER;XrNtIoEvent *completion=NULL;
     bool offset_ok=!offset||le(m,offset,8,&raw);
     if(trace)xr_telemetry_note("telemetry=file_io_enter ordinal=%u handle=%08x iosb=%08x buffer=%08x length=%u offset_ptr=%08x offset_valid=%u offset_value=%016llx",
          ordinal,h,io,buffer,n,offset,(unsigned)offset_ok,(unsigned long long)raw);
@@ -66,12 +66,17 @@ XrNtStatus xr_nt_guest_transfer(XrNt *nt,XrMemory *m,XrHandle h,uint32_t io,uint
     void *p=n&&n<=INT32_MAX&&buffer?xr_ram_span(m,buffer,n):NULL;
     if((n&&!p)||!offset_ok)goto store;
     if(offset)memcpy(&off,&raw,sizeof off);
+    r=xr_nt_io_event_begin(nt,event,&completion);if(r)goto store;
     r=write?xr_nt_write_file(nt,h,p,n,offset?&off:NULL,&done):xr_nt_read_file(nt,h,p,n,offset?&off:NULL,&done);
 store:
     iosb(m,io,r,(uint32_t)done);
+    xr_nt_io_event_end(nt,completion);
 finish:
     if(trace)xr_telemetry_note("telemetry=file_io_return ordinal=%u status=%08x transferred=%u requested=%u",ordinal,r,(unsigned)done,n);
     return r;
+}
+XrNtStatus xr_nt_guest_transfer(XrNt *nt,XrMemory *m,XrHandle h,uint32_t io,uint32_t buffer,uint32_t n,uint32_t offset,bool write){
+    return xr_nt_guest_transfer_event(nt,m,h,0,io,buffer,n,offset,write);
 }
 XrNtStatus xr_nt_guest_wait_ex(XrNt *nt,XrMemory *m,uint32_t object,bool keyed,uint32_t timeout,unsigned mode,bool alertable){
     uint64_t raw;int64_t t;if(timeout){if(!le(m,timeout,8,&raw))return XR_NT_INVALID_PARAMETER;memcpy(&t,&raw,sizeof t);}

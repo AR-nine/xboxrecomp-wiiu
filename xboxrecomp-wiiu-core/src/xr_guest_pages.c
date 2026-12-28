@@ -291,7 +291,7 @@ bool xr_pages_statistics(XrGuestPages *p,uint32_t out[9]){
         if(p->run[i]==CONT)continue;
         uint32_t n=p->run[i];
         if(p->kind[i]==VIRTUAL){out[3]+=n*XR_PAGE_SIZE;out[4]+=n*XR_PAGE_SIZE;}
-        else if(p->kind[i]==NTVIRTUAL){out[3]+=n*XR_PAGE_SIZE;for(unsigned j=0;j<n;j++){if(p->committed[i+j])out[4]+=XR_PAGE_SIZE;else out[2]++;}}
+        else if(p->kind[i]==NTVIRTUAL){out[4]+=n*XR_PAGE_SIZE;for(unsigned j=0;j<n;j++){if(p->committed[i+j])out[3]+=XR_PAGE_SIZE;else out[2]++;}}
         else if((p->kind[i]==POOL||p->kind[i]==DEVICE))out[6]+=n;
         else if(p->kind[i]==KSTACK||p->kind[i]==GUESTSTACK)out[7]+=n;
     }

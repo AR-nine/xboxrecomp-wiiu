@@ -13,7 +13,7 @@ typedef struct {
     uint32_t kernel_last,kernel_return,eax,unimpl_last,first_rejected,first_unknown,first_sub,first_data,walk_result;
     bool dispatched,has_rejected,has_unknown;
     char vfs_path[1024],vfs_return_path[1024];uint32_t vfs_status;
-    Seen seen[KINDS];unsigned kernel_error_lines;uint64_t cs_leave_guarded;
+    Seen seen[KINDS];unsigned kernel_error_lines,trace_remaining;bool trace_started;uint64_t cs_leave_guarded;
     uint64_t vfs_seen[2][256];unsigned vfs_seen_count[2];
 } Telemetry;
 static Telemetry s;
@@ -77,7 +77,8 @@ bool xr_telemetry_full_trace(void){
 void xr_telemetry_partition0_opened(void){
     if(!xr_telemetry_active())return;
     OSLockMutex(&lock);
-    if(!atomic_load_explicit(&full_trace,memory_order_relaxed)){
+    if(!s.trace_started){
+        s.trace_started=true;s.trace_remaining=8192;
         memset(s.seen,0,DOORBELL*sizeof s.seen[0]);s.kernel_error_lines=0;
         atomic_store_explicit(&full_trace,true,memory_order_release);
         line("telemetry=trace_mode reason=partition0 mode=all_icall_kernel");
@@ -88,6 +89,10 @@ void xr_telemetry_icall(uint32_t a,uint32_t esp,uint32_t kthread,uint32_t host_s
     if(!xr_telemetry_active())return;
     OSLockMutex(&lock);if(xr_telemetry_full_trace()||first(ICALL,a))
         line("telemetry=icall target=%08" PRIx32 " esp=%08" PRIx32 " kthread=%08" PRIx32 " host_sp=%08" PRIx32,a,esp,kthread,host_sp);
+    if(s.trace_remaining&&!--s.trace_remaining){
+        atomic_store_explicit(&full_trace,false,memory_order_release);
+        s.kernel_error_lines=0;line("telemetry=trace_mode reason=trace_budget mode=bounded");
+    }
     OSUnlockMutex(&lock);
 }
 void xr_telemetry_guest_target(uint32_t va){

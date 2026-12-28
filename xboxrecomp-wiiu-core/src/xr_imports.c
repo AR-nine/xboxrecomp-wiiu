@@ -126,6 +126,16 @@ static uint32_t invoke(XrImports *r,unsigned ord,const uint32_t *a){
     case 23:return xr_pages_pool_size(r->pages,a[0]);
     case 24:
         if((a[1]&&!ptr(m,a[1],4))||(a[4]&&!ptr(m,a[4],4))||!a[2])return XR_NT_INVALID_PARAMETER;
+        if(a[0]==0x101){
+            /* Offline synthetic locally administered MAC, never host identity.
+             * Factory Ethernet setting is a six-byte REG_BINARY. */
+            const uint8_t mac[]={0x02,0,0,0,0,1};
+            if(a[4])put32(m,a[4],sizeof mac);
+            if(a[3]<sizeof mac)return XR_NT_BUFFER_TOO_SMALL;
+            if(!xr_memory_ram_write(m,a[2],mac,sizeof mac))return XR_NT_INVALID_PARAMETER;
+            if(a[1])put32(m,a[1],3);
+            return XR_NT_OK;
+        }
         st=xr_nt_query_setting(nt,a[0],&v);if(st)return st;
         if(a[3]>=4&&!ptr(m,a[2],4))return XR_NT_INVALID_PARAMETER;
         if(a[4])put32(m,a[4],4);
@@ -213,7 +223,7 @@ static uint32_t invoke(XrImports *r,unsigned ord,const uint32_t *a){
     case 173:return xr_ram_span(m,a[0],1)?a[0]&(XR_RAM_BYTES-1):0;
     case 175:if(a[2]>1)return XR_NT_INVALID_PARAMETER;return xr_pages_pin(r->pages,a[0],a[1],a[2]!=0)?XR_NT_OK:XR_NT_INVALID_PARAMETER;
     case 176:if(a[0]>=XR_RAM_BYTES||(a[0]&(XR_PAGE_SIZE-1))||a[1]>1)return XR_NT_INVALID_PARAMETER;return xr_pages_pin(r->pages,a[0],XR_PAGE_SIZE,a[1]!=0)?XR_NT_OK:XR_NT_INVALID_PARAMETER;
-    case 181:{uint32_t stats[9];if(!ptr(m,a[0],36)||!get32(m,a[0],&v)||v!=36||!xr_pages_statistics(r->pages,stats))return XR_NT_INVALID_PARAMETER;for(unsigned i=0;i<9;i++)put32(m,a[0]+4*i,stats[i]);return XR_NT_OK;}
+    case 181:{uint32_t stats[9];if(!ptr(m,a[0],36)||!xr_pages_statistics(r->pages,stats))return XR_NT_INVALID_PARAMETER;for(unsigned i=0;i<9;i++)put32(m,a[0]+4*i,stats[i]);return XR_NT_OK;}
     case 182:return xr_pages_protect(r->pages,a[0],a[1],a[2])?XR_NT_OK:XR_NT_INVALID_PARAMETER;
     case 178:return a[2]<=1&&xr_pages_mark_persistent(r->pages,a[0],a[1],a[2]!=0)?XR_NT_OK:XR_NT_INVALID_PARAMETER;
     case 179:return xr_pages_protection(r->pages,a[0]); /* tracked arena only */
@@ -315,8 +325,10 @@ static uint32_t invoke(XrImports *r,unsigned ord,const uint32_t *a){
         else st=a[4]==14?xr_nt_file_set_position(nt,a[0],raw):xr_nt_file_set_size(nt,a[0],raw);
         put32(m,a[1],st);put32(m,a[1]+4,0);return st;}
     case 219: case 236:
-        if(a[1]||a[2]||a[3])return XR_NT_NOT_SUPPORTED;
-        return xr_nt_guest_transfer(nt,m,a[0],a[4],a[5],a[6],a[7],ord==236);
+        /* Completion is immediate; optional event is signaled only after IOSB.
+         * APC context is opaque when no APC routine was requested. */
+        if(a[2])return XR_NT_NOT_SUPPORTED;
+        return xr_nt_guest_transfer_event(nt,m,a[0],a[1],a[4],a[5],a[6],a[7],ord==236);
     case 222: case 225:
         if((ord==222?a[2]:a[1])&&!ptr(m,ord==222?a[2]:a[1],4))return XR_NT_INVALID_PARAMETER;
         if(ord==222){st=xr_nt_release_semaphore(nt,a[0],a[1],&v);p=a[2];}

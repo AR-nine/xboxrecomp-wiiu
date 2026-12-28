@@ -341,6 +341,20 @@ XrNtStatus xr_ke_event_guest(XrNt *nt,XrMemory *m,uint32_t va,XrGuestEventOp op,
     if(temporary)drop_locked(o);
     OSUnlockMutex(&nt->lock);return status;
 }
+XrNtStatus xr_nt_io_event_begin(XrNt *nt,XrHandle handle,XrNtIoEvent **event){
+    if(!nt||!event)return XR_NT_INVALID_PARAMETER;
+    *event=NULL;if(!handle)return XR_NT_OK;
+    Object *o=acquire(nt,handle,false,EVENT);if(!o)return XR_NT_INVALID_HANDLE;
+    OSLockMutex(&nt->lock);
+    if(!refresh_event(o)){drop_locked(o);OSUnlockMutex(&nt->lock);return XR_NT_INVALID_HANDLE;}
+    o->u.event.signaled=false;update_shadow(o);*event=o;
+    OSUnlockMutex(&nt->lock);return XR_NT_OK;
+}
+void xr_nt_io_event_end(XrNt *nt,XrNtIoEvent *event){
+    if(!nt||!event)return;
+    OSLockMutex(&nt->lock);event->u.event.signaled=true;update_shadow(event);
+    dispatch_locked(nt);drop_locked(event);OSUnlockMutex(&nt->lock);
+}
 XrNtStatus xr_nt_set_event(XrNt *nt,XrHandle h,bool *p){return set_event(nt,h,false,true,p);}
 XrNtStatus xr_nt_reset_event(XrNt *nt,XrHandle h,bool *p){return set_event(nt,h,false,false,p);}
 XrNtStatus xr_ke_set_event(XrNt *nt,uint32_t k,bool *p){return set_event(nt,k,true,true,p);}

@@ -37,6 +37,7 @@ XrNtStatus xr_nt_guest_open_object_directory(XrNt *nt,XrMemory *m,uint32_t out,u
 XrNtStatus xr_nt_guest_open_kind(XrNt *nt,XrMemory *mem,uint32_t handle_va,uint32_t attrs_va,uint32_t iosb_va,unsigned access,unsigned disposition,bool directory);
 XrNtStatus xr_nt_guest_query_directory(XrNt *nt,XrMemory *m,const uint32_t *a);
 XrNtStatus xr_nt_guest_open(XrNt *nt,XrMemory *mem,uint32_t handle_va,uint32_t attrs_va,uint32_t iosb_va,unsigned access,unsigned disposition);
+XrNtStatus xr_nt_guest_transfer_event(XrNt *nt,XrMemory *mem,XrHandle handle,XrHandle event,uint32_t iosb_va,uint32_t buffer_va,uint32_t bytes,uint32_t offset_va,bool write);
 XrNtStatus xr_nt_guest_transfer(XrNt *nt,XrMemory *mem,XrHandle handle,uint32_t iosb_va,uint32_t buffer_va,uint32_t bytes,uint32_t offset_va,bool write);
 XrNtStatus xr_ke_initialize_mutant_guest(XrNt *nt,XrMemory *m,uint32_t key,bool initial);
 XrNtStatus xr_nt_guest_wait_ex(XrNt *nt,XrMemory *mem,uint32_t object,bool keyed,uint32_t timeout_va,unsigned mode,bool alertable);

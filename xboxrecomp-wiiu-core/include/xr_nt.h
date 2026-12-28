@@ -77,6 +77,10 @@ XrNtStatus xr_nt_wait_many_ex(XrNt *nt,const uint32_t *ids,unsigned count,bool k
 XrNtStatus xr_nt_delay(XrNt *nt,int64_t timeout,unsigned mode,bool alertable);
 XrNtStatus xr_nt_close(XrNt *nt,XrHandle handle);
 XrNtStatus xr_nt_create_event(XrNt *nt,bool manual,bool initial,XrHandle *out);
+/* Hold a real event object across synchronous I/O; complete after IOSB. */
+typedef struct Object XrNtIoEvent;
+XrNtStatus xr_nt_io_event_begin(XrNt *nt,XrHandle handle,XrNtIoEvent **event);
+void xr_nt_io_event_end(XrNt *nt,XrNtIoEvent *event);
 XrNtStatus xr_nt_set_event(XrNt *nt,XrHandle handle,bool *previous);
 XrNtStatus xr_nt_reset_event(XrNt *nt,XrHandle handle,bool *previous);
 /* NULL = infinite; negative NT 100ns relative, zero poll. Positive absolute

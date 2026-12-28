@@ -1334,3 +1334,8 @@ Cemu 2.6: 7401/7401 checks, all eleven suites.
 
 Offline MCPX NIC implements byte/halfword/word MMIO, MDIO and W1C, with no external network or descriptor DMA. Guard redundant void RtlLeaveCriticalSection without unlocking another owner; record guard separately. Bounded 64-frame/64 MiB FIFO preserves GPU ownership and reports pressure; VFS tracks 256 distinct paths.
 Cemu 2.6: 7430/7430 checks, all eleven suites.
+
+### Renderer bring-up iteration 7
+
+Immediate file IO completes real referenced events after IOSB; opaque APC context supported when no routine is specified. Explicit APC routine remains unsupported. Fixed-size memory statistics output follows upstream; synthetic offline factory MAC is REG_BINARY. Bound partition0 detailed trace to 8192 ICALLs; unique VFS paths/heartbeats retained.
+Cemu 2.6: 7487/7487 checks, all eleven suites.
