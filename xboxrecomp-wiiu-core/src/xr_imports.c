@@ -201,7 +201,7 @@ static uint32_t invoke(XrImports *r,unsigned ord,const uint32_t *a){
         while((uint64_t)OSGetSystemTime()-start<ticks){}
         return XR_NT_OK;}
     case 158:return many(r,a[0],a[1],a[2],a[4],a[5],a[6],true);
-    case 159:if(a[2]>1||a[3]>1)return XR_NT_INVALID_PARAMETER;return xr_nt_guest_wait_ex(nt,m,a[0],true,a[4],a[2],a[3]!=0);
+    case 159:{static unsigned waits;if(__atomic_fetch_add(&waits,1,__ATOMIC_RELAXED)<20)xr_telemetry_note("telemetry=guest_wait object=%08x reason=%u mode=%u alertable=%u timeout=%08x",a[0],a[1],a[2],a[3],a[4]);if(a[2]>1||a[3]>1)return XR_NT_INVALID_PARAMETER;return xr_nt_guest_wait_ex(nt,m,a[0],true,a[4],a[2],a[3]!=0);}
     case 165:return xr_pages_alloc(r->pages,0,a[0],XR_PAGE_SIZE,true,&v,NULL)?v:0;
     case 166:
         /* The guest buffer is contiguous in MEM2. Cache flags are

@@ -900,6 +900,12 @@ void xr_nv2a_tick(NV2AState *d){
     pcrtc_update(d);
     qemu_mutex_unlock(&d->pfifo.lock);
 }
+bool xr_nv2a_is_bound(XrMemory *mem){return mem&&g_nv2a&&g_nv2a->guest_memory==mem&&mem->nv2a.ctx==g_nv2a;}
+bool xr_nv2a_irq_pending(XrMemory *mem){
+    NV2AState *d=g_nv2a;if(!d||d->guest_memory!=mem||mem->nv2a.ctx!=d)return false;
+    qemu_mutex_lock(&d->pfifo.lock);pcrtc_update(d);bool asserted=d->irq_asserted;
+    qemu_mutex_unlock(&d->pfifo.lock);return asserted;
+}
 void xr_nv2a_set_method_sink(NV2AState *d,XrNv2aMethodSink cb,void *ctx){if(d){d->method_sink=cb;d->method_context=ctx;}}
 bool xr_nv2a_method(NV2AState *d,uint32_t sub,uint32_t method,uint32_t value){
     if(!d||!d->method_sink||sub>=8||method>=0x2000||(method&3))return false;

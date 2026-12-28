@@ -1197,3 +1197,8 @@ Cemu 2.6: 7229/7229 checks, all eleven suites.
 
 Support Z24S8 stencil clear using bounded per-surface logical planes; forward only depth to GX2. Stencil rasterization and packed guest readback remain unsupported. Contract checks cover combined depth/stencil clear and edge samples.
 Cemu 2.6: 7232/7232 checks, all eleven suites.
+
+### Second-buffer bring-up iteration 8
+
+Cooperative GPU IRQ servicing during blocking guest waits, preserving interrupted registers and IRQL and dispatching the connected vector-3 ISR with its original context. ISR acknowledges hardware and signals guest objects; no forced wait completion or asynchronous codegen preemption.
+Cemu 2.6: 7240/7240 checks, all eleven suites.

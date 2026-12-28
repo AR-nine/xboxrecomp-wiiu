@@ -393,6 +393,9 @@ XrNtStatus xr_ke_timer_cancel(XrNt *nt,uint32_t key,bool *previous){
     timer_refresh(nt,o);if(previous)*previous=o->u.timer.active;o->u.timer.active=false;
     OSUnlockMutex(&nt->lock);return XR_NT_OK;
 }
+/* Guest wait safe point; no CPU1 callback or NT lock is held. */
+extern bool xr_recomp_wait_can_pump(XrNt *nt);
+extern bool xr_recomp_wait_pump(XrNt *nt);
 static XrNtStatus wait_impl(XrNt *nt,XrMemory *m,const uint32_t *ids,unsigned count,bool keyed,bool all,const int64_t *timeout,unsigned mode,bool alertable,bool delay){
     if(!nt||(!delay&&(!ids||!count))||count>XR_NT_MAX_WAIT||mode>1)return XR_NT_INVALID_PARAMETER;
     if(timeout&&*timeout>0)return XR_NT_NOT_SUPPORTED;
@@ -419,14 +422,14 @@ static XrNtStatus wait_impl(XrNt *nt,XrMemory *m,const uint32_t *ids,unsigned co
     else if(timeout&&!*timeout)r=XR_NT_TIMEOUT;
     else {OSInitEvent(&w.wake,false,OS_EVENT_MODE_MANUAL);
         if(nt->last)nt->last->next=&w;else nt->first=&w;nt->last=&w;OSUnlockMutex(&nt->lock);
-        if(timer_wait){
+        bool pump=xr_recomp_wait_can_pump(nt),pump_failed=false;if(timer_wait||pump){
             const OSTime quantum=(OSTime)((OSTimerClockSpeed+999u)/1000u);
             OSTime start=OSGetSystemTime(),duration=timeout?relative_ticks(*timeout):INT64_MAX;
             for(;;){
                 OSTime elapsed=OSGetSystemTime()-start;
                 if(timeout&&elapsed>=duration)break;
                 OSTime step=timeout&&duration-elapsed<quantum?duration-elapsed:quantum;
-                if(OSWaitEventWithTimeout(&w.wake,step))break;
+                if(pump&&!xr_recomp_wait_pump(nt)){pump_failed=true;break;}if(OSWaitEventWithTimeout(&w.wake,step))break;
                 OSLockMutex(&nt->lock);dispatch_locked(nt);bool granted=w.granted;OSUnlockMutex(&nt->lock);
                 if(granted)break;
             }
@@ -440,7 +443,7 @@ static XrNtStatus wait_impl(XrNt *nt,XrMemory *m,const uint32_t *ids,unsigned co
         }else OSWaitEvent(&w.wake);
         OSLockMutex(&nt->lock);Waiter *prev=NULL;for(Waiter *cur=nt->first;cur!=&w;cur=cur->next)prev=cur;
         if(prev)prev->next=w.next;else nt->first=w.next;if(nt->last==&w)nt->last=prev;
-        r=w.granted?w.result:XR_NT_TIMEOUT;
+        r=pump_failed?XR_NT_INVALID_PARAMETER:w.granted?w.result:XR_NT_TIMEOUT;
     }
 done:
     for(unsigned i=0;i<count;i++)if(w.objects[i])drop_locked(w.objects[i]);
@@ -1340,7 +1343,7 @@ XrNtStatus xr_nt_interrupt_init(XrNt *nt,XrMemory *m,const uint32_t *a){
             memset(xr_ram_span(m,a[0],44),0,44);
             xr_guest_store(m,a[0],4,a[1]);xr_guest_store(m,a[0]+4,4,a[2]);xr_guest_store(m,a[0]+8,4,a[3]);st=XR_NT_OK;}
     }
-    OSUnlockMutex(&nt->interrupt_lock);return st;
+    OSUnlockMutex(&nt->interrupt_lock);if(!st)xr_telemetry_note("telemetry=interrupt_init vector=%u irql=%u routine=%08x context=%08x object=%08x",a[3],a[4],a[1],a[2],a[0]);return st;
 }
 bool xr_nt_interrupt_connect(XrNt *nt,XrMemory *m,uint32_t address,bool connect){
     if(!nt||!m||!address||!xr_ram_span(m,address,44))return false;
@@ -1354,6 +1357,13 @@ bool xr_nt_interrupt_enter(XrNt *nt,XrMemory *m,uint32_t address,uint32_t *irql)
     OSLockMutex(&nt->interrupt_lock);Interrupt *i=interrupt_find(nt,address);
     if(!i||!i->connected){OSUnlockMutex(&nt->interrupt_lock);return false;}
     *irql=i->irql;return true;
+}
+bool xr_nt_interrupt_next(XrNt *nt,unsigned vector,unsigned *cursor,XrInterruptCall *call){
+    if(!nt||!cursor||!call||vector>=32)return false;
+    OSLockMutex(&nt->interrupt_lock);
+    while(*cursor<32){Interrupt *i=&nt->interrupts[(*cursor)++];
+        if(i->connected&&i->vector==vector){*call=(XrInterruptCall){i->address,i->routine,i->context,i->irql};return true;}}
+    OSUnlockMutex(&nt->interrupt_lock);return false;
 }
 void xr_nt_interrupt_leave(XrNt *nt){OSUnlockMutex(&nt->interrupt_lock);}
 /* Guest HAL_SHUTDOWN_REGISTRATION: routine, priority, LIST_ENTRY. The

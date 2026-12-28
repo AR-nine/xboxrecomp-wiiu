@@ -1,6 +1,7 @@
 #include "recomp_types.h"
 #include "xr_nt_guest.h"
 #include "xr_telemetry.h"
+#include "xr_nv2a_port.h"
 #include <inttypes.h>
 #include <coreinit/time.h>
 #include <stdarg.h>
@@ -248,6 +249,44 @@ bool xr_recomp_pump_dpcs(void){
         if(!ok)break;
     }
     xr_nt_dpc_end(nt);return ok;
+}
+/* A connected device interrupt is serviced cooperatively on a guest worker
+ * during a blocking wait. Preserve the interrupted CPU state; ISR owns ACK.
+ * GPU uses Xbox bus interrupt level 3 (HalGetInterruptVector mapping).
+ * This is not asynchronous preemption of arbitrary translated instructions. */
+bool xr_recomp_wait_can_pump(XrNt *nt){
+    CPUContext *c=OSGetThreadSpecific(SLOT);uint64_t irql;
+    return c&&c->calls&&c->imports&&c->imports->nt==nt&&xr_nv2a_is_bound(c->thread->memory)&&
+        !c->in_dpc&&xr_fs_load(c->thread,0x24,1,&irql)&&irql<2;
+}
+bool xr_recomp_wait_pump(XrNt *nt){
+    if(!xr_recomp_wait_can_pump(nt))return true;
+    CPUContext *c=OSGetThreadSpecific(SLOT);XrGuestThread *t=c->thread;
+    if(xr_nv2a_irq_pending(t->memory)){
+        unsigned cursor=0;XrInterruptCall call;
+        while(xr_nt_interrupt_next(nt,3,&cursor,&call)){
+            if(!xr_nv2a_irq_pending(t->memory)){xr_nt_interrupt_leave(nt);break;}
+            uint64_t old=0;uint32_t sp=t->frame.esp;
+            if(!xr_fs_load(t,0x24,1,&old)||old>=call.irql||
+               !xr_icall_has_target(c->calls,call.routine)||sp<12||sp-12<t->stack||
+               sp>t->stack+t->stack_size||!xr_ram_span(t->memory,sp-12,12)){
+                xr_nt_interrupt_leave(nt);return false;
+            }
+            CPUContext saved=*c;XrGuestThread original=*t;c->in_dpc=true;
+            xr_fs_store(t,0x24,1,call.irql);
+            bool ok=xr_guest_store(t->memory,sp-12,4,0)&&
+                xr_guest_store(t->memory,sp-8,4,call.address)&&
+                xr_guest_store(t->memory,sp-4,4,call.context);
+            t->frame.esp=sp-12;
+            ok=ok&&xr_recomp_try_icall(call.routine)&&t->frame.esp==sp;
+            bool handled=(t->frame.eax&255)!=0,failed=c->memory_fault;
+            *t=original;*c=saved;c->memory_fault|=failed;xr_fs_store(t,0x24,1,old);
+            xr_nt_interrupt_leave(nt);
+            if(!ok){xr_telemetry_note("telemetry=nv2a_irq_failed routine=%08x",call.routine);return false;}
+            if(handled)break;
+        }
+    }
+    return xr_recomp_pump_dpcs();
 }
 /* An explicit entry boundary owns the non-returning system-thread exit.
  * No OSExitThread is performed until C-side ownership has been unwound. */
