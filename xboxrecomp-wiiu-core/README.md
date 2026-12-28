@@ -1224,3 +1224,8 @@ Cemu 2.6: 7278/7278 checks, all eleven suites.
 
 Allow MEM_NOZERO with reserve/commit, including commit-only with null base. Keep zeroing newly committed RAM to avoid stale contents; reject hint-only requests.
 Cemu 2.6: 7293/7293 checks, all eleven suites.
+
+### WC bring-up iteration 5
+
+Natural XBE root exit now drains the dynamic worker group without rejecting new descendants. Explicit shutdown still closes the group and cancels suspended starts. Added child-to-grandchild regression.
+Cemu 2.6: 7296/7296 checks, all eleven suites.

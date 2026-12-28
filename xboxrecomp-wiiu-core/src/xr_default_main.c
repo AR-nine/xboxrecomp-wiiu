@@ -5,6 +5,7 @@
 #include "xr_pb_exec.h"
 #include "xr_ohci.h"
 #include "xr_apu_mmio.h"
+#include "xr_worker_lifecycle.h"
 #include "hal/xboxrecomp_adapter.h"
 #include "apu_xaudio2.h"
 #include <whb/proc.h>
@@ -30,7 +31,7 @@ static int guest_run(void *arg){
             xr_telemetry_note("guest_root=returned status=%u",exit_status);
             if(!xr_nt_shutdown_pending(j->imports->nt)&&exit_status!=0xc0000005u){
                 xr_telemetry_note("guest_workers=draining");
-                if(!xr_recomp_quiesce_workers()||!xr_recomp_shutdown_notifications())status=1;
+                if(!xr_recomp_drain_workers(xr_default_stop_requested)||!xr_recomp_shutdown_notifications())status=1;
                 xr_telemetry_note("guest_workers=drained");
             }
         }

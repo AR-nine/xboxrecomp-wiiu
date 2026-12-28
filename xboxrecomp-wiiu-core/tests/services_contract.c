@@ -1,4 +1,5 @@
 #include "recomp_types.h"
+#include "xr_worker_lifecycle.h"
 #include "xr_nt_guest.h"
 #include "xr_nv2a_port.h"
 #include "xr_io.h"
@@ -48,6 +49,12 @@ static void system_worker(void){
     }else if(value==0xd123){
         xr_sleep_ns(30000000);
         MEM32(dst+20)=xr_nt_shutdown_register(xr_recomp_current()->imports->nt,xr_recomp_current()->thread->memory,0x7d30,0x11024,2,true);
+    }else if(value==0xd456){
+        xr_sleep_ns(30000000);
+        uint32_t a[]={dst+24,0,65536,xr_recomp_current()->thread->tls_block_bytes,0,dst+64,0xabcd,0,0,0x11010};
+        for(unsigned i=10;i;i--)PUSH32(g_esp,a[i-1]);
+        PUSH32(g_esp,0);xr_recomp_icall(0xfe000000u+255*4);MEM32(dst+20)=g_eax;
+        if(!g_eax)xr_nt_close(xr_recomp_current()->imports->nt,MEM32(dst+24));
     }else if(value==0xbeef){
         XrNt *nt=xr_recomp_current()->imports->nt;int64_t poll=0;
         MEM32(dst+20)=xr_nt_wait(nt,MEM32(dst+24),&poll);
@@ -334,6 +341,13 @@ static void run(XrMemory *m,const char *root){
     CHECK(MEM_READ32(root_data+8)==0x1234);
     MEM32(0x750c)=0u-t.tls_block_bytes/4;args[3]=t.tls_block_bytes;
     CHECK(MEM32(0x7318)==2&&MEM32(0x731c)==OS_THREAD_ATTRIB_AFFINITY_CPU2&&MEM32(0x7320)==1);
+    /* Returning root must not close the group while its child creates a grandchild. */
+    args[5]=0x7b00;args[6]=0xd456;args[3]=48;MEM32(0x7b14)=0xffffffff;MEM32(0x7b40)=0;
+    for(unsigned i=10;i;i--)PUSH32(g_esp,args[i-1]);
+    PUSH32(g_esp,0);CHECK(xr_recomp_try_icall(0xfe000000u+255*4)&&g_eax==0);
+    XrHandle parent=MEM32(0x7200);
+    CHECK(xr_recomp_drain_workers(NULL)&&MEM32(0x7b14)==0&&MEM32(0x7b40)==0xabcd);
+    CHECK(xr_nt_close(nt,parent)==0);args[5]=0x7300;args[6]=0x12345678;
     uint32_t childobj=0;CHECK(xr_nt_reference_object(nt,m,child,xr_kernel_data_type(m,259),&childobj)==0&&MEM32(childobj+4)==1);
     CHECK(xr_nt_close(nt,child)==0&&xr_nt_dereference_object(nt,m,childobj)==0);
     args[6]=0xabcdef;args[5]=0x7340;

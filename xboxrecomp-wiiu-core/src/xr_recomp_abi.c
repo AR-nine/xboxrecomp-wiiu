@@ -1,3 +1,4 @@
+#include "xr_worker_lifecycle.h"
 #include "recomp_types.h"
 #include "xr_nt_guest.h"
 #include "xr_telemetry.h"
@@ -92,6 +93,31 @@ bool xr_recomp_quiesce_workers(void){
     CPUContext *c=OSGetThreadSpecific(SLOT);
     if(!c||c->worker_child||c->in_dpc||c->termination)return false;
     join_workers(c->workers);c->workers=NULL;return true;
+}
+bool xr_recomp_drain_workers(bool (*stop)(void)){
+    CPUContext *c=OSGetThreadSpecific(SLOT);
+    if(!c||c->worker_child||c->in_dpc||c->termination)return false;
+    struct XrWorkerGroup *g=c->workers;if(!g)return true;
+    bool ok=true;
+    for(;;){
+        if((stop&&stop())||xr_nt_shutdown_pending(c->imports->nt)){
+            xr_nt_request_shutdown(c->imports->nt);join_workers(g);break;
+        }
+        OSLockMutex(&g->lock);bool live=false;
+        for(unsigned i=0;i<XR_WORKERS;i++){
+            XrWorkerJob *j=g->jobs[i];if(!j)continue;
+            if(!__atomic_load_n(&j->ended,__ATOMIC_ACQUIRE)){live=true;continue;}
+            int code=0;if(!xr_thread_join(&j->host,&code))abort();
+            if((uint32_t)code==0xc0000005u)ok=false;
+            free(j);g->jobs[i]=NULL;
+        }
+        if(!live)g->closing=true;
+        OSUnlockMutex(&g->lock);
+        if(!live){free(g);break;}
+        if(!ok)xr_nt_request_shutdown(c->imports->nt);
+        xr_sleep_ns(1000000);
+    }
+    c->workers=NULL;return ok;
 }
 bool xr_recomp_set_mxcsr(uint32_t value,uint32_t instruction_va){
     if(value&0xffff0000u){recomp_unimpl("ldmxcsr reserved bits (guest #GP not modeled)",instruction_va);return false;}
