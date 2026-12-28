@@ -141,7 +141,7 @@ int main(int argc,char **argv){
             frames++;
         }
         bool done=atomic_load_explicit(&guest_done,memory_order_acquire);
-        uint64_t now=xr_monotonic_ns();if(now>=next_beat){XrApuClock clock;if(xr_apu_clock(apu,&clock))xr_telemetry_note("telemetry=apu_clock vp_frames=%llu gp_periods=%llu ep_periods=%llu gp_reset=%08x ep_reset=%08x gp_commands=%llu",(unsigned long long)clock.vp_frames,(unsigned long long)clock.gp_periods,(unsigned long long)clock.ep_periods,clock.gp_reset,clock.ep_reset,(unsigned long long)clock.gp_commands);xr_telemetry_heartbeat(xa2_samples_played(),frames,presented,done,false);next_beat=now+UINT64_C(1000000000);}
+        uint64_t now=xr_monotonic_ns();if(now>=next_beat){XrApuClock clock;if(xr_apu_clock(apu,&clock))xr_telemetry_note("telemetry=apu_clock vp_frames=%llu gp_periods=%llu ep_periods=%llu gp_reset=%08x ep_reset=%08x gp_commands=%llu",(unsigned long long)clock.vp_frames,(unsigned long long)clock.gp_periods,(unsigned long long)clock.ep_periods,clock.gp_reset,clock.ep_reset,(unsigned long long)clock.gp_commands);HalXrNvStats rs=hal_xr_nv2a_stats();xr_telemetry_note("telemetry=gx2_frames accepted=%u rejected=%u queued=%u dropped=%u render_errors=%u",rs.accepted,rs.rejected,rs.frames,rs.dropped,rs.render_errors);xr_telemetry_heartbeat(xa2_samples_played(),frames,presented,done,false);next_beat=now+UINT64_C(1000000000);}
         if(done)break;
         uint64_t elapsed=xr_monotonic_ns()-start;
         if(elapsed<16666667u)xr_sleep_ns(16666667u-elapsed);

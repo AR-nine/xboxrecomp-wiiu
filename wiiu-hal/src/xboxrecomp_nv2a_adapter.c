@@ -48,10 +48,10 @@ static bool pair(uint32_t w,unsigned x,unsigned y){unsigned p=NV2A_RC_IN(w,0),q=
 static Rc classify(const struct nv2a_pb_vsh *v,bool tex){
     if(!v->rc_set)return tex?RC_MODULATE:RC_COLOR;
     unsigned stages=NV2A_RC_CTL_STAGES(v->rc_ctl);
-    if(v->rc_fcw1&0xffff00ffu)return RC_UNKNOWN; /* E/F and flags unused */
+    if(v->rc_fcw1&0xffff007fu)return RC_UNKNOWN; /* E/F and flags unused */
     unsigned g=(v->rc_fcw1>>8)&255;
     if(stages==0){if(pair(v->rc_fcw0,4,0x20)&&g==0x14)return RC_COLOR;if(pair(v->rc_fcw0,8,0x20)&&g==0x18)return RC_TEXTURE;}
-    if(stages==1&&pair(v->rc_fcw0,12,0x20)&&g==0x1c&&v->rc_cocw[0]==0xc0&&v->rc_aocw[0]==0xc0){
+    if(stages==1&&pair(v->rc_fcw0,12,0x20)&&g==0x1c&&(v->rc_cocw[0]==0xc0||v->rc_cocw[0]==0xc00)&&(v->rc_aocw[0]==0xc0||v->rc_aocw[0]==0xc00)){
         if(pair(v->rc_cicw[0],4,8)&&pair(v->rc_aicw[0],0x14,0x18))return RC_MODULATE;
         if(pair(v->rc_cicw[0],4,0x20)&&pair(v->rc_aicw[0],0x14,0x20))return RC_COLOR;
         if(pair(v->rc_cicw[0],8,0x20)&&pair(v->rc_aicw[0],0x18,0x20))return RC_TEXTURE;
@@ -70,13 +70,13 @@ static bool texture(Cmd *c,const Texture *t){
 static void on_draw(const struct nv2a_pb_draw *d){
     if(a.build.bad)return;
     const struct nv2a_pb_gpu *g=nv2a_pb_gpu_state();const struct nv2a_pb_vsh *v=nv2a_pb_vsh_state();
-    if(!d||!d->attr||!d->idx||!d->idx_count||d->idx_count>NV_MAX_INDICES||d->program||d->attr[0].type!=2||d->attr[0].size<3||
-       (d->prim!=NV_PRIM_TRIANGLES&&d->prim!=NV_PRIM_TRIANGLE_STRIP)||v->stencil_enable||v->cull_enable||v->fog_enable||g->color_keep||v->poly_offset||
+    if(!d||!d->attr||!d->idx||!d->idx_count||d->idx_count>NV_MAX_INDICES||d->program||d->attr[0].type!=2||d->attr[0].size<2||
+       (d->prim!=NV_PRIM_TRIANGLES&&d->prim!=NV_PRIM_TRIANGLE_STRIP)||v->stencil_enable||v->cull_enable||v->fog_enable||v->poly_offset||
        (g->blend_enable&&(g->blend_sfactor!=0x302||g->blend_dfactor!=0x303||(g->blend_equation&&g->blend_equation!=0x8006)))){reject();return;}
     Rc rc=classify(v,g->tex.valid);if(rc==RC_UNKNOWN||(rc!=RC_COLOR&&(!g->tex.valid||!d->attr[9].size))){reject();return;}
     if(v->shader_set&&(v->shader_prog&~31u)){reject();return;}
     if(rc!=RC_COLOR&&v->shader_set&&(v->shader_prog&31u)!=1){reject();return;}
-    if(g->clip_x||g->clip_y||g->clip_w!=a.cfg.width||g->clip_h!=a.cfg.height){reject();return;}
+    if(!g->clip_w||!g->clip_h||g->clip_x>a.cfg.width||g->clip_w>a.cfg.width-g->clip_x||g->clip_y>a.cfg.height||g->clip_h>a.cfg.height-g->clip_y){reject();return;}
     unsigned lo=65535,hi=0;for(unsigned i=0;i<d->idx_count;i++){unsigned x=d->idx[i];if(x<lo)lo=x;if(x>hi)hi=x;}
     Cmd *c=calloc(1,sizeof *c);if(!c){reject();return;}c->kind=DRAW;c->surface=g->color_offset;c->vc=hi-lo+1;c->ic=d->idx_count;
     size_t bytes=(size_t)c->vc*40+(size_t)c->ic*2;if(bytes>BUDGET-a.build.bytes)goto fail;
@@ -96,7 +96,7 @@ static void on_draw(const struct nv2a_pb_draw *d){
         for(unsigned k=0;k<10;k++){if(!isfinite(q[k])){free(seen);goto fail;}putf(c->vertices+(size_t)j*40+k*4,q[k]);}
     }free(seen);
     if(rc!=RC_COLOR){if(!texture(c,&g->tex))goto fail;bytes+=c->mip.image.length;}
-    c->state=(HalNvDrawState){.depth_test=v->depth_enable,.depth_write=v->depth_mask,.blend=g->blend_enable,.alpha_test=v->atest_enable,
+    c->state=(HalNvDrawState){.guest_clip=true,.clip_x=g->clip_x,.clip_y=g->clip_y,.clip_w=g->clip_w,.clip_h=g->clip_h,.source_w=a.cfg.width,.source_h=a.cfg.height,.color_keep=g->color_keep,.depth_test=v->depth_enable,.depth_write=v->depth_mask,.blend=g->blend_enable,.alpha_test=v->atest_enable,
       .depth_compare=(GX2CompareFunction)(v->depth_func>=0x200&&v->depth_func<=0x207?v->depth_func-0x200:7),.alpha_compare=(GX2CompareFunction)(v->atest_func>=0x200&&v->atest_func<=0x207?v->atest_func-0x200:7),.alpha_ref=(v->atest_ref&255)/255.f,.primitive=d->prim==NV_PRIM_TRIANGLES?HAL_NV_TRIANGLES:HAL_NV_TRIANGLE_STRIP};
     if(append(c,bytes)){OSLockMutex(&a.lock);a.stats.accepted++;OSUnlockMutex(&a.lock);}return;
 fail:free_cmd(c);reject();

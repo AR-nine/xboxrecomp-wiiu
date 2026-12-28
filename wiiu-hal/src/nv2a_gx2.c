@@ -65,6 +65,11 @@ bool hal_nv2a_draw(const HalNvMesh *m,const WHBGfxShaderGroup *shader,const HalN
     if(!hal_gx2_owner()||!m||!m->vertices.buffer||!shader||!shader->vertexShader||!shader->pixelShader||!s||!mvp||
        s->primitive>HAL_NV_TRIANGLE_STRIP||(unsigned)s->depth_compare>7||(unsigned)s->alpha_compare>7||
        (s->texture&&!s->texture->valid)||s->sampler_slot>15)return false;
+    unsigned target_w=0,target_h=0;
+    if(s->guest_clip&&(!s->source_w||!s->source_h||!s->clip_w||!s->clip_h||
+       s->clip_x>s->source_w||s->clip_w>s->source_w-s->clip_x||
+       s->clip_y>s->source_h||s->clip_h>s->source_h-s->clip_y||
+       !hal_gx2_target_size(&target_w,&target_h)))return false;
     uint32_t count=m->index_count?m->index_count:m->vertex_count;
     if(count<3||(s->primitive==HAL_NV_TRIANGLES&&count%3))return false;
     if(shader->vertexShader->mode!=shader->pixelShader->mode)return false;
@@ -84,11 +89,30 @@ bool hal_nv2a_draw(const HalNvMesh *m,const WHBGfxShaderGroup *shader,const HalN
     GX2SetDepthOnlyControl(s->depth_test,s->depth_write,s->depth_compare);
     GX2SetAlphaTest(s->alpha_test,s->alpha_compare,s->alpha_ref);
     hal_gx2_blend(s->blend);
+    if(s->guest_clip){
+        /* Vertices already use full-target NDC. Clip in physical output
+         * pixels instead of applying the guest viewport a second time. */
+        unsigned x=(uint64_t)s->clip_x*target_w/s->source_w,y=(uint64_t)s->clip_y*target_h/s->source_h;
+        unsigned r=((uint64_t)(s->clip_x+s->clip_w)*target_w+s->source_w-1)/s->source_w;
+        unsigned b=((uint64_t)(s->clip_y+s->clip_h)*target_h+s->source_h-1)/s->source_h;
+        GX2SetViewport(0,0,target_w,target_h,0,1);
+        GX2SetScissor(x,y,r-x,b-y);
+        unsigned mask=0;
+        if(!(s->color_keep&0xff0000))mask|=GX2_CHANNEL_MASK_R;
+        if(!(s->color_keep&0xff00))mask|=GX2_CHANNEL_MASK_G;
+        if(!(s->color_keep&0xff))mask|=GX2_CHANNEL_MASK_B;
+        if(!(s->color_keep&0xff000000))mask|=GX2_CHANNEL_MASK_A;
+        GX2SetTargetChannelMasks((GX2ChannelMask)mask,0,0,0,0,0,0,0);
+    }
     if(s->texture)hal_gx2_texture_bind(s->texture,s->sampler_slot);
     GX2RSetAttributeBuffer(clip?&transformed:(GX2RBuffer *)&m->vertices,0,sizeof(HalNvVertex),0);
     GX2PrimitiveMode mode=s->primitive==HAL_NV_TRIANGLE_STRIP?GX2_PRIMITIVE_MODE_TRIANGLE_STRIP:GX2_PRIMITIVE_MODE_TRIANGLES;
     if(m->index_count)GX2DrawIndexedEx(mode,count,m->index_size==2?GX2_INDEX_TYPE_U16:GX2_INDEX_TYPE_U32,m->indices.buffer,0,1);
     else GX2DrawEx(mode,count,0,1);
+    if(s->guest_clip){
+        GX2SetScissor(0,0,target_w,target_h);
+        GX2SetTargetChannelMasks(GX2_CHANNEL_MASK_RGBA,0,0,0,0,0,0,0);
+    }
     if(clip){if(!hal_gx2_sync())return false;GX2RDestroyBufferEx(&transformed,GX2R_RESOURCE_BIND_NONE);}
     return true;
 }

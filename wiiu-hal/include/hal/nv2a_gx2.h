@@ -17,6 +17,8 @@ typedef struct {
     HalNvPrimitive primitive;
     const HalGX2Texture *texture;
     unsigned sampler_slot;
+    bool guest_clip;
+    uint32_t clip_x,clip_y,clip_w,clip_h,source_w,source_h,color_keep;
 } HalNvDrawState;
 /* Canonical decoded packet: 10 little-endian IEEE float32 values per vertex
  * (position4/UV2/color4), optional 16/32-bit LE index list; no guest pointers. */

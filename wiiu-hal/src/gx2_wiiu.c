@@ -14,7 +14,11 @@
 static _Atomic(OSThread *) owner;
 static atomic_uint rejected;
 static bool in_frame, fault; static unsigned fault_code;
-static unsigned frames;
+static unsigned frames,target_w,target_h;
+bool hal_gx2_target_size(unsigned *w,unsigned *h){
+    if(!hal_gx2_owner()||!in_frame||!target_w||!target_h||!w||!h)return false;
+    *w=target_w;*h=target_h;return true;
+}
 typedef struct { GX2ContextState *state; uint32_t size, hash; } ContextSeal;
 static ContextSeal tv,drc;
 static uint32_t hash_list(const GX2ContextState *s,uint32_t size){
@@ -90,6 +94,7 @@ bool hal_gx2_frame(HalFramePlan plan,HalDrawView draw,HalDrawOverlay overlay,voi
     clear_target(WHBGfxGetTVColourBuffer(),WHBGfxGetTVDepthBuffer());
     if(!hal_gx2_healthy())goto failed;
     GX2SetContextState(tv.state);
+    target_w=WHBGfxGetTVColourBuffer()->surface.width;target_h=WHBGfxGetTVColourBuffer()->surface.height;
     if(draw)draw(plan.tv_view,ctx);
     WHBGfxFinishRenderTV();
     if(!hal_gx2_healthy())goto failed;
@@ -97,6 +102,7 @@ bool hal_gx2_frame(HalFramePlan plan,HalDrawView draw,HalDrawOverlay overlay,voi
     clear_target(WHBGfxGetDRCColourBuffer(),WHBGfxGetDRCDepthBuffer());
     if(!hal_gx2_healthy())goto failed;
     GX2SetContextState(drc.state);
+    target_w=WHBGfxGetDRCColourBuffer()->surface.width;target_h=WHBGfxGetDRCColourBuffer()->surface.height;
     if(draw)draw(plan.drc_view,ctx);
     if(plan.drc_view==HAL_VIEW_AUXILIARY&&plan.overlay&&overlay)overlay(ctx);
     if(!hal_gx2_healthy())goto failed;

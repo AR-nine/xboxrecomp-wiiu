@@ -13,6 +13,7 @@ unsigned hal_gx2_frames(void);
 unsigned hal_gx2_fault_code(void);
 bool hal_gx2_healthy(void);
 bool hal_gx2_sync(void);
+bool hal_gx2_target_size(unsigned *w,unsigned *h);
 /* Renders each physical display separately. Callback may issue GX2 draws
  * within the active WHB context. Overlay is called only in single mode. */
 bool hal_gx2_frame(HalFramePlan plan,HalDrawView draw,HalDrawOverlay overlay,
