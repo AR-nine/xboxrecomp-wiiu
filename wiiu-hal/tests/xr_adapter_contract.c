@@ -56,7 +56,7 @@ int main(void){
         HalDisplayState state=hal_display_init();CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
         /* One general stage multiplies V0 by T0, including alpha. */
         attrs[9]=(VertexAttr){64,2,2,8};guest[128]=64;guest[129]=128;guest[130]=255;guest[131]=128;
-        g.tex=(Texture){.offset=128,.width=1,.height=1,.pitch=4,.color=0x12,.valid=1};
+        g.tex=(Texture){.offset=128,.width=1,.height=1,.pitch=4,.color=0x12,.valid=1,.addr_u=3,.addr_v=2};
         v.rc_ctl=1;v.rc_cicw[0]=0x04080000;v.rc_aicw[0]=0x14180000;v.rc_cocw[0]=v.rc_aocw[0]=0xc0;
         v.rc_fcw0=0x0c200000;v.rc_fcw1=0x00001c00;
         rc=(Nv2aCombiner){.control=1,.final0=v.rc_fcw0,.final1=v.rc_fcw1};

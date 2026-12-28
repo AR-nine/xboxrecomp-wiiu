@@ -268,6 +268,7 @@ static bool surface_context_supported(const Subchannel *s){
     return identity_dma(s,(NV097_SET_CONTEXT_DMA_COLOR-DMA_FIRST)/4)&&
            identity_dma(s,(NV097_SET_CONTEXT_DMA_ZETA-DMA_FIRST)/4);
 }
+static bool texture_address_supported(unsigned mode){return mode>=1&&mode<=3;}
 static bool render_state_supported(const Subchannel *s){
     bool deferred=false;unsigned logged=0;
     bool program=(v.mode&3)==2;
@@ -277,14 +278,14 @@ static bool render_state_supported(const Subchannel *s){
         if(program&&((m>=0x440&&m<0x7c0)||(m>=0x840&&m<0x940)||
             (m>=0x9d0&&m<0x9e0)||(m>=0xa20&&m<0xa30)||(m>=0xa50&&m<0xa60)||(m>=0xaf0&&m<0xb00)||
             m==0x294||m==0x43c||m==0x9fc||m==0x37c))continue;
-        /* Disabled stages cannot sample, and ordinary wrap never uses the
+        /* Disabled stages cannot sample, and wrap/mirror/clamp-to-edge never use the
          * border color. Keep registers intact for later enabling. */
         if(m>=0x1b40&&m<0x1c00){
             unsigned stage=(m-0x1b00)/0x40;
             if(!(s->value[(0x1b0c+stage*0x40)/4]&(1u<<30))&&
                !(v.shader_prog&(31u<<(stage*5))))continue;
         }
-        if(m==0x1b24&&g.tex.addr_u==1&&g.tex.addr_v==1)continue;
+        if(m==0x1b24&&texture_address_supported(g.tex.addr_u)&&texture_address_supported(g.tex.addr_v))continue;
         /* Single-sample GX2 has no MSAA state when NV2A AA is disabled. */
         if(m==0x1d7c&&!(s->value[i]&1u))continue;
         /* Early depth/stencil occlusion is an optimization, not a change
@@ -417,7 +418,7 @@ static bool emit(const Subchannel *s){
     if(!inl){for(unsigned j=0;j<16;j++)if(attrs[j].size){unsigned bytes=attr_bytes(attrs[j]);if(!bytes)return false;
         for(unsigned i=0;i<g.idx_count;i++){uint64_t p=(uint64_t)attrs[j].offset+(uint64_t)g.idx[i]*attrs[j].stride;if(p>UINT32_MAX||!addr((uint32_t)p)||!xr_ram_span(mem,(uint32_t)p,bytes))return false;}}}
     g.tex.valid=texture_enabled&&texture_offset_set&&g.tex.width&&g.tex.height;
-    if(texture_enabled&&(!texture_format_supported||g.tex.addr_u!=1||g.tex.addr_v!=1||!g.tex.valid||!texture_span()))return false;
+    if(texture_enabled&&(!texture_format_supported||!texture_address_supported(g.tex.addr_u)||!texture_address_supported(g.tex.addr_v)||!g.tex.valid||!texture_span()))return false;
     struct nv2a_pb_draw d={.prim=g.prim,.attr=attrs,.idx=g.idx,.idx_count=g.idx_count,.inline_data=inl,.inline_buf=g.inline_buf,.inline_bytes=g.inline_count*4};
     if(program&&!program_batch(&d,attrs,s->value[0x37c/4]==0x1d00)){
         xr_telemetry_note("telemetry=nv2a_program_rejected start=%u dwords=%u vertices=%u",v.start,v.prog_dwords,d.idx_count);return false;

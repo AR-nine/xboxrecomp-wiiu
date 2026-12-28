@@ -10,7 +10,7 @@
 /* All pushbuffer data is copied on the ack thread. Only the presenter calls GX2. */
 enum { BUDGET=16*1024*1024, MAX_COMMANDS=1024, MAX_PENDING=64, QUEUE_BUDGET=64*1024*1024 };
 typedef enum { COLOR, DEPTH, DRAW } Kind;
-typedef struct Cmd {struct Cmd *next;Kind kind;uint32_t surface;float rgba[4],depth;HalNvDrawState state;uint8_t *vertices,*indices,*tex;uint32_t vc,ic;HalTexMipLevel mip;bool filtered,guest_draw;} Cmd;
+typedef struct Cmd {struct Cmd *next;Kind kind;uint32_t surface;float rgba[4],depth;HalNvDrawState state;uint8_t *vertices,*indices,*tex;uint32_t vc,ic;HalTexMipLevel mip;bool filtered,guest_draw;GX2TexClampMode clamp_u,clamp_v;} Cmd;
 typedef struct {Cmd *head,*tail;size_t bytes;unsigned count;bool bad;uint32_t surface;} Frame;
 static struct {OSMutex lock;bool registered;HalXrNvConfig cfg;Frame pending[MAX_PENDING],build;unsigned pending_head,pending_count;size_t pending_bytes;HalXrNvStats stats;const struct nv2a_pb_backend *previous;} a;
 static void free_cmd(Cmd *c){if(c){free(c->vertices);free(c->indices);free(c->tex);free(c);}}
@@ -64,9 +64,12 @@ static Rc classify(const struct nv2a_pb_vsh *v,bool tex){
         if(pair(v->rc_cicw[0],8,0x20)&&pair(v->rc_aicw[0],0x18,0x20))return RC_TEXTURE;
     }return RC_UNKNOWN;
 }
+static bool clamp_mode(unsigned mode,GX2TexClampMode *out){
+    switch(mode){case 1:*out=GX2_TEX_CLAMP_MODE_WRAP;return true;case 2:*out=GX2_TEX_CLAMP_MODE_MIRROR;return true;case 3:*out=GX2_TEX_CLAMP_MODE_CLAMP;return true;default:return false;}
+}
 static bool texture(Cmd *c,const Texture *t){
     HalTexFormat fmt;bool morton=false;switch(t->color){case 0x06:fmt=HAL_TEX_BGRA8;morton=true;break;case 0x12:fmt=HAL_TEX_BGRA8;break;case 0x0c:fmt=HAL_TEX_BC1;break;case 0x0e:fmt=HAL_TEX_BC2;break;case 0x0f:fmt=HAL_TEX_BC3;break;default:return false;}
-    HalTexLayout lay;if(t->face_stride||(t->addr_u>1)||(t->addr_v>1)||nv2a_tex_filter_mip(t->filter)||nv2a_tex_signed_mask(t->filter)||!hal_tex_layout(fmt,t->width,t->height,&lay))return false;
+    HalTexLayout lay;if(t->face_stride||!clamp_mode(t->addr_u,&c->clamp_u)||!clamp_mode(t->addr_v,&c->clamp_v)||nv2a_tex_filter_mip(t->filter)||nv2a_tex_signed_mask(t->filter)||!hal_tex_layout(fmt,t->width,t->height,&lay))return false;
     size_t pitch=morton||fmt>=HAL_TEX_BC1?lay.row_bytes:t->pitch;if(!pitch)pitch=lay.row_bytes;
     if(pitch<lay.row_bytes||pitch>BUDGET||lay.rows>BUDGET/pitch)return false;
     size_t bytes=lay.rows*pitch;if(bytes>BUDGET-a.build.bytes)return false;
@@ -154,7 +157,7 @@ void hal_xr_nv2a_unregister(void){if(!a.registered)return;nv2a_pb_set_backend(a.
 HalXrNvStats hal_xr_nv2a_stats(void){if(!a.registered)return (HalXrNvStats){0};OSLockMutex(&a.lock);HalXrNvStats r=a.stats;OSUnlockMutex(&a.lock);return r;}
 typedef struct {Frame frame;HalDrawView extra;HalDrawOverlay overlay;void *context;unsigned errors,draws;} Present;
 static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIMARY){if(p->extra)p->extra(view,p->context);return;}float m[16];hal_mvp_identity(m);static const uint8_t white[4]={255,255,255,255};HalGX2Texture white_tex={0};HalTexImage image={HAL_TEX_RGBA8,1,1,white,4,0};if(!hal_gx2_texture_create(&white_tex,&image,false)){p->errors++;return;}
-    for(Cmd *c=p->frame.head;c;c=c->next){if(c->surface!=p->frame.surface)continue;if(c->kind!=DRAW){hal_nv2a_clear(view,c->kind==COLOR,c->kind==DEPTH,c->rgba,c->depth);continue;}HalNvMesh mesh={0};HalGX2Texture tex={0};bool ok=hal_nv2a_mesh_upload(&mesh,c->vertices,(size_t)c->vc*40,c->vc,c->indices,(size_t)c->ic*2,c->ic,2);if(ok&&c->tex)ok=hal_gx2_texture_create_mips(&tex,&c->mip,1,c->filtered);c->state.texture=c->tex?&tex:&white_tex;if(ok)ok=hal_nv2a_draw(&mesh,a.cfg.shader,&c->state,m);if(!ok)p->errors++;else if(c->guest_draw)p->draws++;hal_nv2a_mesh_destroy(&mesh);hal_gx2_texture_destroy(&tex);}
+    for(Cmd *c=p->frame.head;c;c=c->next){if(c->surface!=p->frame.surface)continue;if(c->kind!=DRAW){hal_nv2a_clear(view,c->kind==COLOR,c->kind==DEPTH,c->rgba,c->depth);continue;}HalNvMesh mesh={0};HalGX2Texture tex={0};bool ok=hal_nv2a_mesh_upload(&mesh,c->vertices,(size_t)c->vc*40,c->vc,c->indices,(size_t)c->ic*2,c->ic,2);if(ok&&c->tex){ok=hal_gx2_texture_create_mips(&tex,&c->mip,1,c->filtered);if(ok)GX2InitSamplerClamping(&tex.sampler,c->clamp_u,c->clamp_v,GX2_TEX_CLAMP_MODE_CLAMP);}c->state.texture=c->tex?&tex:&white_tex;if(ok)ok=hal_nv2a_draw(&mesh,a.cfg.shader,&c->state,m);if(!ok)p->errors++;else if(c->guest_draw)p->draws++;hal_nv2a_mesh_destroy(&mesh);hal_gx2_texture_destroy(&tex);}
     if(!hal_gx2_sync()){p->errors++;return;}
     if(a.cfg.probe_frames&&p->draws){
         OSLockMutex(&a.lock);bool probe=a.stats.probe_attempts<4&&!a.stats.probe.nonuniform;if(probe)a.stats.probe_attempts++;OSUnlockMutex(&a.lock);
