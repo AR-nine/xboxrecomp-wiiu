@@ -1350,16 +1350,16 @@ static Interrupt *interrupt_find(XrNt *nt,uint32_t address){
 }
 XrNtStatus xr_nt_interrupt_init(XrNt *nt,XrMemory *m,const uint32_t *a){
     if(!nt||!m||!a[0]||(a[0]&3)||a[0]>XR_KERNEL_DATA_BASE-44||!xr_ram_span(m,a[0],44)||
-        !a[1]||!xr_ram_span(m,a[1],1)||a[3]>=32||a[4]<1||a[4]>31||a[5]>1||a[6]>1)return XR_NT_INVALID_PARAMETER;
+        !a[1]||!xr_ram_span(m,a[1],1)||a[3]>=32||(uint8_t)a[4]<1||(uint8_t)a[4]>31||a[5]>1||(uint8_t)a[6]>1)return XR_NT_INVALID_PARAMETER;
     OSLockMutex(&nt->interrupt_lock);Interrupt *i=interrupt_find(nt,a[0]);XrNtStatus st=XR_NT_NO_MEMORY;
     if(i&&i->connected)st=XR_NT_ACCESS_DENIED;
     else{
         if(!i)for(unsigned j=0;j<32;j++)if(!nt->interrupts[j].address){i=&nt->interrupts[j];break;}
-        if(i){*i=(Interrupt){.address=a[0],.routine=a[1],.context=a[2],.vector=a[3],.irql=a[4],.share=a[6]!=0};
+        if(i){*i=(Interrupt){.address=a[0],.routine=a[1],.context=a[2],.vector=a[3],.irql=(uint8_t)a[4],.share=(uint8_t)a[6]!=0};
             memset(xr_ram_span(m,a[0],44),0,44);
             xr_guest_store(m,a[0],4,a[1]);xr_guest_store(m,a[0]+4,4,a[2]);xr_guest_store(m,a[0]+8,4,a[3]);st=XR_NT_OK;}
     }
-    OSUnlockMutex(&nt->interrupt_lock);if(!st)xr_telemetry_note("telemetry=interrupt_init vector=%u irql=%u routine=%08x context=%08x object=%08x",a[3],a[4],a[1],a[2],a[0]);return st;
+    OSUnlockMutex(&nt->interrupt_lock);if(!st)xr_telemetry_note("telemetry=interrupt_init vector=%u irql=%u routine=%08x context=%08x object=%08x",a[3],(uint8_t)a[4],a[1],a[2],a[0]);return st;
 }
 bool xr_nt_interrupt_connect(XrNt *nt,XrMemory *m,uint32_t address,bool connect){
     if(!nt||!m||!address||!xr_ram_span(m,address,44))return false;

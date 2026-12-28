@@ -71,6 +71,11 @@ int main(void){WHBProcInit();unsigned checks=0,fail=0;
             CHECK(xr_guest_store(&m,a+0x11b,1,2)&&xr_guest_load(&m,a+0x114,1,&v)&&!v);
             CHECK(xr_guest_store(&m,a+0x110,4,0xffffff00)&&xr_guest_store(&m,a+0x11b,1,1));xr_ac97_step(ac,1);
             CHECK(xr_guest_load(&m,a+0x116,2,&v)&&(v&17)==17);
+            CHECK(xr_guest_store(&m,a+0x170,4,0x8000)&&xr_guest_load(&m,a+0x140,4,&v)&&v==0x8000);
+            CHECK(xr_guest_store(&m,a+0x17c,4,0x02000000)&&xr_guest_load(&m,a+0x17c,4,&v)&&v==0x02000000);
+            CHECK(xr_guest_store(&m,a+0x17b,1,0x11)&&!xr_ac97_irq_pending(&m));
+            xr_ac97_step(ac,2);CHECK(xr_ac97_irq_pending(&m)&&xr_guest_load(&m,a+0x176,2,&v)&&(v&8));
+            CHECK(xr_guest_store(&m,a+0x176,1,12)&&!xr_ac97_irq_pending(&m));
             xr_ac97_destroy(ac);CHECK(!xr_guest_load(&m,a+0x130,4,&v));
         }
         xr_memory_shutdown(&m);CHECK(!m.ram);}

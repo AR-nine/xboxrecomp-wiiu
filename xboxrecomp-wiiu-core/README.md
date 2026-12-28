@@ -1249,3 +1249,8 @@ Cemu 2.6: 7320/7320 checks, all eleven suites.
 
 AC97 mixer and DMA bus-master registers, checked PCM playback, physical-alias KDPC initialization and release of guest-owned recursive critical sections on worker exit.
 Cemu 2.6: 7349/7349 checks, all eleven suites.
+
+### AC97 bring-up iteration 2
+
+KeInitializeInterrupt consumes byte KIRQL and BOOLEAN, MCPX digital AC97 DMA mapped at 0x170 as well as 0x140, digital control storage and status-driven vector 6 PCM completion delivery.
+Cemu 2.6: 7354/7354 checks, all eleven suites.

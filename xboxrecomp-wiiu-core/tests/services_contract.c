@@ -302,7 +302,7 @@ static void run(XrMemory *m,const char *root){
     g_ecx=0;PUSH32(g_esp,0);CHECK(xr_recomp_try_icall(0xfe000000u+161*4)&&g_esp==sp&&MEM8(g_fs_base+0x24)==0&&MEM8(0x7002)==0);
     g_ecx=4;PUSH32(g_esp,0);CHECK(xr_recomp_try_icall(0xfe000000u+160*4)&&g_eax==0&&MEM8(g_fs_base+0x24)==4);
     g_ecx=0;PUSH32(g_esp,0);CHECK(xr_recomp_try_icall(0xfe000000u+161*4)&&MEM8(g_fs_base+0x24)==0);
-    uint32_t intr[]={0x7700,0x1101c,0xfeed,7,7,0,0};
+    uint32_t intr[]={0x7700,0x1101c,0xfeed,7,0x03b6a007,0,0x12345600};
     for(unsigned i=7;i;i--)PUSH32(g_esp,intr[i-1]);
     PUSH32(g_esp,0);CHECK(xr_recomp_try_icall(0xfe000000u+109*4)&&g_eax==0&&g_esp==sp&&MEM32(0x7708)==7);
     PUSH32(g_esp,0x7700);PUSH32(g_esp,0);CHECK(xr_recomp_try_icall(0xfe000000u+98*4)&&g_eax==1&&g_esp==sp);

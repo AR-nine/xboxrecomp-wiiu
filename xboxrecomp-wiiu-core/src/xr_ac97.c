@@ -7,7 +7,7 @@
 #include <string.h>
 enum {DCH=1,CELV=2,LVBCI=4,BCIS=8,FIFOE=16,RUN=1,RESET=2};
 typedef struct {uint32_t bd,addr;uint16_t remaining,sr;uint8_t civ,lvi,cr;bool loaded,exhausted,ioc;} Channel;
-struct XrAc97 {XrMemory *m;XrAc97Submit submit;OSMutex lock;uint16_t codec[2][64];Channel c[4];uint32_t glob;uint64_t tick_ns;unsigned traces;};
+struct XrAc97 {XrMemory *m;XrAc97Submit submit;OSMutex lock;uint16_t codec[2][64];Channel c[4];uint32_t glob,digital;uint64_t tick_ns;unsigned traces;};
 static void codec_reset(uint16_t *r){
     memset(r,0,128);r[1]=0x8000;r[9]=0x8808;r[0x26/2]=15;
     r[0x28/2]=4; /* SPDIF capability, fixed 48 kHz */
@@ -18,16 +18,17 @@ static void reset_channel(Channel *c){memset(c,0,sizeof *c);c->sr=DCH|CELV;}
 static bool access_ok(uint32_t off,unsigned n){return (n==1||n==2||n==4)&&off<0x10000&&n<=0x10000-off;}
 static Channel *channel(XrAc97 *a,uint32_t off,uint32_t *reg){
     unsigned i=off>=0x100?(off-0x100)/16:UINT32_MAX;
-    if(i==4)i=3;else if(i>=3)return NULL;
+    if(i==4||i==7)i=3;else if(i>=3)return NULL;
     *reg=off&15;return &a->c[i];
 }
 static uint32_t status(XrAc97 *a){
     uint32_t v=0x300;
-    for(unsigned i=0;i<4;i++){Channel *c=&a->c[i];if(((c->sr&BCIS)&&(c->cr&16))||((c->sr&LVBCI)&&(c->cr&4))||((c->sr&FIFOE)&&(c->cr&8)))v|=1u<<(i==3?6:5+i);}
+    for(unsigned i=0;i<4;i++){Channel *c=&a->c[i];if(((c->sr&BCIS)&&(c->cr&16))||((c->sr&LVBCI)&&(c->cr&4))||((c->sr&FIFOE)&&(c->cr&8)))v|=1u<<(i==3?26:5+i);}
     return v;
 }
 static uint8_t read_byte(XrAc97 *a,uint32_t off){
     if(off<0x100){uint16_t v=a->codec[off/128][(off&127)/2];return (uint8_t)(v>>(8*(off&1)));}
+    if(off>=0x17c&&off<0x180)return (uint8_t)(a->digital>>(8*(off-0x17c)));
     if(off>=0x12c&&off<0x130)return (uint8_t)(a->glob>>(8*(off-0x12c)));
     if(off>=0x130&&off<0x134)return (uint8_t)(status(a)>>(8*(off-0x130)));
     uint32_t r;Channel *c=channel(a,off,&r);if(!c)return 0;
@@ -45,9 +46,10 @@ static void write_byte(XrAc97 *a,uint32_t off,uint8_t v){
         if(idx==0x2a/2)r[idx]&=4; /* fixed rate */
         return;
     }
+    if(off>=0x17c&&off<0x180){unsigned shift=8*(off-0x17c);a->digital=(a->digital&~(255u<<shift))|((uint32_t)v<<shift);return;}
     if(off>=0x12c&&off<0x130){
         unsigned shift=8*(off-0x12c);a->glob=(a->glob&~(255u<<shift))|((uint32_t)v<<shift);
-        if(off==0x12c){if(!(v&2)){for(unsigned i=0;i<4;i++)reset_channel(&a->c[i]);codec_reset(a->codec[0]);codec_reset(a->codec[1]);}a->glob&=~4u;}
+        if(off==0x12c){if(!(v&2)){a->digital=0;for(unsigned i=0;i<4;i++)reset_channel(&a->c[i]);codec_reset(a->codec[0]);codec_reset(a->codec[1]);}a->glob&=~4u;}
         return;
     }
     if(off>=0x130&&off<0x138)return; /* ready / channel summary / CAS */
@@ -112,5 +114,9 @@ XrAc97 *xr_ac97_create(XrMemory *m,XrAc97Submit submit){
     for(unsigned i=0;i<2;i++)codec_reset(a->codec[i]);
     for(unsigned i=0;i<4;i++)reset_channel(&a->c[i]);
     xr_memory_bind_device(m,XR_MMIO_AC97,(XrMmioDevice){a,rd,wr});return a;
+}
+bool xr_ac97_irq_pending(XrMemory *m){
+    if(!m||m->ac97.read!=rd)return false;
+    XrAc97 *a=m->ac97.ctx;OSLockMutex(&a->lock);bool pending=(status(a)&~0x300u)!=0;OSUnlockMutex(&a->lock);return pending;
 }
 void xr_ac97_destroy(XrAc97 *a){if(a){xr_memory_bind_device(a->m,XR_MMIO_AC97,(XrMmioDevice){0});free(a);}}
