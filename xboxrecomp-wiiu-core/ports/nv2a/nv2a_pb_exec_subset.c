@@ -19,6 +19,7 @@ static unsigned matrix_mask;
 static uint32_t inline_attr_mask;
 static float matrix[4][4];
 static float as_float(uint32_t u);
+static uint32_t as_word(float f);
 enum {METHOD_WORDS=0x2000/4,DMA_FIRST=0x180,DMA_LAST=0x1a8};
 typedef struct {
     XrNv2aObject object,dma[(DMA_LAST-DMA_FIRST)/4+1];
@@ -266,15 +267,23 @@ static bool surface_context_supported(const Subchannel *s){
            identity_dma(s,(NV097_SET_CONTEXT_DMA_ZETA-DMA_FIRST)/4);
 }
 static bool render_state_supported(const Subchannel *s){
-    for(unsigned i=0;i<METHOD_WORDS;i++)if(s->deferred[i])return false;
+    bool deferred=false;unsigned logged=0;
+    for(unsigned i=0;i<METHOD_WORDS;i++)if(s->deferred[i]){
+        deferred=true;
+        if(logged++<32)xr_telemetry_note("telemetry=nv2a_draw_deferred method=%04x data=%08x",4*i,s->value[i]);
+    }
+    if(deferred)return false;
     /* GX2 currently substitutes white when there is no diffuse array.
      * Reject a nonwhite programmed constant rather than silently using white. */
     if((inline_attr_mask&(1u<<3))&&!g.attr[3].size)
-        for(unsigned i=0;i<4;i++)if(v.inl[3][i]!=1.f)return false;
+        for(unsigned i=0;i<4;i++)if(v.inl[3][i]!=1.f){
+            xr_telemetry_note("telemetry=nv2a_draw_constant_diffuse component=%u value=%08x",i,as_word(v.inl[3][i]));
+            return false;}
     /* The current backend consumes physical offsets, not nonidentity DMA
      * contexts. Keep those bindings, but do not render from the wrong RAM. */
     for(unsigned i=0;i<sizeof s->dma/sizeof s->dma[0];i++)
-        if(i!=0&&i!=9&&i!=10&&!identity_dma(s,i))return false;
+        if(i!=0&&i!=9&&i!=10&&!identity_dma(s,i)){
+            xr_telemetry_note("telemetry=nv2a_draw_dma binding=%04x",DMA_FIRST+4*i);return false;}
     return true;
 }
 const struct nv2a_pb_gpu *nv2a_pb_gpu_state(void){return &g;}
@@ -452,7 +461,12 @@ static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
         return true;
     case 0x17fc:if(p){if(g.prim||(p!=NV_PRIM_TRIANGLES&&p!=NV_PRIM_TRIANGLE_STRIP&&p!=8))return false;g.prim=p;g.idx_count=g.inline_count=0;return true;}
         if(!g.prim)return true;
-        if(!render_state_supported(s)||!emit())return false;
+        if(!render_state_supported(s)||!emit()){
+            xr_telemetry_note("telemetry=nv2a_draw_rejected prim=%u indices=%u inline_words=%u clip=%u,%u,%u,%u mode=%08x stencil=%u cull=%u fog=%u color_keep=%08x blend=%u sf=%08x df=%08x eq=%08x matrix_mask=%04x pos_type=%u pos_size=%u tex_enabled=%u tex_format=%u",
+                g.prim,g.idx_count,g.inline_count,g.clip_x,g.clip_y,g.clip_w,g.clip_h,v.mode,v.stencil_enable,v.cull_enable,v.fog_enable,g.color_keep,g.blend_enable,g.blend_sfactor,g.blend_dfactor,g.blend_equation,matrix_mask,g.attr[0].type,g.attr[0].size,texture_enabled,g.tex.color);
+            for(unsigned i=0;i<16;i++)if(g.attr[i].size)xr_telemetry_note("telemetry=nv2a_draw_attr index=%u type=%u size=%u stride=%u offset=%08x",i,g.attr[i].type,g.attr[i].size,g.attr[i].stride,g.attr[i].offset);
+            return false;
+        }
         g.prim=g.idx_count=g.inline_count=0;return true;
     case 0x1810:{uint32_t count=(p>>24)+1,start=p&0xffffff;if(start>65535||count>65536-start||count>NV_MAX_INDICES-g.idx_count)return false;for(unsigned i=0;i<count;i++)if(!add_index(start+i))return false;return true;}
     case 0x1800:return add_index(p&65535)&&add_index(p>>16);case 0x1808:return add_index(p);

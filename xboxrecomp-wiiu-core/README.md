@@ -1299,3 +1299,8 @@ Cemu 2.6: 7390/7390 checks, all eleven suites.
 
 Support Kelvin QUADS (BEGIN_END 8) by converting checked vertex/index groups of four to two triangles for the existing GX2 backend. Added a real inline quad draw contract.
 Cemu 2.6: 7393/7393 checks, all eleven suites.
+
+### DSP bring-up iteration 5
+
+Expose deferred methods, nonidentity DMA binding, constant diffuse and vertex/render state at END rejection. Preserve all strict validation rather than bypass unsupported rendering.
+Cemu 2.6: 7393/7393 checks, all eleven suites.
