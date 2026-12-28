@@ -1182,3 +1182,8 @@ Cemu 2.6: 7221/7221 checks, all eleven suites.
 
 Recognize NV20 two-sided lighting enable 0x17C4 as boolean. Enabled state is deferred by the nonlighting backend; disabling restores neutral state. Tests verify preservation on invalid input.
 Cemu 2.6: 7224/7224 checks, all eleven suites.
+
+### Second-buffer bring-up iteration 5
+
+Recognize 0x1D84 NV097_SET_OCCLUDE_ZSTENCIL_EN as a boolean setup method, with rendering deferred when enabled. The current backend does not claim native occlusion or stencil execution.
+Cemu 2.6: 7227/7227 checks, all eleven suites.
