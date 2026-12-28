@@ -323,6 +323,10 @@ static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
     case 0x1b10:g.tex.pitch=p>>16;return true;
     case 0x1b14:g.tex.filter=p;return true;
     case 0x1b1c:g.tex.width=p>>16;g.tex.height=p&65535;return true;
+    /* Z compression controls native NV2A storage, not logical depth values.
+     * The GX2 subset uses a host depth surface; retain the requested flag
+     * in the Kelvin method state without claiming NV2A compressed readback. */
+    case 0x1d80:return p<=1;
     case 0x1d8c:v.zclear=p;return true;case 0x1d90:g.clear_color=p;return true;
     case 0x1d98:g.clear_rect_h=p;g.clear_rect_set=1;return true;case 0x1d9c:g.clear_rect_v=p;g.clear_rect_set=1;return true;
     case 0x1d94:if(!backend||!surface_context_supported(s)||(p&~0xf1u)||((p&0xf0)&&((p&0xf0)!=0xf0)))return false;

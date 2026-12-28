@@ -220,6 +220,13 @@ static void object_setup_test(XrMemory *mem,XrGuestPages *pages,const char *root
     CHECK(xr_nv2a_method(gpu,0,0x16bc,1)&&xr_pb_method_state(0,0x16bc,&stored)&&stored==1);
     CHECK(!xr_nv2a_method(gpu,0,0x16bc,2)&&xr_pb_method_state(0,0x16bc,&stored)&&stored==1);
     CHECK(xr_nv2a_method(gpu,0,0x16bc,0)&&xr_pb_method_state(0,0x16bc,&stored)&&stored==0);
+    CHECK(xr_nv2a_method(gpu,0,0x1d80,1)&&xr_pb_method_state(0,0x1d80,&stored)&&stored==1);
+    CHECK(!xr_nv2a_method(gpu,0,0x1d80,2)&&xr_pb_method_state(0,0x1d80,&stored)&&stored==1);
+    CHECK(xr_nv2a_method(gpu,0,0x1d80,0)&&xr_pb_method_state(0,0x1d80,&stored)&&stored==0);
+    CHECK(xr_nv2a_method(gpu,0,0x1d8c,0x12345678)&&xf->zclear==0x12345678);
+    CHECK(xr_nv2a_method(gpu,0,0x1d90,0xaabbccdd)&&nv2a_pb_gpu_state()->clear_color==0xaabbccdd);
+    CHECK(xr_nv2a_method(gpu,0,0x1d98,0x00400008)&&nv2a_pb_gpu_state()->clear_rect_h==0x00400008);
+    CHECK(xr_nv2a_method(gpu,0,0x1d9c,0x00800010)&&nv2a_pb_gpu_state()->clear_rect_v==0x00800010);
     /* No accepting nonexistent handles, unimplemented class methods, or
      * out-of-range semaphore writes. Preserve previous state on rejection. */
     CHECK(!xr_nv2a_method(gpu,0,0,0x1234)&&xr_pb_subchannel_object(0,&obj)&&obj.klass==0x97);

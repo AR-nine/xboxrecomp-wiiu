@@ -1132,3 +1132,8 @@ are rejected without overwriting state; zero gates the filled-triangle
 renderer, which does not currently implement edge masks. Identification
 as an edge flag is provisional; the local upstream does not document
 this register. Cemu 2.6 regression: 7146/7146 checks (942 NV2A), 11/11 suites.
+
+### Kelvin bring-up iteration 1
+
+Validate and retain boolean Z compression request 0x1D80. Logical GX2 depth is uncompressed; no native compressed readback is implemented. Confirm existing Z/color clear values and clear rectangle storage.
+Cemu 2.6: 7153/7153 checks, all eleven suites.
