@@ -632,3 +632,38 @@ Framebuffer readback remained unavailable. Reports: perf-p8-profile.log,
 perf-p8-final.log, perf-p8-regression.log in the local autonomous-cycle/reports
 folder. The final RPX/WUHB were rebuilt and exercised in an isolated profile;
 copying to the default user Cemu SD was denied by filesystem permissions.
+
+### MCPX VP stop/release and XMV bring-up
+
+Upstream method 0x0128 is VOICE_OFF, not a passive mixer register. The VP
+clears ACTIVE in the guest descriptor, stops its stream, validates and writes
+the notifier, and queues an idle FE trap without overwriting another pending
+trap. RELEASE initializes guest envelope counters, pauses while locked or
+paused and advances to stop. This remains a timing/state subset, not a full
+DSP or envelope audio mixer. Undocumented configuration methods in 0100..0fff
+are shadowed and uniquely logged; malformed known methods still fail.
+
+Cemu 2.6 contract regression: 7736/7736 then 7749/7749, all 11 suites.
+Commits f5129a2 and 8afb489; three source trees hash-matched.
+
+| Run | Last heartbeat ms | Presented | Draws | NV2A methods | Pushbuffers |
+|---|---:|---:|---:|---:|---:|
+| iteration-67.log | 61342 | 308 | 1289 | 148660 | 623 |
+| iteration-67-extended.log | 146479 | 376 | 1406 | 160124 | 759 |
+| iteration-68.log | 86429 | 325 | 1315 | 151308 | 657 |
+| iteration-68-extended.log | 175502 | 409 | 1491 | 167850 | 825 |
+
+The first two XMV clips completed and the third (`Titles30.xmv`) opened.
+No VP MMIO fault at FE820128, no unimplemented instructions, no GPU rejects
+or dropped frames were observed in these runs. Menu entry was not verified.
+The final run reported 4992104 ICALLs, 190639 kernel calls, 57 VFS operations and 13056 AX samples.
+
+A nonfatal 2 MiB VM reserve returned STATUS_NO_MEMORY: 441 free pages,
+428 largest free run, 370 uncommitted reserved pages. The identity-mapped
+physical/VA arena cannot safely provide a larger reservation. Correcting
+this needs a separate reservation/physical mapping design and ABI/codegen
+audit, not a fabricated success. Titles XMV throughput remains slow, so
+future bring-up should also optimize generated decoder hot paths.
+
+Build and regression ran using the isolated Cemu profile under the local
+autonomous-cycle directory. Reports and binaries remain local, uncommitted.
