@@ -587,3 +587,15 @@ including CLI deferral, STI delivery and POPFD restoration. Python codegen:
 functions, with 97 source chunks and zero translation failures; CLI/STI are
 no longer unimplemented in the emitted code. Other statically unsupported
 mnemonics are not covered by this change.
+
+The isolated Cemu 2.6 game run (45 seconds, final guest heartbeat 41180 ms)
+reached the XMV stream: 971154 ICALLs, 46600 kernel calls, 54 VFS operations,
+159 presented frames, 625 draws, 91888 NV2A methods, 324 pushbuffers and
+8576 PCM samples. No unimplemented-instruction events (previously 9976),
+no memory faults, no GPU rejects/drops/render errors. USB enumeration and
+8 capped neutral XID reports still succeed; the same oversized descriptor
+short-data completion and the same six pre-existing kernel status errors
+remain. Real A/Start presses, menu entry and framebuffer visibility were not
+verified. The six status errors and XMV decode speed are not fixed by CLI/STI.
+The game RPX/WUHB built successfully and were tested using an isolated Cemu
+profile; the default user profile SD copy was denied by filesystem permissions.
