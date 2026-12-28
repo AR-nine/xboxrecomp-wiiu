@@ -571,3 +571,19 @@ Final counts: 159 presented frames, 625 draws, 91888 NV2A methods, 324
 pushbuffers, zero GPU rejects/drops/render errors, 8576 PCM samples and 54
 VFS operations. See autonomous-cycle/reports/iteration-61 and iteration-62
 (including extended log); last_run.log contains the final run.
+
+### Cooperative guest interrupt enable (CLI/STI)
+
+CafeOS code generation lowers CLI/STI to per-thread EFLAGS.IF updates, a
+compiler fence and the runtime interrupt-enable API. Pending IRQs and DPCs
+are deferred while IF is clear; STI (and an enabling POPFD) re-evaluates pending
+levels subject to IRQL and ISR/DPC guards. This is cooperative delivery, not
+host interrupt masking or cycle-accurate x86 STI interrupt-shadow emulation.
+See tools/recomp-cafeos/cli-sti.patch and test_cli_sti_codegen.py.
+
+Cemu 2.6 contract regression: 7679/7679 checks across all eleven suites,
+including CLI deferral, STI delivery and POPFD restoration. Python codegen:
+3/3 tests. The complete local CafeOS regeneration translated 24002/24002
+functions, with 97 source chunks and zero translation failures; CLI/STI are
+no longer unimplemented in the emitted code. Other statically unsupported
+mnemonics are not covered by this change.
