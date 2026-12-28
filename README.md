@@ -190,3 +190,8 @@ mounts with real directory handles and FILE_CREATED/FILE_OPENED results.
 Kernel error telemetry captures arg0 through arg8. Cemu 2.6 regression:
 **3065/3065**, including 2052 kernel-data checks. The independent
 default-main smoke exited normally.
+
+The shared NT file-open option mask now accepts Xbox free-space query
+(0x4000) and additional local compatibility hints. The directory create
+with 0x4021 and subsequent volume query pass in Cemu 2.6. Independent
+regression: **3403/3403**; the default-main smoke exited normally.

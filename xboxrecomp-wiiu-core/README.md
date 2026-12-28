@@ -532,3 +532,33 @@ Cemu 2.6 independent regression: 3065/3065, including kernel data
 NT 75/75, vector 43/43, core 25/25 and portable codegen 16/16.
 The independent default-main smoke reached guest_thread=started,
 guest_workers=drained and exit=0. No production-title run was performed.
+
+
+### Xbox free-space query flag and local VFS option hints
+
+The shared NtCreateFile/NtOpenFile option mask recognizes the Xbox
+FILE_OPEN_FOR_FREE_SPACE_QUERY (0x00004000). The combination 0x00004021
+(directory + synchronous nonalert + free-space query) can create/open a
+directory through FILE_OPEN_IF, then query its virtual volume with
+NtQueryVolumeInformationFile (218, information class 3).
+
+The following bits are additionally accepted as local VFS compatibility
+hints: FILE_WRITE_THROUGH (0x2), FILE_NO_INTERMEDIATE_BUFFERING (0x8),
+FILE_CREATE_TREE_CONNECTION (0x80), FILE_NO_EA_KNOWLEDGE (0x200), and
+FILE_OPEN_REPARSE_POINT (0x00200000). Existing sequential/random/backup
+hints and directory/non-directory/synchronous selectors remain supported.
+
+These hints do not enable actual host write-through or unbuffered IO
+(upstream likewise uses buffered IO for unbuffered requests), extended
+attributes, remote tree connections or reparse-point handling. They do
+not grant privilege or modify the resolved mount/path, share mode or
+disposition. Conflicting type/synchronous bits, delete-on-close, unknown
+options and unsupported regular-file creation remain rejected. D remains
+read-only, and path traversal protections remain active.
+
+Cemu 2.6 independent regression: 3403/3403, including kernel data
+2390/2390 (+338), XBE 275/275, services 348/348, imports 231/231,
+NT 75/75, vector 43/43, core 25/25 and portable codegen 16/16.
+The 0x4021 directory creation and volume query passed, and the
+independent default-main smoke reached guest_thread=started and exit=0.
+No production-title run was performed.

@@ -40,11 +40,23 @@ static uint32_t open_error(XrImports *r,uint32_t io,uint32_t status){
     return status;
 }
 static uint32_t open_file(XrImports *r,uint32_t out,uint32_t desired,uint32_t attrs,uint32_t io,uint32_t share,uint32_t options,uint32_t disposition){
-    /* Synchronous open and explicit directory-create subset. Sequential/random access and
-     * backup intent (also used for Xbox volume-space queries) are hints,
-     * not privileges. No delete access, APC, write-through or unbuffered IO. */
+    /* Local synchronous VFS: type/synchronous bits retain their existing
+     * validation. Other recognized NT/Xbox bits are compatibility hints,
+     * not access grants; no host cache-mode, write-through, EA, network-tree
+     * or reparse-point semantics are implemented. The ordinary buffered
+     * path is still used (also for unbuffered requests, as in upstream). */
     const uint32_t read_mask=0x80000089u,write_mask=0x40000116u,extra=0x00120000u;
-    const uint32_t supported_options=0x71u|0x4u|0x800u|0x00800000u;
+    const uint32_t mode_options=0x71u;
+    const uint32_t hint_options=0x2u       /* FILE_WRITE_THROUGH */
+                               |0x4u       /* FILE_SEQUENTIAL_ONLY */
+                               |0x8u       /* FILE_NO_INTERMEDIATE_BUFFERING */
+                               |0x80u      /* FILE_CREATE_TREE_CONNECTION */
+                               |0x200u     /* FILE_NO_EA_KNOWLEDGE */
+                               |0x800u     /* FILE_RANDOM_ACCESS */
+                               |0x4000u    /* Xbox FILE_OPEN_FOR_FREE_SPACE_QUERY */
+                               |0x200000u  /* FILE_OPEN_REPARSE_POINT */
+                               |0x800000u; /* FILE_OPEN_FOR_BACKUP_INTENT */
+    const uint32_t supported_options=mode_options|hint_options;
     unsigned access=(desired&read_mask?XR_FILE_READ:0)|(desired&write_mask?XR_FILE_WRITE:0);
     if((desired&~(read_mask|write_mask|extra))||!access||(share&~3u)||(options&~supported_options)||
        (options&0x41u)==0x41u||(options&0x30u)==0x30u)return open_error(r,io,XR_NT_NOT_SUPPORTED);

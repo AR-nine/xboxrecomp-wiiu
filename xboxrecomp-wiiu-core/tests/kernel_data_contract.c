@@ -214,7 +214,7 @@ static void backup_root_tests(XrImports *r,const char *root){
     CHECK(call(&tmp,202,6,(uint32_t[]){out,0xc0000000,attrs,io,3,0x00800825})==0);
     uint32_t h=load(m,out,4);CHECK(h&&xr_nt_close(nt,h)==0);
     /* Backup intent is not permission escalation, deletion or async IO. */
-    const uint32_t bad[]={0x00800029,0x00801021,0x00800061,0x00800031,0x80800021};
+    const uint32_t bad[]={0x00801021,0x00800061,0x00800031,0x80800021};
     for(unsigned i=0;i<sizeof bad/sizeof bad[0];i++)CHECK(call(&tmp,202,6,(uint32_t[]){out,0x00100001,attrs,io,3,bad[i]})==XR_NT_NOT_SUPPORTED);
     CHECK(call(&tmp,190,9,(uint32_t[]){out,0x00100001,attrs,io,0,0,3,XR_FILE_CREATE,0x00800021})==XR_NT_NAME_COLLISION);
     name="D:\\";CHECK(xr_memory_write(m,buf,name,strlen(name)));string_desc(m,desc,buf,strlen(name),strlen(name));
@@ -246,11 +246,27 @@ static void directory_create_tests(XrImports *r,const char *root){
     CHECK(mkdir(dirs[0],0777)==0);
     XrMounts mounts={dirs[0],dirs[1],dirs[2],dirs[3]};XrNt *nt=xr_nt_create(&mounts);
     CHECK(nt);if(!nt)return;
-    XrImports tmp={r->memory,nt,r->pages};uint32_t opts=0x00800021, h;
+    XrImports tmp={r->memory,nt,r->pages};uint32_t opts=0x00004021, h;
     const char *tdata="\\Device\\Harddisk0\\partition1\\TDATA",*udata="\\Device\\Harddisk0\\partition1\\UDATA";
     /* Neither U nor T nor Z exists yet. Creation provisions just U first. */
-    h=directory_call(&tmp,tdata,0x80,XR_FILE_OPEN_IF,opts,3,0,XR_FILE_CREATED);CHECK(h&&xr_nt_close(nt,h)==0);
+    h=directory_call(&tmp,tdata,0x80,XR_FILE_OPEN_IF,opts,3,0,XR_FILE_CREATED);
+    /* A free-space query handle is a real directory and supports class 3. */
+    CHECK(h&&call(&tmp,218,5,(uint32_t[]){h,0x5000,0x5100,24,3})==0);
+    CHECK(load(r->memory,0x5000,4)==0&&load(r->memory,0x5004,4)==24);
+    uint64_t total=load(r->memory,0x5100,8),available=load(r->memory,0x5108,8);
+    CHECK(total>0&&available<=total&&load(r->memory,0x5114,4)==512);
+    CHECK(h&&xr_nt_close(nt,h)==0);
     h=directory_call(&tmp,tdata,0x10,XR_FILE_OPEN_IF,opts,3,0,XR_FILE_OPENED);CHECK(h&&xr_nt_close(nt,h)==0);
+    if(report)fprintf(report,"tdir_free_space_options=00004021 total_nonzero=%u available_valid=%u\n",(unsigned)(total>0),(unsigned)(available<=total));
+    /* Each newly accepted bit, a combined mask, and the already supported
+     * alertable synchronous mode, through BOTH guest ordinals. */
+    const uint32_t hint_opts[]={0x23,0x29,0xa1,0x221,0x4021,0x200021,0xa04aafu,0x11};
+    for(unsigned i=0;i<sizeof hint_opts/sizeof hint_opts[0];i++){
+        h=directory_call(&tmp,tdata,0x80,XR_FILE_OPEN_IF,hint_opts[i],3,0,XR_FILE_OPENED);
+        CHECK(h&&xr_nt_close(nt,h)==0);
+        CHECK(call(&tmp,202,6,(uint32_t[]){0x6a60,0x00100001,0x6a50,0x6a90,3,hint_opts[i]})==0&&load(r->memory,0x6a90,4)==0&&load(r->memory,0x6a94,4)==XR_FILE_OPENED);
+        h=load(r->memory,0x6a60,4);CHECK(h&&xr_nt_handle_attributes(nt,h,&(XrFileAttributes){0})==0&&xr_nt_close(nt,h)==0);
+    }
     directory_call(&tmp,tdata,0x80,XR_FILE_CREATE,opts,3,XR_NT_NAME_COLLISION,0);
     h=directory_call(&tmp,udata,0x10,XR_FILE_CREATE,1,3,0,XR_FILE_CREATED);CHECK(h&&xr_nt_close(nt,h)==0);
     h=directory_call(&tmp,udata,0x80,XR_FILE_OPEN,0x21,3,0,XR_FILE_OPENED);CHECK(h&&xr_nt_close(nt,h)==0);
@@ -264,12 +280,24 @@ static void directory_create_tests(XrImports *r,const char *root){
     h=directory_call(&tmp,"T:\\xr-local",0x10,XR_FILE_OPEN_IF,0x21,3,0,XR_FILE_CREATED);CHECK(h&&xr_nt_close(nt,h)==0);
     h=directory_call(&tmp,"\\Device\\Harddisk0\\Partition5\\xr-cache",0x10,XR_FILE_CREATE,0x21,3,0,XR_FILE_CREATED);CHECK(h&&xr_nt_close(nt,h)==0);
     directory_call(&tmp,"D:\\xr-denied",0x80,XR_FILE_OPEN_IF,opts,3,XR_NT_ACCESS_DENIED,0);
+    directory_call(&tmp,"D:\\xr-denied",0x80,XR_FILE_OPEN_IF,0xa04aafu,3,XR_NT_ACCESS_DENIED,0);
+    CHECK(call(&tmp,202,6,(uint32_t[]){0x6a60,0xc0000000,0x6a50,0x6a90,3,0xa04aafu})==XR_NT_ACCESS_DENIED);
+    directory_call(&tmp,"U:\\no-delete-on-close",0x80,XR_FILE_OPEN_IF,0x5021,3,XR_NT_NOT_SUPPORTED,0);
     directory_call(&tmp,"U:\\..\\xr-escape",0x80,XR_FILE_CREATE,opts,3,XR_NT_ACCESS_DENIED,0);
     directory_call(&tmp,"U:\\missing\\leaf",0x80,XR_FILE_CREATE,opts,3,XR_NT_PATH_NOT_FOUND,0);
     directory_call(&tmp,"U:\\no-open-create",0x80,XR_FILE_OPEN,opts,3,XR_NT_NAME_NOT_FOUND,0);
     directory_call(&tmp,"U:\\no-regular-create",0x80,XR_FILE_CREATE,0x60,3,XR_NT_NOT_SUPPORTED,0);
     directory_call(&tmp,"U:\\no-overwrite",0x80,XR_FILE_OVERWRITE,opts,3,XR_NT_NOT_SUPPORTED,0);
     XrHandle regular=0;CHECK(xr_nt_create_file(nt,"U:\\regular.bin",3,XR_FILE_CREATE,&regular)==0&&xr_nt_close(nt,regular)==0);
+    /* NON_DIRECTORY_FILE remains a type selector, even with all hints. */
+    const char *file_name="U:\\regular.bin";
+    CHECK(xr_memory_write(r->memory,0x6a00,file_name,strlen(file_name)));string_desc(r->memory,0x6a40,0x6a00,strlen(file_name),strlen(file_name));
+    for(unsigned i=0;i<2;i++){
+        uint32_t file_opts=0xa04aeeu;
+        uint32_t status=i?call(&tmp,202,6,(uint32_t[]){0x6a60,0x00100001,0x6a50,0x6a90,3,file_opts}):call(&tmp,190,9,(uint32_t[]){0x6a60,0x00100001,0x6a50,0x6a90,0,0x80,3,XR_FILE_OPEN,file_opts});
+        CHECK(status==0&&load(r->memory,0x6a90,4)==0&&load(r->memory,0x6a94,4)==XR_FILE_OPENED);
+        h=load(r->memory,0x6a60,4);XrFileAttributes file_attrs;CHECK(h&&xr_nt_handle_attributes(nt,h,&file_attrs)==0&&!(file_attrs.attributes&0x10)&&xr_nt_close(nt,h)==0);
+    }
     directory_call(&tmp,"U:\\regular.bin",0x80,XR_FILE_OPEN_IF,opts,3,XR_NT_NOT_A_DIRECTORY,0);
     directory_call(&tmp,"U:\\regular.bin",0x80,XR_FILE_CREATE,opts,3,XR_NT_NAME_COLLISION,0);
     CHECK(xr_nt_delete_file(nt,"U:\\regular.bin")==0);
@@ -278,7 +306,7 @@ static void directory_create_tests(XrImports *r,const char *root){
     for(unsigned i=0;i<sizeof made/sizeof made[0];i++){
         snprintf(host,sizeof host,"%s/%s",base,made[i]);CHECK(stat(host,&st)==0&&S_ISDIR(st.st_mode));CHECK(rmdir(host)==0);
     }
-    const char *absent[]={"D/xr-denied","U/missing","U/no-open-create","U/no-regular-create","U/no-overwrite","xr-escape"};
+    const char *absent[]={"D/xr-denied","U/missing","U/no-open-create","U/no-regular-create","U/no-overwrite","U/no-delete-on-close","xr-escape"};
     for(unsigned i=0;i<sizeof absent/sizeof absent[0];i++){snprintf(host,sizeof host,"%s/%s",base,absent[i]);CHECK(stat(host,&st)!=0);}
     xr_nt_destroy(nt);
     for(unsigned i=0;i<4;i++)CHECK(rmdir(dirs[i])==0);
@@ -592,13 +620,13 @@ static void error_telemetry_tests(XrImports *r,const char *root){
     CHECK(xr_guest_store(r->memory,0x6800,4,0)&&xr_guest_store(r->memory,0x6804,4,8192));
     CHECK(call(r,184,5,(uint32_t[]){0x6800,0,0x6804,0x800000,4})==XR_NT_NOT_SUPPORTED);
     CHECK(call(r,166,5,(uint32_t[]){4096,0,0xffffffff,4096,0x604})==0);
-    CHECK(call(r,190,9,(uint32_t[]){0x6a60,0x00100001,0x6a50,0x6a90,0,0x80,3,XR_FILE_OPEN_IF,0x00800029})==XR_NT_NOT_SUPPORTED);
+    CHECK(call(r,190,9,(uint32_t[]){0x6a60,0x00100001,0x6a50,0x6a90,0,0x80,3,XR_FILE_OPEN_IF,0x00801021})==XR_NT_NOT_SUPPORTED);
     xr_telemetry_end();fclose(f);f=fopen(path,"r");CHECK(f!=NULL);if(!f)return;
     bool cs=false,vm=false,alloc=false,create=false;while(fgets(line,sizeof line,f)){
         if(strstr(line,"kernel_error ordinal=277")&&strstr(line,"ecx=12345678 edx=00abcdef")&&strstr(line,"arg0=00000000"))cs=true;
         if(strstr(line,"kernel_error ordinal=184")&&strstr(line,"arg3=00800000 arg4=00000004")&&strstr(line,"vm_valid=3 vm_base=00000000 vm_size=00002000"))vm=true;
         if(strstr(line,"kernel_error ordinal=166")&&strstr(line,"result_kind=null_pointer")&&strstr(line,"arg4=00000604"))alloc=true;
-        if(strstr(line,"kernel_error ordinal=190")&&strstr(line,"arg_valid=1ff")&&strstr(line,"arg6=00000003 arg7=00000003 arg8=00800029"))create=true;
+        if(strstr(line,"kernel_error ordinal=190")&&strstr(line,"arg_valid=1ff")&&strstr(line,"arg6=00000003 arg7=00000003 arg8=00801021"))create=true;
     }
     fclose(f);CHECK(cs&&vm&&alloc&&create);
 }
