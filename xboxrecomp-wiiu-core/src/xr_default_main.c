@@ -115,6 +115,7 @@ int main(int argc,char **argv){
     note(log,"guest_thread=started");HalDisplayState state=hal_display_init();uint64_t next_beat=xr_monotonic_ns()+UINT64_C(1000000000);
     for(;;){
         xr_kernel_data_update_clock(&memory);
+        xr_nv2a_tick(gpu);
         bool running=WHBProcIsRunning()!=0;
         if(!running||xr_nt_shutdown_pending(nt)){atomic_store_explicit(&stop_requested,true,memory_order_release);}
         uint64_t start=xr_monotonic_ns();

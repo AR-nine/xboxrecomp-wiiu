@@ -41,28 +41,22 @@ NV2AState *nv2a_get_state(void) {
 
 void nv2a_update_irq(NV2AState *d)
 {
-    /* PFIFO */
-    if (d->pfifo.pending_interrupts & d->pfifo.enabled_interrupts) {
-        d->pmc.pending_interrupts |= NV_PMC_INTR_0_PFIFO;
-    } else {
-        d->pmc.pending_interrupts &= ~NV_PMC_INTR_0_PFIFO;
+    const uint32_t sources=NV_PMC_INTR_0_PFIFO|NV_PMC_INTR_0_PCRTC|NV_PMC_INTR_0_PGRAPH;
+    uint32_t raw=d->pmc.pending_interrupts&~sources;
+    uint32_t enabled=raw;
+    /* Preserve the existing PFIFO mask-dependent summary. Display/graphics
+     * polling must see the latched source even before its IRQ is enabled. */
+    if(d->pfifo.pending_interrupts&d->pfifo.enabled_interrupts){
+        raw|=NV_PMC_INTR_0_PFIFO;enabled|=NV_PMC_INTR_0_PFIFO;
     }
-
-    /* PCRTC */
-    if (d->pcrtc.pending_interrupts & d->pcrtc.enabled_interrupts) {
-        d->pmc.pending_interrupts |= NV_PMC_INTR_0_PCRTC;
-    } else {
-        d->pmc.pending_interrupts &= ~NV_PMC_INTR_0_PCRTC;
-    }
-
-    /* PGRAPH */
-    if (d->pgraph.pending_interrupts & d->pgraph.enabled_interrupts) {
-        d->pmc.pending_interrupts |= NV_PMC_INTR_0_PGRAPH;
-    } else {
-        d->pmc.pending_interrupts &= ~NV_PMC_INTR_0_PGRAPH;
-    }
-
-    d->irq_asserted = d->pmc.pending_interrupts && d->pmc.enabled_interrupts;
+    if(d->pcrtc.pending_interrupts)raw|=NV_PMC_INTR_0_PCRTC;
+    if(d->pcrtc.pending_interrupts&d->pcrtc.enabled_interrupts)enabled|=NV_PMC_INTR_0_PCRTC;
+    if(d->pgraph.pending_interrupts)raw|=NV_PMC_INTR_0_PGRAPH;
+    if(d->pgraph.pending_interrupts&d->pgraph.enabled_interrupts)enabled|=NV_PMC_INTR_0_PGRAPH;
+    d->pmc.pending_interrupts=raw;
+    /* Polling visibility does not bypass the source masks or existing PMC
+     * master gate. This remains a modeled IRQ level, not IRQ injection. */
+    d->irq_asserted=enabled&&d->pmc.enabled_interrupts;
 }
 
 /* ============================================================
@@ -330,14 +324,22 @@ void pfb_write(void *opaque, hwaddr addr, uint64_t val, unsigned int size)
  * PCRTC - CRT controller (from xemu pcrtc.c)
  * ============================================================ */
 
-/* Approximate 60 Hz, 525-line raster; one vblank latch per frame.
- * This models polling, not actual interrupt delivery or display timings. */
+/* Nominal 60 Hz from the OSGetSystemTime-backed monotonic clock. Frame
+ * wrap is the modeled VBlank boundary; latch at most once per frame.
+ * Missed frames coalesce into one pending bit, never a backlog of IRQs.
+ * Caller holds the MMIO/PFIFO lock. */
 static void pcrtc_update(NV2AState *d){
-    uint64_t elapsed=xr_monotonic_ns()-d->clock_start_ns;
+    uint64_t now=xr_monotonic_ns();
+    uint64_t elapsed=now>=d->clock_start_ns?now-d->clock_start_ns:0;
     uint64_t lines=muldiv64(elapsed,31500,1000000000);
     d->pcrtc.raster=(uint32_t)(lines%525);
-    uint64_t vblank=(lines+45)/525;
-    if(vblank>d->last_vblank_frame){d->last_vblank_frame=vblank;d->pcrtc.pending_interrupts|=NV_PCRTC_INTR_0_VBLANK;nv2a_update_irq(d);}
+    uint64_t vblank=lines/525;
+    if(vblank>d->last_vblank_frame){
+        d->last_vblank_frame=vblank;
+        d->pcrtc.pending_interrupts|=NV_PCRTC_INTR_0_VBLANK;
+    }
+    /* Recompute on every read/tick, not only at the frame boundary. */
+    nv2a_update_irq(d);
 }
 uint64_t pcrtc_read(void *opaque, hwaddr addr, unsigned int size)
 {
@@ -830,6 +832,12 @@ NV2AState *xr_nv2a_create(XrMemory *mem){
     if(!d){free(ramin);return NULL;}d->guest_memory=mem;return d;
 }
 void xr_nv2a_destroy(NV2AState *d){if(!d||d!=g_nv2a)return;free(d->ramin_ptr);free(d->mmio_shadow);free(d);g_nv2a=NULL;}
+void xr_nv2a_tick(NV2AState *d){
+    if(!d)return;
+    qemu_mutex_lock(&d->pfifo.lock);
+    pcrtc_update(d);
+    qemu_mutex_unlock(&d->pfifo.lock);
+}
 void xr_nv2a_set_method_sink(NV2AState *d,XrNv2aMethodSink cb,void *ctx){if(d){d->method_sink=cb;d->method_context=ctx;}}
 bool xr_nv2a_method(NV2AState *d,uint32_t sub,uint32_t method,uint32_t value){
     if(!d||!d->method_sink||sub>=8||method>=0x2000||(method&3))return false;

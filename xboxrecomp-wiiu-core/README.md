@@ -857,7 +857,8 @@ PFB WBC (FD100410) retains written bits except NV_PFB_WBC_FLUSH
 (bit 16), which completes synchronously. Partial and unaligned accesses
 use the same masked register handlers. PMC/PFIFO/PGRAPH/PCRTC interrupt
 registers use W1C; PMC aggregate source bits may reassert while the
-underlying enabled source is pending, and PCRTC may latch a new VBlank.
+underlying source is pending (display/graphics polling is independent of
+their interrupt enables), and PCRTC may latch a new VBlank.
 
 HalReadWritePCISpace (46) supports six stdcall arguments and a per-XrNt
 256-byte PCI configuration image for bus 1/device 0/function 0 when
@@ -990,3 +991,28 @@ is required for these contracts.
 
 Verified in Cemu 2.6: 6412/6412 checks across 11 independent suites,
 including 481/481 XBE checks. All 11 titles exited with coreinit.exit(0).
+
+
+### PCRTC VBlank polling and PMC interrupt summary
+
+The nominal 60 Hz clock derives from OSGetSystemTime via xr_monotonic_ns.
+PCRTC latches bit 0 of FD600100 once per complete 1/60-second period,
+coalescing elapsed frames. PMC/PCRTC reads and the display-owner loop
+(xr_nv2a_tick, synchronized with guest MMIO by the same bus mutex) refresh
+the latch. A W1C write of 1 to FD600100 clears the source; a read in the
+same frame must not regenerate it. The next frame latches it again.
+
+PMC FD000100 exposes PCRTC pending as 0x01000000 and PGRAPH pending as
+0x00001000 even with their local IRQ masks disabled. The modeled IRQ level
+still respects source masks and the existing PMC master gate; PFIFO
+summary behavior is unchanged. PMC W1C does not acknowledge a live child
+source. The 525-line raster remains an approximation; this is polling
+support, not injection of hardware IRQs, actual display timings, or a
+physical VBlank signal from GX2.
+
+Independent runtime contracts check both physical and mapped PMC reads,
+masked PGRAPH/PCRTC pending, master/local IRQ masks, child W1C, no relatch
+within the same frame, subsequent polling and background tick relatch.
+
+Verified Cemu 2.6: 6437/6437 checks, 11/11 suites; NV2A runtime 233/233.
+PMC VBlank pending/ack/next: 01000000 / 00000000 / 01000000.

@@ -11,6 +11,9 @@ typedef bool (*XrNv2aMethodSink)(void *,uint32_t,uint32_t,uint32_t);
 NV2AState *xr_nv2a_create(XrMemory *mem);
 void xr_nv2a_destroy(NV2AState *d);
 XrMmioDevice xr_nv2a_bus(NV2AState *d);
+/* Advance nominal display timing from the monotonic clock without MMIO
+ * reads. Serialized with guest bus accesses; call before device teardown. */
+void xr_nv2a_tick(NV2AState *d);
 void xr_nv2a_set_method_sink(NV2AState *d,XrNv2aMethodSink sink,void *ctx);
 bool xr_nv2a_method(NV2AState *d,uint32_t sub,uint32_t method,uint32_t param);
 typedef enum {XR_PB_DONE,XR_PB_BAD_ADDRESS,XR_PB_BAD_COMMAND,XR_PB_LIMIT,XR_PB_SINK_REJECTED} XrPbResult;
