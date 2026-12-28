@@ -16,6 +16,13 @@ XrMmioDevice xr_nv2a_bus(NV2AState *d);
 void xr_nv2a_tick(NV2AState *d);
 void xr_nv2a_set_method_sink(NV2AState *d,XrNv2aMethodSink sink,void *ctx);
 bool xr_nv2a_method(NV2AState *d,uint32_t sub,uint32_t method,uint32_t param);
+typedef struct {
+    uint32_t instance, klass, engine, dma_class, target, base, limit;
+} XrNv2aObject;
+/* Caller owns the PFIFO execution context; no recursive bus lock. */
+bool xr_nv2a_resolve_object(NV2AState *d,uint32_t handle,XrNv2aObject *out);
+void xr_nv2a_set_reference(NV2AState *d,uint32_t value);
+uint32_t xr_nv2a_channel(const NV2AState *d);
 typedef enum {XR_PB_DONE,XR_PB_BAD_ADDRESS,XR_PB_BAD_COMMAND,XR_PB_LIMIT,XR_PB_SINK_REJECTED} XrPbResult;
 typedef XrPbResult (*XrNv2aDmaSink)(void *,uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t *words,bool relative);
 struct XrGuestPages;

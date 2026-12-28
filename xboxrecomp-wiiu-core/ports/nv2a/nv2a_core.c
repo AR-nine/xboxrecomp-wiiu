@@ -79,6 +79,38 @@ static DMAObject dma_decode(const uint32_t w[4]){
         .limit=w[1],
     };
 }
+uint32_t xr_nv2a_channel(const NV2AState *d){
+    return d->pfifo.regs[NV_PFIFO_CACHE1_PUSH1]&NV_PFIFO_CACHE1_PUSH1_CHID;
+}
+void xr_nv2a_set_reference(NV2AState *d,uint32_t value){
+    d->dma_reference[xr_nv2a_channel(d)]=value;
+}
+bool xr_nv2a_resolve_object(NV2AState *d,uint32_t handle,XrNv2aObject *out){
+    if(!d||!out||!d->ramin_ptr)return false;
+    uint32_t config=d->pfifo.regs[NV_PFIFO_RAMHT];
+    uint32_t base=GET_MASK(config,NV_PFIFO_RAMHT_BASE_ADDRESS)*4096u;
+    uint32_t bytes=4096u<<GET_MASK(config,NV_PFIFO_RAMHT_SIZE);
+    uint64_t limit=memory_region_size(&d->ramin);
+    if(base>limit||bytes>limit-base)return false;
+    /* Bounded table scan supports hash collisions without relying on a
+     * particular hash search order. Reject ambiguous same-channel handles. */
+    bool found=false;uint32_t ctx=0;
+    for(uint32_t i=0;i<bytes;i+=8){
+        const uint8_t *entry=d->ramin_ptr+base+i;
+        uint32_t c=ldl_le_p(entry+4);
+        if(!(c&NV_RAMHT_STATUS)||GET_MASK(c,NV_RAMHT_CHID)!=xr_nv2a_channel(d)||
+           ldl_le_p(entry)!=handle)continue;
+        if(found)return false;
+        found=true;ctx=c;
+    }
+    uint32_t slot=GET_MASK(ctx,NV_RAMHT_INSTANCE),w[4];
+    if(!found||!dma_object_words(d,slot*16,w))return false;
+    DMAObject dma=dma_decode(w);
+    *out=(XrNv2aObject){.instance=slot,.klass=w[0]&0xffu,
+        .engine=GET_MASK(ctx,NV_RAMHT_ENGINE),.dma_class=dma.dma_class,.target=dma.dma_target,
+        .base=(uint32_t)dma.address,.limit=(uint32_t)dma.limit};
+    return true;
+}
 DMAObject nv_dma_load(NV2AState *d, hwaddr dma_obj_address){
     uint32_t w[4]={0};
     return dma_object_words(d,dma_obj_address,w)?dma_decode(w):(DMAObject){0};
@@ -886,11 +918,14 @@ static const NV2ABlockInfo *known(uint32_t a){
     for(unsigned i=0;i<NV_NUM_BLOCKS;i++){const NV2ABlockInfo *b=&blocktable[i];if(b->name&&b->ops.read!=nv2a_stub_read&&a>=b->offset&&(uint64_t)a+4<=b->offset+b->size)return b;}return NULL;
 }
 static uint32_t word_read(NV2AState *d,uint32_t a){
+    if(a>=USER_BASE&&a<USER_BASE+32*0x10000u&&(a&0xffff)==NV_USER_REF)
+        return d->dma_reference[(a-USER_BASE)>>16];
     uint32_t reg;if(user_alias(d,a,&reg))return d->pfifo.regs[reg];
     if(a>=PRAMIN_BASE&&a<PRAMIN_BASE+memory_region_size(&d->ramin))return ldl_le_p(d->ramin_ptr+a-PRAMIN_BASE);
     const NV2ABlockInfo *b=known(a);return b?(uint32_t)b->ops.read(d,a-b->offset,4):shadow_read(d,a);
 }
 static void word_write(NV2AState *d,uint32_t a,uint32_t v){
+    if(a>=USER_BASE&&a<USER_BASE+32*0x10000u&&(a&0xffff)==NV_USER_REF)return;
     uint32_t reg;if(user_alias(d,a,&reg)){
         if(reg==NV_PFIFO_CACHE1_DMA_GET&&!v)d->dma_physical=false;
         d->pfifo.regs[reg]=v;return;

@@ -87,6 +87,7 @@ typedef struct NV2AState {
     XrNv2aDmaSink dma_sink;
     struct XrGuestPages *guest_pages;
     uint32_t dma_programmed;
+    uint32_t dma_reference[32];
     bool user_pending, dma_physical;
     void *dma_context;
 

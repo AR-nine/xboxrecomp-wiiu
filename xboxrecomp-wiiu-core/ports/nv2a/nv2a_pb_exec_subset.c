@@ -4,6 +4,7 @@
 #include "xr_pb_exec.h"
 #include "xr_telemetry.h"
 #include "nv2a_pb_state.h"
+#include "nv2a_regs.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -11,9 +12,94 @@ static struct nv2a_pb_gpu g;
 static struct nv2a_pb_vsh v;
 static const struct nv2a_pb_backend *backend;
 static XrMemory *mem;static NV2AState *device;
-static bool fault,texture_enabled,texture_offset_set,flip_armed;
+static bool fault,texture_enabled,texture_offset_set,texture_format_supported,flip_armed;
 static unsigned matrix_mask;
 static float matrix[4][4];
+enum {METHOD_WORDS=0x2000/4,DMA_FIRST=0x180,DMA_LAST=0x1a8};
+typedef struct {
+    XrNv2aObject object,dma[(DMA_LAST-DMA_FIRST)/4+1];
+    uint32_t value[METHOD_WORDS];
+    uint8_t valid[METHOD_WORDS], deferred[METHOD_WORDS];
+    bool bound;
+    uint32_t dma_mask,sem_offset;
+    bool sem_set;
+} Subchannel;
+static Subchannel subs[8];
+static uint32_t channel,kelvin_instance,kelvin_sub;
+static bool kelvin_bound;
+bool xr_pb_method_state(uint32_t sub,uint32_t method,uint32_t *value){
+    if(sub>=8||method>=0x2000||(method&3)||!value||!subs[sub].valid[method/4])return false;
+    *value=subs[sub].value[method/4];return true;
+}
+bool xr_pb_subchannel_object(uint32_t sub,XrNv2aObject *out){
+    if(sub>=8||!out||!subs[sub].bound)return false;
+    *out=subs[sub].object;return true;
+}
+static bool graphics_class(uint32_t c){
+    switch(c){case 0x97:case 0x62:case 0x39:case 0x43:case 0x5f:case 0x30:return true;default:return false;}
+}
+static bool dma_class(uint32_t c){return c==NV_DMA_FROM_MEMORY_CLASS||c==NV_DMA_TO_MEMORY_CLASS||c==NV_DMA_IN_MEMORY_CLASS;}
+static bool dma_binding(Subchannel *s,uint32_t m,uint32_t p){
+    unsigned i=(m-DMA_FIRST)/4;XrNv2aObject o;
+    if(!xr_nv2a_resolve_object(device,p,&o)){
+        if(p)return false;
+        s->dma_mask&=~(1u<<i);memset(&s->dma[i],0,sizeof o);return true;
+    }
+    if(!dma_class(o.dma_class)||o.engine>1||o.target!=0||o.base>=XR_RAM_BYTES)return false;
+    s->dma[i]=o;s->dma_mask|=1u<<i;return true;
+}
+static bool semaphore(Subchannel *s,bool release,uint32_t p){
+    unsigned i=(NV097_SET_CONTEXT_DMA_SEMAPHORE-DMA_FIRST)/4;
+    if(!s->sem_set||!(s->dma_mask&(1u<<i)))return false;
+    XrNv2aObject *o=&s->dma[i];uint32_t off=s->sem_offset;
+    if((off&3)||off>o->limit||o->limit-off<3||off>=XR_RAM_BYTES-o->base||
+       XR_RAM_BYTES-o->base-off<4||
+       (release?o->klass==NV_DMA_FROM_MEMORY_CLASS:o->klass==NV_DMA_TO_MEMORY_CLASS))return false;
+    uint64_t v;
+    return release?xr_guest_store(mem,o->base+off,4,p):
+        (xr_guest_load(mem,o->base+off,4,&v)&&v==p);
+}
+/* Known setup state is retained even where the GX2 subset cannot use it
+ * yet. Non-neutral deferred state prevents an incorrect draw, not just
+ * a misleading success. No catch-all for unknown method addresses. */
+static bool setup_state(uint32_t m){
+    if((m>=0x260&&m<0x280)||(m>=0x2c0&&m<0x300)||
+       (m>=0x440&&m<0x680)||(m>=0x6c0&&m<0x7c0)||
+       (m>=0x840&&m<0x940)||(m>=0xa20&&m<0xa30)||
+       (m>=0xa60&&m<0xb00)||(m>=0x1e40&&m<0x1e60))return true;
+    if(m>=0x1b00&&m<0x1c00){uint32_t lane=(m-0x1b00)%0x40;return lane!=0x18;}
+    switch(m){
+    case 0x288:case 0x28c:case 0x290:case 0x294:case 0x298:
+    case 0x29c:case 0x2a0:case 0x2a8:case 0x2b4:
+    case 0x310:case 0x314:case 0x318:case 0x31c:case 0x320:case 0x324:
+    case 0x328:case 0x330:case 0x334:case 0x338:case 0x34c:
+    case 0x360:case 0x364:case 0x368:case 0x36c:case 0x370:case 0x374:case 0x378:
+    case 0x37c:case 0x384:case 0x388:case 0x38c:case 0x390:case 0x394:case 0x398:
+    case 0x39c:case 0x3a0:case 0x3a4:case 0x3a8:case 0x3ac:case 0x3b0:case 0x3b4:
+    case 0x3b8:case 0x3bc:case 0x420:case 0x424:case 0x428:case 0x42c:case 0x43c:
+    case 0x9c0:case 0x9c4:case 0x9c8:case 0x9cc:case 0x9fc:
+    case 0x17bc:case 0x17c0:case 0x17f8:case 0x1d78:case 0x1d7c:
+    case 0x1e20:case 0x1e24:case 0x1e60:case 0x1e68:case 0x1e6c:
+    case 0x1e70:case 0x1e74:case 0x1e78:case 0x1e98:case 0x1e9c:case 0x1ea0:case 0x1ea4:
+        return true;
+    default:return false;
+    }
+}
+static bool identity_dma(const Subchannel *s,unsigned i){
+    return !(s->dma_mask&(1u<<i))||(s->dma[i].base==0&&s->dma[i].limit>=XR_RAM_BYTES-1);
+}
+static bool surface_context_supported(const Subchannel *s){
+    return identity_dma(s,(NV097_SET_CONTEXT_DMA_COLOR-DMA_FIRST)/4)&&
+           identity_dma(s,(NV097_SET_CONTEXT_DMA_ZETA-DMA_FIRST)/4);
+}
+static bool render_state_supported(const Subchannel *s){
+    for(unsigned i=0;i<METHOD_WORDS;i++)if(s->deferred[i])return false;
+    /* The current backend consumes physical offsets, not nonidentity DMA
+     * contexts. Keep those bindings, but do not render from the wrong RAM. */
+    for(unsigned i=0;i<sizeof s->dma/sizeof s->dma[0];i++)
+        if(i!=0&&i!=9&&i!=10&&!identity_dma(s,i))return false;
+    return true;
+}
 const struct nv2a_pb_gpu *nv2a_pb_gpu_state(void){return &g;}
 const struct nv2a_pb_vsh *nv2a_pb_vsh_state(void){return &v;}
 const struct nv2a_pb_backend *nv2a_pb_get_backend(void){return backend;}
@@ -36,7 +122,8 @@ static bool texture_span(void){uint32_t w=g.tex.width,h=g.tex.height;if(!w||!h||
     uint64_t bytes=row*rows;return bytes<=XR_RAM_BYTES&&xr_ram_span(mem,g.tex.offset,(size_t)bytes)!=NULL;
 }
 static bool emit(void){
-    if(!backend||!backend->on_draw||!g.clip_w||!g.clip_h||v.mode||v.stencil_enable||v.cull_enable||v.fog_enable)return false;
+    if(!backend||!backend->on_draw||!g.clip_w||!g.clip_h||g.clip_x||g.clip_y||v.mode||v.stencil_enable||v.cull_enable||v.fog_enable||g.color_keep||
+       (g.blend_enable&&(g.blend_sfactor!=0x302||g.blend_dfactor!=0x303||(g.blend_equation&&g.blend_equation!=0x8006))))return false;
     if(g.attr[0].type!=2||g.attr[0].size<3||g.attr[0].size>4)return false;
     if(matrix_mask&&matrix_mask!=0xffffu)return false;
     bool xf=!identity(),inl=g.inline_count!=0;VertexAttr attrs[16];memcpy(attrs,g.attr,sizeof attrs);unsigned stride=0;
@@ -57,58 +144,119 @@ static bool emit(void){
     if(!inl){for(unsigned j=0;j<16;j++)if(attrs[j].size){unsigned bytes=attr_bytes(attrs[j]);if(!bytes)return false;
         for(unsigned i=0;i<g.idx_count;i++){uint64_t p=(uint64_t)attrs[j].offset+(uint64_t)g.idx[i]*attrs[j].stride;if(p>UINT32_MAX||!addr((uint32_t)p)||!xr_ram_span(mem,(uint32_t)p,bytes))return false;}}}
     g.tex.valid=texture_enabled&&texture_offset_set&&g.tex.width&&g.tex.height;
-    if(texture_enabled&&(!g.tex.valid||!texture_span()))return false;
+    if(texture_enabled&&(!texture_format_supported||g.tex.addr_u!=1||g.tex.addr_v!=1||!g.tex.valid||!texture_span()))return false;
     struct nv2a_pb_draw d={.prim=g.prim,.attr=attrs,.idx=g.idx,.idx_count=g.idx_count,.inline_data=inl,.inline_buf=g.inline_buf,.inline_bytes=g.inline_count*4};
     backend->on_draw(&d);g.draws++;return true;
 }
 static bool add_index(uint32_t i){if(!g.prim||g.inline_count||i>65535||g.idx_count>=NV_MAX_INDICES)return false;g.idx[g.idx_count++]=(uint16_t)i;return true;}
-static bool method_impl(uint32_t sub,uint32_t m,uint32_t p,bool *unknown){if(fault||sub!=0)return false;
+static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
     if(m>=0x1720&&m<0x1760){if(g.prim||!addr(p))return false;g.attr[(m-0x1720)/4].offset=p;return true;}
     if(m>=0x1760&&m<0x17a0){if(g.prim)return false;VertexAttr *a=&g.attr[(m-0x1760)/4];a->type=p&15;a->size=(p>>4)&15;a->stride=(p>>8)&255;return !a->size||attr_bytes(*a);}
     if(m>=0x680&&m<0x6c0){if(g.prim)return false;unsigned i=(m-0x680)/4;float f=as_float(p);if(!isfinite(f))return false;matrix[i/4][i%4]=f;matrix_mask|=1u<<i;return true;}
     if(g.prim&&m!=0x17fc&&m!=0x1810&&m!=0x1818&&m!=0x1800&&m!=0x1808)return false;
     switch(m){
-    case 0x200:g.clip_x=p&65535;g.clip_w=p>>16;return g.clip_x==0&&g.clip_w!=0;
-    case 0x204:g.clip_y=p&65535;g.clip_h=p>>16;return g.clip_y==0&&g.clip_h!=0;
+    case 0x200:g.clip_x=p&65535;g.clip_w=p>>16;return true;
+    case 0x204:g.clip_y=p&65535;g.clip_h=p>>16;return true;
     case 0x208:g.format=p;return true;case 0x20c:g.pitch=p&65535;return true;
     case 0x210:if(!addr(p))return false;g.color_offset=p;return true;
     case 0x214:v.zeta_offset=p;return addr(p);
     case 0x300:v.atest_enable=p!=0;return p<=1;case 0x304:g.blend_enable=p;return p<=1;
     case 0x30c:v.depth_enable=p!=0;return p<=1;case 0x35c:v.depth_mask=p!=0;return p<=1;
     case 0x354:v.depth_func=p;return p>=0x200&&p<=0x207;case 0x33c:v.atest_func=p;return p>=0x200&&p<=0x207;
-    case 0x340:v.atest_ref=p&255;return p<=255;case 0x344:g.blend_sfactor=p;return p==0x302;
-    case 0x348:g.blend_dfactor=p;return p==0x303;case 0x350:g.blend_equation=p;return p==0x8006;
-    case 0x358:return p==0x01010101;case 0x308:case 0x32c:case 0x2a4:return p==0;
+    case 0x340:v.atest_ref=p&255;return p<=255;
+    case 0x344:case 0x348:
+        if(!(p<=1||(p>=0x300&&p<=0x308)||(p>=0x8001&&p<=0x8004)))return false;
+        if(m==0x344)g.blend_sfactor=p;else g.blend_dfactor=p;return true;
+    case 0x350:g.blend_equation=p;return p>=0x8006&&p<=0x800b;
+    case 0x358:g.color_keep=~((p&1?0x000000ffu:0)|(p&0x100?0x0000ff00u:0)|(p&0x10000?0x00ff0000u:0)|(p&0x1000000?0xff000000u:0));return !(p&~0x01010101u);
+    case 0x308:v.cull_enable=p!=0;return p<=1;
+    case 0x32c:v.stencil_enable=p!=0;return p<=1;
+    case 0x2a4:v.fog_enable=p!=0;return p<=1;
+    case 0x34c:g.blend_color=p;return true;
+    case 0x360:v.stencil_wmask=p&255;return p<=255;
+    case 0x364:v.stencil_func=p&15;return p>=0x200&&p<=0x207;
+    case 0x368:v.stencil_ref=p&255;return p<=255;
+    case 0x36c:v.stencil_rmask=p&255;return p<=255;
+    case 0x370:case 0x374:case 0x378:v.stencil_op[(m-0x370)/4]=p;return true;
+    case 0x39c:v.cull_face=p;return true;
+    case 0x3a0:v.front_face=p;return true;
+    case 0x29c:v.fog_mode=p;return true;
+    case 0x2a0:v.fog_gen=p;return true;
+    case 0x2a8:v.fog_color=p;return true;
     case 0x1e94:v.mode=p&3;return p==0; /* fixed only */
     case 0x1b00:if(!addr(p))return false;g.tex.offset=p;texture_offset_set=true;return true;
-    case 0x1b04:if((p&4)||((p>>16)&15)>1||((p>>4)&15)>2)return false;g.tex.color=(p>>8)&255;g.tex.width=g.tex.height=0;
-        if(g.tex.color==6||g.tex.color==12||g.tex.color==14||g.tex.color==15){g.tex.width=1u<<((p>>20)&15);g.tex.height=1u<<((p>>24)&15);}else if(g.tex.color!=0x12)return false;return true;
-    case 0x1b08:g.tex.addr_u=p&15;g.tex.addr_v=(p>>8)&15;return g.tex.addr_u==1&&g.tex.addr_v==1;
+    case 0x1b04:g.tex.color=(p>>8)&255;g.tex.width=g.tex.height=0;
+        texture_format_supported=!(p&4)&&((p>>16)&15)<=1&&((p>>4)&15)<=2;
+        if(g.tex.color==6||g.tex.color==12||g.tex.color==14||g.tex.color==15){g.tex.width=1u<<((p>>20)&15);g.tex.height=1u<<((p>>24)&15);}else if(g.tex.color!=0x12)texture_format_supported=false;return true;
+    case 0x1b08:g.tex.addr_u=p&15;g.tex.addr_v=(p>>8)&15;return true;
     case 0x1b0c:texture_enabled=(p&(1u<<30))!=0;return true;
     case 0x1b10:g.tex.pitch=p>>16;return true;
     case 0x1b14:g.tex.filter=p;return true;
-    case 0x1b1c:g.tex.width=p>>16;g.tex.height=p&65535;return g.tex.width&&g.tex.height;
+    case 0x1b1c:g.tex.width=p>>16;g.tex.height=p&65535;return true;
     case 0x1d8c:v.zclear=p;return true;case 0x1d90:g.clear_color=p;return true;
     case 0x1d98:g.clear_rect_h=p;g.clear_rect_set=1;return true;case 0x1d9c:g.clear_rect_v=p;g.clear_rect_set=1;return true;
-    case 0x1d94:if(!backend||(p&~0xf1u)||((p&0xf0)&&((p&0xf0)!=0xf0)))return false;
+    case 0x1d94:if(!backend||!surface_context_supported(s)||(p&~0xf1u)||((p&0xf0)&&((p&0xf0)!=0xf0)))return false;
         if(backend->on_zclear)backend->on_zclear(p);
         if(backend->on_clear)backend->on_clear(p);
         return true;
     case 0x17fc:if(p){if(g.prim||(p!=NV_PRIM_TRIANGLES&&p!=NV_PRIM_TRIANGLE_STRIP))return false;g.prim=p;g.idx_count=g.inline_count=0;return true;}
-        if(!g.prim||!emit())return false;
+        if(!g.prim)return true;
+        if(!render_state_supported(s)||!emit())return false;
         g.prim=g.idx_count=g.inline_count=0;return true;
     case 0x1810:{uint32_t count=(p>>24)+1,start=p&0xffffff;if(start>65535||count>65536-start||count>NV_MAX_INDICES-g.idx_count)return false;for(unsigned i=0;i<count;i++)if(!add_index(start+i))return false;return true;}
     case 0x1800:return add_index(p&65535)&&add_index(p>>16);case 0x1808:return add_index(p);
     case 0x1818:if(!g.prim||g.idx_count||g.inline_count==NV_MAX_INLINE)return false;g.inline_buf[g.inline_count++]=p;return true;
-    case 0x12c:if(flip_armed)return false;flip_armed=true;return true;
-    case 0x130:if(!flip_armed||!backend||!backend->on_flip)return false;flip_armed=false;backend->on_flip(g.color_offset,g.pitch);return true;
-    default:*unknown=true;return false;
+    case 0x12c:if(flip_armed)return false;flip_armed=true;if(g.flip_modulo)g.flip_write=(g.flip_write+1)%g.flip_modulo;return true;
+    case 0x130:if(!flip_armed||!surface_context_supported(s)||!backend||!backend->on_flip)return false;flip_armed=false;backend->on_flip(g.color_offset,g.pitch);return true;
+    default:
+        if(setup_state(m)){s->deferred[m/4]=p!=0;return true;}
+        *unknown=true;return false;
     }
 }
-static bool method(void *ctx,uint32_t sub,uint32_t m,uint32_t p){(void)ctx;bool unknown=false;bool ok=method_impl(sub,m,p,&unknown);xr_telemetry_nv_method(sub,m,p,ok,unknown);return ok;}
+static bool method_impl(uint32_t sub,uint32_t m,uint32_t p,bool *unknown){
+    if(fault||sub>=8||xr_nv2a_channel(device)!=channel)return false;
+    Subchannel *s=&subs[sub];
+    if(m==0){
+        XrNv2aObject o;
+        if(g.prim||!xr_nv2a_resolve_object(device,p,&o)||o.engine!=1||!graphics_class(o.klass))return false;
+        if(!s->bound||s->object.instance!=o.instance||s->object.klass!=o.klass)memset(s,0,sizeof *s);
+        s->bound=true;s->object=o;
+        if(o.klass==0x97&&!kelvin_bound){kelvin_bound=true;kelvin_instance=o.instance;kelvin_sub=sub;}
+        return true;
+    }
+    if(m==0x50){xr_nv2a_set_reference(device,p);return true;}
+    /* Preserve the original implicit subchannel-0 Kelvin mode for synthetic
+     * callers that never issue SET_OBJECT. Other subchannels require binding. */
+    if(!s->bound&&(sub!=0||kelvin_bound))return false;
+    uint32_t klass=s->bound?s->object.klass:0x97;
+    if(m==0x100||m==0x108||m==0x110)return !g.prim;
+    if(m==0x104)return p==0&&!g.prim; /* no asynchronous notifier completion */
+    if(klass==0x97){
+        if((m>=0x180&&m<=0x1a8&&m!=0x18c))return !g.prim&&dma_binding(s,m,p);
+        if(m==0x1d0||m==NV097_SET_SEMAPHORE_OFFSET){s->sem_offset=p;s->sem_set=true;return !(p&3);}
+        if(m==0x1d4)return semaphore(s,false,p);
+        if(m==0x1d8||m==NV097_BACK_END_WRITE_SEMAPHORE_RELEASE)return semaphore(s,true,p);
+        if(m==0x120||m==0x124||m==0x128){if(m==0x120)g.flip_read=p;else if(m==0x124)g.flip_write=p;else g.flip_modulo=p;return true;}
+        if(kelvin_bound&&(sub!=kelvin_sub||s->object.instance!=kelvin_instance)){
+            /* More than one rendering context is not yet implemented. */
+            *unknown=true;return false;
+        }
+        return kelvin_method(s,m,p,unknown);
+    }
+    if(klass==0x62){
+        if(m==0x184||m==0x188)return dma_binding(s,m,p);
+        if(m==0x300||m==0x304||m==0x308||m==0x30c)return true;
+    }
+    *unknown=true;return false;
+}
+static bool method(void *ctx,uint32_t sub,uint32_t m,uint32_t p){
+    (void)ctx;bool unknown=false;bool ok=method_impl(sub,m,p,&unknown);
+    if(ok){subs[sub].value[m/4]=p;subs[sub].valid[m/4]=1;}
+    xr_telemetry_nv_method(sub,m,p,ok,unknown);return ok;
+}
 static XrPbResult execute(uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words,bool relative){if(words)*words=0;if(!device||fault)return XR_PB_SINK_REJECTED;uint32_t n=0;XrPbResult r=relative?xr_nv2a_walk_dma(device,mem,lo,hi,get,put,budget,&n):xr_nv2a_walk(device,mem,lo,hi,get,put,budget,&n);if(words)*words=n;if(r)fault=true;return r;}
 static XrPbResult dma_execute(void *ctx,uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t *words,bool relative){(void)ctx;return execute(lo,hi,get,put,65536,words,relative);}
-bool xr_pb_init(XrMemory *m,NV2AState *gpu){if(mem||!m||!m->ram||!gpu)return false;mem=m;device=gpu;memset(&g,0,sizeof g);memset(&v,0,sizeof v);memset(matrix,0,sizeof matrix);for(unsigned i=0;i<4;i++)matrix[i][i]=1;matrix_mask=0;fault=texture_enabled=texture_offset_set=flip_armed=false;xr_nv2a_set_method_sink(gpu,method,NULL);xr_nv2a_set_dma_sink(gpu,dma_execute,NULL);return true;}
+bool xr_pb_init(XrMemory *m,NV2AState *gpu){if(mem||!m||!m->ram||!gpu)return false;mem=m;device=gpu;memset(&g,0,sizeof g);memset(&v,0,sizeof v);memset(subs,0,sizeof subs);channel=xr_nv2a_channel(gpu);kelvin_bound=false;kelvin_instance=kelvin_sub=0;memset(matrix,0,sizeof matrix);for(unsigned i=0;i<4;i++)matrix[i][i]=1;matrix_mask=0;fault=texture_enabled=texture_offset_set=texture_format_supported=flip_armed=false;xr_nv2a_set_method_sink(gpu,method,NULL);xr_nv2a_set_dma_sink(gpu,dma_execute,NULL);return true;}
 void xr_pb_shutdown(void){if(device){xr_nv2a_set_dma_sink(device,NULL,NULL);xr_nv2a_set_method_sink(device,NULL,NULL);}device=NULL;mem=NULL;backend=NULL;}
 bool xr_pb_faulted(void){return fault;}
 XrPbResult xr_pb_execute(uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words){uint32_t n=0;XrPbResult r=execute(lo,hi,get,put,budget,&n,false);if(words)*words=n;xr_telemetry_nv_walk(r,n);return r;}

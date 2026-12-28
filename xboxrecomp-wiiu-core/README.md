@@ -1031,3 +1031,36 @@ approximation, not cycle-accurate emulation of hardware FIFO occupancy.
 Cemu 2.6: 6455/6455 checks across 11 independent suites, including
 251/251 NV2A runtime checks (initial idle, 32-bit and 8-bit DMA_PUSH writes,
 read-only status, blocked work and successful drain).
+
+### RAMHT bindings and Kelvin setup state
+
+SET_OBJECT resolves the configured RAMHT base/size in PRAMIN, checks the
+valid bit, active channel and unique handle, and reads the instance class.
+All eight subchannels retain bindings; the supported class IDs are
+97, 62, 39, 43, 5F and 30 (hex). Only one Kelvin rendering context and
+Surfaces 2D setup are implemented; binding other classes does not implement
+their rendering engines. Context DMA handles are resolved and checked
+against linear VRAM descriptors, including semaphore/report (1A4/1A8).
+USER reference (50 -> channel USER+48) and bounded RAM semaphore reads
+and releases are supported. Unsatisfied semaphore acquire rejects rather
+than blocking or forging completion; a release is synchronous with method
+execution, not a GX2 hardware fence. Notify only accepts the zero form
+without implementing async notification. Reserved method slots are not
+silently accepted, including 18C and the unverified 1FC reference alias.
+
+Known setup registers retain their values (surface, clip, blend,
+stencil, cull, fog, viewport, matrix, texture, combiner and related state).
+The fixed-function subset still uses its existing checked clear/draw/flip
+paths. Unsupported non-neutral deferred render state and nonidentity DMA
+contexts prevent rendering rather than silently producing wrong draws;
+programmable shaders, arbitrary 2D blits and full context switching remain
+unimplemented. Unknown methods stop the walk without advancing GET.
+The contract uses a synthetic 160-dword physical stream, not title data.
+
+Cemu 2.6: 6670/6670 checks across 11 independent suites, including
+466/466 NV2A runtime checks and 156/156 connected renderer/audio checks.
+The synthetic 160-word setup completed with 80 accepted methods,
+zero rejected, and DMA GET=PUT=00200280. Negative tests cover wrong channel,
+ambiguous/invalid handles, wrong object class, out-of-range semaphores
+and rejected methods preserving the last completed GET. No commercial XBE
+was executed for this verification.

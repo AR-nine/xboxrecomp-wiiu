@@ -27,6 +27,97 @@ typedef struct {XrNt *nt;uint32_t ids[2];OSEvent ready;XrNtStatus result;} WaitJ
 static int wait_job(void *arg){WaitJob *j=arg;int64_t timeout=-10000000;OSSignalEvent(&j->ready);j->result=xr_nt_wait_many(j->nt,j->ids,2,false,true,&timeout);return 0;}
 typedef struct {XrDeviceCond cond;OSMutex mutex;OSEvent ready;bool result;} CondJob;
 static int cond_job(void *arg){CondJob *j=arg;uint32_t ms=500;OSLockMutex(&j->mutex);OSSignalEvent(&j->ready);j->result=xr_device_cond_wait(&j->cond,&j->mutex,&ms);OSUnlockMutex(&j->mutex);return 0;}
+/* Standalone synthetic setup stream, no title data or code. */
+static void object_setup_test(XrMemory *mem,XrGuestPages *pages,const char *root){
+    NV2AState *gpu=xr_nv2a_create(mem);CHECK(gpu!=NULL);if(!gpu)return;
+    xr_memory_bind(mem,xr_nv2a_bus(gpu),(XrMmioDevice){0});
+    bool init=xr_pb_init(mem,gpu);CHECK(init);if(!init)goto end;
+    xr_nv2a_set_guest_pages(gpu,pages);
+    char tracepath[512];snprintf(tracepath,sizeof tracepath,"%s/xr-nv2a-objects.log",root);
+    FILE *trace=fopen(tracepath,"w");bool tracing=trace&&xr_telemetry_begin(trace);CHECK(tracing);
+    uint32_t dma=0;uint64_t v=0;XrNv2aObject obj;
+    CHECK(xr_pages_alloc(pages,0,4096,4096,true,&dma,NULL));if(!dma)goto shutdown;
+    uint32_t phys=dma&0x0fffffffu,pos=phys;
+    /* RAMHT at RAMIN+0x2000, includes a foreign channel with same handle. */
+    CHECK(xr_guest_store(mem,0xfd002210,4,0x20));
+    const uint32_t entries[][2]={{0x0d,0x81010021},{0x0d,0x80010020},
+        {0x0e,0x80010021},{0x0f,0x80010022},{0x33,0x00010020}};
+    for(unsigned i=0;i<sizeof entries/sizeof entries[0];i++){
+        CHECK(xr_guest_store(mem,0xfd702000+8*i,4,entries[i][0]));
+        CHECK(xr_guest_store(mem,0xfd702004+8*i,4,entries[i][1]));
+    }
+    CHECK(xr_guest_store(mem,0xfd700200,4,0x97));
+    CHECK(xr_guest_store(mem,0xfd700210,4,0x62));
+    CHECK(xr_guest_store(mem,0xfd700220,4,0x3d));
+    CHECK(xr_guest_store(mem,0xfd700224,4,XR_RAM_BYTES-1));
+    CHECK(xr_guest_store(mem,0xfd700228,4,0));
+    CHECK(xr_nv2a_resolve_object(gpu,0x0d,&obj)&&obj.klass==0x97&&obj.instance==0x20);
+    CHECK(!xr_nv2a_resolve_object(gpu,0x33,&obj)&&!xr_nv2a_resolve_object(gpu,0x1234,&obj));
+    CHECK(xr_guest_store(mem,0xfd702028,4,0x0d)&&xr_guest_store(mem,0xfd70202c,4,0x80010021));
+    CHECK(!xr_nv2a_resolve_object(gpu,0x0d,&obj));
+    CHECK(xr_guest_store(mem,0xfd70202c,4,0));
+    CHECK(xr_guest_store(mem,0xfd800040,4,phys)&&xr_guest_load(mem,0xfd800044,4,&v)&&v==phys);
+#define PACKET(sub,m,p) do{CHECK(xr_guest_store(mem,pos,4,(1u<<18)|((sub)<<13)|(m)));pos+=4;CHECK(xr_guest_store(mem,pos,4,p));pos+=4;}while(0)
+    PACKET(0,0,0x0d);
+    for(unsigned i=1;i<8;i++)PACKET(i,0,0x0e);
+    for(uint32_t m=0x180;m<=0x1a8;m+=4)if(m!=0x18c)PACKET(0,m,0x0f);
+    PACKET(7,0x184,0x0f);PACKET(7,0x188,0x0f);
+    PACKET(7,0x300,0x0a);PACKET(7,0x304,0x10001000);
+    PACKET(7,0x308,0x8000);PACKET(7,0x30c,0x9000);
+    const uint32_t state[][2]={{0x200,640u<<16},{0x204,480u<<16},{0x208,0x128},
+        {0x20c,0x0a000a00},{0x210,0x10000},{0x214,0x20000},
+        {0x2c0,639u<<16},{0x2e0,479u<<16},{0xa20,0x43a00000},{0xaf0,0x43a00000},
+        {0x300,0},{0x304,0},{0x308,0},{0x30c,1},{0x32c,0},{0x344,1},{0x348,0},
+        {0x350,0x8006},{0x354,0x207},{0x358,0x01010101},{0x35c,1},{0x360,0xff},
+        {0x368,0},{0x36c,0xff},{0x370,0x1e00},{0x39c,0x405},{0x3a0,0x901},
+        {0x260,0},{0x288,0},{0x1e60,1},{0x1e70,0},{0x1b0c,0},
+        {0x1b4c,0},{0x1b04,0},{0x1b08,0},{0x1720,0x8000},{0x1760,0x1042},{0x1d90,0xff000000},
+        {0x1d98,639u<<16},{0x1d9c,479u<<16},{0x120,0},{0x124,0},{0x128,2}};
+    for(unsigned i=0;i<sizeof state/sizeof state[0];i++)PACKET(0,state[i][0],state[i][1]);
+    PACKET(0,0x1d6c,0x5000);PACKET(0,0x1d70,0x89abcdef);
+    PACKET(0,0x1d4,0x89abcdef);PACKET(0,0x50,0x11223344);
+    while(pos-phys<0x280)PACKET(0,0x100,0);
+    CHECK(pos-phys==0x280);
+    CHECK(xr_guest_store(mem,0xfd800040,4,pos)&&xr_guest_load(mem,0xfd800044,4,&v)&&v==pos&&!xr_pb_faulted());
+    CHECK(xr_guest_load(mem,0xfd003244,4,&v)&&v==pos);
+    CHECK(xr_guest_load(mem,0xfd850048,4,&v)&&v==0);
+    CHECK(xr_guest_load(mem,0xfd800048,4,&v)&&v==0x11223344);
+    CHECK(xr_guest_load(mem,0x5000,4,&v)&&v==0x89abcdef);
+    uint32_t stored=0;
+    for(unsigned i=0;i<8;i++)CHECK(xr_pb_subchannel_object(i,&obj)&&obj.klass==(i?0x62:0x97));
+    CHECK(xr_pb_method_state(0,0x194,&stored)&&stored==0x0f);
+    CHECK(xr_pb_method_state(7,0x304,&stored)&&stored==0x10001000);
+    CHECK(xr_pb_method_state(0,0x360,&stored)&&stored==0xff);
+    CHECK(!xr_pb_method_state(0,0x18c,&stored));
+    if(report)fprintf(report,"nv2a_setup_words=%u dma_get=%08x dma_put=%08x\n",(pos-phys)/4,(uint32_t)(xr_guest_load(mem,0xfd800044,4,&v)?v:0),pos);
+    if(tracing)xr_telemetry_heartbeat(0,0,0,false,true);
+    /* No accepting nonexistent handles, unimplemented class methods, or
+     * out-of-range semaphore writes. Preserve previous state on rejection. */
+    CHECK(!xr_nv2a_method(gpu,0,0,0x1234)&&xr_pb_subchannel_object(0,&obj)&&obj.klass==0x97);
+    CHECK(!xr_nv2a_method(gpu,0,0x194,0x0d));
+    CHECK(!xr_nv2a_method(gpu,7,0x180,0x0f));
+    CHECK(xr_nv2a_method(gpu,0,0x1d6c,XR_RAM_BYTES));
+    CHECK(!xr_nv2a_method(gpu,0,0x1d70,0));
+    uint32_t old=pos;PACKET(0,0x1ffc,0);
+    CHECK(xr_guest_store(mem,0xfd800040,4,pos)&&xr_guest_load(mem,0xfd800044,4,&v)&&v==old&&xr_pb_faulted());
+    CHECK(xr_pages_free(pages,dma,true));
+#undef PACKET
+shutdown:
+    if(tracing){xr_telemetry_heartbeat(0,0,0,false,true);xr_telemetry_end();}
+    if(trace)fclose(trace);
+    if(tracing){trace=fopen(tracepath,"r");CHECK(trace!=NULL);if(trace){
+        char line[2048];bool done=false,counts=false,unknown=false;
+        while(fgets(line,sizeof line,trace)){
+            done|=strstr(line,"status=done mode=physical")&&strstr(line,"words=160");
+            counts|=strstr(line,"pb_accepted=1 pb_rejected=0")&&strstr(line,"nv2a_accepted=80 nv2a_rejected=0");
+            unknown|=strstr(line,"method=0180")&&strstr(line,"nv2a_first_unsupported");
+        }
+        fclose(trace);CHECK(done&&counts&&unknown);
+    }}
+    xr_pb_shutdown();
+end:
+    xr_memory_bind(mem,(XrMmioDevice){0},(XrMmioDevice){0});xr_nv2a_destroy(gpu);
+}
 int main(void){WHBProcInit();if(!WHBMountSdCard()){WHBProcShutdown();return 2;}
     char path[512];const char *root=WHBGetSdCardMountPath();snprintf(path,sizeof path,"%s/xr-runtime-subset.txt",root);report=fopen(path,"w");
     XrMemory mem={0};CHECK(xr_memory_init(&mem));XrMounts mounts={root,root,root,root};XrNt *nt=xr_nt_create(&mounts);CHECK(nt!=NULL);
@@ -287,6 +378,7 @@ int main(void){WHBProcInit();if(!WHBMountSdCard()){WHBProcShutdown();return 2;}
         CHECK(!xr_guest_load(&mem,alias,4,&v)&&!xr_guest_store(&mem,alias+0x800040,4,0)&&xr_guest_load(&mem,XR_NV2A_BASE,4,&v)&&v==0x02a000a3);
         xr_pb_shutdown();xr_memory_bind(&mem,(XrMmioDevice){0},(XrMmioDevice){0});xr_nv2a_destroy(gpu);
     }
+    object_setup_test(&mem,pages,root);
     uint8_t sample[]={0x34,0x12,0x00,0x80};CHECK(xr_apu_dma_write(&mem,0x80005001,sample,sizeof sample));
     CHECK(xr_apu_submit_pcm(&mem,0x5001,1,pcm)&&samples==1&&left==0x1234&&right==-32768);
     CHECK(!xr_apu_dma_write(&mem,XR_APU_BASE,sample,4));CHECK(!xr_apu_dma_read(&mem,XR_RAM_BYTES-1,sample,4));
