@@ -380,20 +380,65 @@ static bool compatible_share(XrNt *nt,const char *path,unsigned access,unsigned 
     }
     return true;
 }
-XrNtStatus xr_nt_create_file_shared(XrNt *nt,const char *guest,unsigned access,unsigned disp,unsigned share,XrHandle *out){
-    if(!nt||!out||!access||(access&~3u)||(share&~3u)||disp<1||disp>5)return XR_NT_INVALID_PARAMETER;
-    if(disp!=XR_FILE_OPEN&&!(access&XR_FILE_WRITE))return XR_NT_ACCESS_DENIED;
-    char path[PATH_CAP];XrNtStatus r=xr_nt_path(nt,guest,path,sizeof path,(access&XR_FILE_WRITE)!=0);if(r)return r;
-    int flags=access==3?O_RDWR:access==XR_FILE_WRITE?O_WRONLY:O_RDONLY;
-    if(disp==XR_FILE_CREATE)flags|=O_CREAT|O_EXCL;else if(disp==XR_FILE_OPEN_IF)flags|=O_CREAT;else if(disp==XR_FILE_OVERWRITE)flags|=O_TRUNC;else if(disp==XR_FILE_OVERWRITE_IF)flags|=O_CREAT|O_TRUNC;
+static XrNtStatus directory_parent(const char *path);
+static XrNtStatus ensure_mount_root(const char *path);
+XrNtStatus xr_nt_create_file_shared_ex(XrNt *nt,const char *guest,unsigned access,unsigned disp,unsigned share,XrHandle *out,uint32_t *information){
+    if(information)*information=0;
+    if(!nt||!out||!access||(access&~3u)||(share&~3u)||disp>XR_FILE_OVERWRITE_IF)return XR_NT_INVALID_PARAMETER;
+    bool may_create=disp==XR_FILE_SUPERSEDE||disp==XR_FILE_CREATE||disp==XR_FILE_OPEN_IF||disp==XR_FILE_OVERWRITE_IF;
+    bool truncate=disp==XR_FILE_SUPERSEDE||disp==XR_FILE_OVERWRITE||disp==XR_FILE_OVERWRITE_IF;
+    if(truncate&&!(access&XR_FILE_WRITE))return XR_NT_ACCESS_DENIED;
+    char path[PATH_CAP];ResolvedMount mount;
+    /* A creation-capable disposition requires a writable namespace even
+     * for a read-only returned handle. CD paths never reach host mutation. */
+    XrNtStatus r=resolve_path(nt,guest,path,sizeof path,disp!=XR_FILE_OPEN||(access&XR_FILE_WRITE)!=0,&mount,true);if(r)return r;
+    if(mount.root)return XR_NT_FILE_IS_A_DIRECTORY;
     Object *o=make_object(FILE_OBJECT);if(!o)return XR_NT_NO_MEMORY;
-    char probe[PATH_CAP];o->read_only_volume=xr_nt_path(nt,guest,probe,sizeof probe,true)==XR_NT_ACCESS_DENIED;
+    o->read_only_volume=mount.drive==0;
     OSLockMutex(&nt->lock);
-    if(!compatible_share(nt,path,access,share)){OSUnlockMutex(&nt->lock);free(o);return XR_NT_SHARING_VIOLATION;}
-    int fd=open(path,flags,0666);if(fd<0){r=from_errno(errno);OSUnlockMutex(&nt->lock);free(o);return r;}
-    struct stat st;if(fstat(fd,&st)||!S_ISREG(st.st_mode)){close(fd);OSUnlockMutex(&nt->lock);free(o);return XR_NT_NOT_SUPPORTED;}
+    int fd=-1;bool created=false;struct stat st;
+    /* Check capacity before any creation or loss of file contents. */
+    bool slot=false;for(unsigned i=0;i<SLOTS;i++)if(!nt->slot[i].obj&&nt->slot[i].generation!=0xffffffu){slot=true;break;}
+    if(!slot){r=XR_NT_NO_MEMORY;goto failed;}
+    if(may_create){
+        if((r=ensure_mount_root(nt->mount[mount.drive])))goto failed;
+        if((r=directory_parent(path)))goto failed;
+    }
+    bool exists=stat(path,&st)==0;
+    if(!exists&&errno!=ENOENT){r=from_errno(errno);goto failed;}
+    if(exists){
+        if(disp==XR_FILE_CREATE){r=XR_NT_NAME_COLLISION;goto failed;}
+        if(!S_ISREG(st.st_mode)){r=S_ISDIR(st.st_mode)?XR_NT_FILE_IS_A_DIRECTORY:XR_NT_NOT_SUPPORTED;goto failed;}
+    }else if(!may_create){r=XR_NT_NAME_NOT_FOUND;goto failed;}
+    if(!compatible_share(nt,path,access,share)){r=XR_NT_SHARING_VIOLATION;goto failed;}
+    /* Use a host read/write descriptor for writable guest handles and new
+     * files (CafeOS buffered modes). Guest access is enforced separately.
+     * O_EXCL prevents overwriting a file that appeared after stat. */
+    int flags=(access&XR_FILE_WRITE)||!exists?O_RDWR:O_RDONLY;
+    if(!exists)flags|=O_CREAT|O_EXCL;
+    fd=open(path,flags,0666);
+    if(fd<0){r=from_errno(errno);goto failed;}
+    created=!exists;
+    if(fstat(fd,&st)){r=from_errno(errno);goto failed;}
+    if(!S_ISREG(st.st_mode)){r=S_ISDIR(st.st_mode)?XR_NT_FILE_IS_A_DIRECTORY:XR_NT_NOT_SUPPORTED;goto failed;}
+    /* Truncate a validated open file, not an unverified path or directory. */
+    if(truncate&&exists&&ftruncate(fd,0)){r=from_errno(errno);goto failed;}
     o->u.file.fd=fd;o->u.file.access=access;o->granted_access=access;o->share=share;memcpy(o->u.file.path,path,strlen(path)+1);
-    r=insert(nt,o,0,out);OSUnlockMutex(&nt->lock);if(r){close(fd);free(o);}return r;
+    r=insert(nt,o,0,out);if(r)goto failed;
+    if(information){
+        /* Match the requested Xbox compatibility result for supersede and
+         * overwrite-if, including when those dispositions create a file. */
+        *information=disp==XR_FILE_SUPERSEDE?XR_FILE_SUPERSEDED:
+                     truncate?XR_FILE_OVERWRITTEN:created?XR_FILE_CREATED:XR_FILE_OPENED;
+    }
+    OSUnlockMutex(&nt->lock);return XR_NT_OK;
+failed:
+    if(fd>=0)close(fd);
+    if(created)unlink(path); /* only the newly created leaf, never old data */
+    OSUnlockMutex(&nt->lock);free(o);return r;
+}
+XrNtStatus xr_nt_create_file_shared(XrNt *nt,const char *guest,unsigned access,unsigned disp,unsigned share,XrHandle *out){
+    return xr_nt_create_file_shared_ex(nt,guest,access,disp,share,out,NULL);
 }
 XrNtStatus xr_nt_create_file(XrNt *nt,const char *guest,unsigned access,unsigned disp,XrHandle *out){return xr_nt_create_file_shared(nt,guest,access,disp,3,out);}
 static XrNtStatus transfer(XrNt *nt,XrHandle h,void *buf,size_t n,const int64_t *off,size_t *done,bool writing){

@@ -286,7 +286,7 @@ static void directory_create_tests(XrImports *r,const char *root){
     directory_call(&tmp,"U:\\..\\xr-escape",0x80,XR_FILE_CREATE,opts,3,XR_NT_ACCESS_DENIED,0);
     directory_call(&tmp,"U:\\missing\\leaf",0x80,XR_FILE_CREATE,opts,3,XR_NT_PATH_NOT_FOUND,0);
     directory_call(&tmp,"U:\\no-open-create",0x80,XR_FILE_OPEN,opts,3,XR_NT_NAME_NOT_FOUND,0);
-    directory_call(&tmp,"U:\\no-regular-create",0x80,XR_FILE_CREATE,0x60,3,XR_NT_NOT_SUPPORTED,0);
+    directory_call(&tmp,"U:\\no-regular-create",0x80,XR_FILE_CREATE,0x1060,3,XR_NT_NOT_SUPPORTED,0);
     directory_call(&tmp,"U:\\no-overwrite",0x80,XR_FILE_OVERWRITE,opts,3,XR_NT_NOT_SUPPORTED,0);
     XrHandle regular=0;CHECK(xr_nt_create_file(nt,"U:\\regular.bin",3,XR_FILE_CREATE,&regular)==0&&xr_nt_close(nt,regular)==0);
     /* NON_DIRECTORY_FILE remains a type selector, even with all hints. */
@@ -311,6 +311,112 @@ static void directory_create_tests(XrImports *r,const char *root){
     xr_nt_destroy(nt);
     for(unsigned i=0;i<4;i++)CHECK(rmdir(dirs[i])==0);
     CHECK(rmdir(base)==0);
+}
+/* Original byte fixture, not metadata from a production title. Exercise
+ * the complete nine-argument guest ABI and real SD file contents. */
+static uint32_t regular_call(XrImports *r,const char *name,uint32_t desired,uint32_t attributes,uint32_t share,uint32_t disposition,uint32_t options,uint32_t expected,uint32_t information){
+    XrMemory *m=r->memory;uint32_t attrs=0x6a50,desc=0x6a40,buf=0x6a00,out=0x6a60,io=0x6a90;
+    CHECK(xr_memory_write(m,buf,name,strlen(name)));string_desc(m,desc,buf,strlen(name),strlen(name));
+    CHECK(xr_guest_store(m,attrs,4,0)&&xr_guest_store(m,attrs+4,4,desc)&&xr_guest_store(m,attrs+8,4,0));
+    CHECK(xr_guest_store(m,out,4,0xdeadbeef)&&xr_guest_store(m,io,8,UINT64_C(0xdeadbeefdeadbeef)));
+    uint32_t status=call(r,190,9,(uint32_t[]){out,desired,attrs,io,0,attributes,share,disposition,options});
+    if(status!=expected&&report)fprintf(report,"regular=%s disp=%u status=%08x expected=%08x\n",name,disposition,status,expected);
+    CHECK(status==expected&&load(m,io,4)==expected&&load(m,io+4,4)==information);
+    uint32_t h=load(m,out,4);
+    if(status){CHECK(h==0xdeadbeef);return 0;}
+    XrFileAttributes state;CHECK(h&&xr_nt_handle_attributes(r->nt,h,&state)==0&&!(state.attributes&0x10));
+    return h;
+}
+static void regular_size(XrImports *r,uint32_t h,uint32_t expected){
+    XrFileInfo info;CHECK(h&&xr_nt_file_info(r->nt,h,&info)==0&&info.size==expected);
+}
+static void regular_write(XrImports *r,uint32_t h,const char *bytes,unsigned size){
+    CHECK(xr_memory_write(r->memory,0x5800,bytes,size));
+    CHECK(h&&call(r,236,8,(uint32_t[]){h,0,0,0,0x5000,0x5800,size,0})==0&&load(r->memory,0x5000,4)==0&&load(r->memory,0x5004,4)==size);
+}
+static void regular_read(XrImports *r,uint32_t h,const char *bytes,unsigned size){
+    CHECK(xr_guest_store(r->memory,0x5200,8,0));
+    CHECK(h&&call(r,219,8,(uint32_t[]){h,0,0,0,0x5000,0x5900,size,0x5200})==0&&load(r->memory,0x5004,4)==size&&!memcmp(xr_ram_span(r->memory,0x5900,size),bytes,size));
+}
+static void regular_create_tests(XrImports *r,const char *root){
+    char base[512],dirs[4][640],host[1024];struct stat st;
+    snprintf(base,sizeof base,"%s/xr-file-create-contract-%llx",root,(unsigned long long)xr_monotonic_ns());
+    CHECK(mkdir(base,0777)==0);
+    for(unsigned i=0;i<4;i++)snprintf(dirs[i],sizeof dirs[i],"%s/%c",base,"DTUZ"[i]);
+    CHECK(mkdir(dirs[0],0777)==0);
+    XrMounts mounts={dirs[0],dirs[1],dirs[2],dirs[3]};XrNt *nt=xr_nt_create(&mounts);
+    CHECK(nt);if(!nt)return;
+    XrImports tmp={r->memory,nt,r->pages};uint32_t h,other;
+    const char *udata="\\Device\\Harddisk0\\partition1\\UDATA",*sub="U:\\UDATA\\xr-contract",*path="\\Device\\Harddisk0\\partition1\\UDATA\\xr-contract\\TitleMeta.xbx";
+    uint32_t rw=0xc0100000u,wo=0x40100000u,ro=0x80100000u;
+    h=directory_call(&tmp,udata,0x10,XR_FILE_OPEN_IF,0x21,3,0,XR_FILE_CREATED);CHECK(h&&xr_nt_close(nt,h)==0);
+    h=directory_call(&tmp,sub,0x10,XR_FILE_OPEN_IF,0x21,3,0,XR_FILE_CREATED);CHECK(h&&xr_nt_close(nt,h)==0);
+    regular_call(&tmp,path,ro,0x80,3,XR_FILE_OPEN,0x22,XR_NT_NAME_NOT_FOUND,0);
+    regular_call(&tmp,path,rw,0x80,3,XR_FILE_OVERWRITE,0x22,XR_NT_NAME_NOT_FOUND,0);
+    /* Exact access/attributes/share/disposition/options tuple in the log.
+     * No DIRECTORY_FILE or NON_DIRECTORY_FILE, so infer an ordinary leaf. */
+    h=regular_call(&tmp,path,wo,0x4,1,XR_FILE_OPEN_IF,0x22,0,XR_FILE_CREATED);
+    regular_size(&tmp,h,0);regular_write(&tmp,h,"fixture-A",9);regular_size(&tmp,h,9);
+    CHECK(call(&tmp,219,8,(uint32_t[]){h,0,0,0,0x5000,0x5900,1,0})==XR_NT_ACCESS_DENIED);
+    regular_call(&tmp,path,rw,0x4,3,XR_FILE_OVERWRITE,0x22,XR_NT_SHARING_VIOLATION,0);
+    CHECK(h&&call(&tmp,198,2,(uint32_t[]){h,0x5000})==0&&call(&tmp,187,1,(uint32_t[]){h})==0);
+    /* OPEN_IF, including the original write-only request, must preserve data. */
+    h=regular_call(&tmp,path,wo,0x4,1,XR_FILE_OPEN_IF,0x22,0,XR_FILE_OPENED);
+    regular_size(&tmp,h,9);CHECK(h&&xr_nt_close(nt,h)==0);
+    h=regular_call(&tmp,path,ro,0x2,3,XR_FILE_OPEN,0x60,0,XR_FILE_OPENED);
+    regular_read(&tmp,h,"fixture-A",9);
+    CHECK(call(&tmp,236,8,(uint32_t[]){h,0,0,0,0x5000,0x5800,1,0})==XR_NT_ACCESS_DENIED);
+    CHECK(h&&xr_nt_close(nt,h)==0);
+    regular_call(&tmp,path,rw,0x6,3,XR_FILE_CREATE,0x60,XR_NT_NAME_COLLISION,0);
+    h=regular_call(&tmp,path,rw,0x6,3,XR_FILE_OPEN,0x22,0,XR_FILE_OPENED);regular_read(&tmp,h,"fixture-A",9);CHECK(h&&xr_nt_close(nt,h)==0);
+    regular_call(&tmp,path,ro,0x4,3,XR_FILE_OVERWRITE,0x22,XR_NT_ACCESS_DENIED,0);
+    h=regular_call(&tmp,path,rw,0x2,3,XR_FILE_OVERWRITE,0x22,0,XR_FILE_OVERWRITTEN);
+    regular_size(&tmp,h,0);regular_write(&tmp,h,"B",1);CHECK(h&&xr_nt_close(nt,h)==0);
+    h=regular_call(&tmp,path,rw,0x4,3,XR_FILE_OVERWRITE_IF,0x22,0,XR_FILE_OVERWRITTEN);
+    regular_size(&tmp,h,0);regular_write(&tmp,h,"C",1);CHECK(h&&xr_nt_close(nt,h)==0);
+    h=regular_call(&tmp,path,rw,0x4,3,XR_FILE_SUPERSEDE,0x22,0,XR_FILE_SUPERSEDED);
+    regular_size(&tmp,h,0);regular_write(&tmp,h,"D",1);CHECK(h&&xr_nt_close(nt,h)==0);
+    CHECK(xr_nt_delete_file(nt,path)==0);
+    h=regular_call(&tmp,path,rw,0x6,3,XR_FILE_SUPERSEDE,0x22,0,XR_FILE_SUPERSEDED);
+    regular_size(&tmp,h,0);CHECK(h&&xr_nt_close(nt,h)==0&&xr_nt_delete_file(nt,path)==0);
+    h=regular_call(&tmp,path,rw,0x80,3,XR_FILE_OVERWRITE_IF,0x22,0,XR_FILE_OVERWRITTEN);
+    regular_size(&tmp,h,0);CHECK(h&&xr_nt_close(nt,h)==0&&xr_nt_delete_file(nt,path)==0);
+    h=regular_call(&tmp,path,rw,0x6,3,XR_FILE_CREATE,0x60,0,XR_FILE_CREATED);
+    regular_write(&tmp,h,"last",4);CHECK(h&&xr_nt_close(nt,h)==0);
+    /* Both other writeable mount roots are lazily provisioned. Read-only
+     * creation never grants the resulting guest handle write permission. */
+    h=regular_call(&tmp,"T:\\test.bin",ro,0x2,3,XR_FILE_CREATE,0x60,0,XR_FILE_CREATED);
+    regular_size(&tmp,h,0);CHECK(call(&tmp,236,8,(uint32_t[]){h,0,0,0,0x5000,0x5800,1,0})==XR_NT_ACCESS_DENIED);
+    CHECK(h&&xr_nt_close(nt,h)==0&&xr_nt_delete_file(nt,"T:\\test.bin")==0);
+    h=regular_call(&tmp,"Z:\\test.bin",rw,0x4,3,XR_FILE_OPEN_IF,0x22,0,XR_FILE_CREATED);CHECK(h&&xr_nt_close(nt,h)==0&&xr_nt_delete_file(nt,"Z:\\test.bin")==0);
+    regular_call(&tmp,"U:\\UDATA",rw,0x80,3,XR_FILE_OVERWRITE_IF,0x60,XR_NT_FILE_IS_A_DIRECTORY,0);
+    regular_call(&tmp,"U:\\missing\\leaf.bin",rw,0x80,3,XR_FILE_OPEN_IF,0x22,XR_NT_PATH_NOT_FOUND,0);
+    regular_call(&tmp,"U:\\..\\escape.bin",rw,0x80,3,XR_FILE_CREATE,0x60,XR_NT_ACCESS_DENIED,0);
+    /* Seed our own read-only volume fixture using the host, then try all
+     * mutating dispositions through the guest. Never touch a real disc. */
+    snprintf(host,sizeof host,"%s/disc.bin",dirs[0]);FILE *f=fopen(host,"wb");CHECK(f);
+    if(f){CHECK(fwrite("disc",1,4,f)==4);CHECK(fclose(f)==0);}
+    for(unsigned i=0;i<=XR_FILE_OVERWRITE_IF;i++){
+        regular_call(&tmp,"D:\\disc.bin",rw,0x80,3,i,0x60,XR_NT_ACCESS_DENIED,0);
+        if(i!=XR_FILE_OPEN)regular_call(&tmp,"D:\\new.bin",ro,0x80,3,i,0x60,XR_NT_ACCESS_DENIED,0);
+    }
+    h=regular_call(&tmp,"D:\\disc.bin",ro,0x80,3,XR_FILE_OPEN,0x60,0,XR_FILE_OPENED);regular_read(&tmp,h,"disc",4);CHECK(h&&xr_nt_close(nt,h)==0);
+    snprintf(host,sizeof host,"%s/new.bin",dirs[0]);CHECK(stat(host,&st)!=0);
+    snprintf(host,sizeof host,"%s/disc.bin",dirs[0]);CHECK(remove(host)==0);
+    /* A full handle table cannot cause destructive truncation. */
+    uint32_t handles[128];unsigned count=0;
+    while(count<128&&xr_nt_create_event(nt,false,false,&other)==0)handles[count++]=other;
+    CHECK(count==128);
+    regular_call(&tmp,path,rw,0x4,3,XR_FILE_OVERWRITE,0x22,XR_NT_NO_MEMORY,0);
+    while(count)CHECK(xr_nt_close(nt,handles[--count])==0);
+    h=regular_call(&tmp,path,ro,0x80,3,XR_FILE_OPEN,0x22,0,XR_FILE_OPENED);
+    regular_read(&tmp,h,"last",4);CHECK(h&&xr_nt_close(nt,h)==0);
+    snprintf(host,sizeof host,"%s/UDATA/xr-contract/TitleMeta.xbx",dirs[2]);CHECK(stat(host,&st)==0&&st.st_size==4);
+    CHECK(xr_nt_delete_file(nt,path)==0);
+    snprintf(host,sizeof host,"%s/UDATA/xr-contract",dirs[2]);CHECK(rmdir(host)==0);
+    snprintf(host,sizeof host,"%s/UDATA",dirs[2]);CHECK(rmdir(host)==0);
+    xr_nt_destroy(nt);for(unsigned i=0;i<4;i++)CHECK(rmdir(dirs[i])==0);CHECK(rmdir(base)==0);
+    if(report)fprintf(report,"titlemeta_fixture_dispositions=0..5\n");
 }
 static void page_tests(XrImports *r){
     XrMemory *m=r->memory;
@@ -635,7 +741,7 @@ int main(void){
     const char *root=WHBGetSdCardMountPath();char path[512];snprintf(path,sizeof path,"%s/xr-kernel-data-contract.txt",root);report=fopen(path,"w");
     XrMemory m={0};CHECK(xr_memory_init(&m));
     if(m.ram){data_tests(&m);XrGuestPages *pages=xr_pages_create(&m,0x200000,0x200000);XrMounts mounts={root,root,root,root};XrNt *nt=xr_nt_create(&mounts);
-        CHECK(nt&&pages);if(nt&&pages){XrImports r={&m,nt,pages};key_file_tests(&r,root);reference_tests(&r);link_tests(&r);namespace_tests(&r);backup_root_tests(&r,root);directory_create_tests(&r,root);page_tests(&r);protection_tests(&r);vm_tests(&r);gpu_tests(&r);rtl_tests(&r);critical_tests(&r);timer_tests(&r);device_tests(&r);nt_tests(&r,root);error_telemetry_tests(&r,root);}
+        CHECK(nt&&pages);if(nt&&pages){XrImports r={&m,nt,pages};key_file_tests(&r,root);reference_tests(&r);link_tests(&r);namespace_tests(&r);backup_root_tests(&r,root);directory_create_tests(&r,root);regular_create_tests(&r,root);page_tests(&r);protection_tests(&r);vm_tests(&r);gpu_tests(&r);rtl_tests(&r);critical_tests(&r);timer_tests(&r);device_tests(&r);nt_tests(&r,root);error_telemetry_tests(&r,root);}
         xr_nt_destroy(nt);xr_pages_destroy(pages);persist_tests(&m);xr_memory_shutdown(&m);}
     if(report){fprintf(report,"checks=%u\nfail=%u\n",checks,failed);fclose(report);}WHBUnmountSdCard();WHBProcShutdown();return failed?1:0;
 }

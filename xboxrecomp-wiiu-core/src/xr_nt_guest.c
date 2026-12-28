@@ -22,19 +22,21 @@ static XrNtStatus object_path(XrNt *nt,XrMemory *m,uint32_t attrs,char path[1024
 XrNtStatus xr_nt_guest_open_shared(XrNt *nt,XrMemory *m,uint32_t out,uint32_t attrs,uint32_t io,unsigned access,unsigned disposition,unsigned share,unsigned kind){
     if(!out||!io||!attrs||!xr_ram_span(m,out,4)||!xr_ram_span(m,io,8)||!xr_ram_span(m,attrs,12))return XR_NT_INVALID_PARAMETER;
     XrNtStatus r=XR_NT_INVALID_PARAMETER;char path[1024];uint32_t info=0;
-    if(disposition!=XR_FILE_OPEN&&(kind!=1||(disposition!=XR_FILE_CREATE&&disposition!=XR_FILE_OPEN_IF))){r=XR_NT_NOT_SUPPORTED;goto finish;}
+    if(disposition>XR_FILE_OVERWRITE_IF){r=XR_NT_NOT_SUPPORTED;goto finish;}
     r=object_path(nt,m,attrs,path,false);if(r)goto finish;
     if(!kind){
         XrFileAttributes info;r=xr_nt_query_attributes(nt,path,&info);
         /* A missing writable mount root is a directory even before it has
          * been materialized. The directory opener alone may create it. */
-        if(r==XR_NT_NAME_NOT_FOUND)kind=1;
+        if(r==XR_NT_NAME_NOT_FOUND)kind=disposition==XR_FILE_OPEN?1:2;
         else if(r)goto finish;
         else kind=(info.attributes&0x10)?1:2;
     }
     XrHandle h;
-    if(kind==1)r=xr_nt_create_directory_shared(nt,path,access,disposition,share,&h,&info);
-    else{r=xr_nt_create_file_shared(nt,path,access,disposition,share,&h);if(!r)info=XR_FILE_OPENED;}
+    if(kind==1){
+        if(disposition<XR_FILE_OPEN||disposition>XR_FILE_OPEN_IF){r=XR_NT_NOT_SUPPORTED;goto finish;}
+        r=xr_nt_create_directory_shared(nt,path,access,disposition,share,&h,&info);
+    }else r=xr_nt_create_file_shared_ex(nt,path,access,disposition,share,&h,&info);
     if(!r)xr_guest_store(m,out,4,h);
 finish:
     iosb(m,io,r,r==XR_NT_OK?info:0u);return r;

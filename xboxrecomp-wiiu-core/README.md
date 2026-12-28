@@ -401,8 +401,8 @@ exit=0. No production-title boot was used to validate these changes.
   Missing T/U/Z mount roots are created on directory open (see below).
   NtOpenFile/NtCreateFile can open existing read/write files or directories, with read/write
   share compatibility within this NT instance; delete sharing, arbitrary
-  relative file-directory handles, async and regular-file create dispositions remain
-  outside the guest subset. Directory creation is described below. No host links are created.
+  relative file-directory handles and async remain outside the guest subset.
+  Directory and regular-file creation are described below. No host links are created.
 - OBJECT_ATTRIBUTES root -2 selects the DOS namespace and -3 selects
   the Win32 named-object namespace. NtOpenDirectoryObject (201) returns
   a real table handle for either namespace; NtOpenSymbolicLinkObject
@@ -517,9 +517,9 @@ Explicit creation operates on a single leaf; missing intermediate parent
 directories return PATH_NOT_FOUND, even if an emulator mkdir backend would
 otherwise create parents recursively. Existing files are not converted into
 directories. D remains read-only, including for create-capable dispositions
-with read-only handle access. Regular-file creation through the guest
-dispatcher, nonzero AllocationSize pointers, and overwrite/supersede
-dispositions remain unsupported in this increment.
+with read-only handle access. At this stage regular-file creation and
+overwrite/supersede were unsupported; the later regular-file update below
+adds them. Nonzero AllocationSize pointers remain unsupported.
 
 The bounded kernel-error telemetry captures nine pre-call stack DWORDs
 (arg0 through arg8), with a bitmask of readable arguments. NtCreateFile
@@ -553,7 +553,7 @@ These hints do not enable actual host write-through or unbuffered IO
 attributes, remote tree connections or reparse-point handling. They do
 not grant privilege or modify the resolved mount/path, share mode or
 disposition. Conflicting type/synchronous bits, delete-on-close, unknown
-options and unsupported regular-file creation remain rejected. D remains
+options and unsupported dispositions remain rejected. D remains
 read-only, and path traversal protections remain active.
 
 Cemu 2.6 independent regression: 3403/3403, including kernel data
@@ -562,3 +562,46 @@ NT 75/75, vector 43/43, core 25/25 and portable codegen 16/16.
 The 0x4021 directory creation and volume query passed, and the
 independent default-main smoke reached guest_thread=started and exit=0.
 No production-title run was performed.
+
+
+### Regular-file NtCreateFile dispositions
+
+Ordinal 190 now also supports ordinary files with all six dispositions.
+When no directory/non-directory option is present, an existing object is
+classified by its type, and a missing leaf on a create-capable request is
+a regular file. Explicit directory requests remain limited to OPEN,
+CREATE and OPEN_IF.
+
+- OPEN opens existing content only; CREATE uses exclusive new-file
+  creation; OPEN_IF preserves existing content and distinguishes OPENED
+  (1) from CREATED (2) in the little-endian IO_STATUS_BLOCK.
+- SUPERSEDE, OVERWRITE and OVERWRITE_IF use checked truncation of an
+  existing regular file, or exclusive creation where permitted.
+  OVERWRITE requires an existing file. The requested compatibility
+  convention returns SUPERSEDED (0) for SUPERSEDE and OVERWRITTEN (3)
+  for OVERWRITE/OVERWRITE_IF even on a newly created leaf; native NT
+  may instead report CREATED for the absent-file cases.
+- The mount, parent, file type, handle capacity and share compatibility
+  are checked before mutation; erasure is not implemented by deleting
+  and recreating the name. D remains read-only, including when a caller
+  requests read-only access with a creation-capable disposition.
+  Truncation needs guest write access. CREATE/OPEN_IF may return a
+  read-only guest handle on a writable mount, without granting guest
+  writes. The host may use a private read/write descriptor; guest
+  read/write access checks are independent.
+- SYSTEM (0x4), HIDDEN (0x2), NORMAL (0x80), ARCHIVE (0x20) are accepted
+  for regular-file creation as compatibility attributes, not persisted
+  FAT attributes. Nonzero AllocationSize pointers, arbitrary NT attributes
+  and a full security-descriptor/delete-sharing implementation remain
+  outside this subset. Only trusted mount roots can be provisioned
+  automatically; missing intermediate parents are not created.
+
+The contract uses synthetic bytes in a fixture named TitleMeta.xbx; no
+production metadata, assets, or title code are required.
+
+Cemu 2.6 independent regression: 4407/4407, including kernel data
+3394/3394 (+1004), XBE 275/275, services 348/348, imports 231/231,
+NT 75/75, vector 43/43, core 25/25 and portable codegen 16/16.
+The synthetic TitleMeta.xbx fixture passed creation/writing and all six
+dispositions. The independent default-main smoke reached
+guest_thread=started and exit=0. No production-title run was performed.

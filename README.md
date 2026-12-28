@@ -195,3 +195,9 @@ The shared NT file-open option mask now accepts Xbox free-space query
 (0x4000) and additional local compatibility hints. The directory create
 with 0x4021 and subsequent volume query pass in Cemu 2.6. Independent
 regression: **3403/3403**; the default-main smoke exited normally.
+
+The regular-file NtCreateFile subset now supports all six dispositions,
+including exclusive create, open-if without truncation, and checked
+overwrite/supersede on writable mounts. SYSTEM/HIDDEN are accepted
+compatibility attribute bits. Cemu 2.6 regression: **4407/4407**;
+the independent default-main smoke exited normally.

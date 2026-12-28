@@ -247,7 +247,8 @@ static uint32_t invoke(XrImports *r,unsigned ord,const uint32_t *a){
         return st;
     case 190:
         if(a[4])return open_error(r,a[3],XR_NT_NOT_SUPPORTED);
-        if(a[7]!=XR_FILE_OPEN&&(!(a[8]&1u)||(a[7]!=XR_FILE_CREATE&&a[7]!=XR_FILE_OPEN_IF)||(a[5]&~0x90u)))
+        if(a[7]>XR_FILE_OVERWRITE_IF||(a[7]!=XR_FILE_OPEN&&
+            ((a[8]&1u)?((a[7]!=XR_FILE_CREATE&&a[7]!=XR_FILE_OPEN_IF)||(a[5]&~0x96u)):(a[5]&~0xa6u))))
             return open_error(r,a[3],XR_NT_NOT_SUPPORTED);
         return open_file(r,a[0],a[1],a[2],a[3],a[6],a[8],a[7]);
     case 195:return xr_nt_guest_delete(nt,m,a[0]);

@@ -70,7 +70,7 @@ int main(void){
         CHECK(xr_nt_guest_transfer(nt,&mem,h,0x150,0x300,4,0,false)==XR_NT_OK);
         CHECK(xr_guest_load(&mem,0x154,4,&val)&&val==4);memset(b,0,4);CHECK(xr_memory_read(&mem,0x300,b,4)&&!memcmp(a,b,4));
         CHECK(xr_nt_guest_transfer(nt,&mem,h,0x150,XR_NV2A_BASE,4,0,false)==XR_NT_INVALID_PARAMETER);
-        CHECK(xr_nt_close(nt,h)==XR_NT_OK);CHECK(xr_nt_guest_open(nt,&mem,0x140,0x100,0x150,XR_FILE_READ,XR_FILE_CREATE)==XR_NT_NOT_SUPPORTED);
+        CHECK(xr_nt_close(nt,h)==XR_NT_OK);CHECK(xr_nt_guest_open(nt,&mem,0x140,0x100,0x150,XR_FILE_READ,XR_FILE_CREATE)==XR_NT_ACCESS_DENIED);
         CHECK(xr_nt_create_event(nt,false,true,&h)==XR_NT_OK);CHECK(xr_guest_store(&mem,0x400,8,0));
         CHECK(xr_nt_guest_wait(nt,&mem,h,false,0x400)==XR_NT_OK);CHECK(xr_nt_guest_wait(nt,&mem,h,false,0x400)==XR_NT_TIMEOUT);CHECK(xr_nt_close(nt,h)==XR_NT_OK);
         xr_memory_shutdown(&mem);

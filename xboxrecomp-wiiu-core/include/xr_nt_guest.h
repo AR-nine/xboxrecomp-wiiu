@@ -11,8 +11,8 @@ XrNtStatus xr_nt_device_create(XrNt *nt,XrMemory *m,struct XrGuestPages *pages,u
 XrNtStatus xr_nt_device_delete(XrNt *nt,XrMemory *m,struct XrGuestPages *pages,uint32_t device);
 /* Marshals 32-bit LE guest OBJECT_ATTRIBUTES, ANSI_STRING and IO_STATUS_BLOCK.
  * These helpers are for a guest-call dispatcher, not native xbox_* imports.
- * Guest open supports XR_FILE_OPEN, plus CREATE/OPEN_IF for explicit
- * directory requests. Caller maps access/options,
+ * Guest open supports all six regular-file dispositions, and OPEN,
+ * CREATE/OPEN_IF for directories. Caller maps access/options,
  * rejects unsupported async/APC/access/share modes, and handles the
  * guest calling convention. The recognized root namespaces are bounded;
  * arbitrary filesystem parent handles are not supported. */

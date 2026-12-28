@@ -25,6 +25,7 @@ typedef struct XrNt XrNt;
 #define XR_NT_NAME_COLLISION UINT32_C(0xc0000035)
 #define XR_NT_PATH_NOT_FOUND UINT32_C(0xc000003a)
 #define XR_NT_NOT_A_DIRECTORY UINT32_C(0xc0000103)
+#define XR_NT_FILE_IS_A_DIRECTORY UINT32_C(0xc00000ba)
 #define XR_NT_NO_MORE_FILES UINT32_C(0x80000006)
 #define XR_NT_EOF UINT32_C(0xc0000011)
 #define XR_NT_IO_ERROR UINT32_C(0xc0000185)
@@ -32,8 +33,8 @@ typedef struct XrNt XrNt;
 #define XR_NT_SEMAPHORE_LIMIT UINT32_C(0xc0000047)
 #define XR_NT_MAX_WAIT 64u
 enum { XR_FILE_READ=1, XR_FILE_WRITE=2 };
-enum { XR_FILE_OPEN=1, XR_FILE_CREATE=2, XR_FILE_OPEN_IF=3, XR_FILE_OVERWRITE=4, XR_FILE_OVERWRITE_IF=5 };
-enum { XR_FILE_OPENED=1, XR_FILE_CREATED=2 };
+enum { XR_FILE_SUPERSEDE=0, XR_FILE_OPEN=1, XR_FILE_CREATE=2, XR_FILE_OPEN_IF=3, XR_FILE_OVERWRITE=4, XR_FILE_OVERWRITE_IF=5 };
+enum { XR_FILE_SUPERSEDED=0, XR_FILE_OPENED=1, XR_FILE_CREATED=2, XR_FILE_OVERWRITTEN=3 };
 typedef struct { const char *d, *t, *u, *z; } XrMounts;
 /* Host-side interface only: bridge must marshal guest pointers and structures.
  * Destroy only after every user/waiter has stopped. Mount strings are copied. */
@@ -93,6 +94,7 @@ XrNtStatus xr_ke_reset_event(XrNt *nt,uint32_t guest_address,bool *previous);
 XrNtStatus xr_ke_wait_for_single_object(XrNt *nt,uint32_t guest_address,const int64_t *timeout);
 XrNtStatus xr_ke_remove_event(XrNt *nt,uint32_t guest_address);
 /* Synchronous regular files only. offset NULL uses per-object file cursor. */
+XrNtStatus xr_nt_create_file_shared_ex(XrNt *nt,const char *guest,unsigned access,unsigned disposition,unsigned share,XrHandle *out,uint32_t *information);
 XrNtStatus xr_nt_create_file_shared(XrNt *nt,const char *guest,unsigned access,unsigned disposition,unsigned share,XrHandle *out);
 XrNtStatus xr_nt_create_file(XrNt *nt,const char *guest,unsigned access,unsigned disposition,XrHandle *out);
 XrNtStatus xr_nt_read_file(XrNt *nt,XrHandle handle,void *buffer,size_t bytes,const int64_t *offset,size_t *done);
