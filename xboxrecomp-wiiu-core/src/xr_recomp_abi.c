@@ -107,8 +107,7 @@ uint32_t *xr_recomp_reg(unsigned reg){
  * callbacks have their own boundary so their native lock cleanup runs. */
 static void memory_fault(uint32_t a,size_t n,bool write,const char *kind){
     CPUContext *c=xr_recomp_current();XrGuestThread *t=c->thread;c->memory_fault=true;
-    xr_telemetry_note("telemetry=mem_fault va=%08x size=%u write=%u guest_last_va=%08x esp=%08x kthread=%08x kind=%s",
-        a,(unsigned)n,(unsigned)write,c->last_guest_va,t->frame.esp,t->kthread,kind);
+    xr_telemetry_mem_fault(t->memory,a,n,write,c->last_guest_va,t->frame.esp,t->kthread,t->stack,t->stack+t->stack_size,kind);
     if(c->memory_boundary)longjmp(*(jmp_buf *)c->memory_boundary,1);
     /* A raw pointer cannot safely return a substitute buffer of unknown
      * extent. Outside a translated entry use fail-fast rather than NULL. */
@@ -116,7 +115,7 @@ static void memory_fault(uint32_t a,size_t n,bool write,const char *kind){
 }
 static bool guest_address(uint32_t a,size_t n){return a>=4096&&n&&(uint64_t)a+n<=UINT64_C(0x100000000);}
 static const char *access_kind(uint32_t a){
-    return (a>=XR_NV2A_BASE&&a<0xfe000000u)||(a>=XR_APU_BASE&&a<0xfe900000u)?"mmio":"ram";
+    return xr_memory_mmio_region(a,1)!=XR_MMIO_NONE?"mmio":"ram";
 }
 uint64_t xr_recomp_load(uint32_t a,unsigned n){
     uint64_t v=0;if(!guest_address(a,n)||!xr_guest_load(xr_recomp_current()->thread->memory,a,n,&v))memory_fault(a,n,false,access_kind(a));return v;

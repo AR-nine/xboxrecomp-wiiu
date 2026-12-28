@@ -13,6 +13,11 @@ extern "C" {
 #define XR_KERNEL_DATA_BASE (XR_RAM_BYTES-XR_KERNEL_DATA_BYTES)
 #define XR_NV2A_BASE UINT32_C(0xfd000000)
 #define XR_APU_BASE UINT32_C(0xfe800000)
+#define XR_AC97_BASE UINT32_C(0xfec00000)
+#define XR_OHCI0_BASE UINT32_C(0xfed00000)
+#define XR_OHCI1_BASE UINT32_C(0xfed08000)
+#define XR_NIC_BASE UINT32_C(0xfef00000)
+typedef enum {XR_MMIO_NONE,XR_MMIO_NV2A,XR_MMIO_APU,XR_MMIO_AC97,XR_MMIO_OHCI0,XR_MMIO_OHCI1,XR_MMIO_NIC} XrMmioRegion;
 typedef bool (*XrMmioRead)(void *,uint32_t,unsigned,uint64_t *);
 typedef bool (*XrMmioWrite)(void *,uint32_t,unsigned,uint64_t);
 typedef struct {void *ctx;XrMmioRead read;XrMmioWrite write;} XrMmioDevice;
@@ -20,11 +25,15 @@ typedef struct {void *ctx;XrMmioRead read;XrMmioWrite write;} XrMmioDevice;
  * (including PCI configuration, if implemented) may explicitly bind it. */
 typedef struct {void *ctx;XrMmioRead read;XrMmioWrite write;} XrPortBus;
 typedef struct {uint32_t address,pages,requested;} XrPersistRun;
-typedef struct {uint8_t *ram;uint8_t *page_protect;XrPersistRun *persist_runs;uint32_t persist_count;XrMmioDevice nv2a,apu;XrPortBus ports;uint32_t kernel_data_mask;uint64_t kernel_start_ns;} XrMemory;
+typedef struct {uint8_t *ram;uint8_t *page_protect;XrPersistRun *persist_runs;uint32_t persist_count;XrMmioDevice nv2a,apu,ac97,ohci0,ohci1,nic;XrPortBus ports;uint32_t kernel_data_mask;uint64_t kernel_start_ns;} XrMemory;
 /* Init/shutdown and device binding require quiescent guest threads. */
 bool xr_memory_init(XrMemory *m);
 void xr_memory_shutdown(XrMemory *m);
 void xr_memory_bind(XrMemory *m,XrMmioDevice nv2a,XrMmioDevice apu);
+/* Actual device ranges; APU is 512 KiB (not 1 MiB). Optional devices must
+ * be bound explicitly; absence is not a register read of zero. */
+XrMmioRegion xr_memory_mmio_region(uint32_t address,size_t bytes);
+bool xr_memory_bind_device(XrMemory *m,XrMmioRegion region,XrMmioDevice device);
 void xr_memory_bind_ports(XrMemory *m,XrPortBus ports);
 bool xr_port_read(XrMemory *m,uint16_t port,unsigned width,uint32_t *value);
 bool xr_port_write(XrMemory *m,uint16_t port,unsigned width,uint32_t value);

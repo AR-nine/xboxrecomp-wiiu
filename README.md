@@ -250,3 +250,10 @@ PsCreateSystemThreadEx TlsDataSize includes that slot. Independent Cemu 2.6
 regression: **5876/5876** across nine suites; default-main TLS worker/parent
 probes passed, with 9 accepted NV2A commands and a normal exit. See the core
 README for scope and limits.
+
+Guest stacks now reserve an additional RW page above the logical Xbox top
+while retaining both guard pages and native TLS indexing. Memory-fault logs
+include a checked ESP word and validity flag. The bus also supports explicit
+AC97/OHCI/NIC backend bindings; default-main still has only the NV2A subset
+attached, so absent devices fault rather than pretend to work. Independent
+Cemu 2.6 regression: **5913/5913** across nine suites.

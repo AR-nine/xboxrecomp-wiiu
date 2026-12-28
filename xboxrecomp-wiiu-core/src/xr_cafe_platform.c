@@ -61,10 +61,32 @@ static bool ram_copy(XrMemory *m,uint32_t a,void *p,size_t n,bool write){
 bool xr_memory_read(void *m,uint32_t a,void *p,size_t n){return ram_copy(m,a,p,n,false);}
 bool xr_memory_write(XrMemory *m,uint32_t a,const void *p,size_t n){return ram_copy(m,a,(void *)p,n,true);}
 static bool size_ok(unsigned n){return n==1||n==2||n==4||n==8;}
+/* MCPX PCI windows from upstream xbox_memory_layout.c and usb/ohci.h.
+ * The NIC/AC97 windows are routed separately; register semantics belong
+ * to their backend, not the page allocator. */
+typedef struct {uint32_t base,size;XrMmioRegion region;} MmioRange;
+static const MmioRange ranges[]={
+    {XR_NV2A_BASE,0x1000000,XR_MMIO_NV2A},{XR_APU_BASE,0x80000,XR_MMIO_APU},
+    {XR_AC97_BASE,0x10000,XR_MMIO_AC97},{XR_OHCI0_BASE,0x1000,XR_MMIO_OHCI0},
+    {XR_OHCI1_BASE,0x1000,XR_MMIO_OHCI1},{XR_NIC_BASE,0x10000,XR_MMIO_NIC}};
+static const MmioRange *mmio_range(uint32_t a,size_t n){
+    if(!n||n>UINT32_MAX)return NULL;
+    for(unsigned i=0;i<sizeof ranges/sizeof ranges[0];i++){
+        const MmioRange *r=&ranges[i];
+        if(a>=r->base&&(uint64_t)a+n<=(uint64_t)r->base+r->size)return r;
+    }return NULL;
+}
+XrMmioRegion xr_memory_mmio_region(uint32_t a,size_t n){const MmioRange *r=mmio_range(a,n);return r?r->region:XR_MMIO_NONE;}
+static XrMmioDevice *region_device(XrMemory *m,XrMmioRegion r){
+    if(!m)return NULL;
+    switch(r){case XR_MMIO_NV2A:return &m->nv2a;case XR_MMIO_APU:return &m->apu;
+    case XR_MMIO_AC97:return &m->ac97;case XR_MMIO_OHCI0:return &m->ohci0;
+    case XR_MMIO_OHCI1:return &m->ohci1;case XR_MMIO_NIC:return &m->nic;default:return NULL;}
+}
+bool xr_memory_bind_device(XrMemory *m,XrMmioRegion r,XrMmioDevice d){XrMmioDevice *dst=region_device(m,r);if(!dst)return false;*dst=d;return true;}
 static XrMmioDevice *device(XrMemory *m,uint32_t a,unsigned n,uint32_t *off){
     if(a&(n-1))return NULL;
-    if(a>=XR_NV2A_BASE&&(uint64_t)a+n<=UINT64_C(0xfe000000)){*off=a-XR_NV2A_BASE;return &m->nv2a;}
-    if(a>=XR_APU_BASE&&(uint64_t)a+n<=UINT64_C(0xfe880000)){*off=a-XR_APU_BASE;return &m->apu;}return NULL;
+    const MmioRange *r=mmio_range(a,n);if(!r)return NULL;*off=a-r->base;return region_device(m,r->region);
 }
 bool xr_guest_load(XrMemory *m,uint32_t a,unsigned n,uint64_t *value){
     if(!m||!value||!size_ok(n))return false;

@@ -757,3 +757,35 @@ with a real worker: tls_child_probe=ok, tls_parent_probe=ok, 37 ICALLs,
 34 kernel calls, 9 accepted NV2A commands, 1 presented frame, 32 PCM frames,
 normal exit; two unimpl events and an absent-file failure are intentional
 telemetry probes. No production-title run was performed for this change.
+
+### Guest stack headroom and MMIO routing
+
+Every root/managed guest stack allocation reserves an additional 4 KiB RW
+page above the logical Xbox stack top (FS:[4]). TLS block and signed index
+remain relative to that logical top. The lower and upper PAGE_NOACCESS
+guards still surround the full allocation, and the requested downward stack
+capacity is unchanged. Physical RAM mirrors honor the same protections.
+This is bounded slack for startup frames, not permission to overrun buffers.
+
+Fault telemetry now includes top_ret and top_ret_valid, a checked little-endian
+read of the word at guest ESP within the active stack. An invalid stack
+produces 0/valid=0 without nested memory faults. The word may be a local or
+argument rather than a caller address if ESP has moved since function entry.
+
+MMIO classification and binding are explicit: NV2A FD000000-FDFFFFFF, APU
+FE800000-FE87FFFF (512 KiB per upstream), AC97 FEC00000-FEC0FFFF, OHCI0
+FED00000-FED00FFF, OHCI1 FED08000-FED08FFF, NIC FEF00000-FEF0FFFF.
+The AC97/NIC routing windows are conservative apertures; the backend must
+validate its actual registers. xr_memory_bind_device attaches an optional
+backend to each window. RAM/guest pages only handle the physical mirror
+80000000-83FFFFFF and RAM aliases, never MMIO. Default-main still binds only
+the NV2A subset: APU, AC97, USB, NIC and any reserved offsets need device
+implementation before actual guest accesses can succeed. No zero-return
+register stubs or title-specific VA overrides were added. SpinWait already
+yields/sleeps; automatic PFIFO DMA scheduling and accurate GPU completion
+remain unimplemented.
+
+Independent Cemu 2.6 regression: 5913/5913 across nine suites. The tests
+check root and managed child headroom and guard permissions, RAM alias
+protection, optional MMIO routing/width/boundary checks, and 13 intentional
+faults including an invalid ESP, without host exceptions.

@@ -5,6 +5,8 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+/* Extra writable storage above the logical Xbox stack top, outside TLS. */
+#define XR_GUEST_STACK_HEADROOM 4096u
 typedef struct {XrMemory *memory;XrGuestPages *pages;XrImportFrame frame;uint32_t ebx,ecx,esi,edi,ebp,eflags;uint32_t fs,pcr,prcb,kthread,tls,stack,stack_size;uint32_t tls_source,tls_bytes,tls_zero,tls_block_bytes;bool tls_xbe;} XrGuestThread;
 /* Caller supplies checked TLS template/zero-fill, no image-specific addresses. */
 bool xr_thread_guest_init(XrGuestThread *t,XrMemory *mem,XrGuestPages *pages,uint32_t stack_bytes,uint32_t template_va,uint32_t template_bytes,uint32_t zero_bytes);

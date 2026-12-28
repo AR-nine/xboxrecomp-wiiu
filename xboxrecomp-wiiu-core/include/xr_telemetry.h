@@ -10,6 +10,8 @@ bool xr_telemetry_begin(FILE *log);
 void xr_telemetry_end(void);
 bool xr_telemetry_active(void);
 void xr_telemetry_note(const char *format,...);
+/* Capture only checked RAM within the current stack; never recurse into a fault. */
+void xr_telemetry_mem_fault(XrMemory *m,uint32_t va,size_t size,bool write,uint32_t guest_va,uint32_t esp,uint32_t kthread,uint32_t stack_base,uint32_t stack_end,const char *kind);
 void xr_telemetry_icall(uint32_t target,uint32_t esp,uint32_t kthread,uint32_t host_sp);
 void xr_telemetry_partition0_opened(void);
 bool xr_telemetry_full_trace(void);

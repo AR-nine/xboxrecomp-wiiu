@@ -62,6 +62,11 @@ static void system_worker(void){
         XrGuestThread *t=xr_recomp_current()->thread;
         bool guarded=xr_pages_protection(t->pages,t->stack-4096)==1&&xr_pages_protection(t->pages,t->stack+t->stack_size)==1;
         MEM32(dst+32)=guarded;
+        uint32_t top=t->stack+t->stack_size,logical=MEM_READ32(g_fs_base+4);
+        bool room=top-logical==XR_GUEST_STACK_HEADROOM&&top-g_esp>=XR_GUEST_STACK_HEADROOM&&
+            xr_pages_protection(t->pages,logical)==4&&xr_memory_access(t->memory,logical,XR_GUEST_STACK_HEADROOM,XR_ACCESS_READ|XR_ACCESS_WRITE);
+        if(room){MEM_WRITE32(logical,0xa1b2c3d4);MEM_WRITE32(top-4,0x12345678);room=MEM_READ32(logical)==0xa1b2c3d4&&MEM_READ32(top-4)==0x12345678;}
+        MEM32(dst+56)=room;
         MEM32(dst+24)=OSGetCoreId();MEM32(dst+28)=OSGetThreadAffinity(OSGetCurrentThread());
         PUSH32(g_esp,0x10203040);PUSH32(g_esp,0);
         xr_recomp_icall(0xfe000000u+258*4);
@@ -94,6 +99,7 @@ static void fault_entry(void){
     else if(mode==1)MEM_WRITE32(va,0x12345678);
     else if(mode==2)(void)XBOX_PTR_BYTES(va,32);
     else if(mode==3){g_esi=0x7410;g_edi=va;g_ecx=2;g_df=0;xr_recomp_rep_move(4);}
+    else if(mode==5){g_esp=xr_recomp_current()->thread->stack+xr_recomp_current()->thread->stack_size;MEM_WRITE32(va,1);}
     else {g_esi=va;g_edi=0x7420;g_ecx=2;g_df=0;xr_recomp_rep_move(4);}
     MEM_WRITE32(0x7408,1);g_esp+=4;
 }
@@ -152,6 +158,13 @@ static void run(XrMemory *m,const char *root){
     CHECK(!xr_recomp_set_mxcsr(0x10000,0x1001)&&g_mxcsr==0x3f80);
     uint32_t initial_sp=g_esp,code=99;
     CHECK(xr_pages_protection(pages,t.stack-4096)==1&&xr_pages_protection(pages,t.stack+t.stack_size)==1);
+    uint32_t logical=MEM_READ32(g_fs_base+4),guard=t.stack+t.stack_size;
+    CHECK(guard-logical==XR_GUEST_STACK_HEADROOM&&guard-g_esp>=XR_GUEST_STACK_HEADROOM);
+    CHECK(xr_pages_protection(pages,logical)==4&&xr_memory_access(m,logical,XR_GUEST_STACK_HEADROOM,XR_ACCESS_READ|XR_ACCESS_WRITE));
+    MEM_WRITE32(logical,0xdecafbad);MEM_WRITE32(guard-4,0x11223344);
+    CHECK(MEM_READ32(logical)==0xdecafbad&&MEM_READ32(guard-4)==0x11223344);
+    CHECK(MEM_READ32(0x80000000u+logical)==0xdecafbad&&!xr_memory_access(m,0x80000000u+guard,4,XR_ACCESS_WRITE));
+    CHECK(other.stack+other.stack_size-other.frame.esp>=XR_GUEST_STACK_HEADROOM);
     g_esp=t.stack-4;CHECK(!xr_recomp_try_icall(0x11000));g_esp=t.stack+t.stack_size+4;CHECK(!xr_recomp_try_icall(0x11000));g_esp=initial_sp;
     CHECK(!xr_recomp_try_icall(XR_ENTRY_RETURN_SENTINEL));
     CHECK(xr_recomp_run_entry(0x11038,NULL,0,&code)&&code==0&&g_esp==initial_sp);
@@ -162,6 +175,20 @@ static void run(XrMemory *m,const char *root){
     MEM_WRITE32(0xfd000020,0x12345678);CHECK(MEM_READ32(0xfd000020)==0x12345678&&nv.width==4);
     MEM_WRITE64(0xfe800020,UINT64_C(0x1122334455667788));CHECK(MEM_READ64(0xfe800020)==UINT64_C(0x1122334455667788)&&apu.width==8);
     CHECK(nv.reads==2&&nv.writes==2&&apu.reads==2&&apu.writes==2);
+    const XrMmioRegion ids[]={XR_MMIO_AC97,XR_MMIO_OHCI0,XR_MMIO_OHCI1,XR_MMIO_NIC};
+    const uint32_t bases[]={XR_AC97_BASE,XR_OHCI0_BASE,XR_OHCI1_BASE,XR_NIC_BASE};
+    const uint32_t sizes[]={0x10000,0x1000,0x1000,0x10000};BusProbe devices[4]={0};
+    uint64_t raw=0;
+    for(unsigned i=0;i<4;i++){
+        CHECK(xr_memory_mmio_region(bases[i],4)==ids[i]&&xr_memory_mmio_region(bases[i]+sizes[i]-4,4)==ids[i]);
+        CHECK(xr_memory_mmio_region(bases[i]+sizes[i]-4,8)==XR_MMIO_NONE&&!xr_guest_load(m,bases[i],4,&raw));
+        CHECK(xr_memory_bind_device(m,ids[i],(XrMmioDevice){&devices[i],bus_read,bus_write}));
+        MEM_WRITE32(bases[i]+4,0x12340000+i);CHECK(MEM_READ32(bases[i]+4)==0x12340000+i&&devices[i].offset==4&&devices[i].reads==1&&devices[i].writes==1);
+        CHECK(!xr_ram_span(m,bases[i],4)&&!xr_guest_store(m,bases[i]+1,4,1));
+        CHECK(xr_memory_bind_device(m,ids[i],(XrMmioDevice){0})&&!xr_guest_load(m,bases[i],4,&raw));
+    }
+    CHECK(xr_memory_mmio_region(XR_APU_BASE+0x7fffc,4)==XR_MMIO_APU&&xr_memory_mmio_region(XR_APU_BASE+0x80000,4)==XR_MMIO_NONE);
+    CHECK(xr_memory_mmio_region(0x83fffffc,4)==XR_MMIO_NONE);
     MEM_WRITEF(0x7410,2.5f);CHECK(MEM_READF(0x7410)==2.5f);MEM_WRITED(0x7418,-3.5);CHECK(MEM_READD(0x7418)==-3.5);
     MEM_WRITE8(0x7410,0xaa);g_esi=0x7410;g_edi=0x7411;g_ecx=5;g_df=0;xr_recomp_rep_move(1);
     CHECK(g_ecx==0&&MEM_READ32(0x7411)==0xaaaaaaaa&&MEM_READ8(0x7415)==0xaa);
@@ -171,12 +198,17 @@ static void run(XrMemory *m,const char *root){
     char faultlog[512];snprintf(faultlog,sizeof faultlog,"%s/xr-memory-fault-contract.log",root);
     FILE *faultfile=fopen(faultlog,"w");CHECK(faultfile&&xr_telemetry_begin(faultfile));
     const uint32_t faults[][2]={{0,0},{0,1},{0xfd000010,0},{0xfe800010,1},{0xfe8ffffc,0},{0xfffffffcu,0},
-        {t.stack-4,1},{t.stack+t.stack_size-8,2},{t.stack+t.stack_size-4,3},{t.stack+t.stack_size-4,4}};
+        {t.stack-4,1},{t.stack+t.stack_size-8,2},{t.stack+t.stack_size-4,3},{t.stack+t.stack_size-4,4},{0,5},{XR_AC97_BASE,0},{XR_OHCI0_BASE,1}};
     for(unsigned i=0;i<sizeof faults/sizeof faults[0];i++){
         MEM_WRITE32(0x7400,faults[i][0]);MEM_WRITE32(0x7404,faults[i][1]);MEM_WRITE32(0x7408,0);
         CHECK(xr_recomp_run_entry(0x11040,NULL,0,&code)&&code==0xc0000005u&&g_esp==initial_sp&&MEM_READ32(0x7408)==0);
     }
     if(faultfile){xr_telemetry_end();fclose(faultfile);}
+    faultfile=fopen(faultlog,"r");CHECK(faultfile!=NULL);
+    if(faultfile){char line[512];unsigned valid=0,invalid=0;while(fgets(line,sizeof line,faultfile)){
+        if(strstr(line,"telemetry=mem_fault")&&strstr(line,"top_ret=fffffff0 top_ret_valid=1"))valid++;
+        if(strstr(line,"telemetry=mem_fault")&&strstr(line,"top_ret=00000000 top_ret_valid=0"))invalid++;
+    }fclose(faultfile);CHECK(valid==12&&invalid==1);}
     io_tests(&imports);
     uint32_t sp=g_esp;set_regs(100);CHECK(regs_equal(100)&&g_fs_base==t.fs);
     PUSH32(g_esp,0x7b00);PUSH32(g_esp,0);CHECK(xr_recomp_try_icall(0xfe000000u+142*4)&&g_eax==0&&g_esp==sp&&g_fp_stack[0]==0&&MEM32(0x7b00)==0x37f);
@@ -254,6 +286,7 @@ static void run(XrMemory *m,const char *root){
     int64_t second=-10000000;
     CHECK(xr_nt_wait(nt,child,&second)==0);
     CHECK(MEM32(0x7300)==0x12345678&&MEM32(0x7304)!=t.fs&&MEM32(0x7308)!=t.kthread&&MEM32(0x7310)==0);
+    CHECK(MEM32(0x7338)==1);
     CHECK(MEM32(0x7324)!=root_slot&&MEM32(0x7328)==MEM32(0x7324)+4);
     CHECK(MEM32(0x732c)==0x11335577&&MEM32(0x7330)==0&&MEM32(0x7334)==5);
     CHECK(MEM_READ32(root_data+8)==0x1234);

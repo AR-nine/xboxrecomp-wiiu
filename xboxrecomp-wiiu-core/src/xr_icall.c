@@ -17,9 +17,11 @@ static bool init_thread(XrGuestThread *t,XrMemory *m,XrGuestPages *pages,uint32_
     if(xbe&&requested){if((requested&3)||requested>65536||requested<bytes+zeros+4)return false;block=requested;}
     if(block>stack_bytes-16384||(xbe&&block>65536))return false;
     void *from=bytes?xr_ram_span(m,src,bytes):NULL;if(bytes&&(!src||!from))return false;
-    uint32_t stack=0,actual=0,pcr=0;if(!xr_pages_alloc_guest_stack(pages,stack_bytes,&stack,&actual))return false;
+    uint32_t stack=0,actual=0,pcr=0;if(!xr_pages_alloc_guest_stack(pages,stack_bytes+XR_GUEST_STACK_HEADROOM,&stack,&actual))return false;
     if(!xr_pages_alloc(pages,0,4096,4096,false,&pcr,NULL)){xr_pages_free_guest_stack(pages,stack,actual);return false;}
-    uint32_t top=stack+actual,tls=top-block,prcb=pcr+0x400,kthread=pcr+0x800;
+    /* Keep FS:[4] and the negative TLS index relative to the logical top.
+       The extra page is ordinary RW guest memory, not TLS or a guard. */
+    uint32_t top=stack+actual-XR_GUEST_STACK_HEADROOM,tls=top-block,prcb=pcr+0x400,kthread=pcr+0x800;
     /* A directory with zero image data still has a pointer slot. Keep its
        empty data pointer in mapped storage rather than in the upper guard. */
     uint32_t data=xbe?(block==4?tls-16:tls+4):tls;

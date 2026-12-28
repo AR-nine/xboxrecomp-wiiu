@@ -38,6 +38,14 @@ void xr_telemetry_note(const char *fmt,...){
     OSLockMutex(&lock);va_list args;va_start(args,fmt);vfprintf(s.log,fmt,args);va_end(args);
     fputc('\n',s.log);fflush(s.log);OSUnlockMutex(&lock);
 }
+void xr_telemetry_mem_fault(XrMemory *m,uint32_t va,size_t size,bool write,uint32_t guest_va,uint32_t esp,uint32_t kthread,uint32_t stack_base,uint32_t stack_end,const char *kind){
+    if(!xr_telemetry_active())return;
+    uint8_t bytes[4];uint32_t ret=0;
+    bool valid=esp>=stack_base&&esp<stack_end&&stack_end-esp>=4&&xr_memory_read(m,esp,bytes,sizeof bytes);
+    if(valid)for(unsigned i=0;i<4;i++)ret|=(uint32_t)bytes[i]<<(8*i);
+    xr_telemetry_note("telemetry=mem_fault va=%08x size=%u write=%u guest_last_va=%08x esp=%08x kthread=%08x kind=%s top_ret=%08x top_ret_valid=%u",
+        va,(unsigned)size,(unsigned)write,guest_va,esp,kthread,kind,ret,(unsigned)valid);
+}
 static bool first(unsigned kind,uint64_t key){
     Seen *p=&s.seen[kind];if(p->count>=LIMIT)return false;
     for(unsigned i=0;i<p->count;i++)if(p->values[i]==key)return false;
