@@ -3,6 +3,7 @@
 #include "xr_telemetry.h"
 #include "recomp_types.h"
 #include "xr_pb_exec.h"
+#include "xr_ohci.h"
 #include "hal/xboxrecomp_adapter.h"
 #include "apu_xaudio2.h"
 #include <whb/proc.h>
@@ -53,7 +54,7 @@ static bool relative(const char *p){
 }
 int main(int argc,char **argv){
     (void)argc;(void)argv;const XrDefaultProgram *p=&xr_default_program;
-    XrMemory memory={0};XrXbeImage image={0};XrNt *nt=NULL;XrIcallTable *calls=NULL;NV2AState *gpu=NULL;XrThread *worker=NULL;
+    XrMemory memory={0};XrXbeImage image={0};XrNt *nt=NULL;XrIcallTable *calls=NULL;NV2AState *gpu=NULL;XrOhci *ohci=NULL;XrThread *worker=NULL;
     WHBGfxShaderGroup shader={0};bool mounted=false,gx=false,input=false,ax=false,shader_ok=false,exec=false,backend=false;
     FILE *log=NULL,*file=NULL;int result=1,guest_status=1;unsigned frames=0,presented=0;
     char root[512],path[512],log_path[512];
@@ -106,7 +107,7 @@ int main(int argc,char **argv){
     HalXrNvConfig cfg={.context=&memory,.read=xr_memory_ram_read,.width=p->viewport_width,.height=p->viewport_height,.shader=&shader};
     backend=hal_xr_nv2a_register(&cfg);if(!backend){note(log,"error=nv2a_backend");goto cleanup;}
     xr_memory_bind(&memory,xr_nv2a_bus(gpu),(XrMmioDevice){0});
-    note(log,"gx2=1 input=1 ax=1 nv2a_subset=1");
+    ohci=xr_ohci_create(&memory);if(!ohci){note(log,"error=ohci_init");goto cleanup;}note(log,"gx2=1 input=1 ax=1 nv2a_subset=1 ohci=1");
     XrImports imports={&memory,nt,image.pages};GuestJob job={&image,&imports,calls};
     uint64_t cache_partitions=0;xr_guest_load(&memory,xr_kernel_data_address(&memory,40),4,&cache_partitions);
     note(log,"ke_tick_count=%u cache_partitions=%u",xr_kernel_data_update_clock(&memory),(unsigned)cache_partitions);
@@ -157,6 +158,7 @@ cleanup:
     }
     if(file)fclose(file);
     if(memory.ram)xr_memory_bind(&memory,(XrMmioDevice){0},(XrMmioDevice){0});
+    if(ohci)xr_ohci_destroy(ohci);
     if(backend)hal_xr_nv2a_unregister();
     if(exec)xr_pb_shutdown();
     if(gpu)xr_nv2a_destroy(gpu);

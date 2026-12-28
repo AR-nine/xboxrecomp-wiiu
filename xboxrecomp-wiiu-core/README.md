@@ -1209,3 +1209,8 @@ Final eight-iteration result: 7240/7240 contract checks; eight DMA streams compl
 
 Map the 64 MiB WC/tiled aperture 0xF0000000 to the same RAM and permission table as the contiguous alias. Allocation queries, pinning and protection recognize both aliases; no native tiling/cache timing is claimed.
 Cemu 2.6: 7252/7252 checks, all eleven suites.
+
+### WC bring-up iteration 2
+
+Bind both MCPX OHCI windows, implement reset, interrupt masks/W1C, monotonic USB frame counter and HCCA writeback with checked guest RAM, and disconnected root ports. IRQs can be serviced at wait safe points; no USB attachment or TD execution claimed.
+Cemu 2.6: 7267/7267 checks, all eleven suites.

@@ -2,6 +2,7 @@
 #include "xr_nt_guest.h"
 #include "xr_telemetry.h"
 #include "xr_nv2a_port.h"
+#include "xr_ohci.h"
 #include <inttypes.h>
 #include <coreinit/time.h>
 #include <stdarg.h>
@@ -262,10 +263,10 @@ bool xr_recomp_wait_can_pump(XrNt *nt){
 bool xr_recomp_wait_pump(XrNt *nt){
     if(!xr_recomp_wait_can_pump(nt))return true;
     CPUContext *c=OSGetThreadSpecific(SLOT);XrGuestThread *t=c->thread;
-    if(xr_nv2a_irq_pending(t->memory)){
+    const unsigned vectors[]={3,1,9};for(unsigned vi=0;vi<3;vi++){unsigned vector=vectors[vi];if(!(vector==3?xr_nv2a_irq_pending(t->memory):xr_ohci_irq_pending(t->memory,vector)))continue;
         unsigned cursor=0;XrInterruptCall call;
-        while(xr_nt_interrupt_next(nt,3,&cursor,&call)){
-            if(!xr_nv2a_irq_pending(t->memory)){xr_nt_interrupt_leave(nt);break;}
+        while(xr_nt_interrupt_next(nt,vector,&cursor,&call)){
+            if(!(vector==3?xr_nv2a_irq_pending(t->memory):xr_ohci_irq_pending(t->memory,vector))){xr_nt_interrupt_leave(nt);break;}
             uint64_t old=0;uint32_t sp=t->frame.esp;
             if(!xr_fs_load(t,0x24,1,&old)||old>=call.irql||
                !xr_icall_has_target(c->calls,call.routine)||sp<12||sp-12<t->stack||
@@ -282,7 +283,7 @@ bool xr_recomp_wait_pump(XrNt *nt){
             bool handled=(t->frame.eax&255)!=0,failed=c->memory_fault;
             *t=original;*c=saved;c->memory_fault|=failed;xr_fs_store(t,0x24,1,old);
             xr_nt_interrupt_leave(nt);
-            if(!ok){xr_telemetry_note("telemetry=nv2a_irq_failed routine=%08x",call.routine);return false;}
+            if(!ok){xr_telemetry_note("telemetry=device_irq_failed vector=%u routine=%08x",vector,call.routine);return false;}
             if(handled)break;
         }
     }
