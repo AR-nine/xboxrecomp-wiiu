@@ -78,6 +78,10 @@ enum {XR_AT_ADD,XR_AT_OR,XR_AT_AND,XR_AT_XOR,XR_AT_XCHG,XR_AT_CAS};
 uint64_t xr_recomp_atomic(uintptr_t p,unsigned width,unsigned op,uint64_t compare,uint64_t value);
 bool xr_recomp_try_icall(uint32_t target);
 bool xr_recomp_pump_dpcs(void);
+/* Guest EFLAGS.IF only. No host CPU interrupt masking. */
+void xr_set_interrupts_enabled(int enabled);
+int xr_are_interrupts_enabled(void);
+bool xr_dispatch_pending_irq(void);
 #define XR_ENTRY_RETURN_SENTINEL UINT32_C(0xfffffff0)
 bool xr_recomp_run_entry(uint32_t target,const uint32_t *args,unsigned count,uint32_t *status);
 void xr_recomp_icall(uint32_t target);
@@ -149,7 +153,11 @@ XR_LE_FIELD(XrLEFloat,float);XR_LE_FIELD(XrLEDouble,double);
 #define RECOMP_DF_STEP(n) (g_df?-(int32_t)(n):(int32_t)(n))
 #define RECOMP_EFL_WRITABLE 0x00247fd5u
 static inline uint32_t recomp_pushfd(uint32_t known,uint32_t bits){return (g_eflags&~(known|0x400u))|(bits&known)|2u|(g_df?0x400u:0u);}
-static inline void recomp_popfd(uint32_t v){g_eflags=(v&RECOMP_EFL_WRITABLE)|2u;g_df=(v>>10)&1u;}
+static inline void recomp_popfd(uint32_t v){
+    uint32_t old=g_eflags;
+    g_eflags=(v&RECOMP_EFL_WRITABLE)|2u;g_df=(v>>10)&1u;
+    if((old^g_eflags)&0x200u)xr_set_interrupts_enabled((g_eflags&0x200u)!=0);
+}
 #define RECOMP_ICALL(v) xr_recomp_icall((uint32_t)(v))
 #define ICALL(v) RECOMP_ICALL(v)
 /* A direct translated call already has its guest return address on the stack.

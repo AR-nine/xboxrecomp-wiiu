@@ -1,0 +1,16 @@
+diff --git a/tools/recomp/lifter.py b/tools/recomp/lifter.py
+--- a/tools/recomp/lifter.py
++++ b/tools/recomp/lifter.py
+@@ -1802,6 +1802,12 @@
+         # Cache hints and store fences: nothing to model on a single-threaded
+         # interpreter over coherent host memory. Named so they stop showing up
+         # in the unimplemented report as if they were missing work.
++        if getattr(self, "cafeos_tls", False) and m in ("cli", "sti"):
++            # IF lives in the guest per-thread EFLAGS, not host CPU state.
++            # Arithmetic flags are preserved; STI is a cooperative IRQ boundary.
++            flag = "g_eflags &= ~0x200u;" if m == "cli" else "g_eflags |= 0x200u;"
++            enabled = 0 if m == "cli" else 1
++            return [f"{flag} __atomic_signal_fence(__ATOMIC_SEQ_CST); xr_set_interrupts_enabled({enabled}); /* {m} */"]
+         if getattr(self, "cafeos_tls", False) and m == "wbinvd":
+             # Guest RAM is coherent; serialize accesses without invalidating
+             # unrelated host caches or issuing a privileged host instruction.

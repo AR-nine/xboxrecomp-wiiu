@@ -15,14 +15,14 @@ static FILE *report;static unsigned checks,failed;
 #define CHECK(x) do{checks++;if(!(x)){failed++;if(report)fprintf(report,"FAIL %d: %s\n",__LINE__,#x);}}while(0)
 static void set_regs(uint32_t v){
     g_eax=v;g_ecx=v+1;g_edx=v+2;g_ebx=v+3;g_ebp=v+4;g_esi=v+5;g_edi=v+6;
-    g_eflags=v+7;g_seh_ebp=v+8;g_df=1;g_fp_top=3;g_fp_control_word=0x37f;g_fp_cmp=2;g_fp_cc=0x4500;g_mxcsr=0x1f80|(v&0x6000);
+    g_eflags=(v+7)|0x200u;g_seh_ebp=v+8;g_df=1;g_fp_top=3;g_fp_control_word=0x37f;g_fp_cmp=2;g_fp_cc=0x4500;g_mxcsr=0x1f80|(v&0x6000);
     for(unsigned i=0;i<8;i++)g_fp_stack[i]=v+i;
 #define SET(n) g_xmm##n.u[0]=v+n;g_mm##n.q=v+n
     SET(0);SET(1);SET(2);SET(3);SET(4);SET(5);SET(6);SET(7);
 #undef SET
 }
 static bool regs_equal(uint32_t v){
-    bool ok=g_eax==v&&g_ecx==v+1&&g_edx==v+2&&g_ebx==v+3&&g_ebp==v+4&&g_esi==v+5&&g_edi==v+6&&g_eflags==v+7&&g_seh_ebp==v+8&&g_df==1&&g_fp_top==3&&g_fp_control_word==0x37f&&g_fp_cmp==2&&g_fp_cc==0x4500&&g_mxcsr==(0x1f80|(v&0x6000));
+    bool ok=g_eax==v&&g_ecx==v+1&&g_edx==v+2&&g_ebx==v+3&&g_ebp==v+4&&g_esi==v+5&&g_edi==v+6&&g_eflags==((v+7)|0x200u)&&g_seh_ebp==v+8&&g_df==1&&g_fp_top==3&&g_fp_control_word==0x37f&&g_fp_cmp==2&&g_fp_cc==0x4500&&g_mxcsr==(0x1f80|(v&0x6000));
     for(unsigned i=0;i<8;i++)ok=ok&&g_fp_stack[i]==v+i;
 #define EQ(n) ok=ok&&g_xmm##n.u[0]==v+n&&g_mm##n.q==v+n
     EQ(0);EQ(1);EQ(2);EQ(3);EQ(4);EQ(5);EQ(6);EQ(7);
@@ -322,7 +322,24 @@ static void run(XrMemory *m,const char *root){
         CHECK(xr_ke_initialize_event_guest(nt,m,0x76a0,true,false)==0);
         MEM_WRITE32(0xfd000140,1);MEM_WRITE32(0xfd400140,0x10000);xr_nv2a_buffer_notify(irqgpu);
         CHECK(xr_nv2a_irq_pending(m));int64_t limit=-1000000;
+        /* CLI preserves arithmetic flags and the pending device level.
+         * STI dispatches the registered ISR without a blocking wait. */
+        uint32_t flags=g_eflags|0x200u;g_eflags=flags;
+        CHECK(xr_are_interrupts_enabled());
+        g_eflags&=~0x200u;xr_set_interrupts_enabled(0);
+        CHECK(!xr_are_interrupts_enabled()&&g_eflags==(flags&~0x200u));
+        CHECK(xr_dispatch_pending_irq()&&xr_nv2a_irq_pending(m));
+        int64_t zero=0;CHECK(xr_ke_wait_many_guest(nt,m,(uint32_t[]){0x76a0},1,false,&zero,0,false)==XR_NT_TIMEOUT);
+        g_eflags|=0x200u;xr_set_interrupts_enabled(1);
+        CHECK(xr_are_interrupts_enabled()&&g_eflags==flags&&!xr_nv2a_irq_pending(m));
         CHECK(xr_ke_wait_many_guest(nt,m,(uint32_t[]){0x76a0},1,false,&limit,0,false)==0);
+        /* POPFD restores IF and shares the same delivery boundary. */
+        CHECK(xr_ke_initialize_event_guest(nt,m,0x76a0,true,false)==0);
+        xr_set_interrupts_enabled(0);xr_nv2a_buffer_notify(irqgpu);
+        CHECK(xr_dispatch_pending_irq()&&xr_nv2a_irq_pending(m));
+        recomp_popfd(flags);
+        CHECK(xr_are_interrupts_enabled()&&!xr_nv2a_irq_pending(m));
+        CHECK(xr_ke_wait_many_guest(nt,m,(uint32_t[]){0x76a0},1,false,&zero,0,false)==0);
         CHECK(MEM32(0x7690)==0x7700&&MEM32(0x7694)==0xfeed&&MEM32(0x7698)==3&&MEM8(g_fs_base+0x24)==0&&g_esp==sp);
         CHECK(!xr_nv2a_irq_pending(m)&&xr_nt_interrupt_connect(nt,m,0x7700,false));
         xr_memory_bind(m,saved_gpu,saved_apu);xr_nv2a_destroy(irqgpu);

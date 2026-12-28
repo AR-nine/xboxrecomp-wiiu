@@ -63,3 +63,11 @@ The CafeOS lifter emits a GCC sequentially consistent atomic fence, not a
 privileged cache invalidation. WBINVD preserves x86 EFLAGS; desktop lowering
 remains unchanged. The independent generated fixture includes opcode 0F 09.
 Regenerate C sources after applying the patch.
+
+### CLI/STI addition
+
+Apply cli-sti.patch after wbinvd.patch and run test_cli_sti_codegen.py
+against the upstream checkout. CafeOS lowering changes guest EFLAGS.IF
+and calls the runtime after a compiler fence; desktop lowering is unchanged.
+STI is an immediate cooperative delivery boundary (no one-instruction x86
+interrupt shadow). Regenerate all affected C sources before relinking.

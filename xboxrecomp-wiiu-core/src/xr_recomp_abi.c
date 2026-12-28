@@ -262,7 +262,7 @@ bool xr_recomp_try_icall(uint32_t a){
 }
 bool xr_recomp_pump_dpcs(void){
     CPUContext *c=xr_recomp_current();XrGuestThread *t=c->thread;
-    uint64_t irql=0;if(!xr_fs_load(c->thread,0x24,1,&irql))return false;if(irql>=2||c->in_dpc)return true;
+    uint64_t irql=0;if(!xr_fs_load(c->thread,0x24,1,&irql))return false;if(irql>=2||c->in_dpc||!xr_are_interrupts_enabled())return true;
     XrNt *nt=c->imports->nt;if(!xr_nt_dpc_begin(nt))return true;
     XrDpcCall call;bool ok=true;
     for(unsigned i=0;i<32&&xr_nt_dpc_next(nt,&call);i++){
@@ -286,7 +286,31 @@ bool xr_recomp_pump_dpcs(void){
 bool xr_recomp_wait_can_pump(XrNt *nt){
     CPUContext *c=OSGetThreadSpecific(SLOT);uint64_t irql;
     return c&&c->calls&&c->imports&&c->imports->nt==nt&&xr_nv2a_is_bound(c->thread->memory)&&
-        !c->in_dpc&&xr_fs_load(c->thread,0x24,1,&irql)&&irql<2;
+        !c->in_dpc&&xr_are_interrupts_enabled()&&xr_fs_load(c->thread,0x24,1,&irql)&&irql<2;
+}
+bool xr_recomp_wait_pump(XrNt *nt);
+int xr_are_interrupts_enabled(void){
+    CPUContext *c=OSGetThreadSpecific(SLOT);
+    return !c||!c->thread||(c->thread->eflags&0x200u)!=0;
+}
+bool xr_dispatch_pending_irq(void){
+    CPUContext *c=OSGetThreadSpecific(SLOT);
+    if(!c||!c->imports||!xr_are_interrupts_enabled())return true;
+    return xr_recomp_wait_pump(c->imports->nt);
+}
+void xr_set_interrupts_enabled(int enabled){
+    CPUContext *c=OSGetThreadSpecific(SLOT);
+    if(!c||!c->thread)return;
+    if(!enabled){c->thread->eflags&=~0x200u;return;}
+    c->thread->eflags|=0x200u;
+    /* A device maintains its pending level while IF is clear. Re-evaluate
+     * it at the next cooperative enable boundary, never inside an ISR/DPC
+     * or at elevated IRQL. No privileged Wii U instruction is executed. */
+    if(!xr_dispatch_pending_irq()){
+        c->memory_fault=true;
+        if(c->memory_boundary)longjmp(*(jmp_buf *)c->memory_boundary,1);
+        abort();
+    }
 }
 bool xr_recomp_wait_pump(XrNt *nt){
     if(!xr_recomp_wait_can_pump(nt))return true;

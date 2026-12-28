@@ -1374,3 +1374,8 @@ Cemu 2.6: 7670/7670 checks, all eleven suites.
 
 OHCI physical DMA is translated through the RAM mirror, allowing resident low-page XID reports while CPU virtual NULL remains protected. Fixed image and kernel DMA spans below the page arena can be pinned if writable; dynamic page pin checks unchanged. Log actual TD condition codes on failure.
 Cemu 2.6: 7670/7670 checks, all eleven suites.
+
+### Renderer bring-up iteration 15
+
+Guest EFLAGS.IF gates cooperative IRQ and DPC delivery; CLI defers pending levels, STI and POPFD re-evaluate them without executing privileged host instructions. CafeOS lifter and Python tests are provided in tools/recomp-cafeos.
+Cemu 2.6: 7679/7679 checks, all eleven suites.
