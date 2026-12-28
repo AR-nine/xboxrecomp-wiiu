@@ -1,4 +1,5 @@
 #include "xr_xbe_loader.h"
+#include "xr_telemetry.h"
 #include "recomp_types.h"
 #include <whb/proc.h>
 #include <whb/sdcard.h>
@@ -217,12 +218,103 @@ static void link_image(const char *file,XrMemory *mem,const char *root){
     }
     xr_xbe_unload(&img);CHECK(!img.memory);
 }
+/* Static initialized KEVENTs in a writable synthetic XBE data section.
+ * The first KeSetEvent must not depend on a prior KeInitializeEvent. */
+static uint32_t event_call(XrImports *r,uint32_t stack,unsigned ord,unsigned argc,const uint32_t *args){
+    XrImportFrame f={.esp=stack-argc*4,.edx=0xabcdef01};
+    for(unsigned i=0;i<argc;i++)CHECK(xr_guest_store(r->memory,f.esp+i*4,4,args[i]));
+    CHECK(xr_import_dispatch(r,ord,&f)&&f.esp==stack&&f.edx==0xabcdef01);
+    return f.eax;
+}
+typedef struct {XrNt *nt;XrMemory *m;uint32_t event;XrNtStatus result;} EventWaitJob;
+static int event_wait_worker(void *arg){
+    EventWaitJob *j=arg;int64_t timeout=-2000000;
+    j->result=xr_ke_wait_many_guest(j->nt,j->m,&j->event,1,false,&timeout,0,false);return 0;
+}
+static void event_image(const char *file,XrMemory *m,const char *root){
+    build(false);
+    const uint32_t sync=0x12040,manual=0x12050,poll=0x12060,array=0x12068,fresh=0x12010;
+    le32(fixture+0x540,0x00040001);le32(fixture+0x548,sync+8);le32(fixture+0x54c,sync+8);
+    le32(fixture+0x550,0x00100000); /* upstream byte-sized header */le32(fixture+0x558,manual+8);le32(fixture+0x55c,manual+8);
+    le32(fixture+0x568,sync);le32(fixture+0x56c,manual);
+    XrXbeImage img={0};XrXbeDiagnostic d;
+    XrXbeStatus status=load(file,m,&img,&d);CHECK(status==XR_XBE_OK);if(status!=XR_XBE_OK)return;
+    XrMounts mounts={root,root,root,root};XrNt *nt=xr_nt_create(&mounts);CHECK(nt!=NULL);
+    if(nt){
+        XrImports r={m,nt,img.pages};uint32_t stack=img.initial_thread.frame.esp;
+        uint64_t v=0;bool prior=false;
+        char logpath[512];snprintf(logpath,sizeof logpath,"%s/xr-event-image.log",root);
+        FILE *log=fopen(logpath,"w");bool tracing=log&&xr_telemetry_begin(log);CHECK(tracing);
+#define EV(ord,...) event_call(&r,stack,ord,sizeof((uint32_t[]){__VA_ARGS__})/4,(uint32_t[]){__VA_ARGS__})
+#define STATE(va,val) (xr_guest_load(m,(va)+4,4,&v)&&v==(val))
+        CHECK(EV(145,sync,1,0)==0&&STATE(sync,1));
+        CHECK(EV(145,sync,1,0)==1&&STATE(sync,1));
+        CHECK(EV(159,sync,0,0,0,poll)==0&&STATE(sync,0));
+        CHECK(EV(159,sync,0,0,0,poll)==XR_NT_TIMEOUT);
+        CHECK(EV(145,manual,1,0)==0&&STATE(manual,1));
+        CHECK(EV(159,manual,0,0,0,poll)==0&&STATE(manual,1));
+        CHECK(EV(159,manual,0,0,0,poll)==0&&STATE(manual,1));
+        CHECK(EV(138,manual)==1&&STATE(manual,0));
+        CHECK(EV(138,manual)==0);
+        CHECK(EV(123,sync,0,0)==0&&STATE(sync,0));
+        CHECK(EV(145,sync,0,0)==0&&EV(123,sync,0,0)==1&&STATE(sync,0));
+        CHECK(EV(158,2,array,0,0,0,0,poll,0)==XR_NT_TIMEOUT);
+        CHECK(EV(145,manual,0,0)==0);
+        CHECK(EV(158,2,array,0,0,0,0,poll,0)==XR_NT_TIMEOUT&&STATE(manual,1));
+        CHECK(EV(158,2,array,1,0,0,0,poll,0)==1&&STATE(manual,1));
+        CHECK(EV(145,sync,0,0)==0);
+        CHECK(EV(158,2,array,0,0,0,0,poll,0)==0&&STATE(sync,0)&&STATE(manual,1));
+        CHECK(xr_guest_store(m,array+4,4,sync|0x80000000u));
+        CHECK(EV(158,2,array,0,0,0,0,poll,0)==XR_NT_INVALID_PARAMETER);
+        CHECK(EV(138,manual)==1);
+        CHECK(EV(108,fresh,1,1)==0&&STATE(fresh,1));
+        CHECK(xr_guest_load(m,fresh,4,&v)&&v==0x00040001);
+        CHECK(xr_guest_load(m,fresh+8,4,&v)&&v==fresh+8&&xr_guest_load(m,fresh+12,4,&v)&&v==fresh+8);
+        CHECK(xr_ke_event_guest(nt,m,fresh,XR_EVENT_READ,&prior)==0&&prior);
+        CHECK(xr_ke_event_guest(nt,m,fresh,XR_EVENT_RESET,NULL)==0&&STATE(fresh,0));
+        CHECK(EV(108,fresh,0,1)==0&&STATE(fresh,1));
+        CHECK(EV(159,fresh,0,0,0,poll)==0&&STATE(fresh,1));
+        CHECK(EV(145,0,1,0)==XR_NT_INVALID_HANDLE);
+        CHECK(EV(145,sync+1,1,0)==XR_NT_INVALID_HANDLE);
+        CHECK(EV(145,0xfd000000,1,0)==XR_NT_INVALID_HANDLE);
+        CHECK(xr_guest_store(m,sync,1,2)&&EV(145,sync,1,0)==XR_NT_INVALID_HANDLE);
+        CHECK(xr_guest_store(m,sync,1,1));
+        /* A real CafeOS waiter observes the direct signal, including mirrors.
+         * No host registry entry is created by KeInitializeEvent. */
+        EventWaitJob job={nt,m,sync|0x80000000u,XR_NT_INVALID_PARAMETER};
+        XrThread *t=xr_thread_start(event_wait_worker,&job,65536,16);CHECK(t!=NULL);
+        if(t){xr_sleep_ns(10000000);CHECK(EV(145,sync,1,0)==0);int rc=-1;
+            CHECK(xr_thread_join(&t,&rc)&&rc==0&&job.result==0&&STATE(sync,0));}
+        /* Direct inline writes and normal NT handles remain interoperable. */
+        CHECK(xr_guest_store(m,sync+4,4,1)&&EV(159,sync,0,0,0,poll)==0&&STATE(sync,0));
+        XrHandle h=0;CHECK(xr_nt_create_event(nt,false,false,&h)==0);
+        uint32_t ref=0;CHECK(xr_nt_reference_object(nt,m,h,0,&ref)==0);
+        if(ref){CHECK(EV(145,ref,1,0)==0&&STATE(ref,1));int64_t zero=0;
+            CHECK(xr_nt_wait(nt,h,&zero)==0&&STATE(ref,0));CHECK(xr_nt_dereference_object(nt,m,ref)==0);}
+        CHECK(xr_nt_close(nt,h)==0);
+        if(tracing)xr_telemetry_end();
+        if(log)fclose(log);
+        log=fopen(logpath,"r");CHECK(log!=NULL);
+        if(log){char line[1024];bool prior1=false,false_error=false;
+            while(fgets(line,sizeof line,log)){
+                if(strstr(line,"ordinal=145 dispatched=1 eax=00000001")){
+                    prior1|=strstr(line,"return_kind=long")!=NULL;
+                    false_error|=strstr(line,"kernel_error")!=NULL;
+                }
+            }fclose(log);CHECK(prior1&&!false_error);
+        }
+#undef STATE
+#undef EV
+        xr_nt_destroy(nt);
+    }
+    xr_xbe_unload(&img);
+}
 int main(void){
     WHBProcInit();if(!WHBMountSdCard()){WHBProcShutdown();return 2;}
     const char *root=WHBGetSdCardMountPath();char path[512],file[512];
     snprintf(path,sizeof path,"%s/xr-xbe-contract.txt",root);snprintf(file,sizeof file,"%s/xr-synthetic-fixture.xbe",root);
     report=fopen(path,"w");XrMemory mem={0};CHECK(xr_memory_init(&mem));
-    if(mem.ram){good(file,&mem,root,false);good(file,&mem,root,true);bad(file,&mem);minimal(file,&mem);link_image(file,&mem,root);xr_memory_shutdown(&mem);}
+    if(mem.ram){good(file,&mem,root,false);good(file,&mem,root,true);bad(file,&mem);minimal(file,&mem);link_image(file,&mem,root);event_image(file,&mem,root);xr_memory_shutdown(&mem);}
     remove(file);if(report){fprintf(report,"checks=%u\nfail=%u\n",checks,fail);fclose(report);}
     WHBUnmountSdCard();WHBProcShutdown();return fail?1:0;
 }

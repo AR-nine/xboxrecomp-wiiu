@@ -75,7 +75,8 @@ finish:
 }
 XrNtStatus xr_nt_guest_wait_ex(XrNt *nt,XrMemory *m,uint32_t object,bool keyed,uint32_t timeout,unsigned mode,bool alertable){
     uint64_t raw;int64_t t;if(timeout){if(!le(m,timeout,8,&raw))return XR_NT_INVALID_PARAMETER;memcpy(&t,&raw,sizeof t);}
-    return xr_nt_wait_many_ex(nt,&object,1,keyed,false,timeout?&t:NULL,mode,alertable);
+    return keyed?xr_ke_wait_many_guest(nt,m,&object,1,false,timeout?&t:NULL,mode,alertable):
+        xr_nt_wait_many_ex(nt,&object,1,false,false,timeout?&t:NULL,mode,alertable);
 }
 XrNtStatus xr_nt_guest_wait(XrNt *nt,XrMemory *m,uint32_t object,bool keyed,uint32_t timeout){return xr_nt_guest_wait_ex(nt,m,object,keyed,timeout,0,false);}
 XrNtStatus xr_nt_guest_attributes(XrNt *nt,XrMemory *m,uint32_t attrs,uint32_t info){

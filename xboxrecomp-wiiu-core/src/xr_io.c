@@ -37,10 +37,10 @@ static void drop(Packet *p){
 }
 static void recycle(Packet *p){if(p->complete&&!p->dispatching&&!p->active&&!p->queued&&!p->completing)drop(p);}
 XrIoState *xr_io_create(void){XrIoState *io=calloc(1,sizeof *io);if(io)OSInitMutex(&io->lock);return io;}
-void xr_io_destroy(XrIoState *io){if(io){for(unsigned i=0;i<MAX_IRPS;i++)if(io->packets[i].va){Packet *p=&io->packets[i];if(p->must&&!p->complete){put(p->r->memory,p->iosb,0xc0000120u);put(p->r->memory,p->iosb+4,0);xr_ke_set_event(p->r->nt,p->event,NULL);}drop(p);}free(io);}}
+void xr_io_destroy(XrIoState *io){if(io){for(unsigned i=0;i<MAX_IRPS;i++)if(io->packets[i].va){Packet *p=&io->packets[i];if(p->must&&!p->complete){put(p->r->memory,p->iosb,0xc0000120u);put(p->r->memory,p->iosb+4,0);xr_ke_event_guest(p->r->nt,p->r->memory,p->event,XR_EVENT_SET,NULL);}drop(p);}free(io);}}
 static uint32_t build(XrIoState *io,XrImports *r,uint32_t major,uint32_t device,uint32_t buffer,uint32_t length,uint64_t offset,uint32_t event,uint32_t iosb){
     XrMemory *m=r->memory;uint32_t driver,count,va=0;
-    if(major>13||!span(m,iosb,8)||!xr_nt_event_exists(r->nt,event)||
+    if(major>13||!span(m,iosb,8)||xr_ke_event_guest(r->nt,m,event,XR_EVENT_READ,NULL)!=XR_NT_OK||
        (length&&(!span(m,buffer,length)||length>16u*1024u*1024u)))return 0;
     if(xr_nt_device_acquire(r->nt,m,device,&driver,&count))return 0;
     (void)driver;Packet *p=NULL;
@@ -52,7 +52,7 @@ static uint32_t build(XrIoState *io,XrImports *r,uint32_t major,uint32_t device,
     put(m,va+8,va+8);put(m,va+12,va+8);put(m,va+XR_IRP_STATUS,XR_IO_PENDING);
     xr_guest_store(m,va+0x18,1,count);put(m,va+0x1c,iosb);put(m,va+0x20,event);put(m,va+0x30,buffer);put(m,va+0x38,length);
     uint32_t s=stack_at(p,0);xr_guest_store(m,s,1,major);put(m,s+4,length);xr_guest_store(m,s+12,8,offset);
-    update_location(p);put(m,iosb,XR_IO_PENDING);put(m,iosb+4,0);xr_ke_reset_event(r->nt,event,NULL);return va;
+    update_location(p);put(m,iosb,XR_IO_PENDING);put(m,iosb+4,0);xr_ke_event_guest(r->nt,m,event,XR_EVENT_RESET,NULL);return va;
 }
 XrNtStatus xr_io_set_completion(XrImports *r,uint32_t irp,uint32_t routine,uint32_t context,uint8_t control){
     if(!r||!routine||!span(r->memory,routine,1)||!(control&0xe0)||(control&~0xe0))return XR_NT_INVALID_PARAMETER;
@@ -78,7 +78,7 @@ static uint32_t complete(Packet *p){
     if(st==XR_IO_PENDING||done>p->length){st=XR_NT_INVALID_PARAMETER;done=0;put(m,p->va+XR_IRP_STATUS,st);put(m,p->va+XR_IRP_STATUS+4,done);}
     if(!span(m,p->iosb,8)){p->completing=false;return XR_NT_INVALID_PARAMETER;}
     put(m,p->iosb,st);put(m,p->iosb+4,done);
-    XrNtStatus signal=xr_ke_set_event(r->nt,p->event,NULL);
+    XrNtStatus signal=xr_ke_event_guest(r->nt,m,p->event,XR_EVENT_SET,NULL);
     p->complete=true;p->completing=false;recycle(p);return signal;
 }
 static uint32_t reject(Packet *p,uint32_t st){

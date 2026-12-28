@@ -99,7 +99,11 @@ void xr_telemetry_kernel_begin(unsigned o){
 void xr_telemetry_kernel_end(unsigned o,bool dispatched,uint32_t eax){
     if(!xr_telemetry_active())return;
     OSLockMutex(&lock);s.kernel_returns++;s.kernel_return=o;s.dispatched=dispatched;s.eax=eax;
-    if(xr_telemetry_full_trace()||first(KEND,((uint64_t)o<<1)|dispatched))line("telemetry=kernel_return ordinal=%u dispatched=%u eax=%08" PRIx32,o,(unsigned)dispatched,eax);
+    /* Ke event operations return the prior LONG state. The runtime
+     * preserves diagnostic NTSTATUS on invalid arguments. */
+    bool event_state=(o==123||o==138||o==145)&&dispatched&&eax<=1;
+    if(xr_telemetry_full_trace()||first(KEND,((uint64_t)o<<3)|((unsigned)dispatched<<2)|((unsigned)event_state<<1)|(event_state&&eax==1)))
+        line("telemetry=kernel_return ordinal=%u dispatched=%u eax=%08" PRIx32 "%s",o,(unsigned)dispatched,eax,event_state?" return_kind=long":"");
     OSUnlockMutex(&lock);
 }
 void xr_telemetry_kernel_error(unsigned o,bool dispatched,uint32_t eax,const XrKernelArgs *a){

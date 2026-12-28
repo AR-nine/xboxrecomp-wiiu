@@ -63,6 +63,31 @@ static void update_shadow(Object *o){
     if(o->shadow_mem&&o->kind==EVENT)xr_guest_store(o->shadow_mem,o->shadow_va+4,4,o->u.event.signaled?1:0);
     if(o->shadow_mem&&o->kind==THREAD_OBJECT)xr_guest_store(o->shadow_mem,o->shadow_va+4,4,o->u.thread.done?1:0);
 }
+/* The guest header remains the source of truth, including inlined writes
+ * to SignalState. Only a RAM span is allowed; never route through MMIO. */
+static bool read_event_header(XrMemory *m,uint32_t va,bool *manual,bool *state){
+    uint64_t type,size,signal;
+    if(!va||(va&3)||!xr_ram_span(m,va,16)||
+       !xr_guest_load(m,va,1,&type)||type>1||
+       !xr_guest_load(m,va+2,1,&size)||(size!=4&&size!=16)||
+       !xr_guest_load(m,va+4,4,&signal)||signal>1)return false;
+    *manual=type==0;*state=signal!=0;return true;
+}
+static bool refresh_event(Object *o){
+    return !o->shadow_mem||read_event_header(o->shadow_mem,o->shadow_va,&o->u.event.manual,&o->u.event.signaled);
+}
+static bool same_guest_event(const Object *a,const Object *b){
+    return a==b||(a->kind==EVENT&&b->kind==EVENT&&a->shadow_mem&&a->shadow_mem==b->shadow_mem&&
+        (a->shadow_va&(XR_RAM_BYTES-1))==(b->shadow_va&(XR_RAM_BYTES-1)));
+}
+/* A static KEVENT consumes no permanent registry slot. The temporary
+ * host object lives only for an operation or wait; all aliases share RAM. */
+static Object *guest_event_locked(XrMemory *m,uint32_t va){
+    bool manual,state;uint32_t off=va&(XR_RAM_BYTES-1);
+    if(!m||!off||off>XR_KERNEL_DATA_BASE-16||!read_event_header(m,va,&manual,&state))return NULL;
+    Object *o=make_object(EVENT);if(o){o->shadow_mem=m;o->shadow_va=va;o->u.event.manual=manual;o->u.event.signaled=state;}
+    return o;
+}
 static XrNtStatus insert(XrNt *nt,Object *o,uint32_t key,XrHandle *out){
     OSLockMutex(&nt->lock);
     if(key&&((key&(XR_RAM_BYTES-1))>=XR_KERNEL_DATA_BASE||resolve_locked(nt,key,true))){OSUnlockMutex(&nt->lock);return XR_NT_NAME_COLLISION;}
@@ -210,6 +235,23 @@ static XrNtStatus create_event(XrNt *nt,uint32_t key,bool manual,bool initial,Xr
 }
 XrNtStatus xr_nt_create_event(XrNt *nt,bool manual,bool initial,XrHandle *out){return create_event(nt,0,manual,initial,out);}
 XrNtStatus xr_ke_initialize_event(XrNt *nt,uint32_t key,bool manual,bool initial){if(!key||(key&3))return XR_NT_INVALID_PARAMETER;return create_event(nt,key,manual,initial,NULL);}
+XrNtStatus xr_ke_initialize_event_guest(XrNt *nt,XrMemory *m,uint32_t va,bool manual,bool initial){
+    uint32_t off=va&(XR_RAM_BYTES-1);
+    if(!nt||!m||!off||(va&3)||off>XR_KERNEL_DATA_BASE-16||!xr_ram_span(m,va,16))return XR_NT_INVALID_PARAMETER;
+    OSLockMutex(&nt->lock);
+    if(resolve_locked(nt,va,true)){OSUnlockMutex(&nt->lock);return XR_NT_NAME_COLLISION;}
+    /* Reinitializing an object currently awaited is not valid. */
+    for(Waiter *w=nt->first;w;w=w->next)for(unsigned i=0;i<w->count;i++){
+        Object *o=w->objects[i];
+        if(o->kind==EVENT&&o->shadow_mem==m&&(o->shadow_va&(XR_RAM_BYTES-1))==off){
+            OSUnlockMutex(&nt->lock);return XR_NT_INVALID_PARAMETER;
+        }
+    }
+    uint8_t header[16]={manual?0:1,0,4,0,initial?1:0};
+    for(unsigned i=0;i<4;i++)header[8+i]=header[12+i]=(uint8_t)((va+8)>>(8*i));
+    bool ok=xr_memory_ram_write(m,va,header,sizeof header);
+    OSUnlockMutex(&nt->lock);return ok?XR_NT_OK:XR_NT_INVALID_PARAMETER;
+}
 static Dpc *find_dpc(XrNt *nt,uint32_t va);
 static bool dpc_enqueue_locked(XrNt *nt,Dpc *d,uint32_t a,uint32_t b);
 static void timer_refresh(XrNt *nt,Object *o){
@@ -248,7 +290,7 @@ static void mutant_unlock_all(XrNt *nt,Object *o,bool abandoned){
 static bool signaled(XrNt *nt,Object *o,OSThread *host){
     if(o->kind==MUTANT)return !o->u.mutant.depth||(o->u.mutant.owner==host&&o->u.mutant.depth<INT32_MAX);
     if(o->kind==TIMER){timer_refresh(nt,o);return o->u.timer.signaled;}
-    return o->kind==THREAD_OBJECT?o->u.thread.done:o->kind==EVENT?o->u.event.signaled:o->u.sem.count!=0;
+    return o->kind==THREAD_OBJECT?o->u.thread.done:o->kind==EVENT?(refresh_event(o)&&o->u.event.signaled):o->u.sem.count!=0;
 }
 static void consume(XrNt *nt,Object *o,OSThread *host){
     if(o->kind==THREAD_OBJECT)return;
@@ -275,11 +317,29 @@ static void dispatch_locked(XrNt *nt){for(Waiter *w=nt->first;w;w=w->next)if(!w-
 static XrNtStatus set_event(XrNt *nt,uint32_t id,bool keyed,bool set,bool *previous){
     if(!nt)return XR_NT_INVALID_PARAMETER;
     OSLockMutex(&nt->lock);Object *o=resolve_locked(nt,id,keyed);
-    if(!o||o->kind!=EVENT){OSUnlockMutex(&nt->lock);return XR_NT_INVALID_HANDLE;}
+    if(!o||o->kind!=EVENT||!refresh_event(o)){OSUnlockMutex(&nt->lock);return XR_NT_INVALID_HANDLE;}
     if(previous)*previous=o->u.event.signaled;
     o->u.event.signaled=set;update_shadow(o);
     if(set)dispatch_locked(nt);
     OSUnlockMutex(&nt->lock);return XR_NT_OK;
+}
+XrNtStatus xr_ke_event_guest(XrNt *nt,XrMemory *m,uint32_t va,XrGuestEventOp op,bool *previous){
+    if(!nt||!m||op>XR_EVENT_PULSE)return XR_NT_INVALID_PARAMETER;
+    OSLockMutex(&nt->lock);
+    Object *o=resolve_locked(nt,va,true);bool temporary=false;
+    if(!o){o=guest_event_locked(m,va);temporary=o!=NULL;}
+    XrNtStatus status=XR_NT_INVALID_HANDLE;
+    if(o&&o->kind==EVENT&&(!o->shadow_mem||o->shadow_mem==m)&&refresh_event(o)){
+        if(previous)*previous=o->u.event.signaled;
+        if(op!=XR_EVENT_READ){
+            o->u.event.signaled=op!=XR_EVENT_RESET;update_shadow(o);
+            if(op!=XR_EVENT_RESET)dispatch_locked(nt);
+            if(op==XR_EVENT_PULSE){o->u.event.signaled=false;update_shadow(o);}
+        }
+        status=XR_NT_OK;
+    }
+    if(temporary)drop_locked(o);
+    OSUnlockMutex(&nt->lock);return status;
 }
 XrNtStatus xr_nt_set_event(XrNt *nt,XrHandle h,bool *p){return set_event(nt,h,false,true,p);}
 XrNtStatus xr_nt_reset_event(XrNt *nt,XrHandle h,bool *p){return set_event(nt,h,false,false,p);}
@@ -333,16 +393,27 @@ XrNtStatus xr_ke_timer_cancel(XrNt *nt,uint32_t key,bool *previous){
     timer_refresh(nt,o);if(previous)*previous=o->u.timer.active;o->u.timer.active=false;
     OSUnlockMutex(&nt->lock);return XR_NT_OK;
 }
-static XrNtStatus wait_impl(XrNt *nt,const uint32_t *ids,unsigned count,bool keyed,bool all,const int64_t *timeout,unsigned mode,bool alertable,bool delay){
+static XrNtStatus wait_impl(XrNt *nt,XrMemory *m,const uint32_t *ids,unsigned count,bool keyed,bool all,const int64_t *timeout,unsigned mode,bool alertable,bool delay){
     if(!nt||(!delay&&(!ids||!count))||count>XR_NT_MAX_WAIT||mode>1)return XR_NT_INVALID_PARAMETER;
     if(timeout&&*timeout>0)return XR_NT_NOT_SUPPORTED;
     Waiter w={.count=count,.all=all,.host=OSGetCurrentThread(),.mode=mode,.alertable=alertable};bool timer_wait=false;OSLockMutex(&nt->lock);XrNtStatus r=XR_NT_OK;
     if(alertable&&!thread_for_host(nt,w.host)){r=XR_NT_NOT_SUPPORTED;goto done;}
     for(unsigned i=0;i<count;i++){
-        Object *o=resolve_locked(nt,ids[i],keyed);
-        if(!o||(o->kind!=EVENT&&o->kind!=SEMAPHORE&&o->kind!=TIMER&&o->kind!=THREAD_OBJECT&&o->kind!=MUTANT)){r=XR_NT_INVALID_HANDLE;goto done;}
-        for(unsigned j=0;j<i;j++)if(w.objects[j]==o){r=XR_NT_INVALID_PARAMETER;goto done;}
-        w.objects[i]=o;++o->refs;if(o->kind==TIMER)timer_wait=true;
+        Object *o=resolve_locked(nt,ids[i],keyed);bool temporary=false;
+        if(!o&&keyed&&m){o=guest_event_locked(m,ids[i]);temporary=o!=NULL;}
+        if(!o||(o->kind!=EVENT&&o->kind!=SEMAPHORE&&o->kind!=TIMER&&o->kind!=THREAD_OBJECT&&o->kind!=MUTANT)||
+           (o->kind==EVENT&&(!refresh_event(o)||(m&&o->shadow_mem&&o->shadow_mem!=m)))){
+            if(temporary)drop_locked(o);
+            r=XR_NT_INVALID_HANDLE;goto done;
+        }
+        for(unsigned j=0;j<i;j++)if(same_guest_event(w.objects[j],o)){
+            if(temporary)drop_locked(o);
+            r=XR_NT_INVALID_PARAMETER;goto done;
+        }
+        w.objects[i]=o;if(!temporary)++o->refs;
+        /* Inline guest writes do not call the host scheduler; poll only
+         * memory-backed events and timers, preserving native wakeups. */
+        if(o->kind==TIMER||(o->kind==EVENT&&o->shadow_mem))timer_wait=true;
     }
     if(grant(nt,&w))r=w.result;
     else if(timeout&&!*timeout)r=XR_NT_TIMEOUT;
@@ -376,13 +447,17 @@ done:
     OSUnlockMutex(&nt->lock);return r;
 }
 XrNtStatus xr_nt_wait_many_ex(XrNt *nt,const uint32_t *ids,unsigned count,bool keyed,bool all,const int64_t *timeout,unsigned mode,bool alertable){
-    return wait_impl(nt,ids,count,keyed,all,timeout,mode,alertable,false);
+    return wait_impl(nt,NULL,ids,count,keyed,all,timeout,mode,alertable,false);
+}
+XrNtStatus xr_ke_wait_many_guest(XrNt *nt,XrMemory *m,const uint32_t *ids,unsigned count,bool all,const int64_t *timeout,unsigned mode,bool alertable){
+    if(!m)return XR_NT_INVALID_PARAMETER;
+    return wait_impl(nt,m,ids,count,true,all,timeout,mode,alertable,false);
 }
 XrNtStatus xr_nt_wait_many(XrNt *nt,const uint32_t *ids,unsigned count,bool keyed,bool all,const int64_t *timeout){
     return xr_nt_wait_many_ex(nt,ids,count,keyed,all,timeout,0,false);
 }
 XrNtStatus xr_nt_delay(XrNt *nt,int64_t timeout,unsigned mode,bool alertable){
-    XrNtStatus r=wait_impl(nt,NULL,0,false,false,&timeout,mode,alertable,true);
+    XrNtStatus r=wait_impl(nt,NULL,NULL,0,false,false,&timeout,mode,alertable,true);
     if(!timeout&&r==XR_NT_TIMEOUT)OSYieldThread();
     return r==XR_NT_TIMEOUT?XR_NT_OK:r;
 }
@@ -1082,9 +1157,9 @@ XrNtStatus xr_nt_mutant_release(XrNt *nt,uint32_t id,bool keyed,bool abandoned,i
 XrNtStatus xr_nt_pulse_event(XrNt *nt,uint32_t id,bool keyed,bool *previous){
     if(!nt)return XR_NT_INVALID_PARAMETER;
     OSLockMutex(&nt->lock);Object *o=resolve_locked(nt,id,keyed);XrNtStatus st=XR_NT_INVALID_HANDLE;
-    if(o&&o->kind==EVENT){
+    if(o&&o->kind==EVENT&&refresh_event(o)){
         if(previous)*previous=o->u.event.signaled;
-        o->u.event.signaled=true;dispatch_locked(nt);o->u.event.signaled=false;update_shadow(o);st=XR_NT_OK;
+        o->u.event.signaled=true;update_shadow(o);dispatch_locked(nt);o->u.event.signaled=false;update_shadow(o);st=XR_NT_OK;
     }
     OSUnlockMutex(&nt->lock);return st;
 }

@@ -958,3 +958,35 @@ an inclusive 0xffffffff limit, empty initial PUT, subsequent command
 execution, and rejection of a non-RAM target. The earlier Cemu counts
 above describe the previous revision; run the updated runtime suite to
 validate these new contracts on CafeOS.
+
+### Guest-memory dispatcher events
+
+The guest Ke event ABI uses a 16-byte little-endian DISPATCHER_HEADER:
+Type at +0 (0 = notification/manual reset, 1 = synchronization/auto reset),
+Size at +2 (4 DWORDs, or 16 bytes in the upstream bridge), SignalState at +4,
+and the empty self-linked WaitListHead at +8/+12. KeInitializeEvent (108)
+initializes the header; static image events are accepted without registration.
+KePulseEvent (123), KeResetEvent (138) and KeSetEvent (145) return the previous
+LONG state (0/1). Clear/read-state are equivalent direct header operations,
+not new imports at unrelated Xbox ordinals. Telemetry labels successful
+event states as return_kind=long and still records invalid-argument failures.
+
+Guest waits (158/159) read the LE header, consume only synchronization
+events, and grant WaitAll without partial consumption. The existing NT
+mutex protects dispatcher decisions and CafeOS events wake native waiters;
+memory-backed waits also recheck the header periodically for inline writes.
+Guest static events do not occupy permanent object-table slots. NT handle
+events and referenced guest event bodies share their state; IRP signaling
+accepts guest headers while preserving the existing native registry API.
+The guest WaitListHead is initialized, but the actual waiter queue is owned
+by the host runtime; guest KWAIT_BLOCK links, priority boosts and the
+Wait=TRUE atomic signal-and-wait/IRQL handoff are not emulated.
+
+The independent XBE contract tests preinitialized notification and
+synchronization events in a writable image section, both size encodings,
+return values, pulse/reset/read, WaitAny/WaitAll, duplicate alias rejection,
+invalid pointers, native wakeup and handle references. No commercial XBE
+is required for these contracts.
+
+Verified in Cemu 2.6: 6412/6412 checks across 11 independent suites,
+including 481/481 XBE checks. All 11 titles exited with coreinit.exit(0).

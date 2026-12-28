@@ -6,6 +6,12 @@
 extern "C" {
 #endif
 struct XrGuestPages;
+/* A KEVENT is a writable 16-byte LE dispatcher header, not a HANDLE.
+ * Guest waiters use native wake events only for scheduling. */
+typedef enum { XR_EVENT_READ, XR_EVENT_SET, XR_EVENT_RESET, XR_EVENT_PULSE } XrGuestEventOp;
+XrNtStatus xr_ke_initialize_event_guest(XrNt *nt,XrMemory *m,uint32_t va,bool manual,bool initial);
+XrNtStatus xr_ke_event_guest(XrNt *nt,XrMemory *m,uint32_t va,XrGuestEventOp op,bool *previous);
+XrNtStatus xr_ke_wait_many_guest(XrNt *nt,XrMemory *m,const uint32_t *ids,unsigned count,bool all,const int64_t *timeout,unsigned mode,bool alertable);
 XrNtStatus xr_nt_pci_access(XrNt *nt,XrMemory *m,uint32_t bus,uint32_t slot,uint32_t reg,uint32_t buffer,uint32_t bytes,bool write);
 XrNtStatus xr_nt_device_create(XrNt *nt,XrMemory *m,struct XrGuestPages *pages,uint32_t driver,uint32_t extension,uint32_t name,uint32_t type,uint32_t exclusive,uint32_t output);
 XrNtStatus xr_nt_device_delete(XrNt *nt,XrMemory *m,struct XrGuestPages *pages,uint32_t device);
