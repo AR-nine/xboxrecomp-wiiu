@@ -295,3 +295,15 @@ descriptor. Doorbell, PFB WBC and spin-wait telemetry explain blocked and
 rejected submissions. The independent Cemu 2.6 regression passed
 **6169/6169** across ten suites; a physical USER stream presented one
 frame with GET=PUT, 9 accepted methods and a normal exit.
+
+### Autonomous Cemu 2.6 bring-up regression
+
+Four successful external-program build/run iterations advanced the initial
+160-word DMA submission from 5 to 34 accepted methods (12 to 53 words
+walked before rejection). DMA bindings now defer aperture checks to use,
+bounded PCI unified-RAM DMA is supported, and Kelvin XF context and
+provisional boolean 0x16BC state are retained. The independent contract
+regression passed **7146/7146** across eleven suites, with 942 NV2A checks.
+The external runtime still rejects Kelvin method 0x1D80 (parameter 1);
+no complete pushbuffer or presented frame was observed in this run.
+See the core README for the rendering subset restrictions.
