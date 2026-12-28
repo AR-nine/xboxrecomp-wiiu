@@ -1470,3 +1470,35 @@ previous hardcoded alpha blend. Non-indexed inline strips and fans use the
 existing checked sequential-index generation; a 76-vertex / 380-word strip
 with REV_SUB and destination ONE is exercised by the connected contract.
 Cemu 2.6 regression: 7817/7817 checks, 11/11 suites.
+
+
+#### Profile UI verification in Cemu (runs 70 and 71)
+
+The real guest emitted the exact previously rejected batch:
+    telemetry=nv2a_blend_draw eq=800b sf=0302 df=0001 prim=6 vertices=76
+
+Both game runs passed this draw and continued presenting. Run 71 used normal
+XID Start/A pulses to attempt a test-name entry/confirmation, with no guest
+code or game-content edits. It did not create any new file in the isolated
+UDATA/4541005b directory (only the three existing metadata/image files).
+Profile-save completion and visual correctness remain unverified; no new
+VFS failure or GPU/memory/codegen blocker was observed in these runs.
+
+| Run | Last heartbeat ms | Presented | Draws presented | NV2A accepted | PB accepted | VFS calls |
+|---|---:|---:|---:|---:|---:|---:|
+| 70 | 160725 | 400 | 3877 | 705895 | 815 | 63 |
+| 71 | 179685 | 406 | 4615 | 810281 | 827 | 63 |
+
+Both: zero NV2A rejects, unsupported methods, PB rejects, GX2 rejects,
+drops, render errors, guest memory faults, or unimplemented instructions.
+Run 71: 4883248 ICALLs, 214098 kernel calls, 13056 AX samples, last VFS
+path u:/ with STATUS_SUCCESS. The older 2 MiB VM reserve failure and
+Cemu XAudio device enumeration warning persist; the directory scan's
+STATUS_NO_MORE_FILES is expected. Framebuffer readback remains unavailable
+in this Cemu profile.
+
+Cemu 2.6: 7817/7817 contract checks, 11/11 suites (b6335eb).
+Test input fixture was removed after each build, the original HAL input
+source restored byte-for-byte, and the normal RPX/WUHB rebuilt and copied
+back to the isolated SD. last_run.log contains run 71 with test input.
+User's primary Cemu profile and saves were not modified.
