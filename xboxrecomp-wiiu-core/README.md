@@ -1152,3 +1152,8 @@ Cemu 2.6: 7164/7164 checks, all eleven suites.
 
 Decode Kelvin SET_VERTEX_DATA2F/2S/4UB/4S/4F into current attributes with low-byte-first normalized colors. Reject immediate-mode emission and nonwhite constants without diffuse arrays rather than incorrectly drawing white.
 Cemu 2.6: 7169/7169 checks, all eleven suites.
+
+### Kelvin bring-up iteration 5
+
+Validate fixed/program selection and range bit 0x1E94 and preserve the full register. The connected test now permits mode setup but proves programmable draw execution is rejected without a new presented frame.
+Cemu 2.6: 7174/7174 checks, all eleven suites.

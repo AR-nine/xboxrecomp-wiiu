@@ -252,7 +252,7 @@ static bool texture_span(void){uint32_t w=g.tex.width,h=g.tex.height;if(!w||!h||
     uint64_t bytes=row*rows;return bytes<=XR_RAM_BYTES&&xr_ram_span(mem,g.tex.offset,(size_t)bytes)!=NULL;
 }
 static bool emit(void){
-    if(!backend||!backend->on_draw||!g.clip_w||!g.clip_h||g.clip_x||g.clip_y||v.mode||v.stencil_enable||v.cull_enable||v.fog_enable||g.color_keep||
+    if(!backend||!backend->on_draw||!g.clip_w||!g.clip_h||g.clip_x||g.clip_y||(v.mode&3)||v.stencil_enable||v.cull_enable||v.fog_enable||g.color_keep||
        (g.blend_enable&&(g.blend_sfactor!=0x302||g.blend_dfactor!=0x303||(g.blend_equation&&g.blend_equation!=0x8006))))return false;
     if(g.attr[0].type!=2||g.attr[0].size<3||g.attr[0].size>4)return false;
     if(matrix_mask&&matrix_mask!=0xffffu)return false;
@@ -338,7 +338,9 @@ static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
      * triangle subset has no edge-mask implementation; a disabled edge
      * therefore remains deferred rather than silently rendering it. */
     case 0x16bc:if(p>1)return false;s->deferred[m/4]=p==0;return true;
-    case 0x1e94:v.mode=p&3;return p==0; /* fixed only */
+    /* Setup can select fixed or program mode and the range bit. Actual
+     * programmable drawing is rejected by emit(), not by register setup. */
+    case 0x1e94:if((p&~6u)!=0)return false;v.mode=p;v.mode_sets++;return true;
     case 0x1e98:if(p>1)return false;v.cxt_write=p!=0;s->deferred[m/4]=p!=0;return true;
     case 0x1e9c:if(p>=NV2A_VSH_SLOTS)return false;v.load=p;v.prog_loads++;return true;
     case 0x1ea0:if(p>=NV2A_VSH_SLOTS)return false;v.start=p;v.prog_starts++;return true;
