@@ -1414,3 +1414,8 @@ connected contract. Cemu 2.6: 7721/7721 checks, all eleven suites.
 
 Upstream VOICE_OFF (0128) clears ACTIVE, stops stream service and delivers the bank notifier; idle voices trap the FE one at a time. VOICE_RELEASE initializes envelope counters and advances release time (no full DSP envelope mixer). Unknown aligned configuration methods 0100..0fff retain a diagnostic shadow; invalid known commands still fail. Tests cover state, IRQ, idle trap and readback.
 Cemu 2.6: 7736/7736 checks across 11 suites.
+
+### VP bring-up iteration 68
+
+Release counters now pause while locked/paused; idle scan avoids walking lists without a pending stop. Additional release tests confirm register state, lock freeze, notifier and invalid handle. VM reserve failure telemetry distinguishes free physical ranges from uncommitted reservations without changing status.
+Cemu 2.6: 7749/7749 checks across 11 suites.

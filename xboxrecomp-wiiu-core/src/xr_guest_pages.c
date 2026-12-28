@@ -1,11 +1,12 @@
 #include "xr_guest_pages.h"
+#include "xr_telemetry.h"
 #include <stdlib.h>
 #include <string.h>
 #define CONT UINT16_MAX
 #define PHYS UINT32_C(0x80000000)
 #define WC UINT32_C(0xf0000000)
 static uint32_t page_alias(uint32_t a){return (a>=PHYS&&a<PHYS+XR_RAM_BYTES)||(a>=WC&&a<WC+XR_RAM_BYTES)?a&(XR_RAM_BYTES-1):a;}
-struct XrGuestPages{XrMemory *memory;OSMutex lock;uint32_t start,count,gpu_pages;uint16_t *run,*pins;uint8_t *kind,*persistent,*committed,*allocation_protect;bool reboot;XrPersistRun *snapshot;uint32_t *requested;};
+struct XrGuestPages{XrMemory *memory;OSMutex lock;uint32_t start,count,gpu_pages;unsigned vm_oom_trace;uint16_t *run,*pins;uint8_t *kind,*persistent,*committed,*allocation_protect;bool reboot;XrPersistRun *snapshot;uint32_t *requested;};
 enum { VIRTUAL=1,CONTIGUOUS=2,POOL=3,KSTACK=4,DEVICE=5,GPU=6,NTVIRTUAL=7,GUESTSTACK=8 };
 XrGuestPages *xr_pages_create(XrMemory *m,uint32_t start,uint32_t length){
     if(!start||!length||(start|length)&(XR_PAGE_SIZE-1)||start>=XR_KERNEL_DATA_BASE||length>XR_KERNEL_DATA_BASE-start||!xr_ram_span(m,start,length))return NULL;
@@ -226,6 +227,7 @@ XrNtStatus xr_pages_vm_allocate(XrGuestPages *p,uint32_t *base,uint32_t *bytes,u
     else{if(n>XR_RAM_BYTES)return XR_NT_NO_MEMORY;count=(n+XR_PAGE_SIZE-1)/XR_PAGE_SIZE;}
     if(!count||count>p->count)return XR_NT_NO_MEMORY;
     OSLockMutex(&p->lock);XrNtStatus st=XR_NT_NO_MEMORY;
+    bool report=false;unsigned free_pages=0,largest=0,reserved=0,streak=0;
     if(reserve){
         bool found=false;
         for(unsigned step=0;step<=p->count-count;step++){
@@ -236,7 +238,18 @@ XrNtStatus xr_pages_vm_allocate(XrGuestPages *p,uint32_t *base,uint32_t *bytes,u
             }
             if(a)break;
         }
-        if(!found){if(a)st=0xc0000018u;goto done;}
+        if(!found){
+            if(a)st=0xc0000018u;
+            else if(p->vm_oom_trace<8){
+                p->vm_oom_trace++;report=true;
+                for(unsigned i=0;i<p->count;i++){
+                    if(!p->run[i]&&(uint64_t)p->start+(i+1)*XR_PAGE_SIZE<=ceiling){free_pages++;if(++streak>largest)largest=streak;}
+                    else streak=0;
+                    if(p->kind[i]==NTVIRTUAL)for(unsigned j=0;j<p->run[i];j++)if(!p->committed[i+j])reserved++;
+                }
+            }
+            goto done;
+        }
         p->run[first]=count;p->kind[first]=NTVIRTUAL;p->requested[first]=count*XR_PAGE_SIZE;p->allocation_protect[first]=protect;
         for(unsigned j=1;j<count;j++)p->run[first+j]=CONT;
     }else{
@@ -252,7 +265,9 @@ XrNtStatus xr_pages_vm_allocate(XrGuestPages *p,uint32_t *base,uint32_t *bytes,u
         }else vm_protect(p,i,1);
     }
     *base=p->start+first*XR_PAGE_SIZE;*bytes=count*XR_PAGE_SIZE;st=XR_NT_OK;
-done:OSUnlockMutex(&p->lock);return st;
+done:OSUnlockMutex(&p->lock);
+    if(report)xr_telemetry_note("telemetry=vm_reserve_oom bytes=%08x type=%08x free_pages=%u largest_run=%u uncommitted_reserved=%u arena_pages=%u",n,type,free_pages,largest,reserved,p->count);
+    return st;
 }
 XrNtStatus xr_pages_vm_free(XrGuestPages *p,uint32_t *base,uint32_t *bytes,uint32_t type){
     if(!p||!base||!bytes||!*base)return XR_NT_INVALID_PARAMETER;

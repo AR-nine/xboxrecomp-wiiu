@@ -232,6 +232,22 @@ int main(void){WHBProcInit();unsigned checks=0,fail=0;
             CHECK(xr_guest_load(&m,XR_APU_BASE+0x1000,4,&v)&&(v&0x10));
             CHECK(xr_guest_store(&m,XR_APU_BASE+0x1000,4,0x71)&&xr_guest_store(&m,XR_APU_BASE+0x1100,4,0));
             xr_apu_tick(apu);CHECK(!xr_apu_irq_pending(&m));
+            /* Release counts are guest-visible and stop only after the voice
+             * unlocks; no PCM packet success is fabricated. */
+            CHECK(xr_guest_store(&m,0x7154,4,0x00200000));
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x202f8,4,2));
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x2036c,4,1));
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x20318,4,1));
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x202fc,4,1));
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x2012c,4,2)&&xr_guest_load(&m,XR_APU_BASE+0x2012c,4,&v)&&v==2);
+            CHECK(xr_guest_load(&m,0x7134,4,&v)&&v==0x00100010);
+            CHECK(xr_guest_load(&m,0x7154,4,&v)&&(v&0xff200000)==0x66200000);
+            xr_sleep_ns(16000000);xr_apu_tick(apu);
+            CHECK(xr_guest_load(&m,0x7134,4,&v)&&v==0x00100010);
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x202fc,4,0));xr_sleep_ns(16000000);xr_apu_tick(apu);
+            CHECK(xr_guest_load(&m,0x7154,4,&v)&&!(v&0x200000));
+            CHECK(xr_guest_load(&m,0x98ae,2,&v)&&v==0x0101);
+            CHECK(!xr_guest_store(&m,XR_APU_BASE+0x2012c,4,0xffff));
             xr_apu_mmio_destroy(apu);CHECK(!xr_guest_load(&m,XR_APU_BASE+0x1100,1,&v));
         }
         XrAc97 *ac=xr_ac97_create(&m,pcm_submit);CHECK(ac!=NULL);

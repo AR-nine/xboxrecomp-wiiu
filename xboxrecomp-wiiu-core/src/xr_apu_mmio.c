@@ -7,7 +7,7 @@
 #include <math.h>
 #include <string.h>
 typedef struct {unsigned bank,seg;uint64_t cursor;bool live;} PcmStream;
-struct XrApuMmio {XrMemory *m;OSMutex lock;uint64_t clock_start,clock_last;XrApuClock clock;uint32_t gp_stage[4096],gp_bad_cmd,gp_bad_sge;uint32_t reg[0x80000/4];unsigned trace;uint32_t vp_seen[0x1000/4/32];bool idle_pending[MCPX_HW_MAX_VOICES],releasing[MCPX_HW_MAX_VOICES];uint64_t release_frame[MCPX_HW_MAX_VOICES];struct {uint32_t address,count;} polls[128];uint32_t hrtf[HRTF_ENTRY_COUNT][16],ssl[MCPX_HW_MAX_VOICES][2];bool voice_lock[MCPX_HW_MAX_VOICES];PcmStream streams[MCPX_HW_MAX_VOICES];XrApuStreamSubmit submit;uint64_t stream_period;unsigned stream_done,stream_trace;};
+struct XrApuMmio {XrMemory *m;OSMutex lock;uint64_t clock_start,clock_last;XrApuClock clock;uint32_t gp_stage[4096],gp_bad_cmd,gp_bad_sge;uint32_t reg[0x80000/4];unsigned trace;uint32_t vp_seen[0x1000/4/32];bool idle_dirty,idle_pending[MCPX_HW_MAX_VOICES],releasing[MCPX_HW_MAX_VOICES];uint64_t release_frame[MCPX_HW_MAX_VOICES];struct {uint32_t address,count;} polls[128];uint32_t hrtf[HRTF_ENTRY_COUNT][16],ssl[MCPX_HW_MAX_VOICES][2];bool voice_lock[MCPX_HW_MAX_VOICES];PcmStream streams[MCPX_HW_MAX_VOICES];XrApuStreamSubmit submit;uint64_t stream_period;unsigned stream_done,stream_trace;};
 /* Calculate scheduled periods from a fixed time origin; no drift,
  * no dependency on the UI thread's presentation frequency. */
 static void clock_locked(XrApuMmio *a){
@@ -126,7 +126,7 @@ static bool voice_off(XrApuMmio *a,unsigned h){
     uint64_t notify=(uint64_t)base+16ull*(MCPX_HW_NOTIFIER_BASE_OFFSET+h*MCPX_HW_NOTIFIER_COUNT+bank)+14;
     if(base&&(notify>XR_RAM_BYTES-2||!xr_ram_span(a->m,(uint32_t)notify,2)))return false;
     if(!xr_guest_store(a->m,va+NV_PAVS_VOICE_PAR_STATE,4,state&~NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE))return false;
-    a->streams[h].live=false;a->releasing[h]=false;a->idle_pending[h]=true;
+    a->streams[h].live=false;a->releasing[h]=false;a->idle_pending[h]=true;a->idle_dirty=true;
     if(base){
         if(!xr_guest_store(a->m,(uint32_t)notify,2,0x0101))return false;
         a->reg[NV_PAPU_ISTS/4]|=NV_PAPU_ISTS_FEVINTSTS|NV_PAPU_ISTS_FENINTSTS;
@@ -144,22 +144,25 @@ static bool voice_release(XrApuMmio *a,unsigned h){
 }
 static void voice_service_locked(XrApuMmio *a){
     uint32_t *r=a->reg;
-    for(unsigned h=0;h<MCPX_HW_MAX_VOICES;h++)if(a->releasing[h]&&!a->voice_lock[h]){
+    for(unsigned h=0;h<MCPX_HW_MAX_VOICES;h++)if(a->releasing[h]){
         uint32_t va;if(!voice_addr(a,h,&va)){a->releasing[h]=false;continue;}
         uint64_t dt=a->clock.vp_frames-a->release_frame[h];if(!dt)continue;
         a->release_frame[h]=a->clock.vp_frames;
+        if(a->voice_lock[h]||(vg(a,va,NV_PAVS_VOICE_PAR_STATE)&NV_PAVS_VOICE_PAR_STATE_PAUSED))continue;
         uint32_t count=vg(a,va,NV_PAVS_VOICE_CUR_ECNT),ea=count&0xffff,ef=count>>16;
         ea=dt>=ea?0:ea-(uint32_t)dt;ef=dt>=ef?0:ef-(uint32_t)dt;
         vs(a,va,NV_PAVS_VOICE_CUR_ECNT,UINT32_MAX,ea|(ef<<16));
         if(!ea)voice_off(a,h);else if(!ef)vs(a,va,NV_PAVS_VOICE_PAR_STATE,NV_PAVS_VOICE_PAR_STATE_EFCUR,0x07000000u);
     }
-    if(!(r[NV_PAPU_FETFORCE1/4]&NV_PAPU_FETFORCE1_SE2FE_IDLE_VOICE)||
+    if(!a->idle_dirty||!(r[NV_PAPU_FETFORCE1/4]&NV_PAPU_FETFORCE1_SE2FE_IDLE_VOICE)||
        (r[NV_PAPU_FECTL/4]&NV_PAPU_FECTL_FEMETHMODE)!=NV_PAPU_FECTL_FEMETHMODE_FREE_RUNNING)return;
+    bool locked_pending=false;
     const unsigned tops[]={NV_PAPU_TVL2D,NV_PAPU_TVL3D,NV_PAPU_TVLMP};
     for(unsigned list=0;list<3;list++){
         unsigned h=r[tops[list]/4]&0xffff;
         for(unsigned i=0;i<MCPX_HW_MAX_VOICES&&h<MCPX_HW_MAX_VOICES;i++){
             uint32_t va;if(!voice_addr(a,h,&va))break;
+            if(a->idle_pending[h]&&a->voice_lock[h])locked_pending=true;
             if(a->idle_pending[h]&&!a->voice_lock[h]&&!(vg(a,va,NV_PAVS_VOICE_PAR_STATE)&NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE)){
                 a->idle_pending[h]=false;
                 r[NV_PAPU_FEDECMETH/4]=SE2FE_IDLE_VOICE;r[NV_PAPU_FEDECPARAM/4]=h;
@@ -170,6 +173,7 @@ static void voice_service_locked(XrApuMmio *a){
             h=vg(a,va,NV_PAVS_VOICE_TAR_PITCH_LINK)&0xffff;
         }
     }
+    a->idle_dirty=locked_pending;
 }
 static int16_t clip_pcm(int x){return x>32767?32767:x<-32768?-32768:(int16_t)x;}
 static unsigned stream_locked(XrApuMmio *a){
