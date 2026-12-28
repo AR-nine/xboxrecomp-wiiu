@@ -33,6 +33,10 @@ bool xr_pages_alloc_device(XrGuestPages *pages,uint32_t bytes,uint32_t *address)
 bool xr_pages_free_device(XrGuestPages *pages,uint32_t address);
 bool xr_pages_alloc_stack(XrGuestPages *pages,uint32_t bytes,uint32_t *top);
 bool xr_pages_free_stack(XrGuestPages *pages,uint32_t top,uint32_t base);
+/* Dedicated managed guest stack: one immutable NOACCESS page on each side.
+ * base/actual describe only the usable range; release also frees guards. */
+bool xr_pages_alloc_guest_stack(XrGuestPages *pages,uint32_t bytes,uint32_t *base,uint32_t *actual);
+bool xr_pages_free_guest_stack(XrGuestPages *pages,uint32_t base,uint32_t actual);
 /* Pin tracked committed pages and prevent freeing pinned runs. */
 bool xr_pages_pin(XrGuestPages *pages,uint32_t address,uint32_t bytes,bool unlock);
 /* Page protection scoped to owned virtual/contiguous runs. */

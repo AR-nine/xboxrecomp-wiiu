@@ -216,3 +216,11 @@ ICALL trace. Partition0 sequential IO, exact counts, file position and
 EOF were verified. Cemu 2.6 regression: **4885/4885**; the synthetic
 2.3-second busy-loop smoke kept the owner running at about 60 FPS and
 exited normally. See the core README for diagnostic limitations.
+
+Guest stacks now use dedicated allocations with software-enforced guard
+pages; native worker stacks have separate canary red zones and SP checks.
+Successful native partition0 opens enable flushed unfiltered ICALL/kernel
+traces and detailed file IO counts. Cemu 2.6 independent regression:
+**4957/4957**. The synthetic smoke read 512/512 bytes, recorded all 26
+repeated thunk entries/returns, advanced 138 frames during guest spin and
+exited normally. See the core README for protection and trace limitations.

@@ -664,3 +664,29 @@ executed a 2.3-second non-yielding guest loop at VA 0x11040 on CPU2;
 CPU1 advanced 138 frames and wrote two live heartbeats with
 guest_last_va=00011040 and icall_last=fe0001fc. It exited normally.
 The services suite also checked actual CPU2 affinity of a managed child.
+
+Guest stack protection and post-partition0 trace
+------------------------------------------------
+Root and managed child x86 stacks now reserve a dedicated guest-page
+allocation with immutable 4 KiB PAGE_NOACCESS guards at both ends.
+Checked guest memory spans, DMA, file IO and ICALL ESP validation reject
+access across the guards (including physical aliases). Guards are software
+checks, not host MMU protection of arbitrary generated/native accesses.
+Native worker stacks are separate 2 MiB allocations with 64 KiB red-zone
+canaries on each end, checked after join, and ICALL entry checks native SP
+and 16 KiB headroom. Canaries are diagnostic, not native hardware guards.
+NV2A registers the RAM backing directly; actual DMA spans remain checked.
+
+A successful native partition0 open switches telemetry to unfiltered
+ICALL/kernel entry/return records, flushed immediately, until session end.
+File IO records include buffer, requested length, offset and actual transfer.
+This can generate large logs and affect performance; direct C calls and
+individual instructions are not traced. Checked spans and bounded transfers
+prevent crossing inaccessible pages or writing more than Length, but cannot
+infer the size of a caller's individual stack object within a valid page.
+
+Cemu 2.6 independent regression: 4957/4957, including 3940 kernel-data
+and 352 services checks. The synthetic default-main smoke read exactly
+512 requested bytes from partition0, traced all 26 repeated thunk calls
+beyond the old sampling limit, advanced 138 frames in a CPU2 guest spin,
+and exited normally. This is not a reproduction of a commercial XBE crash.

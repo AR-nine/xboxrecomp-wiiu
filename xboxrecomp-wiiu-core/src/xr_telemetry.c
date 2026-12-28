@@ -17,12 +17,12 @@ typedef struct {
 } Telemetry;
 static Telemetry s;
 static OSMutex lock;
-static atomic_bool enabled;
+static atomic_bool enabled,full_trace;
 static _Atomic uint32_t last_guest_va;
 bool xr_telemetry_active(void){return atomic_load_explicit(&enabled,memory_order_acquire);}
 bool xr_telemetry_begin(FILE *log){
     if(!log||xr_telemetry_active())return false;
-    memset(&s,0,sizeof s);atomic_store_explicit(&last_guest_va,0,memory_order_relaxed);OSInitMutex(&lock);s.log=log;s.start=xr_monotonic_ns();s.last_beat=s.start;
+    memset(&s,0,sizeof s);atomic_store_explicit(&full_trace,false,memory_order_relaxed);atomic_store_explicit(&last_guest_va,0,memory_order_relaxed);OSInitMutex(&lock);s.log=log;s.start=xr_monotonic_ns();s.last_beat=s.start;
     atomic_store_explicit(&enabled,true,memory_order_release);return true;
 }
 void xr_telemetry_end(void){
@@ -60,9 +60,24 @@ static uint64_t path_key(unsigned ordinal,const char *path){
     for(unsigned i=0;path&&path[i]&&i<1023;i++){h^=(unsigned char)path[i];h*=UINT64_C(1099511628211);}
     return h;
 }
-void xr_telemetry_icall(uint32_t a){
+bool xr_telemetry_full_trace(void){
+    return xr_telemetry_active()&&atomic_load_explicit(&full_trace,memory_order_acquire);
+}
+void xr_telemetry_partition0_opened(void){
     if(!xr_telemetry_active())return;
-    OSLockMutex(&lock);if(first(ICALL,a))line("telemetry=icall target=%08" PRIx32,a);OSUnlockMutex(&lock);
+    OSLockMutex(&lock);
+    if(!atomic_load_explicit(&full_trace,memory_order_relaxed)){
+        memset(s.seen,0,sizeof s.seen);s.kernel_error_lines=0;
+        atomic_store_explicit(&full_trace,true,memory_order_release);
+        line("telemetry=trace_mode reason=partition0 mode=all_icall_kernel");
+    }
+    OSUnlockMutex(&lock);
+}
+void xr_telemetry_icall(uint32_t a,uint32_t esp,uint32_t kthread,uint32_t host_sp){
+    if(!xr_telemetry_active())return;
+    OSLockMutex(&lock);if(xr_telemetry_full_trace()||first(ICALL,a))
+        line("telemetry=icall target=%08" PRIx32 " esp=%08" PRIx32 " kthread=%08" PRIx32 " host_sp=%08" PRIx32,a,esp,kthread,host_sp);
+    OSUnlockMutex(&lock);
 }
 void xr_telemetry_guest_target(uint32_t va){
     if(xr_telemetry_active())atomic_store_explicit(&last_guest_va,va,memory_order_relaxed);
@@ -70,19 +85,19 @@ void xr_telemetry_guest_target(uint32_t va){
 void xr_telemetry_kernel_begin(unsigned o){
     if(!xr_telemetry_active())return;
     OSLockMutex(&lock);s.kernel_calls++;s.kernel_last=o;
-    if(first(KBEGIN,o))line("telemetry=kernel_enter ordinal=%u",o);
+    if(xr_telemetry_full_trace()||first(KBEGIN,o))line("telemetry=kernel_enter ordinal=%u",o);
     OSUnlockMutex(&lock);
 }
 void xr_telemetry_kernel_end(unsigned o,bool dispatched,uint32_t eax){
     if(!xr_telemetry_active())return;
     OSLockMutex(&lock);s.kernel_returns++;s.kernel_return=o;s.dispatched=dispatched;s.eax=eax;
-    if(first(KEND,((uint64_t)o<<1)|dispatched))line("telemetry=kernel_return ordinal=%u dispatched=%u eax=%08" PRIx32,o,(unsigned)dispatched,eax);
+    if(xr_telemetry_full_trace()||first(KEND,((uint64_t)o<<1)|dispatched))line("telemetry=kernel_return ordinal=%u dispatched=%u eax=%08" PRIx32,o,(unsigned)dispatched,eax);
     OSUnlockMutex(&lock);
 }
 void xr_telemetry_kernel_error(unsigned o,bool dispatched,uint32_t eax,const XrKernelArgs *a){
     if(!xr_telemetry_active()||!a)return;
     OSLockMutex(&lock);
-    if(s.kernel_error_lines<LIMIT){
+    if(xr_telemetry_full_trace()||s.kernel_error_lines<LIMIT){
         s.kernel_error_lines++;
         line("telemetry=kernel_error ordinal=%u dispatched=%u eax=%08" PRIx32 " esp=%08" PRIx32 " ecx=%08" PRIx32 " edx=%08" PRIx32
              " arg_valid=%02x arg0=%08" PRIx32 " arg1=%08" PRIx32 " arg2=%08" PRIx32 " arg3=%08" PRIx32 " arg4=%08" PRIx32

@@ -102,7 +102,7 @@ int main(int argc,char **argv){
     xr_memory_bind(&memory,xr_nv2a_bus(gpu),(XrMmioDevice){0});
     note(log,"gx2=1 input=1 ax=1 nv2a_subset=1");
     XrImports imports={&memory,nt,image.pages};GuestJob job={&image,&imports,calls};
-    worker=xr_thread_start_affinity(guest_run,&job,512*1024,16,OS_THREAD_ATTRIB_AFFINITY_CPU2);
+    worker=xr_thread_start_affinity(guest_run,&job,2*1024*1024,16,OS_THREAD_ATTRIB_AFFINITY_CPU2);
     if(!worker){note(log,"error=thread_create");goto cleanup;}
     note(log,"guest_thread=started");HalDisplayState state=hal_display_init();uint64_t next_beat=xr_monotonic_ns()+UINT64_C(1000000000);
     for(;;){

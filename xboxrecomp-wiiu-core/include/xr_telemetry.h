@@ -10,7 +10,9 @@ bool xr_telemetry_begin(FILE *log);
 void xr_telemetry_end(void);
 bool xr_telemetry_active(void);
 void xr_telemetry_note(const char *format,...);
-void xr_telemetry_icall(uint32_t target);
+void xr_telemetry_icall(uint32_t target,uint32_t esp,uint32_t kthread,uint32_t host_sp);
+void xr_telemetry_partition0_opened(void);
+bool xr_telemetry_full_trace(void);
 /* Resolved executable guest target, not a kernel thunk or return sentinel. */
 void xr_telemetry_guest_target(uint32_t va);
 void xr_telemetry_kernel_begin(unsigned ordinal);

@@ -38,10 +38,10 @@ void xr_recomp_clear_image(XrMemory *mem){
     if(!mem||image_owner!=mem)return;
     g_xbox_code_hi=0;g_xbox_code_lo=0;g_xbox_mem_offset=0;image_owner=NULL;trace_reset();
 }
-static void trace_record(uint32_t va){
+static void trace_record(uint32_t va,XrGuestThread *t,uint32_t host_sp){
     trace_lock();uint32_t i=g_icall_trace_idx;
     g_icall_trace[i&(ICALL_TRACE_SIZE-1)]=va;g_icall_trace_idx=i+1;
-    g_icall_count=g_icall_count+1;trace_unlock();xr_telemetry_icall(va);
+    g_icall_count=g_icall_count+1;trace_unlock();xr_telemetry_icall(va,t->frame.esp,t->kthread,host_sp);
 }
 void xr_recomp_trace_snapshot(XrIcallTrace *out){
     if(!out)return;
@@ -103,7 +103,11 @@ uint32_t *xr_recomp_reg(unsigned reg){
     case XR_REG_ESP:return &t->frame.esp;case XR_REG_EBX:return &t->ebx;case XR_REG_ESI:return &t->esi;
     case XR_REG_EDI:return &t->edi;case XR_REG_EBP:return &t->ebp;case XR_REG_FS:return &t->fs;case XR_REG_EFLAGS:return &t->eflags;default:abort();}
 }
-void *xr_recomp_ram(uint32_t a,size_t n){void *p=xr_ram_span(xr_recomp_current()->thread->memory,a,n);if(!p)abort();return p;}
+void *xr_recomp_ram(uint32_t a,size_t n){
+    XrGuestThread *t=xr_recomp_current()->thread;void *p=xr_ram_span(t->memory,a,n);
+    if(!p){xr_telemetry_note("telemetry=memory_fault address=%08x bytes=%u esp=%08x stack_base=%08x stack_top=%08x kthread=%08x",a,(unsigned)n,t->frame.esp,t->stack,t->stack+t->stack_size,t->kthread);abort();}
+    return p;
+}
 void *xr_recomp_host_span(uintptr_t p,size_t n){
     uintptr_t base=(uintptr_t)xr_recomp_current()->thread->memory->ram;
     if(!base||p<base||p-base>=XR_RAM_BYTES||n>XR_RAM_BYTES-(p-base)||!xr_memory_access(xr_recomp_current()->thread->memory,(uint32_t)(p-base),n,XR_ACCESS_READ|XR_ACCESS_WRITE))abort();
@@ -145,7 +149,16 @@ uint32_t xbox_MmioLoad(uint32_t a,int n){uint64_t v;if(n<=0||n>4||!xr_guest_load
 void xbox_MmioStore(uint32_t a,uint32_t v,int n){if(n<=0||n>4||!xr_guest_store(xr_recomp_current()->thread->memory,a,(unsigned)n,v))abort();}
 bool xr_recomp_try_icall(uint32_t a){
     CPUContext *c=xr_recomp_current();XrGuestThread *t=c->thread;uint32_t sp=t->frame.esp;
-    trace_record(a);
+    uint32_t host_sp=OSGetStackPointer();trace_record(a,t,host_sp);
+    OSThread *host=OSGetCurrentThread();
+    uintptr_t low=(uintptr_t)host->stackEnd,high=(uintptr_t)host->stackStart;
+    if(host_sp&&low&&high>low&&(host_sp<low||host_sp>high||host_sp-low<16384u)){
+        xr_telemetry_note("telemetry=host_stack_fault target=%08x host_sp=%08x low=%08x high=%08x kthread=%08x",a,host_sp,(uint32_t)low,(uint32_t)high,t->kthread);return false;
+    }
+    uint32_t top=t->stack+t->stack_size;
+    if(sp<t->stack||sp>top){
+        xr_telemetry_note("telemetry=guest_stack_fault target=%08x esp=%08x base=%08x top=%08x kthread=%08x",a,sp,t->stack,top,t->kthread);return false;
+    }
     /* A translated indirect RET may explicitly dispatch the sentinel after
        consuming the stack word. It is never a real guest executable address. */
     if(a==XR_ENTRY_RETURN_SENTINEL){
@@ -156,13 +169,16 @@ bool xr_recomp_try_icall(uint32_t a){
     }
     /* Generated caller pushes guest return VA. Kernel dispatch expects arg0;
        native translated callbacks receive the original stack and own their RET. */
-    if(!xr_ram_span(t->memory,sp,4)||sp>UINT32_MAX-4)return false;
+    if(top-sp<4||!xr_ram_span(t->memory,sp,4))return false;
     bool kernel=a>=0xfe000000u&&a<0xfe004000u&&!(a&3);
     if(image_owner==t->memory&&!kernel&&(a<g_xbox_code_lo||a>=g_xbox_code_hi)){
         recomp_icall_not_code_log(a);return false;
     }
     if(kernel)t->frame.esp+=4;
     if(xr_icall(c->calls,c->imports,t,a)){
+        if(t->frame.esp<t->stack||t->frame.esp>top){
+            xr_telemetry_note("telemetry=guest_stack_fault target=%08x esp=%08x base=%08x top=%08x kthread=%08x",a,t->frame.esp,t->stack,top,t->kthread);return false;
+        }
         unsigned ordinal=(a-0xfe000000u)/4;
         if(kernel&&(ordinal==161||ordinal==238||ordinal==99||ordinal==158||ordinal==159||ordinal==233||ordinal==234||ordinal==235))return xr_recomp_pump_dpcs();
         return true;
@@ -253,7 +269,7 @@ uint32_t xr_recomp_system_thread_create(XrImports *r,const uint32_t *a){
     if(!init){free(j);OSUnlockMutex(&g->lock);return XR_NT_NO_MEMORY;}
     j->key=j->guest.kthread;OSInitEvent(&j->ready,false,OS_EVENT_MODE_MANUAL);OSInitEvent(&j->go,false,OS_EVENT_MODE_MANUAL);
     /* Guest-created workers must not consume the renderer's CPU1 either. */
-    j->host=xr_thread_start_affinity(managed_worker,j,256*1024,16,OS_THREAD_ATTRIB_AFFINITY_CPU2);
+    j->host=xr_thread_start_affinity(managed_worker,j,2*1024*1024,16,OS_THREAD_ATTRIB_AFFINITY_CPU2);
     if(!j->host){xr_thread_guest_destroy(&j->guest);free(j);OSUnlockMutex(&g->lock);return XR_NT_NO_MEMORY;}
     g->jobs[slot]=j;OSWaitEvent(&j->ready);
     XrHandle h=0;XrNtStatus st=j->attached?xr_nt_thread_open(r->nt,j->guest.kthread,&h):XR_NT_NO_MEMORY;

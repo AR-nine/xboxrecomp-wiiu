@@ -448,6 +448,34 @@ static void partition0_tests(XrImports *r,const char *root){
     CHECK(stat(host,&st)!=0);
     uint32_t h=open_native(&tmp,raw,0xc0100000,0x10,0);
     regular_size(&tmp,h,4096);regular_read(&tmp,h,"BRFR",4);
+    /* A managed x86 stack has immutable guard pages, distinct from PCR and
+     * native OSThread allocations. A file read that crosses either guard
+     * must fail before modifying the valid part of the buffer or offset. */
+    XrGuestThread guest={0};CHECK(xr_thread_guest_init(&guest,m,r->pages,32768,0,0,0));
+    if(guest.stack){
+        uint32_t base=guest.stack,top=base+guest.stack_size,lo=base-4096;
+        CHECK(xr_pages_protection(r->pages,lo)==1&&xr_pages_protection(r->pages,top)==1);
+        CHECK(xr_pages_protection(r->pages,base)==4&&xr_pages_protection(r->pages,top-1)==4);
+        CHECK(!xr_pages_protect(r->pages,lo,4096,4)&&!xr_pages_protect(r->pages,top,4096,4));
+        CHECK(!xr_pages_free(r->pages,lo,false)&&!xr_pages_free(r->pages,base,false));
+        CHECK(!xr_pages_pin(r->pages,lo,1,false)&&!xr_pages_pin(r->pages,top,1,false));
+        CHECK(!xr_ram_span(m,lo,1)&&!xr_ram_span(m,top,1)&&!xr_ram_span(m,top-4,8));
+        CHECK(!xr_guest_store(m,lo|0x80000000u,4,1)&&!xr_guest_store(m,top,4,1));
+        CHECK(xr_guest_store(m,top-4,4,0xfeedface)&&xr_guest_store(m,base,4,0xdeadbeef));
+        CHECK(xr_guest_store(m,0x5200,8,0x800));
+        CHECK(call(&tmp,219,8,(uint32_t[]){h,0,0,0,0x5000,top-4,512,0x5200})==XR_NT_INVALID_PARAMETER&&load(m,0x5004,4)==0&&load(m,top-4,4)==0xfeedface);
+        CHECK(call(&tmp,219,8,(uint32_t[]){h,0,0,0,0x5000,base-4,512,0x5200})==XR_NT_INVALID_PARAMETER&&load(m,0x5004,4)==0&&load(m,base,4)==0xdeadbeef);
+        CHECK(call(&tmp,236,8,(uint32_t[]){h,0,0,0,0x5000,top-4,512,0x5200})==XR_NT_INVALID_PARAMETER&&load(m,0x5004,4)==0);
+        CHECK(call(&tmp,211,5,(uint32_t[]){h,0x5000,0x5100,8,14})==0&&load(m,0x5100,8)==4);
+        /* Valid 512 byte buffer bounded by canaries within the stack. */
+        uint32_t buf=top-516;
+        CHECK(xr_guest_store(m,buf-4,4,0x55aaff00)&&xr_guest_store(m,buf+512,4,0xfeedface));
+        CHECK(call(&tmp,219,8,(uint32_t[]){h,0,0,0,0x5000,buf,512,0x5200})==0&&load(m,0x5004,4)==512);
+        CHECK(!memcmp(xr_ram_span(m,buf,16),"****PARTINFO****",16)&&load(m,buf-4,4)==0x55aaff00&&load(m,buf+512,4)==0xfeedface);
+        xr_thread_guest_destroy(&guest);
+        CHECK(xr_ram_span(m,lo,4096)!=NULL&&xr_ram_span(m,top,4096)!=NULL&&!xr_pages_allocation_info(r->pages,lo,&buf));
+    }
+
     CHECK(h&&call(&tmp,211,5,(uint32_t[]){h,0x5000,0x5100,24,5})==0&&load(m,0x5108,8)==4096);
     CHECK(xr_guest_store(m,0x5200,8,0x800));
     CHECK(h&&call(&tmp,219,8,(uint32_t[]){h,0,0,0,0x5000,0x5900,512,0x5200})==0&&load(m,0x5004,4)==512);

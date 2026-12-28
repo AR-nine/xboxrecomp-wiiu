@@ -1,5 +1,6 @@
 #include "xr_cafe_platform.h"
 #include "xr_kernel_data.h"
+#include "xr_telemetry.h"
 #include <coreinit/memdefaultheap.h>
 #include <coreinit/thread.h>
 #include <coreinit/time.h>
@@ -75,19 +76,33 @@ bool xr_guest_store(XrMemory *m,uint32_t a,unsigned n,uint64_t v){
     uint8_t b[8];for(unsigned i=0;i<n;i++)b[i]=(uint8_t)(v>>(8*i));if(xr_memory_write(m,a,b,n))return true;
     uint32_t off;XrMmioDevice *d=device(m,a,n,&off);return d&&d->write&&d->write(d->ctx,off,n,n==8?v:v&((UINT64_C(1)<<(8*n))-1));
 }
-struct XrThread {OSThread thread;void *stack;XrThreadEntry entry;void *arg;};
+/* Native PPC stack is separate from the guest RAM allocation. These
+ * redzones are canaries, not hardware-protected virtual pages. */
+#define HOST_STACK_REDZONE (64u*1024u)
+#define HOST_STACK_CANARY 0xa7u
+struct XrThread {OSThread thread;uint8_t *allocation,*stack;size_t stack_bytes;XrThreadEntry entry;void *arg;};
+static bool host_redzones_ok(const XrThread *t){
+    for(size_t i=0;i<HOST_STACK_REDZONE;i++)
+        if(t->allocation[i]!=HOST_STACK_CANARY||t->stack[t->stack_bytes+i]!=HOST_STACK_CANARY)return false;
+    return true;
+}
 static int thread_entry(int argc,void *argv){(void)argc;XrThread *t=argv;return t->entry(t->arg);}
 XrThread *xr_thread_start_affinity(XrThreadEntry fn,void *arg,size_t n,int priority,uint32_t affinity){
     if(!fn||n<32768||n>8u*1024u*1024u||priority<0||priority>31||!affinity||(affinity&~OS_THREAD_ATTRIB_AFFINITY_ANY))return NULL;
     n=(n+31)&~(size_t)31;XrThread *t=MEMAllocFromDefaultHeapEx(sizeof *t,32);if(!t)return NULL;memset(t,0,sizeof *t);
-    t->stack=MEMAllocFromDefaultHeapEx((uint32_t)n,32);if(!t->stack){MEMFreeToDefaultHeap(t);return NULL;}t->entry=fn;t->arg=arg;
-    if(!OSCreateThread(&t->thread,thread_entry,0,t,(uint8_t *)t->stack+n,(uint32_t)n,priority,affinity)){MEMFreeToDefaultHeap(t->stack);MEMFreeToDefaultHeap(t);return NULL;}
+    t->allocation=MEMAllocFromDefaultHeapEx((uint32_t)n+2*HOST_STACK_REDZONE,32);if(!t->allocation){MEMFreeToDefaultHeap(t);return NULL;}
+    t->stack=t->allocation+HOST_STACK_REDZONE;t->stack_bytes=n;t->entry=fn;t->arg=arg;
+    memset(t->allocation,HOST_STACK_CANARY,HOST_STACK_REDZONE);memset(t->stack+n,HOST_STACK_CANARY,HOST_STACK_REDZONE);
+    if(!OSCreateThread(&t->thread,thread_entry,0,t,t->stack+n,(uint32_t)n,priority,affinity)){MEMFreeToDefaultHeap(t->allocation);MEMFreeToDefaultHeap(t);return NULL;}
     OSResumeThread(&t->thread);return t;
 }
 XrThread *xr_thread_start(XrThreadEntry fn,void *arg,size_t n,int priority){
     return xr_thread_start_affinity(fn,arg,n,priority,OS_THREAD_ATTRIB_AFFINITY_ANY);
 }
-bool xr_thread_join(XrThread **tp,int *result){if(!tp||!*tp)return false;XrThread *t=*tp;if(OSGetCurrentThread()==&t->thread)return false;int code;if(!OSJoinThread(&t->thread,&code))return false;if(result)*result=code;MEMFreeToDefaultHeap(t->stack);MEMFreeToDefaultHeap(t);*tp=NULL;return true;}
+bool xr_thread_join(XrThread **tp,int *result){if(!tp||!*tp)return false;XrThread *t=*tp;if(OSGetCurrentThread()==&t->thread)return false;int code;if(!OSJoinThread(&t->thread,&code))return false;
+    if(!host_redzones_ok(t)){xr_telemetry_note("telemetry=host_stack_redzone_corrupt");abort();}
+    if(result)*result=code;
+    MEMFreeToDefaultHeap(t->allocation);MEMFreeToDefaultHeap(t);*tp=NULL;return true;}
 void xr_mutex_init(OSMutex *m){OSInitMutex(m);}void xr_mutex_lock(OSMutex *m){OSLockMutex(m);}void xr_mutex_unlock(OSMutex *m){OSUnlockMutex(m);}
 uint64_t xr_monotonic_ns(void){uint64_t t=(uint64_t)OSGetSystemTime(),hz=OSTimerClockSpeed;return (t/hz)*UINT64_C(1000000000)+(t%hz)*UINT64_C(1000000000)/hz;}
 void xr_sleep_ns(uint64_t ns){if(!ns)return;uint64_t hz=OSTimerClockSpeed;while(ns){uint64_t chunk=ns>UINT64_C(1000000000)?UINT64_C(1000000000):ns;uint64_t ticks=(chunk*hz+999999999)/1000000000;OSSleepTicks((OSTime)ticks);ns-=chunk;}}

@@ -799,7 +799,9 @@ NV2AState *nv2a_init_standalone(uint8_t *vram_ptr, uint32_t vram_size,
 /* Register-model port. PRAMIN is native private byte storage, not a guest VA. */
 NV2AState *xr_nv2a_create(XrMemory *mem){
     if(!mem||g_nv2a)return NULL;
-    uint8_t *vram=xr_ram_span(mem,0,XR_RAM_BYTES);if(!vram)return NULL;
+    /* Register backing storage, not a guest DMA span. Individual DMA
+     * mappings above still use xr_ram_span and reject guard pages. */
+    uint8_t *vram=mem->ram;if(!vram)return NULL;
     uint8_t *ramin=calloc(1,1024*1024);if(!ramin)return NULL;
     NV2AState *d=nv2a_init_standalone(vram,XR_RAM_BYTES,ramin,1024*1024);
     if(!d){free(ramin);return NULL;}d->guest_memory=mem;return d;

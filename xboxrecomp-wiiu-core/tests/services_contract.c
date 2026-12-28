@@ -52,6 +52,9 @@ static void system_worker(void){
         MEM32(dst+20)=xr_nt_wait(nt,MEM32(dst+24),&poll);
     }
     if(value==0x12345678){
+        XrGuestThread *t=xr_recomp_current()->thread;
+        bool guarded=xr_pages_protection(t->pages,t->stack-4096)==1&&xr_pages_protection(t->pages,t->stack+t->stack_size)==1;
+        MEM32(dst+32)=guarded;
         MEM32(dst+24)=OSGetCoreId();MEM32(dst+28)=OSGetThreadAffinity(OSGetCurrentThread());
         PUSH32(g_esp,0x10203040);PUSH32(g_esp,0);
         xr_recomp_icall(0xfe000000u+258*4);
@@ -126,6 +129,8 @@ static void run(XrMemory *m,const char *root){
     CHECK(xr_recomp_set_mxcsr(0x3f80,0x1000)&&g_mxcsr==0x3f80);
     CHECK(!xr_recomp_set_mxcsr(0x10000,0x1001)&&g_mxcsr==0x3f80);
     uint32_t initial_sp=g_esp,code=99;
+    CHECK(xr_pages_protection(pages,t.stack-4096)==1&&xr_pages_protection(pages,t.stack+t.stack_size)==1);
+    g_esp=t.stack-4;CHECK(!xr_recomp_try_icall(0x11000));g_esp=t.stack+t.stack_size+4;CHECK(!xr_recomp_try_icall(0x11000));g_esp=initial_sp;
     CHECK(!xr_recomp_try_icall(XR_ENTRY_RETURN_SENTINEL));
     CHECK(xr_recomp_run_entry(0x11038,NULL,0,&code)&&code==0&&g_esp==initial_sp);
     CHECK(!xr_recomp_run_entry(0x1103c,NULL,0,&code)&&g_esp==initial_sp);
@@ -200,7 +205,7 @@ static void run(XrMemory *m,const char *root){
     int64_t second=-10000000;
     CHECK(xr_nt_wait(nt,child,&second)==0);
     CHECK(MEM32(0x7300)==0x12345678&&MEM32(0x7304)!=t.fs&&MEM32(0x7308)!=t.kthread&&MEM32(0x7310)==0);
-    CHECK(MEM32(0x7318)==2&&MEM32(0x731c)==OS_THREAD_ATTRIB_AFFINITY_CPU2);
+    CHECK(MEM32(0x7318)==2&&MEM32(0x731c)==OS_THREAD_ATTRIB_AFFINITY_CPU2&&MEM32(0x7320)==1);
     uint32_t childobj=0;CHECK(xr_nt_reference_object(nt,m,child,xr_kernel_data_type(m,259),&childobj)==0&&MEM32(childobj+4)==1);
     CHECK(xr_nt_close(nt,child)==0&&xr_nt_dereference_object(nt,m,childobj)==0);
     args[6]=0xabcdef;args[5]=0x7340;

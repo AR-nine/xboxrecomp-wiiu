@@ -12,8 +12,8 @@ XrGuestThread *xr_guest_current(OSThreadSpecificID s){return valid_slot(s)?OSGet
 static bool init_thread(XrGuestThread *t,XrMemory *m,XrGuestPages *pages,uint32_t stack_bytes,uint32_t src,uint32_t bytes,uint32_t zeros,bool xbe){
     if(!t||t->fs||!m||!pages||bytes>65536||zeros>65536-bytes||stack_bytes<32768||stack_bytes>8*1024*1024||bytes+zeros>stack_bytes-16384)return false;
     void *from=bytes?xr_ram_span(m,src,bytes):NULL;if(bytes&&(!src||!from))return false;
-    uint32_t stack=0,actual=0,pcr=0;if(!xr_pages_alloc(pages,0,stack_bytes,4096,false,&stack,&actual))return false;
-    if(!xr_pages_alloc(pages,0,4096,4096,false,&pcr,NULL)){xr_pages_free(pages,stack,false);return false;}
+    uint32_t stack=0,actual=0,pcr=0;if(!xr_pages_alloc_guest_stack(pages,stack_bytes,&stack,&actual))return false;
+    if(!xr_pages_alloc(pages,0,4096,4096,false,&pcr,NULL)){xr_pages_free_guest_stack(pages,stack,actual);return false;}
     uint32_t top=stack+actual,tls=top-(((bytes+zeros+15)&~15u)+(xbe?4:0)),prcb=pcr+0x400,kthread=pcr+0x800;
     if(bytes)memmove(xr_ram_span(m,tls,bytes),from,bytes);
     memset(t,0,sizeof *t);t->memory=m;t->pages=pages;t->stack=stack;t->stack_size=actual;t->fs=t->pcr=pcr;t->prcb=prcb;t->kthread=kthread;t->tls=tls;t->frame.esp=tls;t->eflags=0x202;t->tls_source=src;t->tls_bytes=bytes;t->tls_zero=zeros;t->tls_xbe=xbe;
@@ -32,7 +32,7 @@ bool xr_thread_guest_init_tls_directory(XrGuestThread *t,XrMemory *m,XrGuestPage
     if(!xr_guest_store(m,(uint32_t)d[2],4,0)){xr_thread_guest_destroy(t);return false;}
     return true;
 }
-void xr_thread_guest_destroy(XrGuestThread *t){if(t&&t->fs){xr_pages_free(t->pages,t->pcr,false);xr_pages_free(t->pages,t->stack,false);memset(t,0,sizeof *t);}}
+void xr_thread_guest_destroy(XrGuestThread *t){if(t&&t->fs){xr_pages_free(t->pages,t->pcr,false);xr_pages_free_guest_stack(t->pages,t->stack,t->stack_size);memset(t,0,sizeof *t);}}
 static bool fs_ok(XrGuestThread *t,uint32_t o,unsigned n){return t&&t->fs&&(n==1||n==2||n==4||n==8)&&o<=0x400-n;}
 bool xr_fs_load(XrGuestThread *t,uint32_t o,unsigned n,uint64_t *v){return fs_ok(t,o,n)&&xr_guest_load(t->memory,t->fs+o,n,v);}
 bool xr_fs_store(XrGuestThread *t,uint32_t o,unsigned n,uint64_t v){return fs_ok(t,o,n)&&xr_guest_store(t->memory,t->fs+o,n,v);}

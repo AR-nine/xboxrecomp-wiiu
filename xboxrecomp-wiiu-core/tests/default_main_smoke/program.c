@@ -55,6 +55,22 @@ static bool entry(XrGuestThread *thread,void *unused){
     uint32_t create[]={0x12068,0x80000000,0x12050,0x12060,0,0,1,1,0x20};
     for(unsigned i=9;i;i--){PUSH32(g_esp,create[i-1]);}PUSH32(g_esp,0x11004);
     RECOMP_ICALL(0xfe000000u+190*4);if(g_eax!=XR_NT_NAME_NOT_FOUND)return false;
+    /* Open the virtual raw device, then repeat a thunk more than the old
+     * first-occurrence limit. No production image is used. */
+    const char disk[]="\\Device\\Harddisk0\\partition0";
+    memcpy(XBOX_PTR_BYTES(0x12020,sizeof disk),disk,sizeof disk);
+    MEM16(0x12040)=sizeof disk-1;MEM16(0x12042)=sizeof disk;
+    args[1]=0x80100000;args[4]=3;args[5]=0x10;
+    for(unsigned i=6;i;i--){PUSH32(g_esp,args[i-1]);}PUSH32(g_esp,0x11004);
+    RECOMP_ICALL(0xfe000000u+202*4);if(g_eax)return false;
+    uint32_t h=MEM32(0x12068);
+    MEM32(0x12080)=0x800;MEM32(0x12084)=0;
+    uint32_t read_args[]={h,0,0,0,0x12060,0x12200,512,0x12080};
+    for(unsigned i=8;i;i--){PUSH32(g_esp,read_args[i-1]);}PUSH32(g_esp,0x11004);
+    RECOMP_ICALL(0xfe000000u+219*4);
+    if(g_eax||MEM32(0x12060)||MEM32(0x12064)!=512||memcmp(XBOX_PTR_BYTES(0x12200,16),"****PARTINFO****",16))return false;
+    PUSH32(g_esp,h);PUSH32(g_esp,0x11004);RECOMP_ICALL(0xfe000000u+187*4);if(g_eax)return false;
+    for(unsigned i=0;i<25;i++){PUSH32(g_esp,0x11004);RECOMP_ICALL(0xfe000000u+127*4);}
     for(unsigned i=0;i<2;i++)recomp_unimpl("synthetic telemetry probe",0x11020);
     uint32_t dma=0;if(!xr_pages_alloc(thread->pages,0,4096,4096,false,&dma,NULL))return false;
     const uint32_t commands[]={

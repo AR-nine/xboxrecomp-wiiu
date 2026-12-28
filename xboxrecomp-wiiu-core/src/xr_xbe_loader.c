@@ -49,7 +49,7 @@ XrXbeStatus xr_xbe_load(FILE *f,XrMemory *mem,XrXbeImage *out,XrXbeDiagnostic *d
        !inside(table,count*SH_SIZE,BASE,h)||le(header+XBE_NONKERNEL_IMPORT_OFFSET))return result(d,XR_XBE_HEADER,0);
     uint32_t arena=(BASE+size+4095)&~4095u;
     uint32_t stack=le(header+0x130);if(stack<65536)stack=65536;
-    if(stack>8u*1024u*1024u||arena>=XR_KERNEL_DATA_BASE||XR_KERNEL_DATA_BASE-arena<((stack+4095)&~4095u)+4096u)return result(d,XR_XBE_NOMEM,arena);
+    if(stack>8u*1024u*1024u||arena>=XR_KERNEL_DATA_BASE||XR_KERNEL_DATA_BASE-arena<((stack+4095)&~4095u)+3*4096u)return result(d,XR_XBE_NOMEM,arena);
     uint8_t *stage=calloc(1,size);Section *sections=calloc(count,sizeof *sections);
     XrXbeStatus st=XR_XBE_OK;uint32_t detail=0;XrXbeImage x={0};bool copied=false;
     if(!stage||!sections){st=XR_XBE_NOMEM;goto done;}

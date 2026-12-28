@@ -494,7 +494,9 @@ XrNtStatus xr_nt_create_file_shared_ex(XrNt *nt,const char *guest,unsigned acces
         *information=disp==XR_FILE_SUPERSEDE?XR_FILE_SUPERSEDED:
                      truncate?XR_FILE_OVERWRITTEN:created?XR_FILE_CREATED:XR_FILE_OPENED;
     }
-    OSUnlockMutex(&nt->lock);return XR_NT_OK;
+    OSUnlockMutex(&nt->lock);
+    if(mount.partition0)xr_telemetry_partition0_opened();
+    return XR_NT_OK;
 failed:
     if(fd>=0)close(fd);
     if(created)unlink(path); /* only the newly created leaf, never old data */
