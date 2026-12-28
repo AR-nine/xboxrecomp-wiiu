@@ -45,6 +45,8 @@ bool xr_memory_access(XrMemory *m,uint32_t address,size_t bytes,unsigned access)
 typedef struct XrThread XrThread;
 typedef int (*XrThreadEntry)(void *);
 XrThread *xr_thread_start(XrThreadEntry entry,void *arg,size_t stack_bytes,int priority);
+/* Joinable thread with an explicit nonempty CafeOS CPU affinity mask. */
+XrThread *xr_thread_start_affinity(XrThreadEntry entry,void *arg,size_t stack_bytes,int priority,uint32_t affinity);
 bool xr_thread_join(XrThread **thread,int *result);
 void xr_mutex_init(OSMutex *m);void xr_mutex_lock(OSMutex *m);void xr_mutex_unlock(OSMutex *m);
 uint64_t xr_monotonic_ns(void);void xr_sleep_ns(uint64_t ns);

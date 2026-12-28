@@ -18,10 +18,11 @@ typedef struct {
 static Telemetry s;
 static OSMutex lock;
 static atomic_bool enabled;
+static _Atomic uint32_t last_guest_va;
 bool xr_telemetry_active(void){return atomic_load_explicit(&enabled,memory_order_acquire);}
 bool xr_telemetry_begin(FILE *log){
     if(!log||xr_telemetry_active())return false;
-    memset(&s,0,sizeof s);OSInitMutex(&lock);s.log=log;s.start=xr_monotonic_ns();s.last_beat=s.start;
+    memset(&s,0,sizeof s);atomic_store_explicit(&last_guest_va,0,memory_order_relaxed);OSInitMutex(&lock);s.log=log;s.start=xr_monotonic_ns();s.last_beat=s.start;
     atomic_store_explicit(&enabled,true,memory_order_release);return true;
 }
 void xr_telemetry_end(void){
@@ -62,6 +63,9 @@ static uint64_t path_key(unsigned ordinal,const char *path){
 void xr_telemetry_icall(uint32_t a){
     if(!xr_telemetry_active())return;
     OSLockMutex(&lock);if(first(ICALL,a))line("telemetry=icall target=%08" PRIx32,a);OSUnlockMutex(&lock);
+}
+void xr_telemetry_guest_target(uint32_t va){
+    if(xr_telemetry_active())atomic_store_explicit(&last_guest_va,va,memory_order_relaxed);
 }
 void xr_telemetry_kernel_begin(unsigned o){
     if(!xr_telemetry_active())return;
@@ -128,10 +132,10 @@ void xr_telemetry_heartbeat(uint64_t pcm,unsigned frames,unsigned presented,bool
     XrIcallTrace trace;xr_recomp_trace_snapshot(&trace);
     OSLockMutex(&lock);s.last_beat=now;
     uint32_t last=trace.count?trace.targets[(trace.index-1)&(ICALL_TRACE_SIZE-1)]:0;
-    fprintf(s.log,"telemetry=%s elapsed_ms=%" PRIu64 " guest_done=%u frames=%u presented=%u g_icall_count=%" PRIu64 " icall_last=%08" PRIx32
+    fprintf(s.log,"telemetry=%s elapsed_ms=%" PRIu64 " guest_done=%u frames=%u presented=%u g_icall_count=%" PRIu64 " icall_last=%08" PRIx32 " guest_last_va=%08" PRIx32
         " kernel_calls=%" PRIu64 " kernel_returns=%" PRIu64 " kernel_last=%u kernel_return_ordinal=%u kernel_dispatched=%u kernel_eax=%08" PRIx32
         " vfs_calls=%" PRIu64 " vfs_returns=%" PRIu64 " vfs_last=",final?"final":"heartbeat",(now-s.start)/1000000,(unsigned)done,frames,presented,
-        trace.count,last,s.kernel_calls,s.kernel_returns,s.kernel_last,s.kernel_return,(unsigned)s.dispatched,s.eax,s.vfs_calls,s.vfs_returns);
+        trace.count,last,atomic_load_explicit(&last_guest_va,memory_order_relaxed),s.kernel_calls,s.kernel_returns,s.kernel_last,s.kernel_return,(unsigned)s.dispatched,s.eax,s.vfs_calls,s.vfs_returns);
     quote(s.vfs_path);fputs(" vfs_return_path=",s.log);quote(s.vfs_return_path);
     fprintf(s.log," vfs_status=%08" PRIx32 " unimpl_count=%" PRIu64 " unimpl_last=%08" PRIx32
         " nv2a_accepted=%" PRIu64 " nv2a_rejected=%" PRIu64 " nv2a_has_rejected=%u nv2a_first_rejected=%04" PRIx32

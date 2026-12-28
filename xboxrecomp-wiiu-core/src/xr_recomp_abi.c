@@ -252,7 +252,8 @@ uint32_t xr_recomp_system_thread_create(XrImports *r,const uint32_t *a){
                             xr_thread_guest_init(&j->guest,r->memory,r->pages,stack,parent->tls_source,parent->tls_bytes,zeros);
     if(!init){free(j);OSUnlockMutex(&g->lock);return XR_NT_NO_MEMORY;}
     j->key=j->guest.kthread;OSInitEvent(&j->ready,false,OS_EVENT_MODE_MANUAL);OSInitEvent(&j->go,false,OS_EVENT_MODE_MANUAL);
-    j->host=xr_thread_start(managed_worker,j,256*1024,16);
+    /* Guest-created workers must not consume the renderer's CPU1 either. */
+    j->host=xr_thread_start_affinity(managed_worker,j,256*1024,16,OS_THREAD_ATTRIB_AFFINITY_CPU2);
     if(!j->host){xr_thread_guest_destroy(&j->guest);free(j);OSUnlockMutex(&g->lock);return XR_NT_NO_MEMORY;}
     g->jobs[slot]=j;OSWaitEvent(&j->ready);
     XrHandle h=0;XrNtStatus st=j->attached?xr_nt_thread_open(r->nt,j->guest.kthread,&h):XR_NT_NO_MEMORY;

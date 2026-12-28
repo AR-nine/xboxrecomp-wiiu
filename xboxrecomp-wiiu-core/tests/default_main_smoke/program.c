@@ -3,17 +3,37 @@
 #include "recomp_types.h"
 #include "apu_xaudio2.h"
 #include <stdatomic.h>
+#include <coreinit/core.h>
+#include "xr_telemetry.h"
 /* Original contract fixture. No main, no generated game code, no game assets. */
 static atomic_uint samples,mode_checks;
+static atomic_bool wrong_main_core;
 static HalMode mode(void *unused){
     (void)unused;unsigned n=atomic_load(&samples);return n==1?HAL_TWO_PLAYER:HAL_SINGLE;
 }
 static void input(const HalInputSnapshot *snapshot,HalFramePlan plan,HalTouchEvent touch,void *unused){
     (void)snapshot;(void)unused;
+    if(OSGetCoreId()!=1||OSGetThreadAffinity(OSGetCurrentThread())!=OS_THREAD_ATTRIB_AFFINITY_CPU1)atomic_store(&wrong_main_core,true);
     unsigned n=atomic_fetch_add(&samples,1);
     if(n==1&&plan.tv_view==HAL_VIEW_PRIMARY&&plan.drc_view==HAL_VIEW_SECOND_PLAYER&&plan.player1==HAL_PAD_KPAD&&plan.player2==HAL_PAD_VPAD&&
        !plan.overlay&&!plan.overlay_touch&&!plan.auxiliary_view&&!touch.active)atomic_fetch_or(&mode_checks,1u);
     if(n>=2&&plan.drc_view==HAL_VIEW_AUXILIARY&&plan.overlay&&plan.overlay_touch&&plan.player1==HAL_PAD_VPAD)atomic_fetch_or(&mode_checks,2u);
+}
+/* A deliberately CPU-bound registered guest function, not a sleep loop.
+ * The last ICALL is a thunk; heartbeat must still show this guest VA. */
+static bool spin(XrGuestThread *thread,void *unused){
+    (void)thread;(void)unused;
+    if(OSGetCoreId()!=2||OSGetThreadAffinity(OSGetCurrentThread())!=OS_THREAD_ATTRIB_AFFINITY_CPU2)return false;
+    PUSH32(g_esp,0x11044);RECOMP_ICALL(0xfe000000u+127*4);
+    xr_telemetry_note("guest_spin=begin core=%u",OSGetCoreId());
+    unsigned before=atomic_load(&samples);
+    uint64_t start=xr_monotonic_ns();
+    while(!xr_default_stop_requested()&&xr_monotonic_ns()-start<UINT64_C(2300000000)){
+        atomic_signal_fence(memory_order_seq_cst);
+    }
+    unsigned advanced=atomic_load(&samples)-before;
+    xr_telemetry_note("guest_spin=end frames_advanced=%u",advanced);
+    g_esp+=4;return advanced>30&&!atomic_load(&wrong_main_core)&&!xr_default_stop_requested();
 }
 static bool entry(XrGuestThread *thread,void *unused){
     (void)unused;uint64_t token=0;
@@ -49,16 +69,16 @@ static bool entry(XrGuestThread *thread,void *unused){
     uint64_t start=xr_monotonic_ns();
     while(atomic_load(&mode_checks)!=3&&!xr_default_stop_requested()&&xr_monotonic_ns()-start<UINT64_C(2000000000))xr_sleep_ns(1000000);
     ok=ok&&atomic_load(&mode_checks)==3;
-    /* Leave enough time for a live heartbeat before normal RET. */
-    while(!xr_default_stop_requested()&&xr_monotonic_ns()-start<UINT64_C(1300000000))xr_sleep_ns(1000000);
+    PUSH32(g_esp,0x11004);
+    ok=ok&&xr_recomp_try_icall(0x11040);
     g_esp+=4;return ok;
 }
 static bool register_functions(const XrXbeImage *image,XrIcallTable *table){
-    return image->entry==0x11000&&xr_icall_add(table,0x11000,entry,NULL);
+    return image->entry==0x11000&&xr_icall_add(table,0x11000,entry,NULL)&&xr_icall_add(table,0x11040,spin,NULL);
 }
 const XrDefaultProgram xr_default_program={
     .app_relative="wiiu/apps/xr-default-smoke",
     .xbe_path="D:\\default.xbe",
-    .function_capacity=1,.viewport_width=640,.viewport_height=480,
+    .function_capacity=2,.viewport_width=640,.viewport_height=480,
     .register_functions=register_functions,.mode=mode,.input=input
 };

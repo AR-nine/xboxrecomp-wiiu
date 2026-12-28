@@ -452,6 +452,17 @@ static void partition0_tests(XrImports *r,const char *root){
     CHECK(xr_guest_store(m,0x5200,8,0x800));
     CHECK(h&&call(&tmp,219,8,(uint32_t[]){h,0,0,0,0x5000,0x5900,512,0x5200})==0&&load(m,0x5004,4)==512);
     CHECK(!memcmp(xr_ram_span(m,0x5900,16),"****PARTINFO****",16));
+    /* FilePositionInformation follows the actual descriptor offset. */
+    CHECK(call(&tmp,211,5,(uint32_t[]){h,0x5000,0x5100,8,14})==0&&load(m,0x5100,8)==0xa00);
+    CHECK(xr_guest_store(m,0x5900,8,UINT64_C(0xaaaaaaaaaaaaaaaa)));
+    CHECK(call(&tmp,219,8,(uint32_t[]){h,0,0,0,0x5000,0x5900,4,0})==0&&load(m,0x5000,4)==0&&load(m,0x5004,4)==4);
+    CHECK(load(m,0x5900,4)==0&&load(m,0x5904,4)==0xaaaaaaaa);
+    CHECK(call(&tmp,211,5,(uint32_t[]){h,0x5000,0x5100,8,14})==0&&load(m,0x5100,8)==0xa04);
+    /* Restore the table buffer for the entry checks below. */
+    CHECK(call(&tmp,219,8,(uint32_t[]){h,0,0,0,0x5000,0x5900,512,0x5200})==0&&load(m,0x5000,4)==0&&load(m,0x5004,4)==512);
+    const uint8_t *ios=xr_ram_span(m,0x5000,8);
+    CHECK(ios&&ios[0]==0&&ios[1]==0&&ios[2]==0&&ios[3]==0&&ios[4]==0&&ios[5]==2&&ios[6]==0&&ios[7]==0);
+
     const uint32_t starts[]={0x400,0x177400,0x2ee400,0x465400,0x55f400};
     const uint32_t sizes[]={0x177000,0x177000,0x177000,0xfa000,0x465400};
     for(unsigned i=0;i<5;i++){
@@ -460,10 +471,22 @@ static void partition0_tests(XrImports *r,const char *root){
     }
     CHECK(xr_guest_store(m,0x5200,8,0xf00)&&xr_memory_write(m,0x5800,"saved",5));
     CHECK(h&&call(&tmp,236,8,(uint32_t[]){h,0,0,0,0x5000,0x5800,5,0x5200})==0&&load(m,0x5004,4)==5);
+    CHECK(call(&tmp,211,5,(uint32_t[]){h,0x5000,0x5100,8,14})==0&&load(m,0x5100,8)==0xf05);
+    CHECK(xr_memory_write(m,0x5800,"!",1));
+    CHECK(call(&tmp,236,8,(uint32_t[]){h,0,0,0,0x5000,0x5800,1,0})==0&&load(m,0x5000,4)==0&&load(m,0x5004,4)==1);
+    CHECK(call(&tmp,211,5,(uint32_t[]){h,0x5000,0x5100,8,14})==0&&load(m,0x5100,8)==0xf06);
+
     CHECK(h&&xr_nt_flush_file(nt,h)==0&&xr_nt_close(nt,h)==0);
     h=open_native(&tmp,upper,0x80100000,0x60,0);
     CHECK(xr_guest_store(m,0x5200,8,0xf00));
     CHECK(h&&call(&tmp,219,8,(uint32_t[]){h,0,0,0,0x5000,0x5900,5,0x5200})==0&&load(m,0x5004,4)==5&&!memcmp(xr_ram_span(m,0x5900,5),"saved",5));
+    CHECK(call(&tmp,219,8,(uint32_t[]){h,0,0,0,0x5000,0x5900,1,0})==0&&load(m,0x5004,4)==1&&load(m,0x5900,1)=='!');
+    CHECK(call(&tmp,211,5,(uint32_t[]){h,0x5000,0x5100,8,14})==0&&load(m,0x5100,8)==0xf06);
+    /* Short reads succeed with the actual byte count, not requested size. */
+    CHECK(xr_guest_store(m,0x5200,8,4094)&&xr_guest_store(m,0x5900,4,0xaaaaaaaa));
+    CHECK(call(&tmp,219,8,(uint32_t[]){h,0,0,0,0x5000,0x5900,4,0x5200})==0&&load(m,0x5000,4)==0&&load(m,0x5004,4)==2&&load(m,0x5900,4)==0xaaaa0000);
+    CHECK(call(&tmp,211,5,(uint32_t[]){h,0x5000,0x5100,8,14})==0&&load(m,0x5100,8)==4096);
+    CHECK(call(&tmp,219,8,(uint32_t[]){h,0,0,0,0x5000,0x5900,4,0})==XR_NT_EOF&&load(m,0x5000,4)==XR_NT_EOF&&load(m,0x5004,4)==0);
     CHECK(h&&call(&tmp,236,8,(uint32_t[]){h,0,0,0,0x5000,0x5800,5,0x5200})==XR_NT_ACCESS_DENIED);
     CHECK(h&&xr_nt_close(nt,h)==0&&stat(host,&st)==0&&st.st_size==4096);
     /* Dollar is legal, but OPEN on missing leaves must not try mkdir/opendir. */
@@ -496,7 +519,7 @@ static void partition0_tests(XrImports *r,const char *root){
     const char *bad[]={"T:\\$u\\a:b","T:\\$u\\a*b","T:\\$u\\a?b","T:\\$u\\a<b","T:\\$u\\a>b","T:\\$u\\a|b"};
     for(unsigned i=0;i<sizeof bad/sizeof bad[0];i++)CHECK(xr_nt_path(nt,bad[i],alias,sizeof alias,false)==XR_NT_INVALID_PARAMETER);
     xr_nt_destroy(nt);CHECK(remove(host)==0&&rmdir(dirs[3])==0&&rmdir(dirs[1])==0&&rmdir(base)==0);
-    if(report)fprintf(report,"partition0_fixture=4096 bytes; LBA4 table; dollar_names; eeprom_0a\n");
+    if(report)fprintf(report,"partition0_fixture=4096 bytes; LBA4 table; dollar_names; eeprom_0a; sequential_io; short_read; eof\n");
 }
 static void page_tests(XrImports *r){
     XrMemory *m=r->memory;

@@ -9,6 +9,7 @@
 #include <whb/sdcard.h>
 #include <stdarg.h>
 #include <stdatomic.h>
+#include <coreinit/core.h>
 
 static atomic_bool stop_requested,guest_done;
 bool xr_default_stop_requested(void){return atomic_load_explicit(&stop_requested,memory_order_acquire);}
@@ -17,7 +18,7 @@ static int guest_run(void *arg){
     GuestJob *j=arg;CPUContext cpu={0};XrGuestThread *t=&j->image->initial_thread;
     int status=1;
     if(xr_recomp_attach(&cpu,t,j->imports,j->calls)){
-        xr_telemetry_note("guest_thread=attached guest_slot=10 cpu_slot=11 fs=%08x",t->fs);
+        xr_telemetry_note("guest_thread=attached guest_slot=10 cpu_slot=11 fs=%08x core=%u affinity=%x",t->fs,OSGetCoreId(),OSGetThreadAffinity(OSGetCurrentThread()));
         uint32_t exit_status=0;
         if(xr_recomp_run_entry(j->image->entry,NULL,0,&exit_status)){
             status=(int)exit_status;
@@ -63,6 +64,11 @@ int main(int argc,char **argv){
     if(!relative(p->app_relative)||!join_path(root,sizeof root,sd,p->app_relative)||!join_path(log_path,sizeof log_path,root,"xr-default-main.log"))goto cleanup;
     log=fopen(log_path,"w");if(!log||!xr_telemetry_begin(log))goto cleanup;
     note(log,"sd=1 app=%s",root);
+    /* Reserve CPU1 for the owner of GX2, input/audio and heartbeat. */
+    if(!OSSetThreadAffinity(OSGetCurrentThread(),OS_THREAD_ATTRIB_AFFINITY_CPU1)){
+        note(log,"error=main_affinity");goto cleanup;
+    }
+    note(log,"main_thread=ready core=%u affinity=%x",OSGetCoreId(),OSGetThreadAffinity(OSGetCurrentThread()));
     if(!p->register_functions||!p->function_capacity||!p->xbe_path||!p->viewport_width||!p->viewport_height){note(log,"error=program_contract");goto cleanup;}
     nt=xr_nt_create_app_mounts(root);
     if(!nt||xr_nt_path(nt,p->xbe_path,path,sizeof path,false)!=XR_NT_OK){note(log,"error=vfs");goto cleanup;}
@@ -96,7 +102,7 @@ int main(int argc,char **argv){
     xr_memory_bind(&memory,xr_nv2a_bus(gpu),(XrMmioDevice){0});
     note(log,"gx2=1 input=1 ax=1 nv2a_subset=1");
     XrImports imports={&memory,nt,image.pages};GuestJob job={&image,&imports,calls};
-    worker=xr_thread_start(guest_run,&job,512*1024,16);
+    worker=xr_thread_start_affinity(guest_run,&job,512*1024,16,OS_THREAD_ATTRIB_AFFINITY_CPU2);
     if(!worker){note(log,"error=thread_create");goto cleanup;}
     note(log,"guest_thread=started");HalDisplayState state=hal_display_init();uint64_t next_beat=xr_monotonic_ns()+UINT64_C(1000000000);
     for(;;){

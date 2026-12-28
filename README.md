@@ -209,3 +209,10 @@ NAME_NOT_FOUND, and the virtual EEPROM profile includes 0x0A.
 Cemu 2.6 independent regression: **4756/4756** (3743 kernel-data checks).
 See the core README for the virtual image and compatibility limits.
 The independent default-main smoke reached guest_thread=started and exit=0.
+
+Default-main now pins its owner to CPU1 and guest workers to CPU2.
+Heartbeat/final include guest_last_va, separately from the thunk-capable
+ICALL trace. Partition0 sequential IO, exact counts, file position and
+EOF were verified. Cemu 2.6 regression: **4885/4885**; the synthetic
+2.3-second busy-loop smoke kept the owner running at about 60 FPS and
+exited normally. See the core README for diagnostic limitations.

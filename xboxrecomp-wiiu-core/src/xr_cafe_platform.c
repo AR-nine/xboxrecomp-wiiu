@@ -77,12 +77,15 @@ bool xr_guest_store(XrMemory *m,uint32_t a,unsigned n,uint64_t v){
 }
 struct XrThread {OSThread thread;void *stack;XrThreadEntry entry;void *arg;};
 static int thread_entry(int argc,void *argv){(void)argc;XrThread *t=argv;return t->entry(t->arg);}
-XrThread *xr_thread_start(XrThreadEntry fn,void *arg,size_t n,int priority){
-    if(!fn||n<32768||n>8u*1024u*1024u||priority<0||priority>31)return NULL;
+XrThread *xr_thread_start_affinity(XrThreadEntry fn,void *arg,size_t n,int priority,uint32_t affinity){
+    if(!fn||n<32768||n>8u*1024u*1024u||priority<0||priority>31||!affinity||(affinity&~OS_THREAD_ATTRIB_AFFINITY_ANY))return NULL;
     n=(n+31)&~(size_t)31;XrThread *t=MEMAllocFromDefaultHeapEx(sizeof *t,32);if(!t)return NULL;memset(t,0,sizeof *t);
     t->stack=MEMAllocFromDefaultHeapEx((uint32_t)n,32);if(!t->stack){MEMFreeToDefaultHeap(t);return NULL;}t->entry=fn;t->arg=arg;
-    if(!OSCreateThread(&t->thread,thread_entry,0,t,(uint8_t *)t->stack+n,(uint32_t)n,priority,OS_THREAD_ATTRIB_AFFINITY_ANY)){MEMFreeToDefaultHeap(t->stack);MEMFreeToDefaultHeap(t);return NULL;}
+    if(!OSCreateThread(&t->thread,thread_entry,0,t,(uint8_t *)t->stack+n,(uint32_t)n,priority,affinity)){MEMFreeToDefaultHeap(t->stack);MEMFreeToDefaultHeap(t);return NULL;}
     OSResumeThread(&t->thread);return t;
+}
+XrThread *xr_thread_start(XrThreadEntry fn,void *arg,size_t n,int priority){
+    return xr_thread_start_affinity(fn,arg,n,priority,OS_THREAD_ATTRIB_AFFINITY_ANY);
 }
 bool xr_thread_join(XrThread **tp,int *result){if(!tp||!*tp)return false;XrThread *t=*tp;if(OSGetCurrentThread()==&t->thread)return false;int code;if(!OSJoinThread(&t->thread,&code))return false;if(result)*result=code;MEMFreeToDefaultHeap(t->stack);MEMFreeToDefaultHeap(t);*tp=NULL;return true;}
 void xr_mutex_init(OSMutex *m){OSInitMutex(m);}void xr_mutex_lock(OSMutex *m){OSLockMutex(m);}void xr_mutex_unlock(OSMutex *m){OSUnlockMutex(m);}

@@ -5,6 +5,7 @@
 #include "xr_pb_exec.h"
 #include "xr_kernel_data.h"
 #include <coreinit/time.h>
+#include <coreinit/core.h>
 #include <whb/proc.h>
 #include <whb/sdcard.h>
 
@@ -51,6 +52,7 @@ static void system_worker(void){
         MEM32(dst+20)=xr_nt_wait(nt,MEM32(dst+24),&poll);
     }
     if(value==0x12345678){
+        MEM32(dst+24)=OSGetCoreId();MEM32(dst+28)=OSGetThreadAffinity(OSGetCurrentThread());
         PUSH32(g_esp,0x10203040);PUSH32(g_esp,0);
         xr_recomp_icall(0xfe000000u+258*4);
         MEM32(dst+16)=1; /* must never execute */
@@ -198,6 +200,7 @@ static void run(XrMemory *m,const char *root){
     int64_t second=-10000000;
     CHECK(xr_nt_wait(nt,child,&second)==0);
     CHECK(MEM32(0x7300)==0x12345678&&MEM32(0x7304)!=t.fs&&MEM32(0x7308)!=t.kthread&&MEM32(0x7310)==0);
+    CHECK(MEM32(0x7318)==2&&MEM32(0x731c)==OS_THREAD_ATTRIB_AFFINITY_CPU2);
     uint32_t childobj=0;CHECK(xr_nt_reference_object(nt,m,child,xr_kernel_data_type(m,259),&childobj)==0&&MEM32(childobj+4)==1);
     CHECK(xr_nt_close(nt,child)==0&&xr_nt_dereference_object(nt,m,childobj)==0);
     args[6]=0xabcdef;args[5]=0x7340;

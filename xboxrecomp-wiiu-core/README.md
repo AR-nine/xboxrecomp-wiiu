@@ -633,3 +633,34 @@ Cemu 2.6 independent regression: 4756/4756, including kernel data
 options, persisted writes and the table at LBA 4, missing dollar paths
 with and without an explicit file type and T: link, and EEPROM output.
 The independent default-main smoke reached guest_thread=started and exit=0.
+
+### Guest CPU affinity and last dispatched guest VA
+
+The default-main owner sets CPU1 affinity before initializing devices.
+The initial guest worker and managed PsCreateSystemThreadEx workers use
+CPU2 only; generic platform threads still default to AFFINITY_ANY.
+The startup log reports the actual owner and initial guest core and mask.
+CPU affinity isolates guest CPU-bound loops from owner CPU scheduling;
+it is not a guarantee against shared-mutex, device, or I/O stalls.
+
+Every successful guest target resolution (manual or native) atomically
+records its x86 VA before invoking it. Heartbeat/final lines include
+guest_last_va independently of icall_last, which still covers kernel
+thunks and rejected targets. The latest resolved VA is session-global
+and reset at telemetry begin; kernel thunks and return sentinels do not
+overwrite it. It is not a per-thread PC or a trace of directly translated
+C calls, local branches, or individual guest instructions.
+
+Partition0 uses the regular synchronous file path. The expanded
+contract verifies explicit-offset and sequential reads/writes, exact
+little-endian IO_STATUS_BLOCK bytes, FilePositionInformation after
+transfer, short reads, EOF, untouched bytes outside the actual transfer
+and persistent data on reopen. No change to the transfer implementation
+was necessary.
+
+Cemu 2.6 independent regression: 4885/4885 (kernel data 3871/3871,
+services 349/349, and all six other suites). The default-main smoke
+executed a 2.3-second non-yielding guest loop at VA 0x11040 on CPU2;
+CPU1 advanced 138 frames and wrote two live heartbeats with
+guest_last_va=00011040 and icall_last=fe0001fc. It exited normally.
+The services suite also checked actual CPU2 affinity of a managed child.

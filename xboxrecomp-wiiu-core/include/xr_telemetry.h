@@ -11,6 +11,8 @@ void xr_telemetry_end(void);
 bool xr_telemetry_active(void);
 void xr_telemetry_note(const char *format,...);
 void xr_telemetry_icall(uint32_t target);
+/* Resolved executable guest target, not a kernel thunk or return sentinel. */
+void xr_telemetry_guest_target(uint32_t va);
 void xr_telemetry_kernel_begin(unsigned ordinal);
 void xr_telemetry_kernel_end(unsigned ordinal,bool dispatched,uint32_t eax);
 typedef struct {uint32_t esp,ecx,edx,args[9],valid,vm_base,vm_size,vm_valid;} XrKernelArgs;

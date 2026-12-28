@@ -1,5 +1,6 @@
 #include "xr_icall.h"
 #include "xr_kernel_data.h"
+#include "xr_telemetry.h"
 #include <stdlib.h>
 #include <string.h>
 #define TOKEN UINT32_C(0xfe000000)
@@ -53,6 +54,7 @@ bool xr_thunks_bind(XrMemory *m,uint32_t a,unsigned count){if(!a||!count||count>
 bool xr_icall(XrIcallTable *t,XrImports *r,XrGuestThread *thread,uint32_t target){if(!thread||!r||thread->memory!=r->memory)return false;
     if(target>=TOKEN&&target<TOKEN_END&&!(target&3))return xr_import_dispatch_ecx(r,(target-TOKEN)/4,&thread->frame,thread->ecx);
     Entry *e=find(t,target);if(!e||!xr_memory_access(thread->memory,target,1,XR_ACCESS_EXECUTE))return false;
+    xr_telemetry_guest_target(target); /* before entering potentially nonreturning guest code */
     if(e->manual){e->manual();return true;}
     return e->fn(thread,e->context);
 }
