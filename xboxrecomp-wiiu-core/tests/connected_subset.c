@@ -119,9 +119,18 @@ static void render_test(void){
             CHECK(s.linear_format==fmt&&s.linear_samples==1&&s.linear_nonblack==1&&s.linear_zero_alpha==1&&s.linear_opaque==(i!=0));
             CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
         }
+        /* P8 Morton indices with a 32-entry palette, independent synthetic image. */
+        CHECK(xr_guest_store(&mem,0x8c00,4,0x01000100));
+        CHECK(xr_guest_store(&mem,0x8d00,4,0xff0000ff)&&xr_guest_store(&mem,0x8d04,4,0xff00ff00));
+        pos=0x4000;cmd(0x1b00,0x8c00);cmd(0x1b04,(1u<<24)|(1u<<20)|0x0b00);cmd(0x1b20,0x8d0c);
+        cmd(0x17fc,8);push(0x40000000u|(20u<<18)|0x1818);
+        for(unsigned j=0;j<4;j++){push(word((j==0||j==3)?60.f:540.f));push(word(j<2?60.f:400.f));push(0xffffffff);push(word((j==0||j==3)?0.f:1.f));push(word(j<2?0.f:1.f));}
+        cmd(0x17fc,0);cmd(0x12c,0);cmd(0x130,0);
+        CHECK(run());s=hal_xr_nv2a_stats();CHECK(s.accepted==11&&s.frames==11&&!s.rejected);
+        CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
         pos=0x4000;cmd(0x1e94,6);cmd(0x1ea0,135);CHECK(run()&&!xr_pb_faulted());
         pos=0x4000;cmd(0x17fc,5);cmd(0x1810,0x02000000);cmd(0x17fc,0);CHECK(!run()&&xr_pb_faulted());
-        CHECK(hal_xr_nv2a_stats().frames==10&&hal_xr_nv2a_stats().draws_presented==10);
+        CHECK(hal_xr_nv2a_stats().frames==11&&hal_xr_nv2a_stats().draws_presented==11);
         s=hal_xr_nv2a_stats();CHECK(s.probe_attempts>0&&s.probe_attempts<=4);if(report)fprintf(report,"probe_readable=%u probe_samples=%u probe_changed=%u probe_nonblack=%u probe_nonuniform=%u probe_hash=%08x\n",s.probe_ok,s.probe.samples,s.probe.changed,s.probe.nonblack,s.probe.nonuniform,s.probe.hash);
         /* Synthetic YUY2: two rows, padded stride; base and offset distinct.
          * 0x8900 is BASE0, 0x8700 is the hardware buffer doorbell. */

@@ -69,8 +69,24 @@ static bool clamp_mode(unsigned mode,GX2TexClampMode *out){
     switch(mode){case 1:*out=GX2_TEX_CLAMP_MODE_WRAP;return true;case 2:*out=GX2_TEX_CLAMP_MODE_MIRROR;return true;case 3:*out=GX2_TEX_CLAMP_MODE_CLAMP;return true;default:return false;}
 }
 static bool texture(Cmd *c,const Texture *t,bool opaque){
-    HalTexFormat fmt;bool morton=false;switch(t->color){case 0x06:fmt=HAL_TEX_BGRA8;morton=true;break;case 0x12:case 0x1e:fmt=HAL_TEX_BGRA8;break;case 0x0c:fmt=HAL_TEX_BC1;break;case 0x0e:fmt=HAL_TEX_BC2;break;case 0x0f:fmt=HAL_TEX_BC3;break;case 0x24:case 0x25:fmt=HAL_TEX_RGBA8;c->yuv=true;break;default:return false;}
+    HalTexFormat fmt;bool morton=false;switch(t->color){case 0x06:case 0x0b:fmt=HAL_TEX_BGRA8;morton=true;break;case 0x12:case 0x1e:fmt=HAL_TEX_BGRA8;break;case 0x0c:fmt=HAL_TEX_BC1;break;case 0x0e:fmt=HAL_TEX_BC2;break;case 0x0f:fmt=HAL_TEX_BC3;break;case 0x24:case 0x25:fmt=HAL_TEX_RGBA8;c->yuv=true;break;default:return false;}
     HalTexLayout lay;if(t->face_stride||!clamp_mode(t->addr_u,&c->clamp_u)||!clamp_mode(t->addr_v,&c->clamp_v)||nv2a_tex_filter_mip(t->filter)||nv2a_tex_signed_mask(t->filter)||!hal_tex_layout(fmt,t->width,t->height,&lay))return false;
+    if(t->color==0x0b){
+        /* P8 indices and expanded BGRA pixels have identical Morton order.
+         * Snapshot both allocations before handing the image to CPU1. */
+        size_t count=(size_t)t->width*t->height;
+        if(!count||count>BUDGET/4||count*4>BUDGET-a.build.bytes||!t->palette||!t->pal_len||t->pal_len>256)return false;
+        uint8_t pal[1024];uint8_t *indices=malloc(count);
+        c->tex=malloc(count*4);
+        if(!indices||!c->tex||!read_guest(t->palette,pal,t->pal_len*4)||!read_guest(t->offset,indices,count)){free(indices);return false;}
+        for(size_t i=0;i<count;i++){
+            uint8_t *dst=c->tex+4*i;
+            if(indices[i]<t->pal_len)memcpy(dst,pal+4*indices[i],4);
+            else{dst[0]=255;dst[1]=0;dst[2]=255;dst[3]=255;} /* upstream invalid-palette sentinel */
+        }free(indices);
+        c->mip=(HalTexMipLevel){{fmt,t->width,t->height,c->tex,count*4,0},true};
+        unsigned min=(t->filter>>16)&63,mag=(t->filter>>24)&15;c->filtered=min==2||min==4||min==6||mag==2;return true;
+    }
     if(c->yuv){
         /* Packed 4:2:2: each pair shares chroma, including an odd last pixel.
          * Snapshot a row before decoding; the decoder may rewrite guest RAM.

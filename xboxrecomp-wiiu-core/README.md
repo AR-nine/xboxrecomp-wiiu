@@ -1402,3 +1402,10 @@ not exclusive CPU costs. It is not required in the shipped generated code.
 Cemu 2.6: 7716/7716 checks across all eleven suites, including 37 additional
 scalar endian, alias, read-only/NOACCESS and cross-page checks. The original
 portable fixture was regenerated with the cached-context prologue.
+
+The optimized game bring-up exposed a previously unobserved P8 texture draw.
+The Kelvin subset now decodes palette base/length and validates the palette
+and index RAM ranges; the GX2 adapter snapshots the palette and Morton-ordered
+indices and expands them to Morton-ordered BGRA8. Invalid palette entries use
+the upstream diagnostic magenta value. A synthetic P8 draw reached GX2 in the
+connected contract. Cemu 2.6: 7721/7721 checks, all eleven suites.
