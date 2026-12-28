@@ -342,3 +342,30 @@ fault (VA 0xF2DD6000, size 4). No guest frame was presented; no PCM
 frames were submitted. There were 11 VFS opens (10 successful, one
 invalid path) and no observed successful optical-disc data-file opens.
 The runtime shut down with exit=1, not a native Cemu access violation.
+### Eight-iteration WC, device and kernel bring-up
+
+Cemu 2.6: **7320/7320** contract checks across eleven suites, up from
+7240. The 64 MiB WC aperture 0xF0000000 maps the same physical RAM and
+page permissions as 0x80000000; no host cache-mode or native tiling
+semantics are claimed. Runtime now initializes two disconnected OHCI
+root hubs, MCPX APU control registers and a bounded VP configuration
+subset. USB TD execution, APU voice playback and DSP execution remain
+unimplemented. Undocumented VP configuration words at 0x2A0–0x2B0
+are stored with explicit unmodeled-effect telemetry.
+
+The kernel accepts MEM_NOZERO as a hint (fresh pages remain zeroed),
+allows nested workers after natural root return, resolves the current
+thread pseudo-handle and imported object-type addresses, and handles
+the XDK DOS-device namespace root -3.
+
+The final game heartbeat at 6200 ms reported 18440 ICALLs, 1511 kernel
+calls, 12 VFS opens (11 successful and one missing optional update
+metadata file), 700 accepted NV2A methods, 8 completed pushbuffers,
+zero rejected NV2A methods, zero unimplemented instructions, 358
+host-loop frames, zero guest frames presented and zero PCM frames.
+The earlier WC and APU VP faults are gone. The next guarded fault is
+an AC97 MMIO read at 0xFEC0012C, guest VA 0x002FE478. A secondary
+guest worker remained active until the 10-second Cemu harness stop.
+Cemu reported OSExitThread holding mutexes; no GPU command-buffer
+error or native access violation was observed in the final log.
+No code generator changes were needed in this cycle.
