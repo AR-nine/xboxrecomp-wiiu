@@ -1379,3 +1379,26 @@ Cemu 2.6: 7670/7670 checks, all eleven suites.
 
 Guest EFLAGS.IF gates cooperative IRQ and DPC delivery; CLI defers pending levels, STI and POPFD re-evaluate them without executing privileged host instructions. CafeOS lifter and Python tests are provided in tools/recomp-cafeos.
 Cemu 2.6: 7679/7679 checks, all eleven suites.
+
+### Checked scalar RAM and cached CafeOS context
+
+Aligned 8/16/32/64-bit scalar accesses to the primary RAM, physical and WC
+apertures take a checked little-endian fast path. The current page protection
+byte is read atomically for every transaction, without a cached permission
+or MMIO mutex. Unaligned, cross-page, mirrored, MMIO, kernel-data and invalid
+accesses retain the original checked bus path, including low-VA NULL faults.
+The devkitPPC disassembly contains lhbrx/lwbrx/sthbrx/stwbrx. The optional
+CafeOS generated-context prologue binds CPUContext once per translated
+function; nested callbacks still use the same live register storage. This
+avoids repeating a host TLS lookup for each guest register access. Legacy
+callers and desktop generated code retain their original ABI. Bounded ICALL
+telemetry now skips the logging mutex after its unique-address budget is
+exhausted; partition0 full trace correctly re-arms logging. Counts and
+heartbeats remain available.
+
+An opt-in scope profiler (`xr_profile.h`) samples the first four invocations
+and then one in 64; scope times are inclusive elapsed monotonic durations,
+not exclusive CPU costs. It is not required in the shipped generated code.
+Cemu 2.6: 7716/7716 checks across all eleven suites, including 37 additional
+scalar endian, alias, read-only/NOACCESS and cross-page checks. The original
+portable fixture was regenerated with the cached-context prologue.

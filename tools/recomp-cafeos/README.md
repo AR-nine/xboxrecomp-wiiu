@@ -71,3 +71,14 @@ against the upstream checkout. CafeOS lowering changes guest EFLAGS.IF
 and calls the runtime after a compiler fence; desktop lowering is unchanged.
 STI is an immediate cooperative delivery boundary (no one-instruction x86
 interrupt shadow). Regenerate all affected C sources before relinking.
+
+### Cached CafeOS CPU context
+
+Apply cached-context.patch after memory-access.patch (and the other CafeOS
+patches). Run test_cached_context_codegen.py against the patched upstream.
+The split CafeOS chunks opt in to XR_RECOMP_CACHED_CONTEXT and insert
+XR_RECOMP_CONTEXT() at every translated function entry. The cached pointer
+is local to the current call; no global or CPU-affinity-based register cache
+is used. Stubs, dispatch and desktop output keep their prior ABI. Regenerate
+CafeOS sources after applying the patch. The original generated fixture
+passed in Cemu with the new prologue.

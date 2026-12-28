@@ -1,4 +1,5 @@
 #include "xr_cafe_platform.h"
+#include "xr_ram_scalar.h"
 #include "xr_ohci.h"
 #include "xr_nvnet.h"
 #include "xr_apu_mmio.h"
@@ -45,7 +46,34 @@ static bool control(XrMemory *m,XrOhci *o,unsigned address,const uint8_t setup[8
 int main(void){WHBProcInit();unsigned checks=0,fail=0;
 #define CHECK(x) do{checks++;if(!(x))fail++;}while(0)
     XrMemory m={0};bool ready=xr_memory_init(&m);CHECK(ready);
-    if(ready){uint64_t v=0;CHECK(((uintptr_t)m.ram&4095)==0);CHECK(xr_guest_load(&m,0,8,&v)&&v==0);CHECK(xr_guest_store(&m,3,8,UINT64_C(0x1122334455667788)));CHECK(xr_guest_load(&m,0x80000003,8,&v)&&v==UINT64_C(0x1122334455667788));uint8_t b[8];CHECK(xr_memory_read(&m,3,b,8)&&b[0]==0x88&&b[7]==0x11);CHECK(xr_guest_store(&m,XR_RAM_BYTES-2,4,0xaabbccdd));CHECK(xr_guest_load(&m,XR_RAM_BYTES-2,4,&v)&&v==0xaabbccdd);CHECK(xr_ram_span(&m,XR_RAM_BYTES-2,4)==NULL);CHECK(!xr_guest_load(&m,0x74000000,4,&v));CHECK(!xr_guest_load(&m,0xf3fffffe,4,&v)&&!xr_guest_load(&m,0xf4000000,1,&v)&&!xr_guest_load(&m,0xefffffff,1,&v));CHECK(!xr_guest_store(&m,XR_NV2A_BASE,4,1));xr_memory_bind(&m,(XrMmioDevice){&reg,rd,wr},(XrMmioDevice){&reg,rd,wr});CHECK(xr_guest_store(&m,XR_NV2A_BASE+0x100,4,0x12345678)&&reg.off==0x100);CHECK(xr_guest_load(&m,XR_NV2A_BASE+0x100,4,&v)&&v==0x12345678);CHECK(xr_guest_store(&m,XR_APU_BASE+4,4,0x9876)&&reg.off==4);CHECK(!xr_guest_store(&m,XR_APU_BASE+1,4,0));CHECK(!xr_guest_store(&m,0xfe880000,4,0));XrOhci *ohci=xr_ohci_create(&m);CHECK(ohci!=NULL);
+    if(ready){uint64_t v=0;CHECK(((uintptr_t)m.ram&4095)==0);CHECK(xr_guest_load(&m,0,8,&v)&&v==0);CHECK(xr_guest_store(&m,3,8,UINT64_C(0x1122334455667788)));CHECK(xr_guest_load(&m,0x80000003,8,&v)&&v==UINT64_C(0x1122334455667788));uint8_t b[8];CHECK(xr_memory_read(&m,3,b,8)&&b[0]==0x88&&b[7]==0x11);CHECK(xr_guest_store(&m,XR_RAM_BYTES-2,4,0xaabbccdd));CHECK(xr_guest_load(&m,XR_RAM_BYTES-2,4,&v)&&v==0xaabbccdd);CHECK(xr_ram_span(&m,XR_RAM_BYTES-2,4)==NULL);CHECK(!xr_guest_load(&m,0x74000000,4,&v));CHECK(!xr_guest_load(&m,0xf3fffffe,4,&v)&&!xr_guest_load(&m,0xf4000000,1,&v)&&!xr_guest_load(&m,0xefffffff,1,&v));CHECK(!xr_guest_store(&m,XR_NV2A_BASE,4,1));xr_memory_bind(&m,(XrMmioDevice){&reg,rd,wr},(XrMmioDevice){&reg,rd,wr});CHECK(xr_guest_store(&m,XR_NV2A_BASE+0x100,4,0x12345678)&&reg.off==0x100);CHECK(xr_guest_load(&m,XR_NV2A_BASE+0x100,4,&v)&&v==0x12345678);CHECK(xr_guest_store(&m,XR_APU_BASE+4,4,0x9876)&&reg.off==4);CHECK(!xr_guest_store(&m,XR_APU_BASE+1,4,0));CHECK(!xr_guest_store(&m,0xfe880000,4,0));/* Fast scalar and bus paths agree, and no fast span bypasses rights. */
+        const uint32_t a=0x10000;uint8_t *p=m.ram+a;
+        for(unsigned n=1;n<=8;n*=2){uint64_t x=UINT64_C(0x123456789abcdef0),mask=UINT64_MAX>>(64-8*n);
+            CHECK(xr_ram_scalar_ptr(&m,a,n,XR_ACCESS_WRITE)==p);
+            CHECK(xr_guest_store(&m,a,n,x));
+            CHECK(xr_guest_load(&m,0x80000000u+a,n,&v)&&v==(x&mask));
+            CHECK(xr_ram_scalar_read(p,n)==(x&mask));
+            CHECK(xr_ram_scalar_ptr(&m,0xf0000000u+a,n,XR_ACCESS_READ)==p);
+            uint8_t expected[8];for(unsigned k=0;k<n;k++)expected[k]=(uint8_t)(x>>(k*8));
+            CHECK(!memcmp(expected,p,n));
+        }
+        CHECK(!xr_ram_scalar_ptr(&m,a+1,4,XR_ACCESS_READ));
+        CHECK(!xr_ram_scalar_ptr(&m,XR_KERNEL_DATA_BASE,4,XR_ACCESS_READ));
+        CHECK(!xr_ram_scalar_ptr(&m,XR_NV2A_BASE,4,XR_ACCESS_READ));
+        CHECK(!xr_ram_scalar_ptr(&m,XR_MMIO_ALIAS_BASE,4,XR_ACCESS_READ));
+        CHECK(!xr_ram_scalar_ptr(&m,0x74000000,4,XR_ACCESS_READ));
+        for(unsigned k=0;k<2;k++){
+            __atomic_store_n(m.page_protect+(a>>12),k?1:2,__ATOMIC_RELEASE);
+            CHECK(!xr_ram_scalar_ptr(&m,a,4,XR_ACCESS_WRITE)&&!xr_guest_store(&m,0x80000000u+a,4,1));
+            CHECK((xr_ram_scalar_ptr(&m,a,4,XR_ACCESS_READ)!=NULL)==!k);
+            CHECK(xr_guest_load(&m,a,4,&v)==!k);
+        }
+        __atomic_store_n(m.page_protect+(a>>12),0,__ATOMIC_RELEASE);
+        __atomic_store_n(m.page_protect+(a>>12)+1,1,__ATOMIC_RELEASE);
+        CHECK(!xr_guest_store(&m,a+4094,4,0x12345678));
+        CHECK(!xr_guest_load(&m,a+4094,4,&v));
+        __atomic_store_n(m.page_protect+(a>>12)+1,0,__ATOMIC_RELEASE);
+        XrOhci *ohci=xr_ohci_create(&m);CHECK(ohci!=NULL);
         if(ohci){
             CHECK(xr_guest_load(&m,XR_OHCI0_BASE,4,&v)&&v==0x10);
             CHECK(xr_guest_load(&m,XR_OHCI1_BASE,1,&v)&&v==0x10);

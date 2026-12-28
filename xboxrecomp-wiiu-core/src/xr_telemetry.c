@@ -1,4 +1,5 @@
 #include "xr_telemetry.h"
+#include "xr_profile.h"
 #include "xr_recomp_diagnostics.h"
 #include <inttypes.h>
 #include <stdarg.h>
@@ -18,14 +19,33 @@ typedef struct {
 } Telemetry;
 static Telemetry s;
 static OSMutex lock;
-static atomic_bool enabled,full_trace;
+static atomic_bool enabled,full_trace,icall_quiet;
 static _Atomic uint32_t last_guest_va;
 enum { THREAD_TRACE_SLOTS=64 };
 static struct { _Atomic uint32_t thread,va,esp,calls; } thread_trace[THREAD_TRACE_SLOTS];
+enum { PROFILE_SLOTS=64 };
+static struct { _Atomic uint32_t va,calls;uint32_t samples;uint64_t ns; } profile[PROFILE_SLOTS];
+XrProfileScope xr_profile_enter(uint32_t va){
+    XrProfileScope scope={0};if(!va||!xr_telemetry_active())return scope;
+    for(unsigned i=0;i<PROFILE_SLOTS;i++){
+        unsigned slot=((va>>2)+i)&(PROFILE_SLOTS-1);
+        uint32_t key=atomic_load_explicit(&profile[slot].va,memory_order_relaxed);
+        if(!key&&!atomic_compare_exchange_strong(&profile[slot].va,&key,va)&&key!=va)continue;
+        if(key&&key!=va)continue;
+        uint32_t calls=atomic_fetch_add_explicit(&profile[slot].calls,1,memory_order_relaxed);
+        if(calls<4||!(calls&63)){scope.slot=slot;scope.sampled=1;scope.start=xr_monotonic_ns();}
+        return scope;
+    }return scope;
+}
+void xr_profile_leave(XrProfileScope *scope){
+    if(!scope->sampled||!xr_telemetry_active())return;
+    uint64_t elapsed=xr_monotonic_ns()-scope->start;
+    OSLockMutex(&lock);profile[scope->slot].samples++;profile[scope->slot].ns+=elapsed;OSUnlockMutex(&lock);
+}
 bool xr_telemetry_active(void){return atomic_load_explicit(&enabled,memory_order_acquire);}
 bool xr_telemetry_begin(FILE *log){
     if(!log||xr_telemetry_active())return false;
-    memset(&s,0,sizeof s);for(unsigned i=0;i<THREAD_TRACE_SLOTS;i++){atomic_store(&thread_trace[i].thread,0);atomic_store(&thread_trace[i].va,0);atomic_store(&thread_trace[i].esp,0);atomic_store(&thread_trace[i].calls,0);}atomic_store_explicit(&full_trace,false,memory_order_relaxed);atomic_store_explicit(&last_guest_va,0,memory_order_relaxed);OSInitMutex(&lock);s.log=log;s.start=xr_monotonic_ns();s.last_beat=s.start;
+    memset(&s,0,sizeof s);for(unsigned i=0;i<PROFILE_SLOTS;i++){atomic_store(&profile[i].va,0);atomic_store(&profile[i].calls,0);profile[i].samples=0;profile[i].ns=0;}for(unsigned i=0;i<THREAD_TRACE_SLOTS;i++){atomic_store(&thread_trace[i].thread,0);atomic_store(&thread_trace[i].va,0);atomic_store(&thread_trace[i].esp,0);atomic_store(&thread_trace[i].calls,0);}atomic_store_explicit(&full_trace,false,memory_order_relaxed);atomic_store_explicit(&icall_quiet,false,memory_order_relaxed);atomic_store_explicit(&last_guest_va,0,memory_order_relaxed);OSInitMutex(&lock);s.log=log;s.start=xr_monotonic_ns();s.last_beat=s.start;
     atomic_store_explicit(&enabled,true,memory_order_release);return true;
 }
 void xr_telemetry_end(void){
@@ -79,6 +99,7 @@ void xr_telemetry_partition0_opened(void){
     OSLockMutex(&lock);
     if(!s.trace_started){
         s.trace_started=true;s.trace_remaining=8192;
+        atomic_store_explicit(&icall_quiet,false,memory_order_release);
         memset(s.seen,0,DOORBELL*sizeof s.seen[0]);s.kernel_error_lines=0;
         atomic_store_explicit(&full_trace,true,memory_order_release);
         line("telemetry=trace_mode reason=partition0 mode=all_icall_kernel");
@@ -86,13 +107,14 @@ void xr_telemetry_partition0_opened(void){
     OSUnlockMutex(&lock);
 }
 void xr_telemetry_icall(uint32_t a,uint32_t esp,uint32_t kthread,uint32_t host_sp){
-    if(!xr_telemetry_active())return;
+    if(!xr_telemetry_active()||atomic_load_explicit(&icall_quiet,memory_order_acquire))return;
     OSLockMutex(&lock);if(xr_telemetry_full_trace()||first(ICALL,a))
         line("telemetry=icall target=%08" PRIx32 " esp=%08" PRIx32 " kthread=%08" PRIx32 " host_sp=%08" PRIx32,a,esp,kthread,host_sp);
     if(s.trace_remaining&&!--s.trace_remaining){
         atomic_store_explicit(&full_trace,false,memory_order_release);
         s.kernel_error_lines=0;line("telemetry=trace_mode reason=trace_budget mode=bounded");
     }
+    if(!s.trace_remaining&&s.seen[ICALL].count>=LIMIT)atomic_store_explicit(&icall_quiet,true,memory_order_release);
     OSUnlockMutex(&lock);
 }
 void xr_telemetry_guest_target(uint32_t va){
@@ -235,5 +257,7 @@ void xr_telemetry_heartbeat(uint64_t pcm,unsigned frames,unsigned presented,bool
         uint32_t calls=atomic_load_explicit(&thread_trace[i].calls,memory_order_acquire);
         if(calls)line("telemetry=thread_progress kthread=%08x va=%08x esp=%08x targets=%u",atomic_load(&thread_trace[i].thread),atomic_load(&thread_trace[i].va),atomic_load(&thread_trace[i].esp),calls);
     }
+    for(unsigned i=0;i<PROFILE_SLOTS;i++)if(profile[i].samples)
+        line("telemetry=profile va=%08x calls=%u samples=%u inclusive_ns=%" PRIu64,atomic_load(&profile[i].va),atomic_load(&profile[i].calls),profile[i].samples,profile[i].ns);
     OSUnlockMutex(&lock);
 }

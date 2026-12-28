@@ -1,0 +1,41 @@
+diff --git a/tools/recomp/translator.py b/tools/recomp/translator.py
+--- a/tools/recomp/translator.py
++++ b/tools/recomp/translator.py
+@@ -25,7 +25,7 @@
+ from .disasm import Disassembler
+ from .flag_fallbacks import FlagFallbacks
+ from .mmio_lower import lower_stmts as lower_mmio_stmts
+-from .cafeos_memory import lower_cafeos_memory
++from .cafeos_memory import lower_cafeos_memory, cache_cafeos_context
+ from .lifter import (Lifter, lift_basic_block, detect_seh_helpers,
+                      _RESULT_SNAPSHOT_SETTERS, _as_addr_set,
+                      detect_setjmp_helpers, _func_ident, _operand_width)
+@@ -3051,8 +3051,11 @@
+                 '#include <math.h>',
+                 "",
+             ]
++            if cafeos_tls:
++                c_lines.insert(c_lines.index("#define RECOMP_GENERATED_CODE") + 1,
++                               "#define XR_RECOMP_CACHED_CONTEXT 1")
+             for addr, name, code in chunk:
+-                c_lines.append(lower_cafeos_memory(code) if cafeos_tls else code)
++                c_lines.append(cache_cafeos_context(lower_cafeos_memory(code)) if cafeos_tls else code)
+
+             write_if_changed(c_path, "\n".join(c_lines))
+             generated_files.append(c_path)
+diff --git a/tools/recomp/cafeos_memory.py b/tools/recomp/cafeos_memory.py
+--- a/tools/recomp/cafeos_memory.py
++++ b/tools/recomp/cafeos_memory.py
+@@ -79,3 +79,12 @@
+         return ''.join(out)
+
+     return visit(0, len(tokens))
++
++
++def cache_cafeos_context(code):
++    """Bind the stable CafeOS CPUContext once per translated function."""
++    pattern = r"(?m)^(void [A-Za-z_]\w*\(void\)\s*\{)"
++    transformed, count = re.subn(pattern, r"\1\n    XR_RECOMP_CONTEXT();", code, count=1)
++    if count != 1:
++        raise ValueError("expected a translated void function body")
++    return transformed

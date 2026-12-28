@@ -4,6 +4,7 @@
 /* Generated-C ABI subset for devkitPPC GCC.
  * GCC reverse scalar storage order supplies real C lvalues for RAM only. */
 #include "xr_icall.h"
+#include "xr_ram_scalar.h"
 #include "xr_recomp_diagnostics.h"
 #include "xr_recomp_services.h"
 #include <stdlib.h>
@@ -48,14 +49,26 @@ void xr_recomp_store(uint32_t address,unsigned width,uint64_t value);
 void xr_recomp_direct_target(uint32_t address);
 void xr_recomp_rep_move(unsigned width);
 void xr_recomp_rep_store(unsigned width);
-#define MEM_READ8(a) ((uint8_t)xr_recomp_load((uint32_t)(a),1))
-#define MEM_READ16(a) ((uint16_t)xr_recomp_load((uint32_t)(a),2))
-#define MEM_READ32(a) ((uint32_t)xr_recomp_load((uint32_t)(a),4))
-#define MEM_READ64(a) xr_recomp_load((uint32_t)(a),8)
-#define MEM_WRITE8(a,v) xr_recomp_store((uint32_t)(a),1,(uint8_t)(v))
-#define MEM_WRITE16(a,v) xr_recomp_store((uint32_t)(a),2,(uint16_t)(v))
-#define MEM_WRITE32(a,v) xr_recomp_store((uint32_t)(a),4,(uint32_t)(v))
-#define MEM_WRITE64(a,v) xr_recomp_store((uint32_t)(a),8,(uint64_t)(v))
+/* The generated ABI keeps the low NULL page forbidden even for the fast path.
+ * Faults, unaligned/cross-page accesses, and devices use the original bus. */
+static inline uint64_t xr_recomp_fast_load_ctx(CPUContext *ctx,uint32_t a,unsigned n){
+    const uint8_t *p=a>=4096?xr_ram_scalar_ptr(ctx->thread->memory,a,n,XR_ACCESS_READ):NULL;
+    return p?xr_ram_scalar_read(p,n):xr_recomp_load(a,n);
+}
+static inline void xr_recomp_fast_store_ctx(CPUContext *ctx,uint32_t a,unsigned n,uint64_t v){
+    uint8_t *p=a>=4096?xr_ram_scalar_ptr(ctx->thread->memory,a,n,XR_ACCESS_WRITE):NULL;
+    if(p)xr_ram_scalar_write(p,n,v);else xr_recomp_store(a,n,v);
+}
+static inline uint64_t xr_recomp_fast_load(uint32_t a,unsigned n){return xr_recomp_fast_load_ctx(xr_recomp_current(),a,n);}
+static inline void xr_recomp_fast_store(uint32_t a,unsigned n,uint64_t v){xr_recomp_fast_store_ctx(xr_recomp_current(),a,n,v);}
+#define MEM_READ8(a) ((uint8_t)xr_recomp_fast_load((uint32_t)(a),1))
+#define MEM_READ16(a) ((uint16_t)xr_recomp_fast_load((uint32_t)(a),2))
+#define MEM_READ32(a) ((uint32_t)xr_recomp_fast_load((uint32_t)(a),4))
+#define MEM_READ64(a) xr_recomp_fast_load((uint32_t)(a),8)
+#define MEM_WRITE8(a,v) xr_recomp_fast_store((uint32_t)(a),1,(uint8_t)(v))
+#define MEM_WRITE16(a,v) xr_recomp_fast_store((uint32_t)(a),2,(uint16_t)(v))
+#define MEM_WRITE32(a,v) xr_recomp_fast_store((uint32_t)(a),4,(uint32_t)(v))
+#define MEM_WRITE64(a,v) xr_recomp_fast_store((uint32_t)(a),8,(uint64_t)(v))
 #define MEM_READS8(a) ((int8_t)MEM_READ8(a))
 #define MEM_READS16(a) ((int16_t)MEM_READ16(a))
 #define MEM_READS32(a) ((int32_t)MEM_READ32(a))
@@ -172,6 +185,42 @@ static inline void recomp_popfd(uint32_t v){
 #include "xr_recomp_math.h"
 #include "xr_recomp_intrinsics.h"
 #include "xr_recomp_atomic.h"
+/* Resolve members before the generated short register aliases are defined. */
+static inline uint32_t *xr_recomp_reg_ctx(CPUContext *ctx,unsigned reg){
+    XrGuestThread *t=ctx->thread;
+    switch(reg){case XR_REG_EAX:return &t->frame.eax;case XR_REG_ECX:return &t->ecx;case XR_REG_EDX:return &t->frame.edx;
+    case XR_REG_ESP:return &t->frame.esp;case XR_REG_EBX:return &t->ebx;case XR_REG_ESI:return &t->esi;
+    case XR_REG_EDI:return &t->edi;case XR_REG_EBP:return &t->ebp;case XR_REG_FS:return &t->fs;case XR_REG_EFLAGS:return &t->eflags;default:abort();}
+}
+#if defined(RECOMP_GENERATED_CODE) && defined(XR_RECOMP_CACHED_CONTEXT)
+/* Every opted-in function declares a thread-local context pointer at entry.
+ * The context object remains stable through nested calls and callbacks, even
+ * when registers are saved/restored or the CafeOS worker migrates. */
+#define XR_RECOMP_CONTEXT() CPUContext *const _xr_cpu __attribute__((unused))=(xr_recomp_current)()
+#define xr_recomp_current() (_xr_cpu)
+#define xr_recomp_fast_load(a,n) xr_recomp_fast_load_ctx(_xr_cpu,(a),(n))
+#define xr_recomp_fast_store(a,n,v) xr_recomp_fast_store_ctx(_xr_cpu,(a),(n),(v))
+#undef g_eax
+#define g_eax (*xr_recomp_reg_ctx(_xr_cpu,XR_REG_EAX))
+#undef g_ecx
+#define g_ecx (*xr_recomp_reg_ctx(_xr_cpu,XR_REG_ECX))
+#undef g_edx
+#define g_edx (*xr_recomp_reg_ctx(_xr_cpu,XR_REG_EDX))
+#undef g_esp
+#define g_esp (*xr_recomp_reg_ctx(_xr_cpu,XR_REG_ESP))
+#undef g_ebx
+#define g_ebx (*xr_recomp_reg_ctx(_xr_cpu,XR_REG_EBX))
+#undef g_esi
+#define g_esi (*xr_recomp_reg_ctx(_xr_cpu,XR_REG_ESI))
+#undef g_edi
+#define g_edi (*xr_recomp_reg_ctx(_xr_cpu,XR_REG_EDI))
+#undef g_ebp
+#define g_ebp (*xr_recomp_reg_ctx(_xr_cpu,XR_REG_EBP))
+#undef g_fs_base
+#define g_fs_base (*xr_recomp_reg_ctx(_xr_cpu,XR_REG_FS))
+#undef g_eflags
+#define g_eflags (*xr_recomp_reg_ctx(_xr_cpu,XR_REG_EFLAGS))
+#endif
 #ifdef RECOMP_GENERATED_CODE
 #define eax g_eax
 #define ecx g_ecx

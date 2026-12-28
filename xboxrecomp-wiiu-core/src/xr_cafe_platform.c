@@ -1,4 +1,5 @@
 #include "xr_cafe_platform.h"
+#include "xr_ram_scalar.h"
 #include "xr_kernel_data.h"
 #include "xr_telemetry.h"
 #include <coreinit/memdefaultheap.h>
@@ -41,17 +42,12 @@ bool xr_port_read(XrMemory *m,uint16_t p,unsigned n,uint32_t *v){
 bool xr_port_write(XrMemory *m,uint16_t p,unsigned n,uint32_t v){
     return m&&port_width(p,n)&&m->ports.write&&m->ports.write(m->ports.ctx,p,n,v&(UINT32_MAX>>(32-8*n)));
 }
-static unsigned protection_rights(uint8_t p){
-    switch(p){case 0:return 7;case 1:return 0;case 2:return XR_ACCESS_READ;
-    case 4:return XR_ACCESS_READ|XR_ACCESS_WRITE;case 0x10:return XR_ACCESS_EXECUTE;
-    case 0x20:return XR_ACCESS_READ|XR_ACCESS_EXECUTE;case 0x40:return 7;default:return 0;}
-}
 bool xr_memory_access(XrMemory *m,uint32_t a,size_t n,unsigned access){
     uint32_t off;if(!m||!m->ram||!ram_range(a,n,&off))return false;
     if(!m->page_protect)return true;
     while(n){size_t chunk=4096-(off&4095);if(chunk>n)chunk=n;
         uint8_t p=__atomic_load_n(m->page_protect+off/4096,__ATOMIC_ACQUIRE);
-        if((protection_rights(p)&access)!=access)return false;
+        if((xr_ram_protection_rights(p)&access)!=access)return false;
         n-=chunk;off=(off+(uint32_t)chunk)&(XR_RAM_BYTES-1);
     }
     return true;
@@ -170,11 +166,13 @@ bool xr_memory_write(XrMemory *m,uint32_t a,const void *p,size_t n){
 }
 bool xr_guest_load(XrMemory *m,uint32_t a,unsigned n,uint64_t *value){
     if(!m||!value||!size_ok(n))return false;
+    const uint8_t *p=xr_ram_scalar_ptr(m,a,n,XR_ACCESS_READ);if(p){*value=xr_ram_scalar_read(p,n);return true;}
     uint8_t b[8];if(xr_memory_read(m,a,b,n)){uint64_t v=0;for(unsigned i=0;i<n;i++)v|=(uint64_t)b[i]<<(8*i);*value=v;return true;}
     return false;
 }
 bool xr_guest_store(XrMemory *m,uint32_t a,unsigned n,uint64_t v){
     if(!m||!size_ok(n))return false;
+    uint8_t *p=xr_ram_scalar_ptr(m,a,n,XR_ACCESS_WRITE);if(p){xr_ram_scalar_write(p,n,v);return true;}
     uint8_t b[8];for(unsigned i=0;i<n;i++)b[i]=(uint8_t)(v>>(8*i));return xr_memory_write(m,a,b,n);
 }
 /* Native PPC stack is separate from the guest RAM allocation. These
