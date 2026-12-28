@@ -63,6 +63,24 @@ int main(void){WHBProcInit();if(!WHBMountSdCard()){WHBProcShutdown();return 2;}
     XrImportFrame unknown={0x12345678,0x1000};CHECK(!xr_import_dispatch(&r,65535,&unknown)&&unknown.esp==0x1000&&unknown.eax==0x12345678);
     NV2AState *gpu=xr_nv2a_create(&mem);CHECK(gpu!=NULL);
     if(gpu){xr_memory_bind(&mem,xr_nv2a_bus(gpu),(XrMmioDevice){0});
+        uint32_t alias=0,second=0;uint8_t le[4]={0,0,1,0},out[4]={0};
+        CHECK(xr_import_ordinal("MmMapIoSpace")==177&&xr_import_ordinal("MmUnmapIoSpace")==183&&xr_import_ordinal("MmClaimGpuInstanceMemory")==168);
+        CHECK(invoke(&r,177,(uint32_t[]){XR_NV2A_BASE,0x1000000,0x204},3,&alias)&&alias>=XR_MMIO_ALIAS_BASE&&alias<XR_MMIO_ALIAS_END);
+        CHECK(xr_memory_resolved_mmio_region(&mem,alias+0x100410,4)==XR_MMIO_NV2A);
+        CHECK(xr_guest_load(&mem,alias,4,&v)&&v==0x02a000a3);
+        CHECK(!xr_ram_span(&mem,alias,4)&&!xr_memory_access(&mem,alias,4,XR_ACCESS_READ)&&!xr_memory_ram_read(&mem,alias,out,4));
+        CHECK(xr_memory_write(&mem,alias+0x100410,le,4)&&xr_memory_read(&mem,alias+0x100410,out,4)&&!memcmp(out,(uint8_t[4]){0},4));
+        CHECK(xr_guest_store(&mem,alias+0x100412,1,0x57)&&xr_guest_load(&mem,0xfd100410,4,&v)&&v==0x560000);
+        CHECK(!xr_guest_load(&mem,alias+0xffffff,2,&v));
+        CHECK(invoke(&r,177,(uint32_t[]){0xfd680505,3,2},3,&second)&&second!=0&&(second&4095)==0x505);
+        CHECK(xr_guest_store(&mem,0xfd680505,1,0x73)&&xr_guest_load(&mem,second,1,&v)&&v==0x73&&!xr_guest_store(&mem,second,1,0x12));
+        CHECK(!xr_guest_load(&mem,second+2,2,&v)&&!xr_guest_load(&mem,second-1,1,&v));
+        CHECK(invoke(&r,183,(uint32_t[]){second,4},2,&res)&&res==XR_NT_INVALID_PARAMETER);
+        CHECK(invoke(&r,183,(uint32_t[]){second,3},2,&res)&&res==0&&!xr_guest_load(&mem,second,1,&v));
+        CHECK(invoke(&r,177,(uint32_t[]){0xfdffffff,2,4},3,&res)&&!res);
+        CHECK(invoke(&r,177,(uint32_t[]){XR_NV2A_BASE,0,4},3,&res)&&!res);
+        CHECK(invoke(&r,177,(uint32_t[]){XR_NV2A_BASE,4,1},3,&res)&&!res);
+        CHECK(invoke(&r,177,(uint32_t[]){0x83feb000,4,4},3,&res)&&!res);
         CHECK(xr_guest_load(&mem,XR_NV2A_BASE,4,&v)&&v==0x02a000a3);CHECK(xr_guest_load(&mem,XR_NV2A_BASE+0x1800,4,&v)&&v==0x02a010de);
         CHECK(xr_guest_store(&mem,XR_NV2A_BASE+0x2140,4,0x123));CHECK(xr_guest_load(&mem,XR_NV2A_BASE+0x2140,4,&v)&&v==0x123);
         CHECK(xr_guest_load(&mem,XR_NV2A_BASE+1,1,&v)&&v==0);
@@ -112,7 +130,7 @@ int main(void){WHBProcInit();if(!WHBMountSdCard()){WHBProcShutdown();return 2;}
         CHECK(xr_guest_store(&mem,0x4000,4,9)&&xr_guest_store(&mem,0x4008,4,(1u<<18)|0x200)&&xr_guest_store(&mem,0x400c,4,640u<<16));
         CHECK(xr_guest_store(&mem,0xfd00322c,4,0x10)&&xr_guest_store(&mem,0xfd003244,4,0));
         CHECK(xr_guest_store(&mem,0xfd003200,4,1)&&xr_guest_store(&mem,0xfd003204,4,0x100)&&xr_guest_store(&mem,0xfd003220,4,1)&&xr_guest_store(&mem,0xfd003250,4,1));
-        CHECK(xr_guest_store(&mem,0xfd800040,4,16)&&xr_guest_load(&mem,0xfd800044,4,&v)&&v==16&&!xr_pb_faulted());
+        CHECK(xr_guest_store(&mem,alias+0x800040,4,16)&&xr_guest_load(&mem,alias+0x800044,4,&v)&&v==16&&!xr_pb_faulted());
         CHECK(xr_guest_load(&mem,0xfd003244,4,&v)&&v==16);
         CHECK(xr_guest_store(&mem,0xfd800040,4,0x104)&&xr_guest_load(&mem,0xfd800044,4,&v)&&v==16);
         CHECK(xr_guest_load(&mem,0xfd003228,4,&v)&&(v&0xe0000000));
@@ -123,6 +141,8 @@ int main(void){WHBProcInit();if(!WHBMountSdCard()){WHBProcShutdown();return 2;}
         CHECK(xr_guest_store(&mem,0xfd002100,1,0xff)&&xr_guest_load(&mem,0xfd002100,4,&v)&&(v&0x1000));
         CHECK(xr_guest_store(&mem,0xfd002101,1,0x10)&&xr_guest_load(&mem,0xfd002100,4,&v)&&!(v&0x1000));
         CHECK(xr_guest_load(&mem,0xfd000100,4,&v)&&!(v&0x100));
+        CHECK(invoke(&r,183,(uint32_t[]){alias,0x1000000},2,&res)&&res==0);
+        CHECK(!xr_guest_load(&mem,alias,4,&v)&&!xr_guest_store(&mem,alias+0x800040,4,0)&&xr_guest_load(&mem,XR_NV2A_BASE,4,&v)&&v==0x02a000a3);
         xr_pb_shutdown();xr_memory_bind(&mem,(XrMmioDevice){0},(XrMmioDevice){0});xr_nv2a_destroy(gpu);
     }
     uint8_t sample[]={0x34,0x12,0x00,0x80};CHECK(xr_apu_dma_write(&mem,0x80005001,sample,sizeof sample));

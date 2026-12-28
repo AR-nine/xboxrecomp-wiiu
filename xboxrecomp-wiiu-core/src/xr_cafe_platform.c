@@ -25,7 +25,7 @@ bool xr_memory_init(XrMemory *m){
     /* CafeOS application MEM2 effective range. Never accept MEM1/foreground. */
     uintptr_t a=(uintptr_t)p;if(a<0x10000000u||a>0x50000000u-XR_RAM_BYTES){MEMFreeToDefaultHeap(p);return false;}
     uint8_t *prot=calloc(XR_RAM_BYTES/4096,1);if(!prot){MEMFreeToDefaultHeap(p);return false;}
-    memset(p,0,XR_RAM_BYTES);memset(m,0,sizeof *m);m->ram=p;m->page_protect=prot;xr_kernel_data_init(m);return true;
+    memset(p,0,XR_RAM_BYTES);memset(m,0,sizeof *m);m->ram=p;m->page_protect=prot;OSInitMutex(&m->mmio_alias_lock);xr_kernel_data_init(m);return true;
 }
 void xr_memory_shutdown(XrMemory *m){if(m){if(m->ram){volatile uint8_t *data=m->ram+XR_KERNEL_DATA_BASE;for(size_t i=0;i<XR_RAM_BYTES-XR_KERNEL_DATA_BASE;i++)data[i]=0;MEMFreeToDefaultHeap(m->ram);}free(m->persist_runs);free(m->page_protect);memset(m,0,sizeof *m);}}
 void xr_memory_bind(XrMemory *m,XrMmioDevice nv2a,XrMmioDevice apu){if(m){m->nv2a=nv2a;m->apu=apu;}}
@@ -58,8 +58,8 @@ static bool ram_copy(XrMemory *m,uint32_t a,void *p,size_t n,bool write){
     uint32_t off;if(!m||!m->ram||(!p&&n)||!ram_range(a,n,&off)||!xr_memory_access(m,a,n,write?XR_ACCESS_WRITE:XR_ACCESS_READ))return false;
     uint8_t *b=p;while(n){size_t chunk=XR_RAM_BYTES-off;if(chunk>n)chunk=n;if(write)memcpy(m->ram+off,b,chunk);else xr_kernel_data_copy_read(m,off,b,chunk);n-=chunk;b+=chunk;off=0;}return true;
 }
-bool xr_memory_read(void *m,uint32_t a,void *p,size_t n){return ram_copy(m,a,p,n,false);}
-bool xr_memory_write(XrMemory *m,uint32_t a,const void *p,size_t n){return ram_copy(m,a,(void *)p,n,true);}
+bool xr_memory_ram_read(void *m,uint32_t a,void *p,size_t n){return ram_copy(m,a,p,n,false);}
+bool xr_memory_ram_write(XrMemory *m,uint32_t a,const void *p,size_t n){return ram_copy(m,a,(void *)p,n,true);}
 static bool size_ok(unsigned n){return n==1||n==2||n==4||n==8;}
 /* MCPX PCI windows from upstream xbox_memory_layout.c and usb/ohci.h.
  * The NIC/AC97 windows are routed separately; register semantics belong
@@ -77,6 +77,66 @@ static const MmioRange *mmio_range(uint32_t a,size_t n){
     }return NULL;
 }
 XrMmioRegion xr_memory_mmio_region(uint32_t a,size_t n){const MmioRange *r=mmio_range(a,n);return r?r->region:XR_MMIO_NONE;}
+/* Keep the virtual range outside every RAM mirror and native device window.
+ * Reserve whole pages but expose only the requested byte interval. */
+#define ALIAS_PAGE 4096u
+#define ALIAS_MASK (ALIAS_PAGE-1)
+static uint32_t alias_begin(const XrMmioAlias *a){return a->va&~ALIAS_MASK;}
+static uint32_t alias_end(const XrMmioAlias *a){return (a->va+a->size+ALIAS_MASK)&~ALIAS_MASK;}
+bool xr_memory_map_mmio(XrMemory *m,uint32_t phys,uint32_t bytes,uint32_t protect,uint32_t *va){
+    if(!m||!m->ram||!va||!mmio_range(phys,bytes))return false;
+    uint32_t rights=protect&~0x600u; /* PAGE_NOCACHE / PAGE_WRITECOMBINE */
+    if((rights!=2&&rights!=4)||((protect&0x600u)==0x600u))return false;
+    uint32_t offset=phys&ALIAS_MASK,span=(offset+bytes+ALIAS_MASK)&~ALIAS_MASK;
+    OSLockMutex(&m->mmio_alias_lock);
+    unsigned slot=XR_MMIO_ALIAS_COUNT;
+    for(unsigned i=0;i<XR_MMIO_ALIAS_COUNT;i++)if(!m->mmio_aliases[i].size){slot=i;break;}
+    bool ok=false;
+    if(slot<XR_MMIO_ALIAS_COUNT){
+        uint32_t candidate=XR_MMIO_ALIAS_BASE;
+        while(candidate<=XR_MMIO_ALIAS_END-span){
+            uint32_t next=candidate;
+            for(unsigned i=0;i<XR_MMIO_ALIAS_COUNT;i++){
+                const XrMmioAlias *a=&m->mmio_aliases[i];
+                if(a->size&&candidate<alias_end(a)&&candidate+span>alias_begin(a)&&alias_end(a)>next)next=alias_end(a);
+            }
+            if(next==candidate){
+                *va=candidate+offset;
+                m->mmio_aliases[slot]=(XrMmioAlias){*va,phys,bytes,rights};ok=true;break;
+            }
+            candidate=next;
+        }
+    }
+    OSUnlockMutex(&m->mmio_alias_lock);return ok;
+}
+bool xr_memory_unmap_mmio(XrMemory *m,uint32_t va,uint32_t bytes){
+    if(!m||!m->ram||!bytes)return false;
+    OSLockMutex(&m->mmio_alias_lock);bool ok=false;
+    for(unsigned i=0;i<XR_MMIO_ALIAS_COUNT;i++){
+        XrMmioAlias *a=&m->mmio_aliases[i];
+        if(a->va==va&&a->size==bytes){*a=(XrMmioAlias){0};ok=true;break;}
+    }
+    OSUnlockMutex(&m->mmio_alias_lock);return ok;
+}
+void xr_memory_reset_mmio(XrMemory *m){
+    if(!m||!m->ram)return;
+    OSLockMutex(&m->mmio_alias_lock);memset(m->mmio_aliases,0,sizeof m->mmio_aliases);OSUnlockMutex(&m->mmio_alias_lock);
+}
+static bool mmio_resolve(XrMemory *m,uint32_t a,size_t n,bool write,uint32_t *phys){
+    if(!m||!n||n>UINT32_MAX)return false;
+    if(a<XR_MMIO_ALIAS_BASE||a>=XR_MMIO_ALIAS_END){if(!mmio_range(a,n))return false;*phys=a;return true;}
+    OSLockMutex(&m->mmio_alias_lock);bool ok=false;
+    for(unsigned i=0;i<XR_MMIO_ALIAS_COUNT;i++){
+        const XrMmioAlias *v=&m->mmio_aliases[i];
+        if(v->size&&a>=v->va&&(uint64_t)a+n<=(uint64_t)v->va+v->size&&(!write||v->protect==4)){
+            *phys=v->phys+(a-v->va);ok=true;break;
+        }
+    }
+    OSUnlockMutex(&m->mmio_alias_lock);return ok;
+}
+XrMmioRegion xr_memory_resolved_mmio_region(XrMemory *m,uint32_t a,size_t n){
+    uint32_t phys;return mmio_resolve(m,a,n,false,&phys)?xr_memory_mmio_region(phys,n):XR_MMIO_NONE;
+}
 static XrMmioDevice *region_device(XrMemory *m,XrMmioRegion r){
     if(!m)return NULL;
     switch(r){case XR_MMIO_NV2A:return &m->nv2a;case XR_MMIO_APU:return &m->apu;
@@ -84,18 +144,35 @@ static XrMmioDevice *region_device(XrMemory *m,XrMmioRegion r){
     case XR_MMIO_OHCI1:return &m->ohci1;case XR_MMIO_NIC:return &m->nic;default:return NULL;}
 }
 bool xr_memory_bind_device(XrMemory *m,XrMmioRegion r,XrMmioDevice d){XrMmioDevice *dst=region_device(m,r);if(!dst)return false;*dst=d;return true;}
-static XrMmioDevice *device(XrMemory *m,uint32_t a,unsigned n,uint32_t *off){
-    const MmioRange *r=mmio_range(a,n);if(!r||(r->region!=XR_MMIO_NV2A&&(a&(n-1))))return NULL;*off=a-r->base;return region_device(m,r->region);
+static XrMmioDevice *device(XrMemory *m,uint32_t a,unsigned n,bool write,uint32_t *off){
+    uint32_t phys;if(!mmio_resolve(m,a,n,write,&phys))return NULL;
+    const MmioRange *r=mmio_range(phys,n);if(!r||(r->region!=XR_MMIO_NV2A&&(phys&(n-1))))return NULL;
+    *off=phys-r->base;return region_device(m,r->region);
+}
+bool xr_memory_read(void *ctx,uint32_t a,void *p,size_t n){
+    XrMemory *m=ctx;if(xr_memory_ram_read(m,a,p,n))return true;
+    if(!m||!p||n>8||!size_ok((unsigned)n))return false;
+    uint32_t off;uint64_t v;XrMmioDevice *d=device(m,a,(unsigned)n,false,&off);
+    if(!d||!d->read||!d->read(d->ctx,off,(unsigned)n,&v))return false;
+    for(unsigned i=0;i<n;i++)((uint8_t *)p)[i]=(uint8_t)(v>>(8*i));
+    return true;
+}
+bool xr_memory_write(XrMemory *m,uint32_t a,const void *p,size_t n){
+    if(xr_memory_ram_write(m,a,p,n))return true;
+    if(!m||!p||n>8||!size_ok((unsigned)n))return false;
+    uint32_t off;uint64_t v=0;XrMmioDevice *d=device(m,a,(unsigned)n,true,&off);
+    if(!d||!d->write)return false;
+    for(unsigned i=0;i<n;i++)v|=(uint64_t)((const uint8_t *)p)[i]<<(8*i);
+    return d->write(d->ctx,off,(unsigned)n,v);
 }
 bool xr_guest_load(XrMemory *m,uint32_t a,unsigned n,uint64_t *value){
     if(!m||!value||!size_ok(n))return false;
     uint8_t b[8];if(xr_memory_read(m,a,b,n)){uint64_t v=0;for(unsigned i=0;i<n;i++)v|=(uint64_t)b[i]<<(8*i);*value=v;return true;}
-    uint32_t off;XrMmioDevice *d=device(m,a,n,&off);uint64_t v;if(!d||!d->read||!d->read(d->ctx,off,n,&v))return false;*value=n==8?v:v&((UINT64_C(1)<<(8*n))-1);return true;
+    return false;
 }
 bool xr_guest_store(XrMemory *m,uint32_t a,unsigned n,uint64_t v){
     if(!m||!size_ok(n))return false;
-    uint8_t b[8];for(unsigned i=0;i<n;i++)b[i]=(uint8_t)(v>>(8*i));if(xr_memory_write(m,a,b,n))return true;
-    uint32_t off;XrMmioDevice *d=device(m,a,n,&off);return d&&d->write&&d->write(d->ctx,off,n,n==8?v:v&((UINT64_C(1)<<(8*n))-1));
+    uint8_t b[8];for(unsigned i=0;i<n;i++)b[i]=(uint8_t)(v>>(8*i));return xr_memory_write(m,a,b,n);
 }
 /* Native PPC stack is separate from the guest RAM allocation. These
  * redzones are canaries, not hardware-protected virtual pages. */

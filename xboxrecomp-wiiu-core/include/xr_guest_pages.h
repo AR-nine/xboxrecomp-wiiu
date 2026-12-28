@@ -29,6 +29,8 @@ bool xr_pages_free_pool(XrGuestPages *pages,uint32_t address);
 uint32_t xr_pages_pool_size(XrGuestPages *pages,uint32_t address);
 /* Dedicated top-of-arena physical reservation, never ordinary pool/free. */
 bool xr_pages_claim_gpu(XrGuestPages *pages,uint32_t bytes,uint32_t *address);
+bool xr_pages_map_io(XrGuestPages *pages,uint32_t phys,uint32_t bytes,uint32_t protect,uint32_t *address);
+bool xr_pages_unmap_io(XrGuestPages *pages,uint32_t address,uint32_t bytes);
 bool xr_pages_alloc_device(XrGuestPages *pages,uint32_t bytes,uint32_t *address);
 bool xr_pages_free_device(XrGuestPages *pages,uint32_t address);
 bool xr_pages_alloc_stack(XrGuestPages *pages,uint32_t bytes,uint32_t *top);

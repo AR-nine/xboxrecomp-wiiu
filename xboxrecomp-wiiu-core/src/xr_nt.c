@@ -1096,7 +1096,7 @@ XrNtStatus xr_nt_device_create(XrNt *nt,XrMemory *m,XrGuestPages *pages,uint32_t
     char text[128]={0};
     if(name){
         uint64_t len,cap,buf;
-        if(!xr_ram_span(m,name,8)||!xr_guest_load(m,name,2,&len)||!xr_guest_load(m,name+2,2,&cap)||!xr_guest_load(m,name+4,4,&buf)||!len||len>cap||len>=sizeof text||!buf||!xr_ram_span(m,(uint32_t)buf,(size_t)len)||!xr_memory_read(m,(uint32_t)buf,text,(size_t)len)||memchr(text,0,(size_t)len))return XR_NT_INVALID_PARAMETER;
+        if(!xr_ram_span(m,name,8)||!xr_guest_load(m,name,2,&len)||!xr_guest_load(m,name+2,2,&cap)||!xr_guest_load(m,name+4,4,&buf)||!len||len>cap||len>=sizeof text||!buf||!xr_ram_span(m,(uint32_t)buf,(size_t)len)||!xr_memory_ram_read(m,(uint32_t)buf,text,(size_t)len)||memchr(text,0,(size_t)len))return XR_NT_INVALID_PARAMETER;
         if(strncasecmp(text,"\\Device\\",8)||!text[8])return XR_NT_NOT_SUPPORTED;
         for(unsigned i=8;i<len;i++)if((unsigned char)text[i]<32||strchr("/\\:*?<>|\"",text[i]))return XR_NT_INVALID_PARAMETER;
     }
@@ -1195,7 +1195,7 @@ XrNtStatus xr_nt_set_system_time(XrNt *nt,uint64_t v,uint64_t *previous){
  * succeeds; writes may be partial if a device rejects a later transaction. */
 XrNtStatus xr_nt_pci_access(XrNt *nt,XrMemory *m,uint32_t bus,uint32_t slot,uint32_t reg,uint32_t buffer,uint32_t bytes,bool write){
     if(!nt||!m||bus>255||slot>255||reg>=256||!bytes||bytes>256-reg||!buffer||!xr_memory_access(m,buffer,bytes,write?XR_ACCESS_READ:XR_ACCESS_WRITE))return XR_NT_INVALID_PARAMETER;
-    uint8_t data[256];if(write&&!xr_memory_read(m,buffer,data,bytes))return XR_NT_INVALID_PARAMETER;
+    uint8_t data[256];if(write&&!xr_memory_ram_read(m,buffer,data,bytes))return XR_NT_INVALID_PARAMETER;
     /* A supplied port bus owns PCI configuration. Without one, provide
      * the virtual NV2A endpoint only; never access physical PCI hardware. */
     if(!m->ports.write&&!m->ports.read){
@@ -1205,7 +1205,7 @@ XrNtStatus xr_nt_pci_access(XrNt *nt,XrMemory *m,uint32_t bus,uint32_t slot,uint
         if(write){
             /* Vendor/device ID is immutable, even across mixed-width writes. */
             for(uint32_t i=0;i<bytes;i++)if(reg+i>=4)nt->nv2a_pci[reg+i]=data[i];
-        }else if(!xr_memory_write(m,buffer,nt->nv2a_pci+reg,bytes))st=XR_NT_INVALID_PARAMETER;
+        }else if(!xr_memory_ram_write(m,buffer,nt->nv2a_pci+reg,bytes))st=XR_NT_INVALID_PARAMETER;
         OSUnlockMutex(&nt->lock);return st;
     }
     if(!m->ports.write||(!write&&!m->ports.read))return XR_NT_NOT_SUPPORTED;
@@ -1225,7 +1225,7 @@ XrNtStatus xr_nt_pci_access(XrNt *nt,XrMemory *m,uint32_t bus,uint32_t slot,uint
         }
         i+=width;
     }
-    if(!write&&!st&&!xr_memory_write(m,buffer,data,bytes))st=XR_NT_INVALID_PARAMETER;
+    if(!write&&!st&&!xr_memory_ram_write(m,buffer,data,bytes))st=XR_NT_INVALID_PARAMETER;
     OSUnlockMutex(&nt->lock);return st;
 }
 /* Name lookup for locally created devices only; names are counted ANSI.
@@ -1235,7 +1235,7 @@ XrNtStatus xr_nt_reference_name(XrNt *nt,XrMemory *m,const uint32_t *a){
     if(!nt||!m||!a[0]||!a[4]||a[4]>XR_KERNEL_DATA_BASE-4||!xr_ram_span(m,a[4],4)||
        !xr_guest_load(m,a[0],2,&len)||!xr_guest_load(m,a[0]+2,2,&cap)||!xr_guest_load(m,a[0]+4,4,&buf)||
        !len||len>cap||len>=sizeof name||!buf||!xr_ram_span(m,(uint32_t)buf,(size_t)len)||
-       !xr_memory_read(m,(uint32_t)buf,name,(size_t)len)||memchr(name,0,(size_t)len))return XR_NT_INVALID_PARAMETER;
+       !xr_memory_ram_read(m,(uint32_t)buf,name,(size_t)len)||memchr(name,0,(size_t)len))return XR_NT_INVALID_PARAMETER;
     name[len]=0;
     if((a[1]&~0x40u)||a[3])return XR_NT_NOT_SUPPORTED;
     OSLockMutex(&nt->lock);XrNtStatus st=XR_NT_NAME_NOT_FOUND;uint32_t result=0;

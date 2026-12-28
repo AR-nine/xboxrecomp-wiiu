@@ -30,7 +30,7 @@ The original Xbox CPU code is translated **ahead of time** to C and compiled to 
 | Layer | Available | Important limits |
 | --- | --- | --- |
 | CPU ABI, memory | checked LE scalar lvalues, 64 MiB MEM2, mirrors, SSE/MMX/x87 subset, atomic helpers, CafeOS thread-specific contexts | not a complete x86 instruction/FP/atomic-order implementation; no desktop TLS binary ABI |
-| XBE / imports | checked section mapping, data-section reference and reload, BSS, entry decoding, thunk binding, initial TLS, sealed native dispatch, 156 callable kernel ordinals and 14 default-available data exports | one loaded image, no TLS callbacks, no arbitrary dynamically loaded code, no full Xbox kernel |
+| XBE / imports | checked section mapping, data-section reference and reload, BSS, entry decoding, thunk binding, initial TLS, sealed native dispatch, 158 callable kernel ordinals and 14 default-available data exports | one loaded image, no TLS callbacks, no arbitrary dynamically loaded code, no full Xbox kernel |
 | Kernel / VFS | handles, events, semaphores, wait, allocation, managed guest workers, initial suspended starts, recursive mutants, alerts, cooperative DPC queue, guest IRQL and interrupt synchronization, relative timers, typed device records, bounded IRP dispatch and packet queues, page permission checks, synchronous file/directory IO, D/T/U/Z mappings | no full driver/IRP stack or physical MMU, APC or forced thread cancellation; unsupported NT options rejected |
 | NV2A | ported register handlers, bounded pushbuffer walker/executor subset, decoded draw bridge, textures/BC1-3/Morton/mips, simple combiners | no full PFIFO scheduler, complete shader/combiner translation, IRQ delivery or arbitrary render state support |
 | Audio | stereo PCM16 queue and AX, bounded voice mix/ADPCM decode helpers, media callback interface | no complete MCPX DSP/APU model; no built-in music library implementation or title soundtrack hooks |
@@ -279,3 +279,11 @@ bound port bus. Optional wbinvd.patch adds a CafeOS memory fence.
 Independent Cemu 2.6 regression: **6093/6093** across ten suites,
 including the regenerated WBINVD fixture. PCI configuration storage
 does not emulate AGP mappings or real hardware writes.
+
+
+MmMapIoSpace (177) / MmUnmapIoSpace (183) now manage VA-only MMIO aliases
+outside RAM and preserve the native MmClaimGpuInstanceMemory (168)
+reservation. The same checked bus handles direct and aliased registers,
+including PFB WBC and USER DMA_PUT. Independent Cemu 2.6 regression:
+**6140/6140** across ten suites. Optional devices still require backends;
+see the core README for supported physical windows and protection flags.

@@ -25,7 +25,11 @@ typedef struct {void *ctx;XrMmioRead read;XrMmioWrite write;} XrMmioDevice;
  * (including PCI configuration, if implemented) may explicitly bind it. */
 typedef struct {void *ctx;XrMmioRead read;XrMmioWrite write;} XrPortBus;
 typedef struct {uint32_t address,pages,requested;} XrPersistRun;
-typedef struct {uint8_t *ram;uint8_t *page_protect;XrPersistRun *persist_runs;uint32_t persist_count;XrMmioDevice nv2a,apu,ac97,ohci0,ohci1,nic;XrPortBus ports;uint32_t kernel_data_mask;uint64_t kernel_start_ns;} XrMemory;
+#define XR_MMIO_ALIAS_BASE UINT32_C(0x90000000)
+#define XR_MMIO_ALIAS_END UINT32_C(0xa0000000)
+#define XR_MMIO_ALIAS_COUNT 64u
+typedef struct {uint32_t va,phys,size,protect;} XrMmioAlias;
+typedef struct {uint8_t *ram;uint8_t *page_protect;XrPersistRun *persist_runs;uint32_t persist_count;XrMmioDevice nv2a,apu,ac97,ohci0,ohci1,nic;XrPortBus ports;uint32_t kernel_data_mask;uint64_t kernel_start_ns;OSMutex mmio_alias_lock;XrMmioAlias mmio_aliases[XR_MMIO_ALIAS_COUNT];} XrMemory;
 /* Init/shutdown and device binding require quiescent guest threads. */
 bool xr_memory_init(XrMemory *m);
 void xr_memory_shutdown(XrMemory *m);
@@ -33,17 +37,26 @@ void xr_memory_bind(XrMemory *m,XrMmioDevice nv2a,XrMmioDevice apu);
 /* Actual device ranges; APU is 512 KiB (not 1 MiB). Optional devices must
  * be bound explicitly; absence is not a register read of zero. */
 XrMmioRegion xr_memory_mmio_region(uint32_t address,size_t bytes);
+/* MMIO mappings consume VA only, never guest RAM. Physical ranges are
+ * bounded to one known window; cache hints have no host-cache effects. */
+bool xr_memory_map_mmio(XrMemory *m,uint32_t phys,uint32_t bytes,uint32_t protect,uint32_t *va);
+bool xr_memory_unmap_mmio(XrMemory *m,uint32_t va,uint32_t bytes);
+void xr_memory_reset_mmio(XrMemory *m);
+XrMmioRegion xr_memory_resolved_mmio_region(XrMemory *m,uint32_t address,size_t bytes);
 bool xr_memory_bind_device(XrMemory *m,XrMmioRegion region,XrMmioDevice device);
 void xr_memory_bind_ports(XrMemory *m,XrPortBus ports);
 bool xr_port_read(XrMemory *m,uint16_t port,unsigned width,uint32_t *value);
 bool xr_port_write(XrMemory *m,uint16_t port,unsigned width,uint32_t value);
 struct NV2AState;struct MCPXAPUState;
 void xr_memory_bind_upstream_devices(XrMemory *m,struct NV2AState *nv,struct MCPXAPUState *apu);
-/* RAM-only copy; allows low mirror wrap, not MMIO. No host pointer escapes. */
+/* RAM or one scalar MMIO transaction (1/2/4/8 bytes); LE byte buffers.
+ * Bulk operations which must never touch a device use the RAM-only APIs. */
 bool xr_memory_read(void *m,uint32_t address,void *dst,size_t bytes);
 bool xr_memory_write(XrMemory *m,uint32_t address,const void *src,size_t bytes);
-/* Scalar guest access, unaligned RAM allowed; MMIO only aligned 1/2/4/8-byte
- * transactions inside one device. Values are host-native integers. */
+bool xr_memory_ram_read(void *m,uint32_t address,void *dst,size_t bytes);
+bool xr_memory_ram_write(XrMemory *m,uint32_t address,const void *src,size_t bytes);
+/* Scalar guest access, unaligned RAM/NV2A allowed; other MMIO requires
+ * naturally aligned transactions inside one device. Values are host-native. */
 bool xr_guest_load(XrMemory *m,uint32_t address,unsigned width,uint64_t *value);
 bool xr_guest_store(XrMemory *m,uint32_t address,unsigned width,uint64_t value);
 /* Contiguous RAM-only span for DMA. Does not cross a physical wrap. */

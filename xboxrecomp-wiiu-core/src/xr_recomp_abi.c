@@ -115,7 +115,7 @@ static void memory_fault(uint32_t a,size_t n,bool write,const char *kind){
 }
 static bool guest_address(uint32_t a,size_t n){return a>=4096&&n&&(uint64_t)a+n<=UINT64_C(0x100000000);}
 static const char *access_kind(uint32_t a){
-    return xr_memory_mmio_region(a,1)!=XR_MMIO_NONE?"mmio":"ram";
+    return xr_memory_resolved_mmio_region(xr_recomp_current()->thread->memory,a,1)!=XR_MMIO_NONE?"mmio":"ram";
 }
 uint64_t xr_recomp_load(uint32_t a,unsigned n){
     uint64_t v=0;if(!guest_address(a,n)||!xr_guest_load(xr_recomp_current()->thread->memory,a,n,&v))memory_fault(a,n,false,access_kind(a));return v;
@@ -597,7 +597,7 @@ void recomp_debug_service(uint32_t service,uint32_t a){
     if(!a||!xr_ram_span(m,a,8)||!xr_guest_load(m,a,2,&n)||!xr_guest_load(m,a+2,2,&max)||!xr_guest_load(m,a+4,4,&ptr)||n>max||
        (n&&(!ptr||!xr_ram_span(m,(uint32_t)ptr,(size_t)n)))){diagnostic("invalid DebugService ANSI_STRING: %08" PRIx32,a);return;}
     char message[200];size_t count=n<sizeof message-1?(size_t)n:sizeof message-1;
-    if(count&&!xr_memory_read(m,(uint32_t)ptr,message,count)){diagnostic("invalid DebugService data");return;}
+    if(count&&!xr_memory_ram_read(m,(uint32_t)ptr,message,count)){diagnostic("invalid DebugService data");return;}
     message[count]=0;diagnostic("[GUEST] %s",message);
 }
 void recomp_unimpl(const char *text,uint32_t va){xr_telemetry_unimpl(va,text);diagnostic("untranslated instruction at %08" PRIx32 ": %.160s",va,text?text:"(unknown)");}

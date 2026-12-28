@@ -41,7 +41,7 @@ void xr_telemetry_note(const char *fmt,...){
 void xr_telemetry_mem_fault(XrMemory *m,uint32_t va,size_t size,bool write,uint32_t guest_va,uint32_t esp,uint32_t kthread,uint32_t stack_base,uint32_t stack_end,const char *kind){
     if(!xr_telemetry_active())return;
     uint8_t bytes[4];uint32_t ret=0;
-    bool valid=esp>=stack_base&&esp<stack_end&&stack_end-esp>=4&&xr_memory_read(m,esp,bytes,sizeof bytes);
+    bool valid=esp>=stack_base&&esp<stack_end&&stack_end-esp>=4&&xr_memory_ram_read(m,esp,bytes,sizeof bytes);
     if(valid)for(unsigned i=0;i<4;i++)ret|=(uint32_t)bytes[i]<<(8*i);
     xr_telemetry_note("telemetry=mem_fault va=%08x size=%u write=%u guest_last_va=%08x esp=%08x kthread=%08x kind=%s top_ret=%08x top_ret_valid=%u",
         va,(unsigned)size,(unsigned)write,guest_va,esp,kthread,kind,ret,(unsigned)valid);

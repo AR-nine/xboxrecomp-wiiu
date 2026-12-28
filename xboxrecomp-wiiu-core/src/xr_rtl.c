@@ -39,7 +39,7 @@ static uint32_t convert(XrImports *r,const uint32_t *a,bool wide){
     else if(dst.cap<used)status=BUFFER_OVERFLOW;
     else if(!dst.buf||!xr_ram_span(m,dst.buf,used))status=XR_NT_INVALID_PARAMETER;
     if(!status){
-        if(!xr_memory_write(m,dst.buf,tmp,used)){status=XR_NT_INVALID_PARAMETER;if(a[2])xr_pages_free_pool(r->pages,dst.buf);}
+        if(!xr_memory_ram_write(m,dst.buf,tmp,used)){status=XR_NT_INVALID_PARAMETER;if(a[2])xr_pages_free_pool(r->pages,dst.buf);}
         else{dst.len=outlen;write_str(m,a[0],dst);}
     }
     free(tmp);return status;

@@ -27,6 +27,7 @@ void xr_pages_destroy(XrGuestPages *p){if(p){
         {unsigned k=0;for(unsigned i=0;i<p->count;i++)if(p->persistent[i])runs[k++]=(XrPersistRun){p->start+i*XR_PAGE_SIZE,p->run[i],p->requested[i]};
             free(p->memory->persist_runs);p->memory->persist_runs=runs;p->memory->persist_count=n;p->snapshot=NULL;}
     }
+    if(p->memory)xr_memory_reset_mmio(p->memory);
     if(p->memory&&p->memory->page_protect){for(unsigned i=0;i<p->count;i++)__atomic_store_n(p->memory->page_protect+p->start/4096+i,0,__ATOMIC_RELEASE);}
     free(p->run);free(p->pins);free(p->kind);free(p->persistent);free(p->committed);free(p->allocation_protect);free(p->snapshot);free(p->requested);free(p);}}
 static bool alloc_kind(XrGuestPages *p,uint32_t requested,uint32_t bytes,uint32_t align,unsigned kind,uint32_t low,uint32_t high,uint32_t *out,uint32_t *actual){
@@ -99,6 +100,12 @@ bool xr_pages_claim_gpu(XrGuestPages *p,uint32_t bytes,uint32_t *address){
         if(ok)*address=(p->start+p->count*XR_PAGE_SIZE-bytes)|PHYS;
     }
     OSUnlockMutex(&p->lock);return ok;
+}
+bool xr_pages_map_io(XrGuestPages *p,uint32_t phys,uint32_t bytes,uint32_t protect,uint32_t *address){
+    return p&&xr_memory_map_mmio(p->memory,phys,bytes,protect,address);
+}
+bool xr_pages_unmap_io(XrGuestPages *p,uint32_t address,uint32_t bytes){
+    return p&&xr_memory_unmap_mmio(p->memory,address,bytes);
 }
 bool xr_pages_alloc_device(XrGuestPages *p,uint32_t n,uint32_t *a){return alloc_kind(p,0,n,XR_PAGE_SIZE,DEVICE,0,UINT32_MAX,a,NULL);}
 bool xr_pages_free_device(XrGuestPages *p,uint32_t a){return free_kind(p,a,DEVICE,0);}

@@ -73,6 +73,8 @@ static uint32_t invoke(XrImports *r,unsigned ord,const uint32_t *a){
         if(!xr_pages_claim_gpu(r->pages,a[0],&v))return 0;
         if(a[1])put32(m,a[1],0);
         return v;
+    case 177:return xr_pages_map_io(r->pages,a[0],a[1],a[2],&v)?v:0;
+    case 183:return xr_pages_unmap_io(r->pages,a[0],a[1])?XR_NT_OK:XR_NT_INVALID_PARAMETER;
     case 302:case 312:return xr_recomp_seh(r,a,ord==312);
     case 327:case 328:return xr_xbe_section_reference(m,a[0],ord==327);
     case 44:
@@ -360,7 +362,7 @@ static void open_path(XrImports *r,XrImportFrame *f,char path[1024]){
     XrMemory *m=r->memory;uint32_t attrs,name,buffer;uint64_t len,max;
     if(!get32(m,f->esp+8,&attrs)||!ptr(m,attrs,12)||!get32(m,attrs+4,&name)||!ptr(m,name,8)||
        !xr_guest_load(m,name,2,&len)||!xr_guest_load(m,name+2,2,&max)||!len||len>max||len>=1024||
-       !get32(m,name+4,&buffer)||!buffer||!xr_memory_read(m,buffer,path,(size_t)len)){
+       !get32(m,name+4,&buffer)||!buffer||!xr_memory_ram_read(m,buffer,path,(size_t)len)){
         strcpy(path,"(invalid object name)");return;
     }
     if(memchr(path,0,(size_t)len)){strcpy(path,"(invalid object name)");return;}path[len]=0;
@@ -382,8 +384,8 @@ bool xr_import_dispatch_ecx(XrImports *r,unsigned ordinal,XrImportFrame *f,uint3
     /* Raw high-bit return values are not always status codes; avoid known
        pointer/time/size-returning exports in the limited error stream. */
     bool raw=ordinal==14||ordinal==15||ordinal==23||ordinal==44||ordinal==126||ordinal==127||
-        ordinal==165||ordinal==166||ordinal==168||ordinal==169||ordinal==173||ordinal==180;
-    bool null_alloc=ok&&!eax&&(ordinal==14||ordinal==15||ordinal==165||ordinal==166||ordinal==168||ordinal==169);
+        ordinal==165||ordinal==166||ordinal==168||ordinal==169||ordinal==177||ordinal==173||ordinal==180;
+    bool null_alloc=ok&&!eax&&(ordinal==14||ordinal==15||ordinal==165||ordinal==166||ordinal==168||ordinal==169||ordinal==177);
     if(!ok||null_alloc||(!raw&&(eax&0x80000000u)))xr_telemetry_kernel_error(ordinal,ok,eax,&in);
     return ok;
 }

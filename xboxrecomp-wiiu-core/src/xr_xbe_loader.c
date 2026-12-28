@@ -89,7 +89,7 @@ XrXbeStatus xr_xbe_load(FILE *f,XrMemory *mem,XrXbeImage *out,XrXbeDiagnostic *d
     }
     x.memory=mem;x.base=BASE;x.size=size;
     x.pages=xr_pages_create(mem,arena,XR_KERNEL_DATA_BASE-arena);if(!x.pages){st=XR_XBE_NOMEM;goto done;}
-    if(!xr_memory_write(mem,BASE,stage,size)){st=XR_XBE_NOMEM;goto done;}copied=true;
+    if(!xr_memory_ram_write(mem,BASE,stage,size)){st=XR_XBE_NOMEM;goto done;}copied=true;
     if(x.thunk_count&&!xr_thunks_bind(mem,x.thunks,x.thunk_count)){st=XR_XBE_THUNK;detail=x.thunks;goto done;}
     if(x.tls?!xr_thread_guest_init_tls_directory(&x.initial_thread,mem,x.pages,stack,x.tls):
              !xr_thread_guest_init(&x.initial_thread,mem,x.pages,stack,0,0,0)){st=XR_XBE_TLS;detail=x.tls;goto done;}
@@ -128,7 +128,7 @@ XrNtStatus xr_xbe_section_reference(XrMemory *m,uint32_t header,bool load){
     if(load){
         if(s->refs==UINT32_MAX)status=XR_NT_INVALID_PARAMETER;
         else if(!s->refs&&!s->pinned){
-            if(!xr_memory_write(m,s->va,backing.bytes+s->va-BASE,s->size))status=XR_NT_IO_ERROR;
+            if(!xr_memory_ram_write(m,s->va,backing.bytes+s->va-BASE,s->size))status=XR_NT_IO_ERROR;
         }
         if(!status)s->refs++;
     }else if(!s->refs)status=XR_NT_INVALID_PARAMETER;

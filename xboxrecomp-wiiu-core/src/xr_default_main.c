@@ -102,7 +102,7 @@ int main(int argc,char **argv){
     shader_ok=hal_xr_shader_load(&shader);gpu=xr_nv2a_create(&memory);
     if(!shader_ok||!gpu){note(log,"error=nv2a_init");goto cleanup;}
     exec=xr_pb_init(&memory,gpu);if(!exec){note(log,"error=nv2a_executor");goto cleanup;}
-    HalXrNvConfig cfg={.context=&memory,.read=xr_memory_read,.width=p->viewport_width,.height=p->viewport_height,.shader=&shader};
+    HalXrNvConfig cfg={.context=&memory,.read=xr_memory_ram_read,.width=p->viewport_width,.height=p->viewport_height,.shader=&shader};
     backend=hal_xr_nv2a_register(&cfg);if(!backend){note(log,"error=nv2a_backend");goto cleanup;}
     xr_memory_bind(&memory,xr_nv2a_bus(gpu),(XrMmioDevice){0});
     note(log,"gx2=1 input=1 ax=1 nv2a_subset=1");

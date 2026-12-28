@@ -872,3 +872,35 @@ export is VOID; the runtime keeps its diagnostic NTSTATUS in EAX.
 The optional wbinvd.patch lowers privileged guest WBINVD in CafeOS mode
 to a sequentially consistent host memory fence (not a physical cache
 flush); regenerate translated sources to obtain it.
+
+
+### MmMapIoSpace device aliases
+
+The kernel ABI distinguishes MmClaimGpuInstanceMemory (168, two arguments,
+RAM reservation), MmMapIoSpace (177, three arguments) and MmUnmapIoSpace
+(183, two arguments). The GPU instance-memory reservation is unchanged;
+its 0x83xxxxxx pointer is a RAM mirror, never an MMIO mapping.
+
+MmMapIoSpace allocates up to 64 active VA-only aliases from the disjoint
+0x90000000..0x9FFFFFFF aperture. Each tracks the precise physical byte
+range and read/write permission, preserving the physical page offset.
+PAGE_READONLY and PAGE_READWRITE are supported with optional NOCACHE or
+WRITECOMBINE hints. Mappings must lie wholly within one known device
+window; APU is 512 KiB and each OHCI register bank is 4 KiB, so holes or
+cross-device ranges are rejected. Devices without a bound backend still
+reject accesses. No guest physical RAM is allocated for these aliases.
+
+Checked scalar loads/stores and xr_memory_read/write (1/2/4/8-byte LE
+transactions for MMIO) route aliases to the same backend as direct
+physical MMIO. RAM-only copies, DMA, kernel bulk transfers, and raw host
+spans reject aliases. Exact-base/size unmap invalidates the mapping;
+allocator destruction resets the aliases. The table mutex serializes
+mapping lookup and mutation, while an already resolved device transaction
+may finish in flight. This is a software address translation, not a
+host MMU or emulation of otherwise-unimplemented devices.
+
+Independent Cemu 2.6 regression: 6140/6140 in ten suites. NV2A tests use
+ordinal 177 and 183, byte/word access, PFB WBC trigger clearing through
+the mapped address, USER DMA_PUT and checked GET progression. ABI tests
+exercise MEM macros via mapped APU/AC97/OHCI/NIC probe backends, exact
+unmap, bounds, protection and alias capacity. No production game tested.

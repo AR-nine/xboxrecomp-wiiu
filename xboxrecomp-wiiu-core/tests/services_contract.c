@@ -175,6 +175,15 @@ static void run(XrMemory *m,const char *root){
     MEM_WRITE32(0xfd000020,0x12345678);CHECK(MEM_READ32(0xfd000020)==0x12345678&&nv.width==4);
     MEM_WRITE64(0xfe800020,UINT64_C(0x1122334455667788));CHECK(MEM_READ64(0xfe800020)==UINT64_C(0x1122334455667788)&&apu.width==8);
     CHECK(nv.reads==2&&nv.writes==2&&apu.reads==2&&apu.writes==2);
+    /* Real thunk, generated-code MEM macros, and direct device agree. */
+    PUSH32(g_esp,0x204);PUSH32(g_esp,0x80000);PUSH32(g_esp,XR_APU_BASE);PUSH32(g_esp,0);
+    CHECK(xr_recomp_try_icall(0xfe000000u+177*4)&&g_esp==initial_sp&&g_eax>=XR_MMIO_ALIAS_BASE);
+    uint32_t a_alias=g_eax;
+    MEM_WRITE32(a_alias+4,0xdeadbeef);CHECK(MEM_READ32(a_alias+4)==0xdeadbeef&&apu.offset==4&&apu.value==0xdeadbeef);
+    CHECK(MEM_READ32(XR_APU_BASE+4)==0xdeadbeef);
+    PUSH32(g_esp,0x80000);PUSH32(g_esp,a_alias);PUSH32(g_esp,0);
+    CHECK(xr_recomp_try_icall(0xfe000000u+183*4)&&g_eax==0&&g_esp==initial_sp);
+    uint64_t invalid_alias_read=0;CHECK(!xr_guest_load(m,a_alias,4,&invalid_alias_read));
     const XrMmioRegion ids[]={XR_MMIO_AC97,XR_MMIO_OHCI0,XR_MMIO_OHCI1,XR_MMIO_NIC};
     const uint32_t bases[]={XR_AC97_BASE,XR_OHCI0_BASE,XR_OHCI1_BASE,XR_NIC_BASE};
     const uint32_t sizes[]={0x10000,0x1000,0x1000,0x10000};BusProbe devices[4]={0};
@@ -185,8 +194,19 @@ static void run(XrMemory *m,const char *root){
         CHECK(xr_memory_bind_device(m,ids[i],(XrMmioDevice){&devices[i],bus_read,bus_write}));
         MEM_WRITE32(bases[i]+4,0x12340000+i);CHECK(MEM_READ32(bases[i]+4)==0x12340000+i&&devices[i].offset==4&&devices[i].reads==1&&devices[i].writes==1);
         CHECK(!xr_ram_span(m,bases[i],4)&&!xr_guest_store(m,bases[i]+1,4,1));
+        uint32_t va=0;CHECK(xr_pages_map_io(pages,bases[i],sizes[i],4,&va)&&va>=XR_MMIO_ALIAS_BASE);
+        MEM_WRITE32(va+8,0x56780000+i);CHECK(MEM_READ32(va+8)==0x56780000+i&&devices[i].offset==8);
+        CHECK(!xr_guest_load(m,va+sizes[i]-2,4,&raw)&&!xr_guest_store(m,va+1,4,1));
+        CHECK(xr_pages_unmap_io(pages,va,sizes[i])&&!xr_guest_load(m,va,4,&raw));
         CHECK(xr_memory_bind_device(m,ids[i],(XrMmioDevice){0})&&!xr_guest_load(m,bases[i],4,&raw));
     }
+    uint32_t unbound=0;CHECK(xr_pages_map_io(pages,XR_NIC_BASE,4,4,&unbound)&&!xr_guest_load(m,unbound,4,&raw));
+    CHECK(xr_pages_unmap_io(pages,unbound,4));
+    uint32_t slots[XR_MMIO_ALIAS_COUNT];bool all=true;
+    for(unsigned i=0;i<XR_MMIO_ALIAS_COUNT;i++)if(!xr_pages_map_io(pages,XR_NV2A_BASE,4,4,&slots[i])){all=false;break;}
+    CHECK(all&&!xr_pages_map_io(pages,XR_NV2A_BASE,4,4,&unbound));
+    xr_memory_reset_mmio(m);CHECK(!xr_guest_load(m,XR_MMIO_ALIAS_BASE,4,&raw));
+    CHECK(xr_pages_map_io(pages,XR_NV2A_BASE,4,4,&unbound)&&xr_pages_unmap_io(pages,unbound,4));
     CHECK(xr_memory_mmio_region(XR_APU_BASE+0x7fffc,4)==XR_MMIO_APU&&xr_memory_mmio_region(XR_APU_BASE+0x80000,4)==XR_MMIO_NONE);
     CHECK(xr_memory_mmio_region(0x83fffffc,4)==XR_MMIO_NONE);
     MEM_WRITEF(0x7410,2.5f);CHECK(MEM_READF(0x7410)==2.5f);MEM_WRITED(0x7418,-3.5);CHECK(MEM_READD(0x7418)==-3.5);

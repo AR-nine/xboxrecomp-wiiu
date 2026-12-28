@@ -8,8 +8,8 @@ static bool physical(uint64_t a,size_t n,uint32_t *out){
     if(a>=XR_RAM_BYTES||n>XR_RAM_BYTES-a)return false;
     *out=(uint32_t)a;return true;
 }
-bool xr_apu_dma_read(XrMemory *m,uint64_t a,void *out,size_t n){uint32_t p;return physical(a,n,&p)&&xr_memory_read(m,p,out,n);}
-bool xr_apu_dma_write(XrMemory *m,uint64_t a,const void *in,size_t n){uint32_t p;return physical(a,n,&p)&&xr_memory_write(m,p,in,n);}
+bool xr_apu_dma_read(XrMemory *m,uint64_t a,void *out,size_t n){uint32_t p;return physical(a,n,&p)&&xr_memory_ram_read(m,p,out,n);}
+bool xr_apu_dma_write(XrMemory *m,uint64_t a,const void *in,size_t n){uint32_t p;return physical(a,n,&p)&&xr_memory_ram_write(m,p,in,n);}
 bool xr_apu_submit_pcm(XrMemory *m,uint64_t a,unsigned frames,XrPcmSubmit submit){
     if(!submit||!frames||frames>32)return false;
     uint8_t bytes[128];int16_t pcm[64];if(!xr_apu_dma_read(m,a,bytes,frames*4))return false;

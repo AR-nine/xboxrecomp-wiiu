@@ -15,7 +15,7 @@ static XrNtStatus object_path(XrNt *nt,XrMemory *m,uint32_t attrs,char path[1024
     if(!name){if(!empty)return XR_NT_INVALID_PARAMETER;relative[0]=0;}
     else{
         if(!le(m,(uint32_t)name,2,&len)||!le(m,(uint32_t)name+2,2,&max)||!le(m,(uint32_t)name+4,4,&buffer)||(!len&&!empty)||len>max||len>=sizeof relative)return XR_NT_INVALID_PARAMETER;
-        if(len&&(!buffer||len>XR_RAM_BYTES-((uint32_t)buffer&(XR_RAM_BYTES-1))||!xr_memory_read(m,(uint32_t)buffer,relative,(size_t)len)))return XR_NT_INVALID_PARAMETER;
+        if(len&&(!buffer||len>XR_RAM_BYTES-((uint32_t)buffer&(XR_RAM_BYTES-1))||!xr_memory_ram_read(m,(uint32_t)buffer,relative,(size_t)len)))return XR_NT_INVALID_PARAMETER;
         /* Upstream file paths are C strings. Accept a counted terminal
          * NUL, but never silently discard an embedded suffix. */
         if(len&&relative[len-1]==0)len--;
@@ -93,10 +93,10 @@ static XrNtStatus ansi_path(XrMemory *m,uint32_t desc,char path[1024]){
     /* Input-only counted string: copy from RAM, not a writable span or
      * scalar load with MMIO fallback. XBE .rdata is a valid source. */
     uint8_t raw[8];
-    if(!desc||(desc&(XR_RAM_BYTES-1))>XR_RAM_BYTES-sizeof raw||!xr_memory_read(m,desc,raw,sizeof raw))return XR_NT_INVALID_PARAMETER;
+    if(!desc||(desc&(XR_RAM_BYTES-1))>XR_RAM_BYTES-sizeof raw||!xr_memory_ram_read(m,desc,raw,sizeof raw))return XR_NT_INVALID_PARAMETER;
     uint32_t n=(uint32_t)raw[0]|(uint32_t)raw[1]<<8,cap=(uint32_t)raw[2]|(uint32_t)raw[3]<<8;
     uint32_t p=(uint32_t)raw[4]|(uint32_t)raw[5]<<8|(uint32_t)raw[6]<<16|(uint32_t)raw[7]<<24;
-    if(!p||!n||n>cap||n>=1024||n>XR_RAM_BYTES-(p&(XR_RAM_BYTES-1))||!xr_memory_read(m,p,path,n)||memchr(path,0,n))return XR_NT_INVALID_PARAMETER;
+    if(!p||!n||n>cap||n>=1024||n>XR_RAM_BYTES-(p&(XR_RAM_BYTES-1))||!xr_memory_ram_read(m,p,path,n)||memchr(path,0,n))return XR_NT_INVALID_PARAMETER;
     path[n]=0;return XR_NT_OK;
 }
 XrNtStatus xr_nt_guest_link_create(XrNt *nt,XrMemory *m,uint32_t name,uint32_t target){
@@ -130,7 +130,7 @@ XrNtStatus xr_nt_guest_query_directory(XrNt *nt,XrMemory *m,const uint32_t *a){
         const uint64_t fields[]={attrs.creation,attrs.access,attrs.write,attrs.change,attrs.size,attrs.allocation};
         xr_guest_store(m,a[5],4,0);xr_guest_store(m,a[5]+4,4,0);
         for(unsigned i=0;i<6;i++)xr_guest_store(m,a[5]+8+i*8,8,fields[i]);
-        xr_guest_store(m,a[5]+56,4,attrs.attributes);xr_guest_store(m,a[5]+60,4,n);xr_memory_write(m,a[5]+64,name,n);info=(uint32_t)(64+n);
+        xr_guest_store(m,a[5]+56,4,attrs.attributes);xr_guest_store(m,a[5]+60,4,n);xr_memory_ram_write(m,a[5]+64,name,n);info=(uint32_t)(64+n);
     }
 done:iosb(m,a[4],st,info);return st;
 }
