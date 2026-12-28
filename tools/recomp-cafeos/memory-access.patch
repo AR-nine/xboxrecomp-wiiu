@@ -1,0 +1,124 @@
+diff --git a/tools/recomp/lifter.py b/tools/recomp/lifter.py
+--- a/tools/recomp/lifter.py
++++ b/tools/recomp/lifter.py
+@@ -3206,6 +3206,13 @@
+         #
+         # memcpy is still used when the ranges provably do not overlap, which
+         # is the overwhelming majority of calls.
++        if getattr(self, "cafeos_tls", False):
++            for mnemonic, width in (("movsb", 1), ("movsw", 2), ("movsd", 4)):
++                if mnemonic in m:
++                    return [f"xr_recomp_rep_move({width}); /* rep {mnemonic} */"]
++            for mnemonic, width in (("stosb", 1), ("stosw", 2), ("stosd", 4)):
++                if mnemonic in m:
++                    return [f"xr_recomp_rep_store({width}); /* rep {mnemonic} */"]
+         if "movsb" in m:
+             return ["if (!g_df) { uint8_t *_d = (uint8_t*)XBOX_PTR(edi),"
+                     " *_s = (uint8_t*)XBOX_PTR(esi); uint32_t _n = ecx;",
+diff --git a/tools/recomp/translator.py b/tools/recomp/translator.py
+--- a/tools/recomp/translator.py
++++ b/tools/recomp/translator.py
+@@ -25,6 +25,7 @@
+ from .disasm import Disassembler
+ from .flag_fallbacks import FlagFallbacks
+ from .mmio_lower import lower_stmts as lower_mmio_stmts
++from .cafeos_memory import lower_cafeos_memory
+ from .lifter import (Lifter, lift_basic_block, detect_seh_helpers,
+                      _RESULT_SNAPSHOT_SETTERS, _as_addr_set,
+                      detect_setjmp_helpers, _func_ident, _operand_width)
+@@ -3051,7 +3052,7 @@
+                 "",
+             ]
+             for addr, name, code in chunk:
+-                c_lines.append(code)
++                c_lines.append(lower_cafeos_memory(code) if cafeos_tls else code)
+-
++
+             write_if_changed(c_path, "\n".join(c_lines))
+             generated_files.append(c_path)
+diff --git a/tools/recomp/cafeos_memory.py b/tools/recomp/cafeos_memory.py
+new file mode 100644
+--- /dev/null
++++ b/tools/recomp/cafeos_memory.py
+@@ -0,0 +1,81 @@
++"""Lower generated C scalar memory lvalues into checked bus operations.
++
++The portable C ABI cannot overload an lvalue assignment. This pass operates
++only on the generator's C output, not desktop code or arbitrary C sources.
++Comments/strings are opaque; balanced address and RHS expressions are handled.
++"""
++import re
++
++_TOKEN = re.compile(r'/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|[A-Za-z_]\w*|<<=|>>=|\+\+|--|==|!=|<=|>=|&&|\|\||[-+*/%&|^]=|\s+|.', re.S)
++_ACCESS = re.compile(r'(S?)MEM(8|16|32|64|F|D)$')
++_ASSIGN = {'=', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '<<=', '>>='}
++
++
++def lower_cafeos_memory(code):
++    tokens = _TOKEN.findall(code)
++
++    def skip(i, end):
++        while i < end and (tokens[i].isspace() or tokens[i].startswith(('/*', '//'))):
++            i += 1
++        return i
++
++    def closing(i, end):
++        depth = 0
++        for j in range(i, end):
++            if tokens[j] == '(':
++                depth += 1
++            elif tokens[j] == ')':
++                depth -= 1
++                if depth == 0:
++                    return j
++        raise ValueError("unclosed guest memory operand")
++
++    def rhs_end(i, end):
++        stack = []
++        for j in range(i, end):
++            t = tokens[j]
++            if t in ('(', '[', '{'):
++                stack.append(t)
++            elif t in (')', ']', '}'):
++                if not stack:
++                    return j
++                stack.pop()
++            elif not stack and t in (';', ','):
++                return j
++        return end
++
++    def visit(lo, hi):
++        out = []
++        i = lo
++        while i < hi:
++            m = _ACCESS.fullmatch(tokens[i])
++            opn = skip(i + 1, hi)
++            if not m or opn >= hi or tokens[opn] != '(':
++                out.append(tokens[i])
++                i += 1
++                continue
++            end = closing(opn, hi)
++            addr = visit(opn + 1, end)
++            suffix = m.group(1) + m.group(2)
++            rd, wr = 'MEM_READ' + suffix, 'MEM_WRITE' + suffix
++            after = skip(end + 1, hi)
++            op = tokens[after] if after < hi else ''
++            # The lifter emits stores as statements (including loop bodies).
++            if op in _ASSIGN:
++                stop = rhs_end(after + 1, hi)
++                if stop == hi or tokens[stop] != ';':
++                    raise ValueError("unsupported guest memory assignment expression")
++                rhs = visit(after + 1, stop).strip()
++                if op == '=':
++                    out.append(f'{wr}({addr}, {rhs})')
++                else:
++                    out.append(f'XR_MEM_UPDATE({rd}, {wr}, {addr}, {op[:-1]}, {rhs})')
++                i = stop
++            elif op in ('++', '--'):
++                raise ValueError("unsupported memory increment expression")
++            else:
++                out.append(f'{rd}({addr})')
++                i = end + 1
++        return ''.join(out)
++
++    return visit(0, len(tokens))

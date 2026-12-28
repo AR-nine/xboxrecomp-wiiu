@@ -28,3 +28,24 @@ python /path/to/xboxrecomp-wiiu/tools/recomp-cafeos/test_mxcsr_codegen.py .
 MXCSR-SNAPSHOT.txt records the before/after normalized fingerprints for
 this second patch. The synthetic generated-C contract additionally
 exercises both MXCSR instructions on independent guest threads in Cemu.
+
+### Checked memory access addition
+
+After upstream.patch and mxcsr.patch, apply memory-access.patch to the
+same compatible checkout. It is source-level lowering for CafeOS only:
+dynamic address loads/stores call the checked bus rather than using C
+lvalues, and REP MOVS/STOS no longer pass unknown-length raw pointers to
+memcpy/memset. The desktop generator is unchanged. Check/apply:
+
+    git apply --check /path/to/xboxrecomp-wiiu/tools/recomp-cafeos/memory-access.patch
+    git apply /path/to/xboxrecomp-wiiu/tools/recomp-cafeos/memory-access.patch
+    python /path/to/xboxrecomp-wiiu/tools/recomp-cafeos/test_memory_codegen.py .
+
+The patch was reverse-checked against the modified local snapshot.
+Regenerate the original independent fixture with make_fixture.py (now
+three functions) before building the portable contract. Old generated C
+cannot acquire the new scalar or REP behavior merely by relinking.
+The seven lexical-lowering tests, three MXCSR tests and 20/20 generated
+Cemu contract checks passed. The pass is designed for the emitted
+statement syntax; it rejects unsupported assignment expressions rather
+than silently translating those expressions incorrectly.

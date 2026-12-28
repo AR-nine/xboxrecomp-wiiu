@@ -9,4 +9,7 @@
 #if XR_CAFEOS_REGISTER_ABI != 1
 #error "Unsupported CafeOS register ABI version"
 #endif
+/* Generated code must use MEM_READ/WRITE for bus transactions; the legacy
+ * MEM lvalues remain RAM-only for independent hand-written contracts. */
+#define XR_CAFEOS_CHECKED_MEM_ABI 1
 #endif

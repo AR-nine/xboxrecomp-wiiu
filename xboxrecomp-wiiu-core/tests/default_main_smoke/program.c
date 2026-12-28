@@ -70,6 +70,8 @@ static bool entry(XrGuestThread *thread,void *unused){
     RECOMP_ICALL(0xfe000000u+219*4);
     if(g_eax||MEM32(0x12060)||MEM32(0x12064)!=512||memcmp(XBOX_PTR_BYTES(0x12200,16),"****PARTINFO****",16))return false;
     PUSH32(g_esp,h);PUSH32(g_esp,0x11004);RECOMP_ICALL(0xfe000000u+187*4);if(g_eax)return false;
+    uint32_t boot=MEM_READ32(0xfd000000);if(boot!=0x02a000a3u)return false;
+    xr_telemetry_note("mmio_probe nv2a_boot=%08x",boot);
     for(unsigned i=0;i<25;i++){PUSH32(g_esp,0x11004);RECOMP_ICALL(0xfe000000u+127*4);}
     for(unsigned i=0;i<2;i++)recomp_unimpl("synthetic telemetry probe",0x11020);
     uint32_t dma=0;if(!xr_pages_alloc(thread->pages,0,4096,4096,false,&dma,NULL))return false;

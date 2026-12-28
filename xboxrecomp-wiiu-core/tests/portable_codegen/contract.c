@@ -31,12 +31,15 @@ static int worker(void *arg){Job *j=arg;CPUContext cpu={0};if(!xr_recomp_attach(
     uint32_t sp=g_esp;seed_regs(j->seed);bool ok=verify_regs(j->seed,false,j->thread->fs)&&invoke(j->seed)&&verify_regs(j->seed,true,j->thread->fs)&&g_esp==sp;
     return xr_recomp_detach(&cpu)&&ok?0:2;
 }
+typedef struct {unsigned reads,writes;uint32_t offset,value;} Probe;
+static bool bus_read(void *p,uint32_t a,unsigned n,uint64_t *v){Probe *b=p;if(a!=0x10||n!=4)return false;b->reads++;*v=0x10293847;return true;}
+static bool bus_write(void *p,uint32_t a,unsigned n,uint64_t v){Probe *b=p;if(a!=0x14||n!=4)return false;b->writes++;b->offset=a;b->value=(uint32_t)v;return true;}
 static void run(XrMemory *mem,const char *root){
     XrGuestPages *pages=xr_pages_create(mem,0x200000,0x200000);XrMounts mounts={root,root,root,root};XrNt *nt=xr_nt_create(&mounts);
-    XrIcallTable *calls=xr_icall_create(2);XrGuestThread t={0},other={0};XrImports imports={mem,nt,pages};CPUContext cpu={0};
+    XrIcallTable *calls=xr_icall_create(3);XrGuestThread t={0},other={0};XrImports imports={mem,nt,pages};CPUContext cpu={0};
     CHECK(pages&&nt&&calls);if(!pages||!nt||!calls)goto done;
-    CHECK(recomp_get_count()==2);CHECK(recomp_lookup(0x11000)==sub_00011000&&recomp_lookup(0x11040)==sub_00011040&&!recomp_lookup(0x11001));
-    CHECK(xr_icall_add_manual(calls,0x11000,recomp_lookup(0x11000))&&xr_icall_add_manual(calls,0x11040,recomp_lookup(0x11040))&&xr_icall_seal(calls));
+    CHECK(recomp_get_count()==3);CHECK(recomp_lookup(0x11000)==sub_00011000&&recomp_lookup(0x11040)==sub_00011040&&!recomp_lookup(0x11001));
+    CHECK(xr_icall_add_manual(calls,0x11000,recomp_lookup(0x11000))&&xr_icall_add_manual(calls,0x11040,recomp_lookup(0x11040))&&xr_icall_add_manual(calls,0x11080,recomp_lookup(0x11080))&&xr_icall_seal(calls));
     CHECK(xr_thread_guest_init(&t,mem,pages,65536,0,0,0));CHECK(xr_thread_guest_init(&other,mem,pages,65536,0,0,0));
     bool attached=xr_recomp_attach(&cpu,&t,&imports,calls);CHECK(attached);if(!attached)goto done;
     uint32_t sp=g_esp;seed_regs(100);CHECK(verify_regs(100,false,t.fs));CHECK(invoke(100));CHECK(verify_regs(100,true,t.fs));g_mxcsr=0x7f80;
@@ -44,6 +47,15 @@ static void run(XrMemory *mem,const char *root){
     if(th){int rc=-1;CHECK(xr_thread_join(&th,&rc)&&rc==0);}
     CHECK(g_mxcsr==0x7f80);g_mxcsr=0x3f80;
     CHECK(verify_regs(100,true,t.fs)&&g_esp==sp&&other.frame.eax==507&&other.fs!=t.fs);
+    Probe probe={0};xr_memory_bind(mem,(XrMmioDevice){&probe,bus_read,bus_write},(XrMmioDevice){0});
+    MEM_WRITE32(0x7100,0x12345678);MEM_WRITE32(0x7104,0xabcdef01);
+    uint32_t args[]={0xfd000010,0x7100,0x7110},status=99;
+    CHECK(xr_recomp_run_entry(0x11080,args,3,&status)&&status==0&&g_esp==sp);
+    CHECK(probe.reads==1&&probe.writes==1&&probe.offset==0x14&&probe.value==0x10293847);
+    CHECK(MEM_READ32(0x7110)==0x12345678&&MEM_READ32(0x7114)==0xabcdef01);
+    args[0]=0;MEM_WRITE32(0x7110,0);
+    CHECK(xr_recomp_run_entry(0x11080,args,3,&status)&&status==0xc0000005u&&g_esp==sp&&MEM_READ32(0x7110)==0);
+    xr_memory_bind(mem,(XrMmioDevice){0},(XrMmioDevice){0});
     CHECK(xr_recomp_detach(&cpu));
 done:
     xr_thread_guest_destroy(&other);xr_thread_guest_destroy(&t);xr_icall_destroy(calls);xr_nt_destroy(nt);xr_pages_destroy(pages);

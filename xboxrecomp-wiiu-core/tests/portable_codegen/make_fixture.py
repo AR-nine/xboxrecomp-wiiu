@@ -1,4 +1,4 @@
-"""Build a completely original two-function XBE for the portable ABI test."""
+"""Build a completely original three-function XBE for the portable ABI test."""
 import json
 import struct
 import sys
@@ -32,13 +32,17 @@ first = bytes.fromhex("8b442404 83c007 e834000000 c20400")
 # sub esp,8; stmxcsr [esp]; mov [esp+4],0x3f80; ldmxcsr [esp+4];
 # stmxcsr [esp+4]; add esp,8; ret
 second = bytes.fromhex("89c1 648b1518000000 660f6ec0 0f6ec0 d9e8 83ec08 0fae1c24 c7442404803f0000 0fae542404 0fae5c2404 83c408 c3")
+# mov eax,[esp+4]; mov ecx,[eax]; mov [eax+4],ecx;
+# mov esi,[esp+8]; mov edi,[esp+12]; mov ecx,2; cld; rep movsd; ret 12
+third = bytes.fromhex("8b442404 8b08 894804 8b742408 8b7c240c b902000000 fc f3a5 c20c00")
+data[0x680:0x680+len(third)] = third
 data[0x600:0x600+len(first)] = first
 data[0x640:0x640+len(second)] = second
 (root / "fixture.xbe").write_bytes(data)
 functions = [
     {"start": f"0x{addr:08x}", "end": f"0x{addr+len(code):08x}",
      "name": f"sub_{addr:08X}", "size": len(code), "num_instructions": n}
-    for addr, code, n in ((0x11000, first, 4), (0x11040, second, 12))
+    for addr, code, n in ((0x11000, first, 4), (0x11040, second, 12), (0x11080, third, 9))
 ]
 for name, contents in (("functions.json", functions), ("labels.json", {}),
                        ("identified_functions.json", []), ("abi_functions.json", []),

@@ -103,15 +103,49 @@ uint32_t *xr_recomp_reg(unsigned reg){
     case XR_REG_ESP:return &t->frame.esp;case XR_REG_EBX:return &t->ebx;case XR_REG_ESI:return &t->esi;
     case XR_REG_EDI:return &t->edi;case XR_REG_EBP:return &t->ebp;case XR_REG_FS:return &t->fs;case XR_REG_EFLAGS:return &t->eflags;default:abort();}
 }
+/* A fault unwinds only the current translated-call boundary. Kernel
+ * callbacks have their own boundary so their native lock cleanup runs. */
+static void memory_fault(uint32_t a,size_t n,bool write,const char *kind){
+    CPUContext *c=xr_recomp_current();XrGuestThread *t=c->thread;c->memory_fault=true;
+    xr_telemetry_note("telemetry=mem_fault va=%08x size=%u write=%u guest_last_va=%08x esp=%08x kthread=%08x kind=%s",
+        a,(unsigned)n,(unsigned)write,c->last_guest_va,t->frame.esp,t->kthread,kind);
+    if(c->memory_boundary)longjmp(*(jmp_buf *)c->memory_boundary,1);
+    /* A raw pointer cannot safely return a substitute buffer of unknown
+     * extent. Outside a translated entry use fail-fast rather than NULL. */
+    if(!strcmp(kind,"span")||!strcmp(kind,"host_span"))abort();
+}
+static bool guest_address(uint32_t a,size_t n){return a>=4096&&n&&(uint64_t)a+n<=UINT64_C(0x100000000);}
+static const char *access_kind(uint32_t a){
+    return (a>=XR_NV2A_BASE&&a<0xfe000000u)||(a>=XR_APU_BASE&&a<0xfe900000u)?"mmio":"ram";
+}
+uint64_t xr_recomp_load(uint32_t a,unsigned n){
+    uint64_t v=0;if(!guest_address(a,n)||!xr_guest_load(xr_recomp_current()->thread->memory,a,n,&v))memory_fault(a,n,false,access_kind(a));return v;
+}
+void xr_recomp_store(uint32_t a,unsigned n,uint64_t v){
+    if(!guest_address(a,n)||!xr_guest_store(xr_recomp_current()->thread->memory,a,n,v))memory_fault(a,n,true,access_kind(a));
+}
+void xr_recomp_direct_target(uint32_t a){xr_recomp_current()->last_guest_va=a;xr_telemetry_guest_target(a);}
 void *xr_recomp_ram(uint32_t a,size_t n){
-    XrGuestThread *t=xr_recomp_current()->thread;void *p=xr_ram_span(t->memory,a,n);
-    if(!p){xr_telemetry_note("telemetry=memory_fault address=%08x bytes=%u esp=%08x stack_base=%08x stack_top=%08x kthread=%08x",a,(unsigned)n,t->frame.esp,t->stack,t->stack+t->stack_size,t->kthread);abort();}
-    return p;
+    void *p=guest_address(a,n)?xr_ram_span(xr_recomp_current()->thread->memory,a,n):NULL;
+    if(!p){memory_fault(a,n,true,"span");}return p;
 }
 void *xr_recomp_host_span(uintptr_t p,size_t n){
     uintptr_t base=(uintptr_t)xr_recomp_current()->thread->memory->ram;
-    if(!base||p<base||p-base>=XR_RAM_BYTES||n>XR_RAM_BYTES-(p-base)||!xr_memory_access(xr_recomp_current()->thread->memory,(uint32_t)(p-base),n,XR_ACCESS_READ|XR_ACCESS_WRITE))abort();
+    if(!base||p<base||p-base>=XR_RAM_BYTES||n>XR_RAM_BYTES-(p-base)||!guest_address((uint32_t)(p-base),n)||
+       !xr_memory_access(xr_recomp_current()->thread->memory,(uint32_t)(p-base),n,XR_ACCESS_READ|XR_ACCESS_WRITE))
+        memory_fault(p>=base&&p-base<XR_RAM_BYTES?(uint32_t)(p-base):UINT32_MAX,n,true,"host_span");
     return (void *)p;
+}
+void xr_recomp_rep_move(unsigned n){
+    CPUContext *c=xr_recomp_current();if(n!=1&&n!=2&&n!=4)return;
+    while(c->thread->ecx){uint64_t v=xr_recomp_load(c->thread->esi,n);if(c->memory_fault)return;
+        xr_recomp_store(c->thread->edi,n,v);if(c->memory_fault)return;
+        c->thread->esi+=c->df?-n:n;c->thread->edi+=c->df?-n:n;c->thread->ecx--;}
+}
+void xr_recomp_rep_store(unsigned n){
+    CPUContext *c=xr_recomp_current();if(n!=1&&n!=2&&n!=4)return;
+    while(c->thread->ecx){xr_recomp_store(c->thread->edi,n,c->thread->frame.eax);if(c->memory_fault)return;
+        c->thread->edi+=c->df?-n:n;c->thread->ecx--;}
 }
 /* Serialize explicit LOCK helpers including cross-word/64-bit cases.
  * Aligned, single-word operations additionally use hardware CAS, so they
@@ -145,8 +179,8 @@ uint64_t xr_recomp_atomic(uintptr_t p,unsigned n,unsigned op,uint64_t c,uint64_t
     }
     __atomic_store_n(&atomic_gate,0,__ATOMIC_RELEASE);return old;
 }
-uint32_t xbox_MmioLoad(uint32_t a,int n){uint64_t v;if(n<=0||n>4||!xr_guest_load(xr_recomp_current()->thread->memory,a,(unsigned)n,&v))abort();return (uint32_t)v;}
-void xbox_MmioStore(uint32_t a,uint32_t v,int n){if(n<=0||n>4||!xr_guest_store(xr_recomp_current()->thread->memory,a,(unsigned)n,v))abort();}
+uint32_t xbox_MmioLoad(uint32_t a,int n){return (uint32_t)xr_recomp_load(a,(unsigned)n);}
+void xbox_MmioStore(uint32_t a,uint32_t v,int n){xr_recomp_store(a,(unsigned)n,v);}
 bool xr_recomp_try_icall(uint32_t a){
     CPUContext *c=xr_recomp_current();XrGuestThread *t=c->thread;uint32_t sp=t->frame.esp;
     uint32_t host_sp=OSGetStackPointer();trace_record(a,t,host_sp);
@@ -175,7 +209,17 @@ bool xr_recomp_try_icall(uint32_t a){
         recomp_icall_not_code_log(a);return false;
     }
     if(kernel)t->frame.esp+=4;
-    if(xr_icall(c->calls,c->imports,t,a)){
+    bool dispatched;
+    if(kernel)dispatched=xr_icall(c->calls,c->imports,t,a);
+    else{
+        jmp_buf boundary;void *prior=c->memory_boundary;c->memory_boundary=&boundary;
+        c->last_guest_va=a;
+        if(setjmp(boundary)==0)dispatched=xr_icall(c->calls,c->imports,t,a);
+        else dispatched=false;
+        c->memory_boundary=prior;
+    }
+    if(c->memory_fault){if(kernel)t->frame.esp=sp;return false;}
+    if(dispatched){
         if(t->frame.esp<t->stack||t->frame.esp>top){
             xr_telemetry_note("telemetry=guest_stack_fault target=%08x esp=%08x base=%08x top=%08x kthread=%08x",a,t->frame.esp,t->stack,top,t->kthread);return false;
         }
@@ -201,7 +245,7 @@ bool xr_recomp_pump_dpcs(void){
             t->frame.esp=sp-20;
             ok=xr_recomp_try_icall(call.routine)&&t->frame.esp==sp;
         }
-        *t=original;*c=saved;xr_fs_store(t,0x24,1,irql);xr_nt_dpc_finish(nt,call.address);
+        bool mem_failed=c->memory_fault;*t=original;*c=saved;c->memory_fault|=mem_failed;xr_fs_store(t,0x24,1,irql);xr_nt_dpc_finish(nt,call.address);
         if(!ok)break;
     }
     xr_nt_dpc_end(nt);return ok;
@@ -213,7 +257,7 @@ bool xr_recomp_run_entry(uint32_t target,const uint32_t *args,unsigned count,uin
     if(xr_guest_current(GUEST_SLOT)!=t||c->termination||c->in_dpc||count>16||(count&&!args)||!xr_icall_has_target(c->calls,target))return false;
     uint32_t sp=t->frame.esp,bytes=(count+1)*4;
     if(sp<bytes||sp-bytes<t->stack||sp>t->stack+t->stack_size||!xr_ram_span(t->memory,sp-bytes,bytes))return false;
-    jmp_buf exit_frame;c->termination=&exit_frame;c->exit_status=0;c->entry_return_sp=sp;c->entry_return_slot=sp-bytes;
+    jmp_buf exit_frame;c->termination=&exit_frame;c->memory_boundary=NULL;c->memory_fault=false;c->exit_status=0;c->entry_return_sp=sp;c->entry_return_slot=sp-bytes;
     bool ok=true;
     if(setjmp(exit_frame)==0){
         xr_guest_store(t->memory,sp-bytes,4,XR_ENTRY_RETURN_SENTINEL);
@@ -224,7 +268,10 @@ bool xr_recomp_run_entry(uint32_t target,const uint32_t *args,unsigned count,uin
         uint64_t sentinel=0;
         ok=xr_recomp_try_icall(target)&&t->frame.esp==sp&&xr_guest_load(t->memory,sp-bytes,4,&sentinel)&&sentinel==XR_ENTRY_RETURN_SENTINEL;
     }
-    c->termination=NULL;c->entry_return_sp=c->entry_return_slot=0;t->frame.esp=sp;if(status)*status=c->exit_status;return ok;
+    c->termination=NULL;c->memory_boundary=NULL;c->entry_return_sp=c->entry_return_slot=0;t->frame.esp=sp;
+    if(c->memory_fault){c->exit_status=0xc0000005u;ok=true;c->memory_fault=false;}
+    if(status)*status=c->exit_status;
+    return ok;
 }
 static int managed_worker(void *p){
     XrWorkerJob *j=p;CPUContext c={0};
@@ -326,7 +373,7 @@ uint32_t xr_recomp_seh(XrImports *r,const uint32_t *a,bool unwind){
         for(unsigned j=0;j<5;j++)xr_guest_store(r->memory,callsp+j*4,4,args[j]);
         t->frame.esp=callsp;
         bool ok=xr_recomp_try_icall(f->handler)&&t->frame.esp==callsp+4;uint32_t disposition=t->frame.eax;
-        *t=original;*c=saved;
+        bool mem_failed=c->memory_fault;*t=original;*c=saved;c->memory_fault|=mem_failed;
         if(!ok)return XR_NT_INVALID_PARAMETER;
         if(disposition==1)continue;
         if(!unwind&&disposition==0&&!(flags&1)){
@@ -391,7 +438,7 @@ bool xr_recomp_shutdown_notifications(void){
         CPUContext saved=*c;XrGuestThread original=*t;c->in_dpc=true;
         xr_guest_store(t->memory,sp-8,4,0);xr_guest_store(t->memory,sp-4,4,list[i].address);t->frame.esp=sp-8;
         bool ok=xr_recomp_try_icall(list[i].routine)&&t->frame.esp==sp;
-        *t=original;*c=saved;if(!ok)return false;
+        bool mem_failed=c->memory_fault;*t=original;*c=saved;c->memory_fault|=mem_failed;if(!ok)return false;
     }
     return true;
 }
@@ -418,7 +465,7 @@ bool xr_recomp_io_callback(XrImports *r,uint32_t routine,const uint32_t *args,un
     for(unsigned i=0;i<count;i++)xr_guest_store(t->memory,sp-bytes+4+4*i,4,args[i]);
     t->frame.esp=sp-bytes;
     bool ok=xr_recomp_try_icall(routine)&&t->frame.esp==sp;*result=t->frame.eax;
-    *t=original;*c=saved;return ok;
+    bool mem_failed=c->memory_fault;*t=original;*c=saved;c->memory_fault|=mem_failed;return ok;
 }
 /* IRQL is guest thread state, not a request to mask physical Wii U interrupts. */
 uint32_t xr_recomp_irql(XrImports *r,uint32_t level,bool raise){
@@ -439,7 +486,7 @@ uint32_t xr_recomp_sync_interrupt(XrImports *r,const uint32_t *a){
     c->in_dpc=true;xr_fs_store(t,0x24,1,level);
     xr_guest_store(t->memory,sp-8,4,0);xr_guest_store(t->memory,sp-4,4,a[2]);t->frame.esp=sp-8;
     bool ok=xr_recomp_try_icall(a[1])&&t->frame.esp==sp;uint32_t result=t->frame.eax&255u;
-    *t=original;*c=saved;xr_fs_store(t,0x24,1,old);xr_nt_interrupt_leave(r->nt);
+    bool mem_failed=c->memory_fault;*t=original;*c=saved;c->memory_fault|=mem_failed;xr_fs_store(t,0x24,1,old);xr_nt_interrupt_leave(r->nt);
     return ok&&result!=0;
 }
 uint32_t xr_recomp_bugcheck(XrImports *r,uint32_t code){
@@ -480,7 +527,10 @@ uint32_t xr_recomp_dbgprint(XrImports *r,uint32_t stack){
     }
     return XR_NT_BUFFER_TOO_SMALL;
 }
-void xr_recomp_icall(uint32_t a){if(!xr_recomp_try_icall(a))abort();}
+void xr_recomp_icall(uint32_t a){if(!xr_recomp_try_icall(a)){
+    CPUContext *c=xr_recomp_current();if(c->memory_fault&&c->memory_boundary)longjmp(*(jmp_buf *)c->memory_boundary,1);
+    abort();
+}}
 
 /* Real, stable function pointers, one wrapper for each supported ordinal.
  * No mutable pending-target slot that could be overwritten by another lookup. */

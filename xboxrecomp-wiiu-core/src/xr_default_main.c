@@ -22,10 +22,11 @@ static int guest_run(void *arg){
         uint32_t exit_status=0;
         if(xr_recomp_run_entry(j->image->entry,NULL,0,&exit_status)){
             status=(int)exit_status;
+            if(exit_status==0xc0000005u){atomic_store_explicit(&stop_requested,true,memory_order_release);xr_nt_request_shutdown(j->imports->nt);}
             /* Returning from the initial thread does not mean all guest
                threads exited. Keep its context alive while workers drain. */
             xr_telemetry_note("guest_root=returned status=%u",exit_status);
-            if(!xr_nt_shutdown_pending(j->imports->nt)){
+            if(!xr_nt_shutdown_pending(j->imports->nt)&&exit_status!=0xc0000005u){
                 xr_telemetry_note("guest_workers=draining");
                 if(!xr_recomp_quiesce_workers()||!xr_recomp_shutdown_notifications())status=1;
                 xr_telemetry_note("guest_workers=drained");

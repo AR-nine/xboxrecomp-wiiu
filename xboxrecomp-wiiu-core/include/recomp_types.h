@@ -33,6 +33,7 @@ typedef struct {
     RecompXmm xmm[8];RecompMmx mm[8];
     unsigned diagnostic_count;char diagnostic[256];
     struct XrWorkerGroup *workers;bool worker_child,in_dpc;void *termination;uint32_t exit_status,entry_return_sp,entry_return_slot;
+    void *memory_boundary;uint32_t last_guest_va;bool memory_fault;
 } CPUContext;
 /* Dedicated application thread-specific slot; attach/detach on same thread. */
 bool xr_recomp_attach(CPUContext *context,XrGuestThread *thread,XrImports *imports,XrIcallTable *calls);
@@ -42,6 +43,33 @@ enum {XR_REG_EAX,XR_REG_ECX,XR_REG_EDX,XR_REG_ESP,XR_REG_EBX,XR_REG_ESI,XR_REG_E
 uint32_t *xr_recomp_reg(unsigned reg);
 void *xr_recomp_ram(uint32_t address,size_t size);
 void *xr_recomp_host_span(uintptr_t pointer,size_t size);
+uint64_t xr_recomp_load(uint32_t address,unsigned width);
+void xr_recomp_store(uint32_t address,unsigned width,uint64_t value);
+void xr_recomp_direct_target(uint32_t address);
+void xr_recomp_rep_move(unsigned width);
+void xr_recomp_rep_store(unsigned width);
+#define MEM_READ8(a) ((uint8_t)xr_recomp_load((uint32_t)(a),1))
+#define MEM_READ16(a) ((uint16_t)xr_recomp_load((uint32_t)(a),2))
+#define MEM_READ32(a) ((uint32_t)xr_recomp_load((uint32_t)(a),4))
+#define MEM_READ64(a) xr_recomp_load((uint32_t)(a),8)
+#define MEM_WRITE8(a,v) xr_recomp_store((uint32_t)(a),1,(uint8_t)(v))
+#define MEM_WRITE16(a,v) xr_recomp_store((uint32_t)(a),2,(uint16_t)(v))
+#define MEM_WRITE32(a,v) xr_recomp_store((uint32_t)(a),4,(uint32_t)(v))
+#define MEM_WRITE64(a,v) xr_recomp_store((uint32_t)(a),8,(uint64_t)(v))
+#define MEM_READS8(a) ((int8_t)MEM_READ8(a))
+#define MEM_READS16(a) ((int16_t)MEM_READ16(a))
+#define MEM_READS32(a) ((int32_t)MEM_READ32(a))
+#define MEM_READS64(a) ((int64_t)MEM_READ64(a))
+#define MEM_WRITES8 MEM_WRITE8
+#define MEM_WRITES16 MEM_WRITE16
+#define MEM_WRITES32 MEM_WRITE32
+#define MEM_WRITES64 MEM_WRITE64
+static inline float MEM_READF(uint32_t a){uint32_t u=MEM_READ32(a);float f;memcpy(&f,&u,4);return f;}
+static inline double MEM_READD(uint32_t a){uint64_t u=MEM_READ64(a);double f;memcpy(&f,&u,8);return f;}
+static inline void MEM_WRITEF(uint32_t a,float f){uint32_t u;memcpy(&u,&f,4);MEM_WRITE32(a,u);}
+static inline void MEM_WRITED(uint32_t a,double f){uint64_t u;memcpy(&u,&f,8);MEM_WRITE64(a,u);}
+#define XR_MEM_UPDATE(read,write,a,op,v) do {uint32_t _xr_addr=(uint32_t)(a);__auto_type _xr_old=read(_xr_addr);write(_xr_addr,_xr_old op (v));}while(0)
+
 /* Byte spans only; casting a returned address to a native multibyte scalar
  * pointer does not reverse endianness. Typed helpers require full extent. */
 #define XBOX_PTR(a) ((uintptr_t)xr_recomp_ram((uint32_t)(a),1))
@@ -113,8 +141,8 @@ XR_LE_FIELD(XrLEFloat,float);XR_LE_FIELD(XrLEDouble,double);
 #define g_mm5 (xr_recomp_current()->mm[5])
 #define g_mm6 (xr_recomp_current()->mm[6])
 #define g_mm7 (xr_recomp_current()->mm[7])
-#define PUSH32(sp,val) do {uint32_t _xr_v=(uint32_t)(val);(sp)-=4;MEM32(sp)=_xr_v;}while(0)
-#define POP32(sp,dst) do {(dst)=MEM32(sp);(sp)+=4;}while(0)
+#define PUSH32(sp,val) do {uint32_t _xr_v=(uint32_t)(val);(sp)-=4;MEM_WRITE32(sp,_xr_v);}while(0)
+#define POP32(sp,dst) do {(dst)=MEM_READ32(sp);(sp)+=4;}while(0)
 #define BSWAP16(v) __builtin_bswap16((uint16_t)(v))
 #define BSWAP32(v) __builtin_bswap32((uint32_t)(v))
 #define RECOMP_PARITY8(v) (!__builtin_parity((uint8_t)(v)))
@@ -126,7 +154,7 @@ static inline void recomp_popfd(uint32_t v){g_eflags=(v&RECOMP_EFL_WRITABLE)|2u;
 #define ICALL(v) RECOMP_ICALL(v)
 /* A direct translated call already has its guest return address on the stack.
  * The callee owns RET, just as in the uninstrumented desktop ABI. */
-#define RECOMP_ABI_CALL(va,fn) do {(void)(va);(fn)();}while(0)
+#define RECOMP_ABI_CALL(va,fn) do {xr_recomp_direct_target((uint32_t)(va));(fn)();}while(0)
 #define RECOMP_ITAIL(v) RECOMP_ICALL(v)
 #define RECOMP_SPIN_WAIT(va) do {if(__atomic_load_n(&g_xbox_spin_sleep,__ATOMIC_RELAXED)||__atomic_load_n(&g_xbox_irq_pending,__ATOMIC_RELAXED))xbox_SpinWait((uint32_t)(va));}while(0)
 #define RECOMP_UNIMPL(text,va) recomp_unimpl((text),(uint32_t)(va))

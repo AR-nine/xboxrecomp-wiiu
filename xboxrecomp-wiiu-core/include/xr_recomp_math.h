@@ -52,14 +52,14 @@ static inline RecompXmm XMM_SCALAR_BITS(uint32_t bits) {
 
 static inline RecompXmm XMM_MEM(uint32_t addr) {
     RecompXmm r;
-    r.u[0] = MEM32(addr);      r.u[1] = MEM32(addr + 4);
-    r.u[2] = MEM32(addr + 8);  r.u[3] = MEM32(addr + 12);
+    r.u[0] = MEM_READ32(addr);      r.u[1] = MEM_READ32(addr + 4);
+    r.u[2] = MEM_READ32(addr + 8);  r.u[3] = MEM_READ32(addr + 12);
     return r;
 }
 
 static inline void XMM_STORE(uint32_t addr, RecompXmm v) {
-    MEM32(addr)      = v.u[0]; MEM32(addr + 4)  = v.u[1];
-    MEM32(addr + 8)  = v.u[2]; MEM32(addr + 12) = v.u[3];
+    MEM_WRITE32(addr,v.u[0]); MEM_WRITE32(addr + 4,v.u[1]);
+    MEM_WRITE32(addr + 8,v.u[2]); MEM_WRITE32(addr + 12,v.u[3]);
 }
 
 /* movlps/movhps move 8 bytes into or out of one half, leaving the
@@ -71,14 +71,14 @@ static inline void XMM_STORE(uint32_t addr, RecompXmm v) {
 
 static inline void recomp_xmm_load_half(RecompXmm *dst, uint32_t addr,
                                         int high) {
-    dst->u[high * 2]     = MEM32(addr);
-    dst->u[high * 2 + 1] = MEM32(addr + 4);
+    dst->u[high * 2]     = MEM_READ32(addr);
+    dst->u[high * 2 + 1] = MEM_READ32(addr + 4);
 }
 
 static inline void recomp_xmm_store_half(uint32_t addr, RecompXmm src,
                                          int high) {
-    MEM32(addr)     = src.u[high * 2];
-    MEM32(addr + 4) = src.u[high * 2 + 1];
+    MEM_WRITE32(addr,src.u[high * 2]);
+    MEM_WRITE32(addr + 4,src.u[high * 2 + 1]);
 }
 
 /** movlhps: dst high = src low. */
@@ -216,12 +216,12 @@ static inline RecompXmm XMM_FROM_PI(RecompXmm dst, RecompMmx src)
 
 static inline RecompMmx MMX_MEM(uint32_t addr) {
     RecompMmx r;
-    r.q=MEM64(addr);
+    r.q=MEM_READ64(addr);
     return r;
 }
 
 static inline void MMX_STORE(uint32_t addr, RecompMmx v) {
-    MEM64(addr)=v.q;
+    MEM_WRITE64(addr,v.q);
 }
 
 static inline RecompMmx MMX_FROM32(uint32_t v) {

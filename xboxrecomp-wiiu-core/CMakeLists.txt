@@ -49,7 +49,7 @@ if(XR_CAFE_CORE_TEST)
     set(XR_PORTABLE_CODEGEN_DIR "" CACHE PATH "Generated synthetic portable-codegen fixture directory")
     if(XR_PORTABLE_CODEGEN_DIR)
         add_executable(xr_portable_codegen_contract tests/portable_codegen/contract.c
-            "${XR_PORTABLE_CODEGEN_DIR}/recomp_0000.c" "${XR_PORTABLE_CODEGEN_DIR}/recomp_0001.c"
+            "${XR_PORTABLE_CODEGEN_DIR}/recomp_0000.c" "${XR_PORTABLE_CODEGEN_DIR}/recomp_0001.c" "${XR_PORTABLE_CODEGEN_DIR}/recomp_0002.c"
             "${XR_PORTABLE_CODEGEN_DIR}/recomp_dispatch.c")
         target_include_directories(xr_portable_codegen_contract PRIVATE "${XR_PORTABLE_CODEGEN_DIR}")
         target_link_libraries(xr_portable_codegen_contract PRIVATE xboxrecomp_wiiu_core)

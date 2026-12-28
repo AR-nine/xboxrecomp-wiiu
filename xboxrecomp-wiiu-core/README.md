@@ -698,3 +698,40 @@ codes (1=TV, 2=DRC list changed, 3=GPU fence). Independent Cemu 2.6 Vulkan
 stress: 25/25 for each shader variant, 362 and 361 frames over six seconds;
 no PM4 parser error. The independent XBE also exited normally. See the HAL
 README for depth format, timestamp fallback and diagnostic limitations.
+
+Checked CafeOS generated memory accesses
+----------------------------------------
+The opt-in generator patch memory-access.patch lowers emitted scalar
+MEM/SMEM lvalues to typed MEM_READ/MEM_WRITE operations. The bus handles
+little-endian RAM, physical aliases and bound NV2A/APU MMIO callbacks;
+unsupported device addresses/widths are failures, not host pointers.
+REP MOVS/STOS use checked per-element transfers, preserving overlap, DF
+and partial progress. Vector helpers, PUSH/POP and statically lowered
+MMIO also use the checked scalar path. The guest zero page, out-of-range
+addresses, guard/reserved/no-access pages and disallowed writes trap
+before native dereference. The existing physical RAM mirror model remains
+intentionally permissive for ordinary RAM outside explicit protections;
+this is not a complete virtual-memory map or hardware MMU.
+
+A memory fault records VA, size, direction, thread-local last guest VA,
+ESP and KTHREAD to the flushed telemetry stream. The nearest translated
+ICALL boundary catches it, allowing native callback cleanup; guest entry
+returns STATUS_ACCESS_VIOLATION (0xc0000005). Raw RAM spans require both
+read and write permission; raw span diagnostics mark write=1 because
+they may be modified. Raw pointers cannot represent MMIO, and calls
+outside a translated boundary fail fast for raw spans rather than
+returning a dangerous NULL. Existing C lvalue MEM macros are retained
+for hand-written contracts only. Regenerate old CafeOS C code; relinking
+old generated code alone does not convert those lvalues or its old REP
+memcpy/memset fast path. Full MCPX APU register emulation is not wired into
+default-main; accesses to missing devices or unsupported widths fault.
+The NV2A subset exposes aligned supported dword registers; the generic
+bus fixture exercises 1/2/4/8-byte dispatch, not full GPU/APU emulation.
+
+Partition0's 4 KiB image already matches upstream: BRFR at 0, PARTINFO
+at 0x800, space-padded names and five 32-byte entries beginning at 0x830.
+Tests additionally verify reserved bytes. Cemu 2.6 independent regression:
+5699/5699 across eight suites, including 10 intentional faults with no
+host exception, three-function generated fixture (20/20), actual NV2A
+BOOT_0 read 0x02a000a3 following a 512-byte partition0 read, and normal
+default-main exit. The production XBE was not regenerated or run.

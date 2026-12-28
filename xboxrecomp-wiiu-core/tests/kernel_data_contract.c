@@ -480,6 +480,14 @@ static void partition0_tests(XrImports *r,const char *root){
     CHECK(xr_guest_store(m,0x5200,8,0x800));
     CHECK(h&&call(&tmp,219,8,(uint32_t[]){h,0,0,0,0x5000,0x5900,512,0x5200})==0&&load(m,0x5004,4)==512);
     CHECK(!memcmp(xr_ram_span(m,0x5900,16),"****PARTINFO****",16));
+    static const char *names[]={"XBOX_PART_X     ","XBOX_PART_Y     ","XBOX_PART_Z     ","XBOX_PART_C     ","XBOX_PART_E     "};
+    static const uint32_t starts[]={0x400,0x177400,0x2ee400,0x465400,0x55f400};
+    static const uint32_t sizes[]={0x177000,0x177000,0x177000,0xfa000,0x465400};
+    for(unsigned i=0;i<5;i++){uint32_t e=0x5900+48+i*32;
+        CHECK(!memcmp(xr_ram_span(m,e,16),names[i],16));CHECK(load(m,e+16,4)==0x80000000u);
+        CHECK(load(m,e+20,4)==starts[i]);CHECK(load(m,e+24,4)==sizes[i]);CHECK(load(m,e+28,4)==0);}
+    for(unsigned i=16;i<48;i++)CHECK(load(m,0x5900+i,1)==0);
+    for(unsigned i=48+5*32;i<512;i++)CHECK(load(m,0x5900+i,1)==0);
     /* FilePositionInformation follows the actual descriptor offset. */
     CHECK(call(&tmp,211,5,(uint32_t[]){h,0x5000,0x5100,8,14})==0&&load(m,0x5100,8)==0xa00);
     CHECK(xr_guest_store(m,0x5900,8,UINT64_C(0xaaaaaaaaaaaaaaaa)));
@@ -491,8 +499,8 @@ static void partition0_tests(XrImports *r,const char *root){
     const uint8_t *ios=xr_ram_span(m,0x5000,8);
     CHECK(ios&&ios[0]==0&&ios[1]==0&&ios[2]==0&&ios[3]==0&&ios[4]==0&&ios[5]==2&&ios[6]==0&&ios[7]==0);
 
-    const uint32_t starts[]={0x400,0x177400,0x2ee400,0x465400,0x55f400};
-    const uint32_t sizes[]={0x177000,0x177000,0x177000,0xfa000,0x465400};
+
+
     for(unsigned i=0;i<5;i++){
         CHECK(load(m,0x5900+48+32*i+16,4)==0x80000000u);
         CHECK(load(m,0x5900+48+32*i+20,4)==starts[i]&&load(m,0x5900+48+32*i+24,4)==sizes[i]);

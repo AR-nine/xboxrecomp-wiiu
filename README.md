@@ -232,3 +232,13 @@ codes (1=TV, 2=DRC list changed, 3=GPU fence). Independent Cemu 2.6 Vulkan
 stress: 25/25 for each shader variant, 362 and 361 frames over six seconds;
 no PM4 parser error. The independent XBE also exited normally. See the HAL
 README for depth format, timestamp fallback and diagnostic limitations.
+
+CafeOS generated memory now uses checked typed bus loads/stores via the
+third optional generator patch (memory-access.patch); REP transfers
+are checked per element. Memory faults unwind to the translated entry
+as STATUS_ACCESS_VIOLATION and produce flushed mem_fault telemetry.
+Regenerate CafeOS C sources before building with the new memory ABI.
+Cemu 2.6 independent regression: **5699/5699**; the three-function
+generated fixture and default-main NV2A BOOT_0 probe passed. The actual
+partition0 layout matches upstream and no existing image was rewritten.
+See the core README for device, legacy-pointer and mapping limitations.
