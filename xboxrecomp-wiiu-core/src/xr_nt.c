@@ -968,8 +968,10 @@ static unsigned object_namespace(const char *p){
 XrNtStatus xr_nt_namespace_name(XrNt *nt,XrHandle root,const char *name,char *out,size_t cap){
     if(!nt||!name||!out||!cap)return XR_NT_INVALID_PARAMETER;
     unsigned ns=0;
-    if(root==UINT32_C(0xfffffffe))ns=1;
-    else if(root==UINT32_C(0xfffffffd))ns=2;
+    /* XDK -3 is the DOS device namespace (upstream bridge_build_oa).
+       Keep -2 + explicit drive spelling compatible with earlier runtimes. */
+    if(root==UINT32_C(0xfffffffd))ns=1;
+    else if(root==UINT32_C(0xfffffffe))ns=name[0]&&name[1]==':'?1:2;
     else if(root){
         Object *o=acquire(nt,root,false,NAMESPACE_DIRECTORY);
         if(!o)return XR_NT_INVALID_HANDLE;

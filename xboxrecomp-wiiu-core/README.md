@@ -1234,3 +1234,8 @@ Cemu 2.6: 7296/7296 checks, all eleven suites.
 
 ObReferenceObjectByHandle accepts NtCurrentThread and the actual imported type-address or legacy type marker; wrong types remain rejected. Accept USB interrupt IRQL 1 within the upstream vector-as-IRQL model.
 Cemu 2.6: 7301/7301 checks, all eleven suites.
+
+### WC bring-up iteration 7
+
+Correct XDK pseudo-root -3 for DOS-device paths, keep legacy -2 with explicit drive syntax, retain named-object root -2. Test lowercase U root and dollar path through -3.
+Cemu 2.6: 7313/7313 checks, all eleven suites.

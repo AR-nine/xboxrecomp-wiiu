@@ -185,7 +185,7 @@ static void namespace_tests(XrImports *r){
     CHECK(call(r,202,6,(uint32_t[]){out,0xc0000000,attrs,io,3,0x20})==0);
     h=load(m,out,4);CHECK(h!=0&&xr_nt_close(r->nt,h)==0);
     /* A real object-directory handle can be used as the relative namespace. */
-    CHECK(xr_guest_store(m,attrs,4,0xfffffffe)&&xr_guest_store(m,attrs+4,4,0));
+    CHECK(xr_guest_store(m,attrs,4,0xfffffffd)&&xr_guest_store(m,attrs+4,4,0));
     CHECK(call(r,201,3,(uint32_t[]){out,1,attrs})==0);uint32_t dir=load(m,out,4);CHECK(dir);
     name="U:";CHECK(xr_memory_write(m,buf,name,2));string_desc(m,desc,buf,2,2);
     CHECK(xr_guest_store(m,attrs,4,dir)&&xr_guest_store(m,attrs+4,4,desc));
@@ -203,6 +203,9 @@ static void namespace_tests(XrImports *r){
     size_t written=0;CHECK(xr_nt_write_file(r->nt,h,"abc",3,NULL,&written)==0&&written==3);
     CHECK(xr_nt_delete_file(r->nt,name)==XR_NT_SHARING_VIOLATION&&xr_nt_close(r->nt,h)==0);
     CHECK(xr_nt_delete_file(r->nt,name)==0);
+    name="u:\\";CHECK(xr_memory_write(m,buf,name,strlen(name)));string_desc(m,desc,buf,strlen(name),strlen(name));
+    CHECK(xr_guest_store(m,attrs,4,0xfffffffd)&&call(r,202,6,(uint32_t[]){out,0x00100001,attrs,io,3,0x00800021})==0);
+    h=load(m,out,4);CHECK(h&&xr_nt_close(r->nt,h)==0);
     CHECK(xr_guest_store(m,attrs,4,0x12345678));
     CHECK(call(r,202,6,(uint32_t[]){out,0x80000000,attrs,io,3,0x60})==XR_NT_INVALID_HANDLE);
 }
@@ -556,7 +559,7 @@ static void partition0_tests(XrImports *r,const char *root){
     regular_call(&tmp,missing,0x80100080,0,1,XR_FILE_OPEN,0x60,XR_NT_NAME_NOT_FOUND,0);
     /* Also verify counted C-string paths and the pseudo DOS root. An
      * embedded NUL cannot hide a suffix or bypass traversal checks. */
-    CHECK(xr_guest_store(m,0x6a50,4,0xfffffffe));
+    CHECK(xr_guest_store(m,0x6a50,4,0xfffffffd));
     CHECK(xr_memory_write(m,0x6a00,missing,strlen(missing)+1));
     string_desc(m,0x6a40,0x6a00,strlen(missing)+1,strlen(missing)+1);
     uint32_t a[]={0x6a60,0x80100080,0x6a50,0x6a90,0,0,1,XR_FILE_OPEN,0x60};
