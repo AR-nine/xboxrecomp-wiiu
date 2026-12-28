@@ -10,7 +10,7 @@ typedef struct {
     unsigned width,height; /* source viewport, screen-space input */
     const WHBGfxShaderGroup *shader; /* borrowed, owner thread */
 } HalXrNvConfig;
-typedef struct {uint32_t accepted,rejected,frames,dropped,render_errors,draws_presented,first_reject,last_reject,reject_detail;} HalXrNvStats;
+typedef struct {uint32_t accepted,rejected,frames,dropped,render_errors,draws_presented,first_reject,last_reject,reject_detail,rc_words[6];} HalXrNvStats;
 /* Start/stop only with executor stopped. Pump on GX2 owner thread. */
 bool hal_xr_shader_load(WHBGfxShaderGroup *out);
 void hal_xr_shader_free(WHBGfxShaderGroup *group);

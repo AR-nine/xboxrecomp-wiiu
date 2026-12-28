@@ -63,6 +63,8 @@ static void render_test(void){
         const unsigned inputs[]={0,3,9},outputs[]={0,3,9};
         for(unsigned i=0;i<3;i++){cmd(0xb00,0);cmd(0xb04,(1u<<21)|(inputs[i]<<9)|0x1b);cmd(0xb08,2u<<26);cmd(0xb0c,0xf800|(outputs[i]<<3)|(i==2));}
         cmd(0x1ea0,0);cmd(0x1e94,6);
+        /* D-only final source equals AB*1; general stage SUM = AB. */
+        cmd(0x1e60,1);cmd(0x288,0xc);cmd(0x28c,0x1c80);cmd(0xac0,0x04080000);cmd(0x260,0x14180000);cmd(0x1e40,0xc00);cmd(0xaa0,0xc00);
         /* Inactive stage state must not disable the draw. */
         cmd(0x1b48,0x101);cmd(0x1b4c,0x3ffc0);cmd(0x1b54,0x02042000);cmd(0x1b64,0xff000000);
         cmd(0x1b24,0xff000000);cmd(0x1d7c,0xffff0000);cmd(0x1d78,1);cmd(0xaf0,word(320));

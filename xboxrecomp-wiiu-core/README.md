@@ -1319,3 +1319,8 @@ Cemu 2.6: 7400/7400 checks, all eleven suites.
 
 Use GX2 rectangle draw for partial color/depth clears; keep full clears native. Count presented guest geometry separately and log precise adapter rejection codes. Connected contract exercises clipped clear and counts five submitted guest draws.
 Cemu 2.6: 7400/7400 checks, all eleven suites.
+
+### Renderer bring-up iteration 4
+
+Recognize D-only final combiner output, validate general stage SUM=AB, log rejected combiner words and correct clear channel order. Connected test uses synthetic BC3 program-mode vertices and exact combiner state.
+Cemu 2.6: 7400/7400 checks, all eleven suites.
