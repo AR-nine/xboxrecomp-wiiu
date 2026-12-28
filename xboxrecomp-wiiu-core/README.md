@@ -735,3 +735,25 @@ Tests additionally verify reserved bytes. Cemu 2.6 independent regression:
 host exception, three-function generated fixture (20/20), actual NV2A
 BOOT_0 read 0x02a000a3 following a 512-byte partition0 read, and normal
 default-main exit. The production XBE was not regenerated or run.
+
+### XBE per-thread TLS (Xbox negative-index ABI)
+
+The mapped TLS directory describes initialization bytes and zero-fill. Both
+initial and managed threads have private guest stack/TLS storage. The first
+word of the TLS block points to the private copy of the template (rather than
+replacing its first word); KTHREAD+0x28 names that slot. FS:[4] points just
+past the block, and the initial image index is -(block_bytes/4), stored LE.
+PsCreateSystemThreadEx uses the requested TlsDataSize as the **entire** block
+size, including the pointer slot; zero inherits the parent's layout. The
+shared image index is not rewritten on worker creation (XAPI may set it).
+Non-word-sized or undersized explicit blocks are rejected. TLS callbacks
+remain unsupported. The empty-template pointer uses mapped scratch storage
+inside the guarded guest stack rather than the upper guard page.
+
+Cemu 2.6: 5876/5876 checks across nine independent suites, including
+managed-thread access using a 48-byte TLS block, private template/zero-fill,
+negative index, and parent/child last-error isolation. Default-main fixture
+with a real worker: tls_child_probe=ok, tls_parent_probe=ok, 37 ICALLs,
+34 kernel calls, 9 accepted NV2A commands, 1 presented frame, 32 PCM frames,
+normal exit; two unimpl events and an absent-file failure are intentional
+telemetry probes. No production-title run was performed for this change.

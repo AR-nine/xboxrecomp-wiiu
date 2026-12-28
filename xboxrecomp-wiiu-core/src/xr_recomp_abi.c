@@ -293,9 +293,7 @@ uint32_t xr_recomp_system_thread_create(XrImports *r,const uint32_t *a){
     if(!output_word(r->memory,a[0])||(a[4]&&(!output_word(r->memory,a[4])||a[4]==a[0]))||!xr_icall_has_target(c->calls,a[9]))return XR_NT_INVALID_PARAMETER;
     if(a[1]||a[8]||a[7]>1)return XR_NT_NOT_SUPPORTED; /* extra KTHREAD, debug stack */
     XrGuestThread *parent=c->thread;
-    uint32_t tls=parent->tls_bytes+parent->tls_zero;
-    if(a[3]>65536)return XR_NT_INVALID_PARAMETER;
-    uint32_t zeros=parent->tls_zero+(a[3]>tls?a[3]-tls:0);
+    if(a[3]>65536||(parent->tls_xbe&&a[3]&&((a[3]&3)||a[3]<parent->tls_bytes+parent->tls_zero+4)))return XR_NT_INVALID_PARAMETER;
     uint32_t stack=a[2]?a[2]:65536;if(stack<32768||stack>8*1024*1024)return XR_NT_INVALID_PARAMETER;
     if(!c->workers){
         c->workers=calloc(1,sizeof *c->workers);if(!c->workers)return XR_NT_NO_MEMORY;OSInitMutex(&c->workers->lock);
@@ -311,9 +309,9 @@ uint32_t xr_recomp_system_thread_create(XrImports *r,const uint32_t *a){
     if(slot==XR_WORKERS){OSUnlockMutex(&g->lock);return XR_NT_NO_MEMORY;}
     XrWorkerJob *j=calloc(1,sizeof *j);if(!j){OSUnlockMutex(&g->lock);return XR_NT_NO_MEMORY;}
     j->group=g;j->imports=r;j->calls=c->calls;j->routine=a[9];j->args[0]=a[5];j->args[1]=a[6];
-    bool init=parent->tls_xbe?xr_thread_guest_init_xbe(&j->guest,r->memory,r->pages,stack,parent->tls_source,parent->tls_bytes,zeros):
-                            xr_thread_guest_init(&j->guest,r->memory,r->pages,stack,parent->tls_source,parent->tls_bytes,zeros);
+    bool init=xr_thread_guest_init_child(&j->guest,parent,stack,a[3]);
     if(!init){free(j);OSUnlockMutex(&g->lock);return XR_NT_NO_MEMORY;}
+    xr_telemetry_note("guest_tls=child kthread=%08x fs=%08x tls=%08x block_bytes=%u requested=%u",j->guest.kthread,j->guest.fs,j->guest.tls,j->guest.tls_block_bytes,a[3]);
     j->key=j->guest.kthread;OSInitEvent(&j->ready,false,OS_EVENT_MODE_MANUAL);OSInitEvent(&j->go,false,OS_EVENT_MODE_MANUAL);
     /* Guest-created workers must not consume the renderer's CPU1 either. */
     j->host=xr_thread_start_affinity(managed_worker,j,2*1024*1024,16,OS_THREAD_ATTRIB_AFFINITY_CPU2);

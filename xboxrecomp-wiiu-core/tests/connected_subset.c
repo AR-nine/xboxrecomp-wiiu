@@ -92,7 +92,7 @@ static void icall_test(const char *root){
     if(!pages||!nt||!table)goto done;
     CHECK(xr_guest_store(&mem,0xa000,4,0x12345678));CHECK(xr_thread_guest_init(&a,&mem,pages,65536,0xa000,4,12));CHECK(xr_thread_guest_init_xbe(&b,&mem,pages,65536,0xa000,4,12));
     if(!a.fs||!b.fs)goto done;uint64_t u=0;CHECK(a.fs!=b.fs&&a.tls!=b.tls);CHECK(xr_guest_load(&mem,a.tls,4,&u)&&u==0x12345678);CHECK(xr_guest_load(&mem,a.tls+4,8,&u)&&u==0);CHECK(xr_fs_load(&a,0x18,4,&u)&&u==a.fs);CHECK(xr_fs_store(&a,0x100,4,99));CHECK(xr_fs_load(&b,0x100,4,&u)&&u==0);
-    CHECK(xr_guest_load(&mem,b.tls,4,&u)&&u==b.pcr+0xc00);CHECK(xr_fs_load(&b,4,4,&u)&&u-b.tls==20);CHECK(xr_guest_load(&mem,b.kthread+0x28,4,&u)&&u==b.tls);
+    CHECK(xr_guest_load(&mem,b.tls,4,&u)&&u==b.tls+4);CHECK(xr_fs_load(&b,4,4,&u)&&u-b.tls==20);CHECK(xr_guest_load(&mem,b.kthread+0x28,4,&u)&&u==b.tls);
     CHECK(xr_guest_attach(&a,OS_THREAD_SPECIFIC_10));CHECK(xr_guest_current(OS_THREAD_SPECIFIC_10)==&a);CHECK(!xr_guest_attach(&b,OS_THREAD_SPECIFIC_10));
     XrThread *worker=xr_thread_start(guest_thread_probe,&b,65536,16);int code=0;CHECK(worker!=NULL);if(worker)CHECK(xr_thread_join(&worker,&code)&&code==1);CHECK(xr_guest_current(OS_THREAD_SPECIFIC_10)==&a);CHECK(xr_guest_detach(&a,OS_THREAD_SPECIFIC_10));
     XrImports r={&mem,nt,pages};uint32_t value=0xc001cafe;CHECK(xr_icall_add(table,0x12000,guest_fn,&value));CHECK(xr_icall_seal(table));CHECK(xr_icall(table,&r,&a,0x12000)&&a.frame.eax==value);CHECK(!xr_icall(table,&r,&a,0x12004));
@@ -109,8 +109,8 @@ static void icall_test(const char *root){
     CHECK(!xr_thread_guest_init_tls_directory(&tls,&mem,pages,65536,0xc600)&&tls.fs==0);
     CHECK(xr_guest_store(&mem,0xc500,4,0)&&xr_guest_store(&mem,0xa004,4,0xabcdef01));
     CHECK(xr_thread_guest_init_tls_directory(&tls,&mem,pages,65536,0xc600));
-    CHECK(xr_guest_load(&mem,tls.tls+4,4,&u)&&u==0xabcdef01);
-    CHECK(xr_guest_load(&mem,0xc400,4,&u)&&u==0);
+    CHECK(xr_guest_load(&mem,tls.tls+8,4,&u)&&u==0xabcdef01);
+    CHECK(xr_guest_load(&mem,0xc400,4,&u)&&u==0u-tls.tls_block_bytes/4);
     xr_thread_guest_destroy(&tls);
 done:xr_thread_guest_destroy(&a);xr_thread_guest_destroy(&b);xr_icall_destroy(table);xr_nt_destroy(nt);xr_pages_destroy(pages);
 }

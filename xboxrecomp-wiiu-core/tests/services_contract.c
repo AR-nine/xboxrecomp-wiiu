@@ -52,6 +52,13 @@ static void system_worker(void){
         MEM32(dst+20)=xr_nt_wait(nt,MEM32(dst+24),&poll);
     }
     if(value==0x12345678){
+        /* Real child XAPI access, including negative TLS index and private data. */
+        uint32_t slot=MEM32(g_fs_base+4)+MEM32(0x750c)*4;
+        uint32_t data=MEM_READ32(slot);
+        MEM32(dst+36)=slot;MEM32(dst+40)=data;
+        MEM32(dst+44)=MEM_READ32(data);MEM32(dst+48)=MEM_READ32(data+8);
+        MEM_WRITE32(data+8,5);MEM32(dst+52)=MEM_READ32(data+8);
+
         XrGuestThread *t=xr_recomp_current()->thread;
         bool guarded=xr_pages_protection(t->pages,t->stack-4096)==1&&xr_pages_protection(t->pages,t->stack+t->stack_size)==1;
         MEM32(dst+32)=guarded;
@@ -132,7 +139,10 @@ static void run(XrMemory *m,const char *root){
     XrGuestPages *pages=xr_pages_create(m,0x200000,0x200000);XrMounts mounts={root,root,root,root};XrNt *nt=xr_nt_create(&mounts);
     XrGuestThread t={0},other={0};CPUContext ctx={0};XrImports imports={m,nt,pages};XrIcallTable *calls=xr_icall_create(15);
     CHECK(pages&&nt&&calls);if(!pages||!nt||!calls)goto done;
-    CHECK(xr_thread_guest_init(&t,m,pages,65536,0,0,0));CHECK(xr_thread_guest_init(&other,m,pages,65536,0,0,0));
+    uint32_t tlsdir[]={0x7510,0x7518,0x750c,0,16,0};
+    for(unsigned i=0;i<6;i++)CHECK(xr_guest_store(m,0x75a0+i*4,4,tlsdir[i]));
+    CHECK(xr_guest_store(m,0x7510,4,0x11335577));CHECK(xr_guest_store(m,0x7514,4,0x22446688));
+    CHECK(xr_thread_guest_init_tls_directory(&t,m,pages,65536,0x75a0));CHECK(xr_thread_guest_init(&other,m,pages,65536,0,0,0));
     CHECK(xr_icall_add_manual(calls,0x11000,manual_a));CHECK(xr_icall_add_manual(calls,0x11004,manual_b));
     CHECK(xr_icall_add_manual(calls,0x1100c,manual_dpc));CHECK(xr_icall_add_manual(calls,0x11010,system_worker));CHECK(xr_icall_add_manual(calls,0x11018,firmware_exit));CHECK(!xr_icall_lookup_manual(calls,0x11000));CHECK(xr_icall_add_manual(calls,0x1101c,interrupt_sync));CHECK(xr_icall_add_manual(calls,0x11020,bugcheck_entry));CHECK(xr_icall_add_manual(calls,0x11024,shutdown_note));CHECK(xr_icall_add_manual(calls,0x11028,seh_handler));CHECK(xr_icall_add_manual(calls,0x1102c,io_dispatch));CHECK(xr_icall_add_manual(calls,0x11030,io_start));CHECK(xr_icall_add_manual(calls,0x11034,io_completion));CHECK(xr_icall_add_manual(calls,0x11038,sentinel_indirect));CHECK(xr_icall_add_manual(calls,0x1103c,sentinel_corrupt));CHECK(xr_icall_add_manual(calls,0x11040,fault_entry));CHECK(xr_icall_seal(calls));
     bool attached=xr_recomp_attach(&ctx,&t,&imports,calls);CHECK(attached);if(!attached)goto done;
@@ -231,13 +241,23 @@ static void run(XrMemory *m,const char *root){
     bool canceled=false;CHECK(xr_ke_timer_cancel(nt,0x7100,&canceled)==0&&canceled);
     CHECK(xr_recomp_pump_dpcs()&&dpc_calls==2);
     /* Real guest worker creation through the ten-argument thunk. */
-    uint32_t args[10]={0x7200,0,65536,32,0x7204,0x7300,0x12345678,0,0,0x11010};
+    uint32_t root_slot=MEM32(g_fs_base+4)+MEM32(0x750c)*4;
+    uint32_t root_data=MEM_READ32(root_slot);CHECK(root_slot==t.tls&&root_data==t.tls+4);
+    CHECK(MEM_READ32(root_data)==0x11335577&&MEM_READ32(root_data+4)==0x22446688);
+    MEM_WRITE32(root_data+8,0x1234);
+    /* Explicit size includes the slot; the guest's XAPI supplies the index. */
+    MEM32(0x750c)=0u-48/4;
+    uint32_t args[10]={0x7200,0,65536,48,0x7204,0x7300,0x12345678,0,0,0x11010};
     for(unsigned i=10;i;i--){PUSH32(g_esp,args[i-1]);}PUSH32(g_esp,0);
     CHECK(xr_recomp_try_icall(0xfe000000u+255*4)&&g_eax==0&&g_esp==sp);
     XrHandle child=MEM32(0x7200);CHECK(child&&MEM32(0x7204)==child);
     int64_t second=-10000000;
     CHECK(xr_nt_wait(nt,child,&second)==0);
     CHECK(MEM32(0x7300)==0x12345678&&MEM32(0x7304)!=t.fs&&MEM32(0x7308)!=t.kthread&&MEM32(0x7310)==0);
+    CHECK(MEM32(0x7324)!=root_slot&&MEM32(0x7328)==MEM32(0x7324)+4);
+    CHECK(MEM32(0x732c)==0x11335577&&MEM32(0x7330)==0&&MEM32(0x7334)==5);
+    CHECK(MEM_READ32(root_data+8)==0x1234);
+    MEM32(0x750c)=0u-t.tls_block_bytes/4;args[3]=t.tls_block_bytes;
     CHECK(MEM32(0x7318)==2&&MEM32(0x731c)==OS_THREAD_ATTRIB_AFFINITY_CPU2&&MEM32(0x7320)==1);
     uint32_t childobj=0;CHECK(xr_nt_reference_object(nt,m,child,xr_kernel_data_type(m,259),&childobj)==0&&MEM32(childobj+4)==1);
     CHECK(xr_nt_close(nt,child)==0&&xr_nt_dereference_object(nt,m,childobj)==0);

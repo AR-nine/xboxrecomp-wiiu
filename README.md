@@ -242,3 +242,11 @@ Cemu 2.6 independent regression: **5699/5699**; the three-function
 generated fixture and default-main NV2A BOOT_0 probe passed. The actual
 partition0 layout matches upstream and no existing image was rewritten.
 See the core README for device, legacy-pointer and mapping limitations.
+
+XBE TLS now follows the native negative-index convention: FS:[4] marks the
+end of the TLS block, KTHREAD.TlsData names its first pointer slot, and
+each worker gets its own initialized template and zero-fill. The requested
+PsCreateSystemThreadEx TlsDataSize includes that slot. Independent Cemu 2.6
+regression: **5876/5876** across nine suites; default-main TLS worker/parent
+probes passed, with 9 accepted NV2A commands and a normal exit. See the core
+README for scope and limits.

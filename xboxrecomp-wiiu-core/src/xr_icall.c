@@ -9,27 +9,43 @@ static bool valid_slot(OSThreadSpecificID s){return s>=OS_THREAD_SPECIFIC_0&&s<=
 bool xr_guest_attach(XrGuestThread *t,OSThreadSpecificID s){if(!t||!t->fs||!valid_slot(s)||OSGetThreadSpecific(s))return false;OSSetThreadSpecific(s,t);return true;}
 bool xr_guest_detach(XrGuestThread *t,OSThreadSpecificID s){if(!t||!valid_slot(s)||OSGetThreadSpecific(s)!=t)return false;OSSetThreadSpecific(s,NULL);return true;}
 XrGuestThread *xr_guest_current(OSThreadSpecificID s){return valid_slot(s)?OSGetThreadSpecific(s):NULL;}
-static bool init_thread(XrGuestThread *t,XrMemory *m,XrGuestPages *pages,uint32_t stack_bytes,uint32_t src,uint32_t bytes,uint32_t zeros,bool xbe){
+static bool init_thread(XrGuestThread *t,XrMemory *m,XrGuestPages *pages,uint32_t stack_bytes,uint32_t src,uint32_t bytes,uint32_t zeros,bool xbe,uint32_t requested){
     if(!t||t->fs||!m||!pages||bytes>65536||zeros>65536-bytes||stack_bytes<32768||stack_bytes>8*1024*1024||bytes+zeros>stack_bytes-16384)return false;
+    /* Xbox XAPI indexes backwards from NtTib.StackBase. TlsDataSize is
+       the entire block (including the first pointer), not extra zero-fill. */
+    uint32_t block=((bytes+zeros+15)&~15u)+(xbe?4:0);
+    if(xbe&&requested){if((requested&3)||requested>65536||requested<bytes+zeros+4)return false;block=requested;}
+    if(block>stack_bytes-16384||(xbe&&block>65536))return false;
     void *from=bytes?xr_ram_span(m,src,bytes):NULL;if(bytes&&(!src||!from))return false;
     uint32_t stack=0,actual=0,pcr=0;if(!xr_pages_alloc_guest_stack(pages,stack_bytes,&stack,&actual))return false;
     if(!xr_pages_alloc(pages,0,4096,4096,false,&pcr,NULL)){xr_pages_free_guest_stack(pages,stack,actual);return false;}
-    uint32_t top=stack+actual,tls=top-(((bytes+zeros+15)&~15u)+(xbe?4:0)),prcb=pcr+0x400,kthread=pcr+0x800;
-    if(bytes)memmove(xr_ram_span(m,tls,bytes),from,bytes);
-    memset(t,0,sizeof *t);t->memory=m;t->pages=pages;t->stack=stack;t->stack_size=actual;t->fs=t->pcr=pcr;t->prcb=prcb;t->kthread=kthread;t->tls=tls;t->frame.esp=tls;t->eflags=0x202;t->tls_source=src;t->tls_bytes=bytes;t->tls_zero=zeros;t->tls_xbe=xbe;
+    uint32_t top=stack+actual,tls=top-block,prcb=pcr+0x400,kthread=pcr+0x800;
+    /* A directory with zero image data still has a pointer slot. Keep its
+       empty data pointer in mapped storage rather than in the upper guard. */
+    uint32_t data=xbe?(block==4?tls-16:tls+4):tls;
+    uint32_t sp=xbe&&block==4?data:tls;
+    if(block)memset(xr_ram_span(m,sp,top-sp),0,top-sp);
+    if(bytes)memmove(xr_ram_span(m,data,bytes),from,bytes);
+    memset(t,0,sizeof *t);t->memory=m;t->pages=pages;t->stack=stack;t->stack_size=actual;t->fs=t->pcr=pcr;t->prcb=prcb;t->kthread=kthread;t->tls=tls;t->frame.esp=sp;t->eflags=0x202;t->tls_source=src;t->tls_bytes=bytes;t->tls_zero=zeros;t->tls_xbe=xbe;t->tls_block_bytes=block;
     xr_guest_store(m,pcr,4,0xffffffffu);xr_guest_store(m,pcr+4,4,top);xr_guest_store(m,pcr+8,4,stack);
     xr_guest_store(m,pcr+0x18,4,pcr);xr_guest_store(m,pcr+0x20,4,prcb);xr_guest_store(m,pcr+0x28,4,kthread);
-    xr_guest_store(m,kthread+0x28,4,tls);if(xbe)xr_guest_store(m,tls,4,pcr+0xc00);return true;
+    xr_guest_store(m,kthread+0x28,4,tls);if(xbe)xr_guest_store(m,tls,4,data);return true;
 }
-bool xr_thread_guest_init(XrGuestThread *t,XrMemory *m,XrGuestPages *pages,uint32_t stack,uint32_t src,uint32_t n,uint32_t z){return init_thread(t,m,pages,stack,src,n,z,false);}
-bool xr_thread_guest_init_xbe(XrGuestThread *t,XrMemory *m,XrGuestPages *pages,uint32_t stack,uint32_t src,uint32_t n,uint32_t z){return init_thread(t,m,pages,stack,src,n,z,true);}
+bool xr_thread_guest_init(XrGuestThread *t,XrMemory *m,XrGuestPages *pages,uint32_t stack,uint32_t src,uint32_t n,uint32_t z){return init_thread(t,m,pages,stack,src,n,z,false,0);}
+bool xr_thread_guest_init_xbe(XrGuestThread *t,XrMemory *m,XrGuestPages *pages,uint32_t stack,uint32_t src,uint32_t n,uint32_t z){return init_thread(t,m,pages,stack,src,n,z,true,0);}
+bool xr_thread_guest_init_child(XrGuestThread *t,const XrGuestThread *parent,uint32_t stack,uint32_t requested){
+    if(!parent||!parent->fs||requested>65536)return false;
+    if(parent->tls_xbe)return init_thread(t,parent->memory,parent->pages,stack,parent->tls_source,parent->tls_bytes,parent->tls_zero,true,requested?requested:parent->tls_block_bytes);
+    uint32_t total=parent->tls_bytes+parent->tls_zero;
+    return init_thread(t,parent->memory,parent->pages,stack,parent->tls_source,parent->tls_bytes,parent->tls_zero+(requested>total?requested-total:0),false,0);
+}
 bool xr_thread_guest_init_tls_directory(XrGuestThread *t,XrMemory *m,XrGuestPages *pages,uint32_t stack,uint32_t dir){
     if(!dir||dir>=XR_RAM_BYTES||24>XR_RAM_BYTES-dir||!xr_ram_span(m,dir,24))return false;
     uint64_t d[6];for(unsigned i=0;i<6;i++)if(!xr_guest_load(m,dir+4*i,4,&d[i]))return false;
     if(d[1]<d[0]||d[1]>XR_RAM_BYTES||d[2]==0||d[2]>XR_RAM_BYTES-4||!xr_ram_span(m,(uint32_t)d[2],4))return false;
     if(d[3]){uint64_t callback;if(d[3]>XR_RAM_BYTES-4||!xr_guest_load(m,(uint32_t)d[3],4,&callback)||callback)return false;}
     if(!xr_thread_guest_init_xbe(t,m,pages,stack,(uint32_t)d[0],(uint32_t)(d[1]-d[0]),(uint32_t)d[4]))return false;
-    if(!xr_guest_store(m,(uint32_t)d[2],4,0)){xr_thread_guest_destroy(t);return false;}
+    if(!xr_guest_store(m,(uint32_t)d[2],4,0u-t->tls_block_bytes/4)){xr_thread_guest_destroy(t);return false;}
     return true;
 }
 void xr_thread_guest_destroy(XrGuestThread *t){if(t&&t->fs){xr_pages_free(t->pages,t->pcr,false);xr_pages_free_guest_stack(t->pages,t->stack,t->stack_size);memset(t,0,sizeof *t);}}

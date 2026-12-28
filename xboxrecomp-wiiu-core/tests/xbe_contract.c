@@ -46,9 +46,13 @@ static void good(const char *path,XrMemory *mem,const char *root,bool debug){
     CHECK(xr_guest_load(mem,0x13000,8,&u)&&u==0);
     CHECK(xr_guest_load(mem,0x120fc,8,&u)&&u==0);
     CHECK(xr_guest_load(mem,img.thunks,4,&u)&&u==0xfe0001fc);
-    CHECK(xr_guest_load(mem,0x120d0,4,&u)&&u==0);
-    CHECK(xr_guest_load(mem,img.initial_thread.tls+4,4,&u)&&u==0xabcdef01);
-    CHECK(xr_guest_load(mem,img.initial_thread.tls+8,8,&u)&&u==0);
+    CHECK(xr_guest_load(mem,0x120d0,4,&u)&&u==0u-img.initial_thread.tls_block_bytes/4);
+    CHECK(xr_guest_load(mem,img.initial_thread.tls+8,4,&u)&&u==0xabcdef01);
+    CHECK(xr_guest_load(mem,img.initial_thread.tls+12,8,&u)&&u==0);
+    uint64_t fs4=0,index=0,slot=0;CHECK(xr_fs_load(&img.initial_thread,4,4,&fs4));
+    CHECK(xr_guest_load(mem,0x120d0,4,&index));
+    CHECK(xr_guest_load(mem,(uint32_t)(fs4+index*4),4,&slot)&&slot==img.initial_thread.tls+4);
+    CHECK(xr_guest_load(mem,(uint32_t)slot,4,&u)&&u==0);
     XrMounts mounts={root,root,root,root};XrNt *nt=xr_nt_create(&mounts);XrIcallTable *calls=xr_icall_create(2);
     CHECK(nt&&calls);if(nt&&calls){
         XrImports imports={mem,nt,img.pages};CPUContext c={0};

@@ -35,11 +35,32 @@ static bool spin(XrGuestThread *thread,void *unused){
     xr_telemetry_note("guest_spin=end frames_advanced=%u",advanced);
     g_esp+=4;return advanced>30&&!atomic_load(&wrong_main_core)&&!xr_default_stop_requested();
 }
+static bool tls_child(XrGuestThread *thread,void *unused){
+    (void)unused;
+    uint32_t slot=MEM_READ32(g_fs_base+4)+MEM_READ32(0x120d0)*4;
+    uint32_t data=MEM_READ32(slot);
+    bool ok=slot==thread->tls&&MEM_READ32(thread->kthread+0x28)==slot&&
+        data==slot+4&&MEM_READ32(data+4)==0xabcdef01&&MEM_READ32(data+8)==0;
+    if(ok){MEM_WRITE32(data+8,5);ok=MEM_READ32(data+8)==5;}
+    MEM_WRITE32(0x120dc,ok?1:0);
+    xr_telemetry_note("tls_child_probe ok=%u slot=%08x data=%08x",ok,slot,data);
+    g_esp+=12;return ok;
+}
 static bool entry(XrGuestThread *thread,void *unused){
     (void)unused;uint64_t token=0;
     if(xr_guest_current(OS_THREAD_SPECIFIC_10)!=thread||g_ebp!=thread->tls||g_esp+4!=g_ebp||MEM32(g_esp)!=XR_ENTRY_RETURN_SENTINEL)return false;
     if(!xr_guest_load(thread->memory,0x12000,4,&token)||token!=0xfe0001fcu)return false;
-    uint64_t tls=0;if(!xr_guest_load(thread->memory,thread->tls+4,4,&tls)||tls!=0xabcdef01u)return false;
+    uint64_t tls=0;if(!xr_guest_load(thread->memory,thread->tls+8,4,&tls)||tls!=0xabcdef01u)return false;
+    uint32_t slot=MEM_READ32(g_fs_base+4)+MEM_READ32(0x120d0)*4;
+    uint32_t data=MEM_READ32(slot);if(slot!=thread->tls||data!=slot+4)return false;
+    MEM_WRITE32(data+8,0x1234);
+    uint32_t child_args[]={0x120d4,0,65536,thread->tls_block_bytes,0,0,0,0,0,0x11044};
+    for(unsigned i=10;i;i--)PUSH32(g_esp,child_args[i-1]);PUSH32(g_esp,0x11004);
+    RECOMP_ICALL(0xfe000000u+255*4);if(g_eax)return false;
+    XrNt *nt=xr_recomp_current()->imports->nt;int64_t timeout=-10000000;
+    XrHandle child=MEM_READ32(0x120d4);
+    if(xr_nt_wait(nt,child,&timeout)||xr_nt_close(nt,child)||MEM_READ32(0x120dc)!=1||MEM_READ32(data+8)!=0x1234)return false;
+    xr_telemetry_note("tls_parent_probe ok=1 slot=%08x data=%08x",slot,data);
     PUSH32(g_esp,0x11004);RECOMP_ICALL((uint32_t)token);
     if(!g_eax&&!g_edx)return false;
     /* Two original VFS checks: a real test fixture and an absent path. */
@@ -92,11 +113,11 @@ static bool entry(XrGuestThread *thread,void *unused){
     g_esp+=4;return ok;
 }
 static bool register_functions(const XrXbeImage *image,XrIcallTable *table){
-    return image->entry==0x11000&&xr_icall_add(table,0x11000,entry,NULL)&&xr_icall_add(table,0x11040,spin,NULL);
+    return image->entry==0x11000&&xr_icall_add(table,0x11000,entry,NULL)&&xr_icall_add(table,0x11040,spin,NULL)&&xr_icall_add(table,0x11044,tls_child,NULL);
 }
 const XrDefaultProgram xr_default_program={
     .app_relative="wiiu/apps/xr-default-smoke",
     .xbe_path="D:\\default.xbe",
-    .function_capacity=2,.viewport_width=640,.viewport_height=480,
+    .function_capacity=3,.viewport_width=640,.viewport_height=480,
     .register_functions=register_functions,.mode=mode,.input=input
 };

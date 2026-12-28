@@ -5,14 +5,17 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-typedef struct {XrMemory *memory;XrGuestPages *pages;XrImportFrame frame;uint32_t ebx,ecx,esi,edi,ebp,eflags;uint32_t fs,pcr,prcb,kthread,tls,stack,stack_size;uint32_t tls_source,tls_bytes,tls_zero;bool tls_xbe;} XrGuestThread;
+typedef struct {XrMemory *memory;XrGuestPages *pages;XrImportFrame frame;uint32_t ebx,ecx,esi,edi,ebp,eflags;uint32_t fs,pcr,prcb,kthread,tls,stack,stack_size;uint32_t tls_source,tls_bytes,tls_zero,tls_block_bytes;bool tls_xbe;} XrGuestThread;
 /* Caller supplies checked TLS template/zero-fill, no image-specific addresses. */
 bool xr_thread_guest_init(XrGuestThread *t,XrMemory *mem,XrGuestPages *pages,uint32_t stack_bytes,uint32_t template_va,uint32_t template_bytes,uint32_t zero_bytes);
 /* XBE-loader convention used by upstream: align data+zero to 16, add 4-byte
- * slot zero, initialize slot zero with a private per-thread data pointer. */
+ * pointer slot at the low end, followed by a private copy of the template.
+ * FS:[4] points one past the block; a negative index reaches the slot. */
 bool xr_thread_guest_init_xbe(XrGuestThread *t,XrMemory *mem,XrGuestPages *pages,uint32_t stack_bytes,uint32_t template_va,uint32_t template_bytes,uint32_t zero_bytes);
+/* Child uses the exact Xbox TlsDataSize, including the pointer slot. */
+bool xr_thread_guest_init_child(XrGuestThread *t,const XrGuestThread *parent,uint32_t stack_bytes,uint32_t tls_data_size);
 /* Read a 24-byte LE TLS directory from an already mapped image, initialize
- * TLS slot zero. Nonempty callback lists are rejected, not silently skipped.
+ * the TLS pointer slot and signed image index. Nonempty callback lists are rejected, not silently skipped.
  * The caller owns the image mapping and excludes it from the allocator. */
 bool xr_thread_guest_init_tls_directory(XrGuestThread *t,XrMemory *mem,XrGuestPages *pages,uint32_t stack_bytes,uint32_t directory_va);
 void xr_thread_guest_destroy(XrGuestThread *t);
