@@ -449,3 +449,21 @@ factory MAC have fixed-size outputs, and the partition0 detailed trace is bounde
 while heartbeat and unique VFS diagnostics remain active. 7487/7487 checks passed
 across eleven Cemu suites. These checks do not constitute visual confirmation
 of a game menu or functional online networking.
+
+Follow-up: independent U/V wrap, mirror and edge-clamp addressing now map to
+GX2 sampler modes. Read-only depth tests with stencil disabled may retain the
+NV2A early-occlusion selector without demanding native early-test scheduling.
+Both changes passed 7487/7487 checks (11 suites each). In the final 25-second
+Cemu launch (last heartbeat at 21241 ms), the runtime reached 156 presented
+frames, 619 submitted/presented draws, 91318 accepted NV2A methods, 318 completed
+pushbuffers, zero NV2A/pushbuffer rejections, zero dropped GX2 frames and zero
+render errors. It opened 54 VFS paths/operations (including the frontend and
+XMV video resources). The presentation count continued increasing during the
+video-loading phase, but slowly; frame readback was unavailable (four attempts),
+so visible menu/video content and full playback correctness remain unverified.
+PCM output count was 4096 and did not establish sound playback correctness.
+The guest did not exit or fault, and no code generator change was needed.
+Guarded critical-section leaves still occur, and full EEPROM read and an AV
+query remain unsupported. Standard missing-file/EOF statuses are not bypassed.
+Reports: build workspace autonomous-cycle/reports/iteration-54 through 57,
+including extended runs; last_run.log contains the last extended run.
