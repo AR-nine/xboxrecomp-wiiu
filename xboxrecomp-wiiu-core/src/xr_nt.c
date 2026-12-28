@@ -146,12 +146,21 @@ static int base_target(const char *name){
 }
 /* Return the actual fixed mount and root flag, not a host-path prefix
  * guess (mount strings may overlap or even be identical). */
-typedef struct {unsigned drive;bool root;} ResolvedMount;
+typedef struct {unsigned drive;bool root,partition0;} ResolvedMount;
+static bool partition0_path(const char *p){
+    static const char name[]="\\Device\\Harddisk0\\partition0";
+    size_t n=sizeof name-1;
+    return !strncasecmp(p,name,n)&&(!p[n]||(sep(p[n])&&!p[n+1]));
+}
 static XrNtStatus resolve_path(XrNt *nt,const char *guest,char *host,size_t cap,bool write,ResolvedMount *mount,bool follow_link){
     if(!nt||!guest||!host||!cap)return XR_NT_INVALID_PARAMETER;
     const char *p=guest;unsigned drive;
     if(!strncasecmp(p,"\\??\\",4))p+=4;else if(!strncasecmp(p,"\\DosDevices\\",12))p+=12;
-    const char *tail;if(device_mount(p,&drive,&tail)){p=tail;}
+    /* The raw disk has no child filesystem namespace. Only this exact
+     * device name maps to the local virtual configuration image. */
+    bool raw=partition0_path(p);
+    const char *tail;if(raw){drive=3;p="partition0.bin";}
+    else if(device_mount(p,&drive,&tail)){p=tail;}
     else {
         if(!p[0]||p[1]!=':'||(p[2]&&!sep(p[2])))return XR_NT_INVALID_PARAMETER;
         int idx=drive_letter(p[0]);if(idx<0)return XR_NT_INVALID_PARAMETER;
@@ -172,17 +181,23 @@ static XrNtStatus resolve_path(XrNt *nt,const char *guest,char *host,size_t cap,
     if(write&&drive==0)return XR_NT_ACCESS_DENIED;
     size_t used=strlen(nt->mount[drive]),base=used;if(used>=cap)return XR_NT_INVALID_PARAMETER;memcpy(host,nt->mount[drive],used+1);
     while(*p){while(sep(*p))p++;if(!*p)break;const char *start=p;while(*p&&!sep(*p)){
+        /* FATX permits dollar-prefixed components ($u, $c, $s). */
         unsigned char c=(unsigned char)*p;if(c<32||strchr(":*?\"<>|",c))return XR_NT_INVALID_PARAMETER;p++;}
         size_t len=(size_t)(p-start);if((len==1&&start[0]=='.')||(len==2&&start[0]=='.'&&start[1]=='.')||start[len-1]=='.'||start[len-1]==' ')return XR_NT_ACCESS_DENIED;
         bool slash=used&&host[used-1]!='/';if(len>=cap-used||(slash&&len>=cap-used-1))return XR_NT_INVALID_PARAMETER;
         if(slash)host[used++]='/';
         memcpy(host+used,start,len);used+=len;host[used]=0;
     }
-    if(mount)*mount=(ResolvedMount){drive,used==base};
+    if(mount)*mount=(ResolvedMount){drive,used==base,raw};
     return XR_NT_OK;
 }
 XrNtStatus xr_nt_path(XrNt *nt,const char *guest,char *host,size_t cap,bool write){
     return resolve_path(nt,guest,host,cap,write,NULL,true);
+}
+
+bool xr_nt_path_is_mount_root(XrNt *nt,const char *guest){
+    char host[PATH_CAP];ResolvedMount mount;
+    return !resolve_path(nt,guest,host,sizeof host,false,&mount,true)&&mount.root;
 }
 
 static XrNtStatus create_event(XrNt *nt,uint32_t key,bool manual,bool initial,XrHandle *out){
@@ -382,6 +397,49 @@ static bool compatible_share(XrNt *nt,const char *path,unsigned access,unsigned 
 }
 static XrNtStatus directory_parent(const char *path);
 static XrNtStatus ensure_mount_root(const char *path);
+/* Virtual disk metadata, not a host disk or an actual Xbox config image.
+ * The upstream partition table lives at LBA 4 (0x800). Preserve existing
+ * images; initialize only a newly created leaf under the configured Z root.
+ * Caller holds nt->lock. */
+static void partition_le32(uint8_t *p,uint32_t v){
+    for(unsigned i=0;i<4;i++)p[i]=(uint8_t)(v>>(8*i));
+}
+static XrNtStatus provision_partition0(XrNt *nt,const char *path){
+    struct stat st;
+    if(!stat(path,&st))return S_ISREG(st.st_mode)?XR_NT_OK:XR_NT_NOT_SUPPORTED;
+    if(errno!=ENOENT)return from_errno(errno);
+    XrNtStatus r=ensure_mount_root(nt->mount[3]);if(r)return r;
+    int fd=open(path,O_WRONLY|O_CREAT|O_EXCL,0666);
+    if(fd<0)return from_errno(errno);
+    uint8_t image[4096]={0};
+    memcpy(image,"BRFR",4);
+    uint8_t *table=image+0x800;
+    memcpy(table,"****PARTINFO****",16);
+    static const struct {const char *name;uint32_t start,size;} parts[]={
+        {"XBOX_PART_X",0x00000400,0x00177000},
+        {"XBOX_PART_Y",0x00177400,0x00177000},
+        {"XBOX_PART_Z",0x002ee400,0x00177000},
+        {"XBOX_PART_C",0x00465400,0x000fa000},
+        {"XBOX_PART_E",0x0055f400,0x00465400}
+    };
+    for(unsigned i=0;i<sizeof parts/sizeof parts[0];i++){
+        uint8_t *e=table+48+i*32;
+        memset(e,' ',16);memcpy(e,parts[i].name,strlen(parts[i].name));
+        partition_le32(e+16,0x80000000u);
+        partition_le32(e+20,parts[i].start);partition_le32(e+24,parts[i].size);
+    }
+    size_t n=0;
+    while(n<sizeof image){
+        ssize_t w=write(fd,image+n,sizeof image-n);
+        if(w<0&&errno==EINTR)continue;
+        if(w<=0){r=w<0?from_errno(errno):XR_NT_IO_ERROR;break;}
+        n+=(size_t)w;
+    }
+    if(close(fd)&&!r)r=from_errno(errno);
+    if(r)unlink(path);
+    return r;
+}
+
 XrNtStatus xr_nt_create_file_shared_ex(XrNt *nt,const char *guest,unsigned access,unsigned disp,unsigned share,XrHandle *out,uint32_t *information){
     if(information)*information=0;
     if(!nt||!out||!access||(access&~3u)||(share&~3u)||disp>XR_FILE_OVERWRITE_IF)return XR_NT_INVALID_PARAMETER;
@@ -393,6 +451,7 @@ XrNtStatus xr_nt_create_file_shared_ex(XrNt *nt,const char *guest,unsigned acces
      * for a read-only returned handle. CD paths never reach host mutation. */
     XrNtStatus r=resolve_path(nt,guest,path,sizeof path,disp!=XR_FILE_OPEN||(access&XR_FILE_WRITE)!=0,&mount,true);if(r)return r;
     if(mount.root)return XR_NT_FILE_IS_A_DIRECTORY;
+    if(mount.partition0&&disp!=XR_FILE_OPEN&&disp!=XR_FILE_OPEN_IF)return XR_NT_NOT_SUPPORTED;
     Object *o=make_object(FILE_OBJECT);if(!o)return XR_NT_NO_MEMORY;
     o->read_only_volume=mount.drive==0;
     OSLockMutex(&nt->lock);
@@ -400,6 +459,10 @@ XrNtStatus xr_nt_create_file_shared_ex(XrNt *nt,const char *guest,unsigned acces
     /* Check capacity before any creation or loss of file contents. */
     bool slot=false;for(unsigned i=0;i<SLOTS;i++)if(!nt->slot[i].obj&&nt->slot[i].generation!=0xffffffu){slot=true;break;}
     if(!slot){r=XR_NT_NO_MEMORY;goto failed;}
+    if(mount.partition0){
+        if(!compatible_share(nt,path,access,share)){r=XR_NT_SHARING_VIOLATION;goto failed;}
+        if((r=provision_partition0(nt,path)))goto failed;
+    }
     if(may_create){
         if((r=ensure_mount_root(nt->mount[mount.drive])))goto failed;
         if((r=directory_parent(path)))goto failed;
@@ -625,6 +688,7 @@ XrNtStatus xr_nt_create_directory_shared(XrNt *nt,const char *guest,unsigned acc
     /* Creating a directory needs a writable namespace, not write access
      * on the returned handle (FILE_LIST_DIRECTORY alone is valid). */
     XrNtStatus st=resolve_path(nt,guest,path,sizeof path,create||(access&XR_FILE_WRITE)!=0,&mount,true);if(st)return st;
+    if(mount.partition0)return XR_NT_NOT_A_DIRECTORY;
     Object *o=make_object(DIRECTORY_OBJECT);if(!o)return XR_NT_NO_MEMORY;
     o->read_only_volume=mount.drive==0;
     OSLockMutex(&nt->lock);
@@ -768,7 +832,7 @@ XrNtStatus xr_nt_dereference_object(XrNt *nt,XrMemory *m,uint32_t va){
 XrNtStatus xr_nt_query_setting(XrNt *nt,uint32_t index,uint32_t *value){
     if(!nt||!value)return XR_NT_INVALID_PARAMETER;
     switch(index){
-    case 0:case 8:case 9:case 0x11:*value=0;return XR_NT_OK;
+    case 0:case 8:case 9:case 0x0a:case 0x11:*value=0;return XR_NT_OK;
     case 7:*value=1;return XR_NT_OK;
     case 0x103:*value=0x00400100u;return XR_NT_OK; /* factory AV: NTSC-M, 60Hz, no pack bits */
     case 0x104:*value=1;return XR_NT_OK; /* factory game region: North America */

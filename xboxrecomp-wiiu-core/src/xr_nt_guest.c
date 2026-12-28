@@ -14,7 +14,11 @@ static XrNtStatus object_path(XrNt *nt,XrMemory *m,uint32_t attrs,char path[1024
     if(!name){if(!empty)return XR_NT_INVALID_PARAMETER;relative[0]=0;}
     else{
         if(!le(m,(uint32_t)name,2,&len)||!le(m,(uint32_t)name+2,2,&max)||!le(m,(uint32_t)name+4,4,&buffer)||(!len&&!empty)||len>max||len>=sizeof relative)return XR_NT_INVALID_PARAMETER;
-        if(len&&(!buffer||!xr_memory_read(m,(uint32_t)buffer,relative,(size_t)len)||memchr(relative,0,(size_t)len)))return XR_NT_INVALID_PARAMETER;
+        if(len&&(!buffer||len>XR_RAM_BYTES-((uint32_t)buffer&(XR_RAM_BYTES-1))||!xr_memory_read(m,(uint32_t)buffer,relative,(size_t)len)))return XR_NT_INVALID_PARAMETER;
+        /* Upstream file paths are C strings. Accept a counted terminal
+         * NUL, but never silently discard an embedded suffix. */
+        if(len&&relative[len-1]==0)len--;
+        if((!len&&!empty)||memchr(relative,0,(size_t)len))return XR_NT_INVALID_PARAMETER;
         relative[len]=0;
     }
     return xr_nt_namespace_name(nt,(uint32_t)root,relative,path,1024);
@@ -28,7 +32,7 @@ XrNtStatus xr_nt_guest_open_shared(XrNt *nt,XrMemory *m,uint32_t out,uint32_t at
         XrFileAttributes info;r=xr_nt_query_attributes(nt,path,&info);
         /* A missing writable mount root is a directory even before it has
          * been materialized. The directory opener alone may create it. */
-        if(r==XR_NT_NAME_NOT_FOUND)kind=disposition==XR_FILE_OPEN?1:2;
+        if(r==XR_NT_NAME_NOT_FOUND)kind=disposition==XR_FILE_OPEN&&xr_nt_path_is_mount_root(nt,path)?1:2;
         else if(r)goto finish;
         else kind=(info.attributes&0x10)?1:2;
     }

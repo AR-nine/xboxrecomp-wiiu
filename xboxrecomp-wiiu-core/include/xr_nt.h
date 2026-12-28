@@ -44,6 +44,7 @@ XrNt *xr_nt_create(const XrMounts *mounts);
 XrNt *xr_nt_create_app_mounts(const char *app_root);
 void xr_nt_destroy(XrNt *nt);
 XrNtStatus xr_nt_path(XrNt *nt,const char *guest,char *host,size_t capacity,bool write);
+bool xr_nt_path_is_mount_root(XrNt *nt,const char *guest);
 uint64_t xr_nt_system_time(XrNt *nt);
 XrNtStatus xr_nt_set_system_time(XrNt *nt,uint64_t value,uint64_t *previous);
 XrNtStatus xr_nt_av_set_mode(XrNt *nt,uint32_t step,uint32_t mode,uint32_t format,uint32_t pitch,uint32_t frame);

@@ -201,3 +201,11 @@ including exclusive create, open-if without truncation, and checked
 overwrite/supersede on writable mounts. SYSTEM/HIDDEN are accepted
 compatibility attribute bits. Cemu 2.6 regression: **4407/4407**;
 the independent default-main smoke exited normally.
+
+Native Harddisk0 partition0 now opens a lazily provisioned 4 KiB
+virtual image with a BRFR marker and upstream-compatible LBA 4 table.
+FATX dollar-prefixed names remain legal; missing child opens preserve
+NAME_NOT_FOUND, and the virtual EEPROM profile includes 0x0A.
+Cemu 2.6 independent regression: **4756/4756** (3743 kernel-data checks).
+See the core README for the virtual image and compatibility limits.
+The independent default-main smoke reached guest_thread=started and exit=0.

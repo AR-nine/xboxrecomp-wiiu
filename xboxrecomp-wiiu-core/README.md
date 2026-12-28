@@ -605,3 +605,31 @@ NT 75/75, vector 43/43, core 25/25 and portable codegen 16/16.
 The synthetic TitleMeta.xbx fixture passed creation/writing and all six
 dispositions. The independent default-main smoke reached
 guest_thread=started and exit=0. No production-title run was performed.
+
+### Virtual Harddisk0 partition0 and FATX dollar names
+
+The exact, case-insensitive native device name
+\Device\Harddisk0\partition0 (with an optional trailing separator) maps to
+Z:\partition0.bin. OPEN/OPEN_IF lazily provisions a 4096-byte regular file
+under the configured Z mount, without accessing any host disk device.
+The initial image has a BRFR marker at byte 0 and the upstream
+****PARTINFO**** table at byte 0x800 (LBA 4), with five little-endian
+partition entries. It is virtual metadata, not a complete Xbox disk or a
+validated retail config sector. Existing image contents are preserved.
+Ordinary handle read/write, file information and sharing rules apply.
+Directory opens and other creation dispositions on the raw native name
+are rejected; it has no child namespace.
+
+The FATX path validator permits $ in a component, including $u/$c/$s.
+An untyped OPEN of a missing child now selects a file rather than an
+opendir attempt; only writable mount roots are provisioned as directories.
+A counted terminal NUL in OBJECT_ATTRIBUTES names is accepted, while
+embedded NULs, traversal and forbidden characters remain rejected.
+EEPROM index 0x0A (XC_P_CONTROL_GAMES) returns virtual REG_DWORD 0.
+This is a fixed development default, not a physical EEPROM read.
+
+Cemu 2.6 independent regression: 4756/4756, including kernel data
+3743/3743 (+349). The new fixture checks native OPEN with the recorded
+options, persisted writes and the table at LBA 4, missing dollar paths
+with and without an explicit file type and T: link, and EEPROM output.
+The independent default-main smoke reached guest_thread=started and exit=0.
