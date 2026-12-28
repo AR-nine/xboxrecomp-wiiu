@@ -599,3 +599,36 @@ remain. Real A/Start presses, menu entry and framebuffer visibility were not
 verified. The six status errors and XMV decode speed are not fixed by CLI/STI.
 The game RPX/WUHB built successfully and were tested using an isolated Cemu
 profile; the default user profile SD copy was denied by filesystem permissions.
+
+### Guest RAM and decoder throughput
+
+The CafeOS fast scalar path checks the current page permissions atomically,
+normalizes cached and WC RAM aliases, and uses aligned little-endian loads
+and stores (PowerPC byte-reverse instructions verified in object code).
+Unaligned, cross-page, protected, kernel-data and MMIO accesses retain the
+checked slow path. Generated functions cache their thread's CPUContext locally;
+normal ICALL telemetry stops taking the logging lock after the initial trace
+budget. The optional sampled scope profiler is address-independent; game
+measurement scopes were removed before the final release build.
+
+Cemu 2.6: 7721/7721 checks across 11 suites, including scalar access/protection
+and P8 paletted texture contracts; cached-context codegen 3/3. P8 texture
+support was required by the subsequent game bring-up (palette expansion,
+no blanket acceptance of unknown methods).
+
+Isolated Cemu comparison (presented counter deltas during XMV, not main-loop
+FPS): baseline 7 frames / 29.010 s = 0.241 FPS; final uninstrumented build
+27 frames / 30.027 s = 0.899 FPS (~3.73x). At the last heartbeat within 30 s
+from start, presented increased from 157 to 184. Sampled inclusive profiling
+identified 002CD892 as the largest of the measured scopes (132000 calls,
+2066 samples, ~93 us/sample, ~12.3 s extrapolated inclusive time); this is not
+an exclusive-time measurement. The final run reached 46243 ms, 184 presented,
+693 draws, 98068 NV2A methods, 374 pushbuffers, 1477491 ICALLs and 54 VFS
+operations, with zero GPU rejects/drops/render errors and zero unimplemented
+instructions. A new APU MMIO write fault at FE820128 (guest VA 002FA4CC)
+occurred in both profiled and uninstrumented runs; video presentation then
+stopped advancing. Full-speed playback or menu entry is not yet established.
+Framebuffer readback remained unavailable. Reports: perf-p8-profile.log,
+perf-p8-final.log, perf-p8-regression.log in the local autonomous-cycle/reports
+folder. The final RPX/WUHB were rebuilt and exercised in an isolated profile;
+copying to the default user Cemu SD was denied by filesystem permissions.
