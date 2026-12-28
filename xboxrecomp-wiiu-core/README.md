@@ -1294,3 +1294,8 @@ Cemu 2.6: 7388/7388 checks, all eleven suites.
 
 Handle Kelvin VTXBUF_VALIDATE 0x1710 zero command as an ordering boundary: the subset reads vertex RAM anew per draw and has no persistent vertex cache. Reject nonzero payload.
 Cemu 2.6: 7390/7390 checks, all eleven suites.
+
+### DSP bring-up iteration 4
+
+Support Kelvin QUADS (BEGIN_END 8) by converting checked vertex/index groups of four to two triangles for the existing GX2 backend. Added a real inline quad draw contract.
+Cemu 2.6: 7393/7393 checks, all eleven suites.

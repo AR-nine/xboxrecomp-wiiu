@@ -41,9 +41,16 @@ static void render_test(void){
         cmd(0x1d90,0xff222244);cmd(0x1d94,0xf0);cmd(0x17fc,5);push(0x40000000u|(15u<<18)|0x1818);
         for(unsigned i=0;i<3;i++){for(unsigned j=0;j<4;j++)push(word(verts[i][j]));push(colors[i]);}
         cmd(0x17fc,0);cmd(0x12c,0);cmd(0x130,0);CHECK(run());s=hal_xr_nv2a_stats();CHECK(s.accepted==2&&s.frames==2&&s.rejected==0);CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+        /* Ordered quad, inline vertex stream, real GX2 triangle draw. */
+        pos=0x4000;cmd(0x17fc,8);push(0x40000000u|(20u<<18)|0x1818);
+        for(unsigned i=0;i<4;i++){float x=(i==0||i==3)?60.f:540.f,y=i<2?60.f:400.f;
+            push(word(x));push(word(y));push(word(0));push(word(1));push(0xffffffff);}
+        cmd(0x17fc,0);cmd(0x12c,0);cmd(0x130,0);
+        CHECK(run());s=hal_xr_nv2a_stats();CHECK(s.accepted==3&&s.frames==3&&s.rejected==0);
+        CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
         pos=0x4000;cmd(0x1e94,6);CHECK(run()&&!xr_pb_faulted());
         pos=0x4000;cmd(0x17fc,5);cmd(0x1810,0x02000000);cmd(0x17fc,0);CHECK(!run()&&xr_pb_faulted());
-        CHECK(hal_xr_nv2a_stats().frames==2);
+        CHECK(hal_xr_nv2a_stats().frames==3);
         hal_xr_nv2a_unregister();
     }
     if(exec)xr_pb_shutdown();if(loaded)hal_xr_shader_free(&shader);if(gx)hal_gx2_shutdown();xr_nv2a_destroy(gpu);

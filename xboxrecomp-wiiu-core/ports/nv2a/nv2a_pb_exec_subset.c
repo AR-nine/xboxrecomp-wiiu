@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 static struct nv2a_pb_gpu g;
+static uint16_t quad_indices[NV_MAX_INDICES];
 static struct nv2a_pb_vsh v;
 static const struct nv2a_pb_backend *backend;
 static XrMemory *mem;static NV2AState *device;
@@ -316,12 +317,24 @@ static bool emit(void){
         g.inline_count=g.idx_count*(stride/4);inl=true;
     }
     if(g.idx_count<3||(g.prim==NV_PRIM_TRIANGLES&&g.idx_count%3))return false;
+    bool quads=g.prim==8;
+    if(quads&&(g.idx_count%4||g.idx_count/4>NV_MAX_INDICES/6))return false;
     if(xf){if(attrs[0].size!=4)return false;for(unsigned i=0;i<g.idx_count;i++)if(!transform(g.inline_buf+i*(stride/4)+attrs[0].offset/4,4))return false;}
     if(!inl){for(unsigned j=0;j<16;j++)if(attrs[j].size){unsigned bytes=attr_bytes(attrs[j]);if(!bytes)return false;
         for(unsigned i=0;i<g.idx_count;i++){uint64_t p=(uint64_t)attrs[j].offset+(uint64_t)g.idx[i]*attrs[j].stride;if(p>UINT32_MAX||!addr((uint32_t)p)||!xr_ram_span(mem,(uint32_t)p,bytes))return false;}}}
     g.tex.valid=texture_enabled&&texture_offset_set&&g.tex.width&&g.tex.height;
     if(texture_enabled&&(!texture_format_supported||g.tex.addr_u!=1||g.tex.addr_v!=1||!g.tex.valid||!texture_span()))return false;
     struct nv2a_pb_draw d={.prim=g.prim,.attr=attrs,.idx=g.idx,.idx_count=g.idx_count,.inline_data=inl,.inline_buf=g.inline_buf,.inline_bytes=g.inline_count*4};
+    if(quads){
+        /* Each ordered quad becomes two triangles sharing the 0-2 edge.
+         * Preserve vertex order, and keep the original index stream intact. */
+        for(unsigned i=0,j=0;i<g.idx_count;i+=4,j+=6){
+            quad_indices[j]=g.idx[i];quad_indices[j+1]=g.idx[i+1];
+            quad_indices[j+2]=g.idx[i+2];
+            quad_indices[j+3]=g.idx[i];quad_indices[j+4]=g.idx[i+2];quad_indices[j+5]=g.idx[i+3];
+        }
+        d.prim=NV_PRIM_TRIANGLES;d.idx=quad_indices;d.idx_count=g.idx_count/4*6;
+    }
     backend->on_draw(&d);g.draws++;return true;
 }
 static bool add_index(uint32_t i){if(!g.prim||g.inline_count||i>65535||g.idx_count>=NV_MAX_INDICES)return false;g.idx[g.idx_count++]=(uint16_t)i;return true;}
@@ -437,7 +450,7 @@ static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
         if(backend->on_zclear)backend->on_zclear(p&~2u);
         if(backend->on_clear)backend->on_clear(p);
         return true;
-    case 0x17fc:if(p){if(g.prim||(p!=NV_PRIM_TRIANGLES&&p!=NV_PRIM_TRIANGLE_STRIP))return false;g.prim=p;g.idx_count=g.inline_count=0;return true;}
+    case 0x17fc:if(p){if(g.prim||(p!=NV_PRIM_TRIANGLES&&p!=NV_PRIM_TRIANGLE_STRIP&&p!=8))return false;g.prim=p;g.idx_count=g.inline_count=0;return true;}
         if(!g.prim)return true;
         if(!render_state_supported(s)||!emit())return false;
         g.prim=g.idx_count=g.inline_count=0;return true;
