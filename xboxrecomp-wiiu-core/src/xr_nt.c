@@ -877,10 +877,11 @@ XrNtStatus xr_nt_delete_file(XrNt *nt,const char *guest){
 XrNtStatus xr_nt_reference_object(XrNt *nt,XrMemory *m,XrHandle h,uint32_t type,uint32_t *guest){
     if(!nt||!m||!m->ram||!guest)return XR_NT_INVALID_PARAMETER;
     OSLockMutex(&nt->lock);XrNtStatus st=XR_NT_INVALID_HANDLE;Slot *s=find_handle(nt,h);
-    if(!s)goto done;
-    Object *o=s->obj;unsigned ordinal=o->kind==EVENT?16:(o->kind==FILE_OBJECT||o->kind==DIRECTORY_OBJECT)?71:o->kind==THREAD_OBJECT?259:0;
+    Object *o=s?s->obj:h==UINT32_C(0xfffffffe)?thread_for_host(nt,OSGetCurrentThread()):NULL;
+    if(!o)goto done;
+    unsigned ordinal=o->kind==EVENT?16:(o->kind==FILE_OBJECT||o->kind==DIRECTORY_OBJECT)?71:o->kind==THREAD_OBJECT?259:0;
     if(!ordinal){st=XR_NT_NOT_SUPPORTED;goto done;}
-    if(type&&type!=xr_kernel_data_type(m,ordinal)){st=XR_NT_OBJECT_TYPE_MISMATCH;goto done;}
+    if(type&&type!=xr_kernel_data_type(m,ordinal)&&type!=xr_kernel_data_address(m,ordinal)){st=XR_NT_OBJECT_TYPE_MISMATCH;goto done;}
     if(nt->reference_memory&&nt->reference_memory!=m){st=XR_NT_INVALID_PARAMETER;goto done;}
     if(o->refs==UINT_MAX){st=XR_NT_NO_MEMORY;goto done;}
     Ref *free_ref=NULL;
@@ -1334,7 +1335,7 @@ static Interrupt *interrupt_find(XrNt *nt,uint32_t address){
 }
 XrNtStatus xr_nt_interrupt_init(XrNt *nt,XrMemory *m,const uint32_t *a){
     if(!nt||!m||!a[0]||(a[0]&3)||a[0]>XR_KERNEL_DATA_BASE-44||!xr_ram_span(m,a[0],44)||
-        !a[1]||!xr_ram_span(m,a[1],1)||a[3]>=32||a[4]<2||a[4]>31||a[5]>1||a[6]>1)return XR_NT_INVALID_PARAMETER;
+        !a[1]||!xr_ram_span(m,a[1],1)||a[3]>=32||a[4]<1||a[4]>31||a[5]>1||a[6]>1)return XR_NT_INVALID_PARAMETER;
     OSLockMutex(&nt->interrupt_lock);Interrupt *i=interrupt_find(nt,a[0]);XrNtStatus st=XR_NT_NO_MEMORY;
     if(i&&i->connected)st=XR_NT_ACCESS_DENIED;
     else{

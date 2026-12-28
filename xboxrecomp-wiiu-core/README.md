@@ -1229,3 +1229,8 @@ Cemu 2.6: 7293/7293 checks, all eleven suites.
 
 Natural XBE root exit now drains the dynamic worker group without rejecting new descendants. Explicit shutdown still closes the group and cancels suspended starts. Added child-to-grandchild regression.
 Cemu 2.6: 7296/7296 checks, all eleven suites.
+
+### WC bring-up iteration 6
+
+ObReferenceObjectByHandle accepts NtCurrentThread and the actual imported type-address or legacy type marker; wrong types remain rejected. Accept USB interrupt IRQL 1 within the upstream vector-as-IRQL model.
+Cemu 2.6: 7301/7301 checks, all eleven suites.

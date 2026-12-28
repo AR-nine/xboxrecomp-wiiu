@@ -264,6 +264,13 @@ static void run(XrMemory *m,const char *root){
     XrHandle pseudodup=0;CHECK(xr_nt_duplicate(nt,0xfffffffe,0,&pseudodup)==0&&pseudodup!=self);
     CHECK(xr_nt_wait(nt,pseudodup,&zero)==XR_NT_TIMEOUT&&xr_nt_close(nt,pseudodup)==0);
     CHECK(xr_nt_reference_object(nt,m,self,xr_kernel_data_type(m,259),&object)==0&&object);
+    uint32_t pseudo=0;
+    CHECK(xr_nt_reference_object(nt,m,0xfffffffe,xr_kernel_data_address(m,259),&pseudo)==0&&pseudo==object);
+    CHECK(xr_nt_dereference_object(nt,m,pseudo)==0);
+    CHECK(xr_nt_reference_object(nt,m,self,xr_kernel_data_address(m,16),&pseudo)==XR_NT_OBJECT_TYPE_MISMATCH);
+    uint32_t usb_intr[]={0x7780,0x11044,0,1,1,0,0};
+    CHECK(xr_nt_interrupt_init(nt,m,usb_intr)==0&&xr_nt_interrupt_connect(nt,m,0x7780,true));
+    CHECK(xr_nt_interrupt_connect(nt,m,0x7780,false));
     CHECK(xr_nt_wait_many(nt,&self,1,false,true,&zero)==XR_NT_TIMEOUT);
     CHECK(xr_nt_thread_priority(nt,t.kthread,false,0,&old)==0&&old==0);
     CHECK(xr_nt_thread_priority(nt,t.kthread,true,1,&old)==0&&old==0);
@@ -347,7 +354,7 @@ static void run(XrMemory *m,const char *root){
     PUSH32(g_esp,0);CHECK(xr_recomp_try_icall(0xfe000000u+255*4)&&g_eax==0);
     XrHandle parent=MEM32(0x7200);
     CHECK(xr_recomp_drain_workers(NULL)&&MEM32(0x7b14)==0&&MEM32(0x7b40)==0xabcd);
-    CHECK(xr_nt_close(nt,parent)==0);args[5]=0x7300;args[6]=0x12345678;
+    CHECK(xr_nt_close(nt,parent)==0);args[5]=0x7300;args[6]=0x12345678;args[3]=t.tls_block_bytes;
     uint32_t childobj=0;CHECK(xr_nt_reference_object(nt,m,child,xr_kernel_data_type(m,259),&childobj)==0&&MEM32(childobj+4)==1);
     CHECK(xr_nt_close(nt,child)==0&&xr_nt_dereference_object(nt,m,childobj)==0);
     args[6]=0xabcdef;args[5]=0x7340;
