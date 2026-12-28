@@ -467,3 +467,34 @@ Guarded critical-section leaves still occur, and full EEPROM read and an AV
 query remain unsupported. Standard missing-file/EOF statuses are not bypassed.
 Reports: build workspace autonomous-cycle/reports/iteration-54 through 57,
 including extended runs; last_run.log contains the last extended run.
+
+### Hardware video overlay and PCM streaming
+
+PVIDEO uses the upstream NV2A register layout: BUFFER at 0x8700, STOP
+at 0x8704, BASE0/1 at 0x8900/04 and LIMIT0/1 at 0x8908/0c (relative to
+0xFD000000). The supported YUY2 overlay path validates RAM spans, handles
+both banks, converts limited-range BT.601 YUY2 to RGBA8 with fixed-point
+nearest sampling, and queues owned textures for presentation on the GX2
+owner thread. Color-key composition and retention of the underlying 3D
+image outside the overlay are not implemented. `pvideo_frames` counts
+successfully presented overlay frames, not guest register writes.
+
+The bounded APU persistent SSL subset submits mono/stereo S16 PCM slices
+from guest RAM to AX and updates the DMA cursor, notifier and cooperative
+interrupt only after successful submission. DSP processing and arbitrary
+voice formats remain incomplete. Guest XDK code owns XMEDIAPACKET status;
+this implementation does not synthesize packet completion statuses.
+
+Cemu 2.6 regression: 7529/7529 checks for PVIDEO, followed by 7574/7574
+checks for the PCM SSL path (11 suites each). Synthetic connected tests
+present both overlay banks. In the final isolated 45-second game launch
+(last heartbeat at 41227 ms), the runtime presented 160 frames and 627
+draws, completed 326 pushbuffers and accepted 92078 NV2A methods, with
+zero GPU rejections, dropped frames, render errors or memory faults.
+The XMV file opened successfully, but the log recorded only 16 PVIDEO
+initialization writes, no BUFFER submission and zero overlay frames.
+Two real SSL bank completions were recorded and PCM count rose to 8576.
+Framebuffer readback was unavailable; visible video, playback rate and
+complete audio synchronization are not established by this run.
+Reports: build workspace autonomous-cycle/reports/iteration-58 and 59,
+including extended logs. No code generator changes were required.
