@@ -558,10 +558,10 @@ uint64_t xbox_ReadTimeStampCounter(void){
 }
 volatile int g_xbox_spin_sleep=1,g_xbox_irq_pending=0;
 void xbox_SpinWait(uint32_t va){
-    (void)va;
+    xr_telemetry_spin_wait(va);
     /* No claim that a pending device interrupt has been delivered. */
     if(__atomic_load_n(&g_xbox_spin_sleep,__ATOMIC_RELAXED))xr_sleep_ns(1000000);
-    else OSYieldThread();
+    else if(__atomic_load_n(&g_xbox_irq_pending,__ATOMIC_RELAXED))OSYieldThread();
 }
 void xbox_Cpuid(uint32_t leaf,uint32_t subleaf,uint32_t out[4]){
     (void)subleaf;if(!out)return;

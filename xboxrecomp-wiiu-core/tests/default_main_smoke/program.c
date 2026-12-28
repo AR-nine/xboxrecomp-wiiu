@@ -109,13 +109,13 @@ static bool entry(XrGuestThread *thread,void *unused){
         (1u<<18)|0x1d90,0xff28506f,(1u<<18)|0x1d94,0xf0,
         (1u<<18)|0x12c,0,(1u<<18)|0x130,0};
     bool ok=true;for(unsigned i=0;i<sizeof commands/sizeof commands[0];i++)ok=ok&&xr_guest_store(thread->memory,dma+4*i,4,commands[i]);
-    /* Submit the same independent packet stream via the actual USER doorbell. */
-    MEM_WRITE32(0xfd700100,2);MEM_WRITE32(0xfd700104,4095);MEM_WRITE32(0xfd700108,dma);
-    MEM_WRITE32(0xfd00322c,0x10);MEM_WRITE32(0xfd003244,0);
-    MEM_WRITE32(0xfd003200,1);MEM_WRITE32(0xfd003204,0x100);MEM_WRITE32(0xfd003220,1);MEM_WRITE32(0xfd003250,1);
-    MEM_WRITE32(0xfd800040,sizeof commands);
-    uint32_t get=MEM_READ32(0xfd800044);ok=ok&&get==sizeof commands&&!xr_pb_faulted();
-    xr_telemetry_note("nv2a_doorbell_probe ok=%u get=%u put=%u",ok,get,(unsigned)sizeof commands);
+    /* Physical-address USER kick, with no RAMHT/PRAMIN setup. */
+    MEM_WRITE32(0xfd100410,0x10000);
+    ok=ok&&!(MEM_READ32(0xfd100410)&0x10000);
+    uint32_t put=(dma&0x0fffffffu)+sizeof commands;
+    MEM_WRITE32(0xfd800040,put);
+    uint32_t get=MEM_READ32(0xfd800044);ok=ok&&get==put&&MEM_READ32(0xfd003244)==put&&!xr_pb_faulted();
+    xr_telemetry_note("nv2a_doorbell_probe ok=%u get=%08x put=%08x",ok,get,put);
     xr_pages_free(thread->pages,dma,false);
     int16_t silence[64]={0};ok=ok&&xa2_submit_samples(silence,32);xa2_expect_drain();
     uint64_t start=xr_monotonic_ns();

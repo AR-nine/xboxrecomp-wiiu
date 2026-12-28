@@ -41,6 +41,10 @@ bool xr_pages_alloc_guest_stack(XrGuestPages *pages,uint32_t bytes,uint32_t *bas
 bool xr_pages_free_guest_stack(XrGuestPages *pages,uint32_t base,uint32_t actual);
 /* Pin tracked committed pages and prevent freeing pinned runs. */
 bool xr_pages_pin(XrGuestPages *pages,uint32_t address,uint32_t bytes,bool unlock);
+/* Resolve and pin a managed committed data allocation containing phys.
+ * Never infer DMA from the XBE, guard pages, free RAM or GPU object memory. */
+bool xr_pages_dma_acquire(XrGuestPages *pages,uint32_t phys,uint32_t *lo,uint32_t *hi);
+void xr_pages_dma_release(XrGuestPages *pages,uint32_t lo,uint32_t hi);
 /* Page protection scoped to owned virtual/contiguous runs. */
 bool xr_pages_protect(XrGuestPages *pages,uint32_t address,uint32_t bytes,uint32_t protection);
 uint32_t xr_pages_protection(XrGuestPages *pages,uint32_t address);

@@ -5,7 +5,7 @@
 #include <stdatomic.h>
 #include <string.h>
 
-enum { ICALL,KBEGIN,KEND,VBEGIN,VEND,UNIMPL,NV_OK,NV_FAIL,WALK_FAIL,KINDS,LIMIT=20 };
+enum { ICALL,KBEGIN,KEND,VBEGIN,VEND,UNIMPL,NV_OK,NV_FAIL,WALK_FAIL,DOORBELL,WBC,SPIN,KINDS,LIMIT=20 };
 typedef struct { unsigned count;uint64_t values[LIMIT]; } Seen;
 typedef struct {
     FILE *log;uint64_t start,last_beat;
@@ -75,7 +75,7 @@ void xr_telemetry_partition0_opened(void){
     if(!xr_telemetry_active())return;
     OSLockMutex(&lock);
     if(!atomic_load_explicit(&full_trace,memory_order_relaxed)){
-        memset(s.seen,0,sizeof s.seen);s.kernel_error_lines=0;
+        memset(s.seen,0,DOORBELL*sizeof s.seen[0]);s.kernel_error_lines=0;
         atomic_store_explicit(&full_trace,true,memory_order_release);
         line("telemetry=trace_mode reason=partition0 mode=all_icall_kernel");
     }
@@ -148,6 +148,21 @@ void xr_telemetry_nv_walk(unsigned result,uint32_t words){
     if(!xr_telemetry_active())return;
     OSLockMutex(&lock);s.walk_result=result;if(result){s.pb_fail++;if(first(WALK_FAIL,result))line("telemetry=nv2a_walk_rejected result=%u words=%u",result,words);}else s.pb_ok++;
     OSUnlockMutex(&lock);
+}
+void xr_telemetry_nv_doorbell(uint32_t put,uint32_t get,uint32_t instance,const char *status,const char *mode,uint32_t words,uint32_t blocked){
+    if(!xr_telemetry_active())return;
+    OSLockMutex(&lock);
+    uint64_t key=((uint64_t)put<<32)|get;key^=path_key(instance,status);
+    if(first(DOORBELL,key))line("telemetry=nv2a_doorbell put=%08" PRIx32 " get=%08" PRIx32 " status=%s mode=%s instance=%08" PRIx32 " words=%u blocked=%08" PRIx32,put,get,status,mode,instance,words,blocked);
+    OSUnlockMutex(&lock);
+}
+void xr_telemetry_nv_pfb_wbc(uint32_t value){
+    if(!xr_telemetry_active())return;
+    OSLockMutex(&lock);if(first(WBC,value))line("telemetry=nv2a_pfb_wbc val=%08" PRIx32,value);OSUnlockMutex(&lock);
+}
+void xr_telemetry_spin_wait(uint32_t va){
+    if(!xr_telemetry_active())return;
+    OSLockMutex(&lock);if(first(SPIN,va))line("telemetry=spin_wait va=%08" PRIx32,va);OSUnlockMutex(&lock);
 }
 void xr_telemetry_heartbeat(uint64_t pcm,unsigned frames,unsigned presented,bool done,bool final){
     if(!xr_telemetry_active())return;

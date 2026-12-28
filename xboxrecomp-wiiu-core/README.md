@@ -904,3 +904,42 @@ ordinal 177 and 183, byte/word access, PFB WBC trigger clearing through
 the mapped address, USER DMA_PUT and checked GET progression. ABI tests
 exercise MEM macros via mapped APU/AC97/OHCI/NIC probe backends, exact
 unmap, bounds, protection and alias capacity. No production game tested.
+
+
+### Physical USER DMA bootstrap and bring-up telemetry
+
+The synchronous USER doorbell reports submit, completion, inactive channel,
+missing sink, disabled engines, latched errors, and packet rejection. With
+an absent DMA descriptor, or an identity/clearly absolute linear RAM
+descriptor, USER PUT can start a bounded physical-address walk. PUT is
+the exclusive end, not a command-buffer start. If GET is zero, a tracked
+committed data allocation containing PUT-1 provides the initial GET.
+The allocator pins the range during execution; free memory, guest stacks,
+GPU instance memory, invalid offsets and crossing allocation boundaries
+are rejected. An explicitly configured non-identity descriptor retains
+object-relative offsets when unambiguous. This is a compatibility subset,
+not a hardware FIFO scheduler or arbitrary start-address inference.
+
+Unprogrammed FIFO push/pull controls may permit initial physical USER
+submission; explicit disables still block and the subsequent enable
+retries the pending doorbell. The PMC/PGRAPH engine gates and DMA error
+latch are always respected. GET (including the USER alias) only advances
+to PUT on successful execution. Invalid address, unknown method, malformed
+packet or budget exhaustion leaves GET unchanged and sets the DMA error.
+The 65536-word bound remains; no automatic ring wrap, AGP DMA, context
+switching or partial packet continuation is provided.
+
+Telemetry emits flushed, first-20-distinct doorbell states, PFB WBC writes
+and spin-wait addresses, plus existing method and walker counters.
+Explicit invalid submissions before the walker count as rejected PBs;
+blocked/inactive submits are logged but not falsely recorded as executed.
+The unknown-method line names the actual rejected method/data.
+RECOMP_SPIN_WAIT logs its VA even when sleeping is disabled.
+
+Independent Cemu 2.6 regression: 6169/6169 across ten suites. The physical
+DMA contract tests zero GET, explicit disable/resume, identity linear
+descriptor, absolute jumps, inactive channel, unowned or out-of-range
+addresses, pinning, and first unsupported method. The independent
+default-main XBE presented one frame from an 18-word physical USER stream:
+GET=PUT=00027048, pb_accepted=1, nv2a_accepted=9, no rejected PBs,
+guest_done=1, exit=0. No production title was tested.

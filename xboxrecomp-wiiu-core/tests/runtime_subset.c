@@ -1,6 +1,8 @@
 #include "xr_imports.h"
 #include "../ports/nv2a/nv2a_state.h"
 #include "xr_pb_exec.h"
+#include "xr_telemetry.h"
+#include "xr_recomp_services.h"
 #include "xr_apu_port.h"
 #include "xr_device_sync.h"
 #include "hal/xboxrecomp_adapter.h"
@@ -124,7 +126,56 @@ int main(void){WHBProcInit();if(!WHBMountSdCard()){WHBProcShutdown();return 2;}
         CHECK(xr_guest_store(&mem,0x4000,4,0x4001));CHECK(xr_nv2a_walk(gpu,&mem,0x4000,0x4100,0x4000,0x400c,8,&words)==XR_PB_LIMIT&&words==8);
         CHECK(xr_guest_store(&mem,0x4000,4,0x4201));CHECK(xr_nv2a_walk(gpu,&mem,0x4000,0x4100,0x4000,0x400c,8,&words)==XR_PB_BAD_ADDRESS);
         CHECK(xr_guest_store(&mem,0x4000,4,(1u<<18)|(2u<<13)|0x100));CHECK(xr_nv2a_walk(gpu,&mem,0x4000,0x4100,0x4000,0x4008,8,&words)==XR_PB_SINK_REJECTED);
-        CHECK(xr_pb_init(&mem,gpu));
+        CHECK(xr_pb_init(&mem,gpu));xr_nv2a_set_guest_pages(gpu,pages);
+        /* First USER doorbell is a physical end pointer, no FIFO setup. */
+        char tracepath[512];snprintf(tracepath,sizeof tracepath,"%s/xr-nv2a-doorbell.log",root);
+        FILE *trace=fopen(tracepath,"w");CHECK(trace&&xr_telemetry_begin(trace));
+        uint32_t dma=0;CHECK(xr_pages_alloc(pages,0,4096,4096,true,&dma,NULL));
+        uint32_t phys=dma&0x0fffffffu,lo=0,hi=0;
+        CHECK(xr_pages_dma_acquire(pages,phys,&lo,&hi)&&lo==phys&&hi==phys+4096&&!xr_pages_free(pages,dma,true));
+        xr_pages_dma_release(pages,lo,hi);
+        CHECK(xr_guest_store(&mem,phys,4,(1u<<18)|0x200)&&xr_guest_store(&mem,phys+4,4,640u<<16));
+        CHECK(xr_guest_store(&mem,0xfd100410,4,0x10000)&&xr_guest_load(&mem,0xfd100410,4,&v)&&!v);
+        xbox_SpinWait(0x11000);
+        CHECK(xr_guest_store(&mem,alias+0x800040,4,phys+8)&&xr_guest_load(&mem,alias+0x800044,4,&v)&&v==phys+8&&!xr_pb_faulted());
+        CHECK(xr_guest_load(&mem,0xfd003240,4,&v)&&v==phys+8&&xr_guest_load(&mem,0xfd003244,4,&v)&&v==phys+8);
+        /* Explicitly disabled PUSH0 must block, then resume when enabled. */
+        CHECK(xr_guest_store(&mem,phys+8,4,(1u<<18)|0x204)&&xr_guest_store(&mem,phys+12,4,480u<<16));
+        CHECK(xr_guest_store(&mem,0xfd003200,4,0)&&xr_guest_store(&mem,0xfd800040,4,phys+16)&&xr_guest_load(&mem,0xfd800044,4,&v)&&v==phys+8);
+        CHECK(xr_guest_store(&mem,0xfd003200,4,1)&&xr_guest_load(&mem,0xfd800044,4,&v)&&v==phys+16);
+        /* Identity linear descriptor and absolute branch in the same allocation. */
+        CHECK(xr_guest_store(&mem,0xfd700000,4,2)&&xr_guest_store(&mem,0xfd700004,4,XR_RAM_BYTES-1)&&xr_guest_store(&mem,0xfd700008,4,0));
+        CHECK(xr_guest_store(&mem,phys+16,4,(phys+24)|1)&&xr_guest_store(&mem,phys+24,4,(1u<<18)|0x208)&&xr_guest_store(&mem,phys+28,4,0x20));
+        CHECK(xr_guest_store(&mem,0xfd800040,4,phys+32)&&xr_guest_load(&mem,0xfd800044,4,&v)&&v==phys+32);
+        CHECK(xr_guest_store(&mem,0xfd700000,4,0)&&xr_guest_store(&mem,0xfd700004,4,0));
+        /* Inactive channel never submits; invalid RAM range never advances GET. */
+        CHECK(xr_guest_store(&mem,0xfd810040,4,phys+40)&&xr_guest_load(&mem,0xfd800044,4,&v)&&v==phys+32);
+        CHECK(xr_guest_store(&mem,0xfd800040,4,phys+4096+4)&&xr_guest_load(&mem,0xfd800044,4,&v)&&v==phys+32);
+        CHECK(xr_guest_load(&mem,0xfd003228,4,&v)&&(v&0xe0000000u)&&!xr_pb_faulted());
+        CHECK(xr_guest_store(&mem,0xfd003228,4,0)&&xr_guest_store(&mem,0xfd002100,4,0xffffffff));
+        CHECK(xr_guest_store(&mem,0xfd003244,4,0)&&xr_pages_free(pages,dma,true));
+        /* Unowned PUT cannot be interpreted as the beginning of a PB. */
+        CHECK(xr_guest_store(&mem,0xfd800040,4,phys+8)&&xr_guest_load(&mem,0xfd800044,4,&v)&&v==0);
+        CHECK(xr_guest_load(&mem,0xfd003228,4,&v)&&(v&0xe0000000u));
+        CHECK(xr_guest_store(&mem,0xfd003228,4,0)&&xr_guest_store(&mem,0xfd002100,4,0xffffffff)&&xr_guest_store(&mem,0xfd003240,4,0));
+        /* A genuine unknown method latches fault and is not acknowledged. */
+        CHECK(xr_pages_alloc(pages,0,4096,4096,true,&dma,NULL));phys=dma&0x0fffffffu;
+        CHECK(xr_guest_store(&mem,phys,4,(1u<<18)|0x1ffc)&&xr_guest_store(&mem,phys+4,4,0x12345678));
+        CHECK(xr_guest_store(&mem,0xfd800040,4,phys+8)&&xr_guest_load(&mem,0xfd800044,4,&v)&&v==0&&xr_pb_faulted());
+        CHECK(xr_guest_store(&mem,0xfd003228,4,0)&&xr_guest_store(&mem,0xfd002100,4,0xffffffff)&&xr_guest_store(&mem,0xfd003240,4,0)&&xr_pages_free(pages,dma,true));
+        xr_pb_shutdown();CHECK(xr_pb_init(&mem,gpu));
+        if(trace){xr_telemetry_heartbeat(0,0,0,false,true);xr_telemetry_end();fclose(trace);}
+        trace=fopen(tracepath,"r");CHECK(trace!=NULL);
+        if(trace){char line[2048];bool submitted=false,done=false,blocked=false,invalid=false,wbc=false,spin=false,counts=false;
+            while(fgets(line,sizeof line,trace)){
+                submitted|=strstr(line,"telemetry=nv2a_doorbell")&&strstr(line,"status=submit");
+                done|=strstr(line,"telemetry=nv2a_doorbell")&&strstr(line,"status=done mode=physical");
+                blocked|=strstr(line,"telemetry=nv2a_doorbell")&&strstr(line,"status=blocked");
+                invalid|=strstr(line,"telemetry=nv2a_doorbell")&&strstr(line,"status=bad_address");
+                wbc|=strstr(line,"telemetry=nv2a_pfb_wbc val=00010000")!=NULL;
+                spin|=strstr(line,"telemetry=spin_wait va=00011000")!=NULL;
+                counts|=strstr(line,"pb_accepted=3 pb_rejected=3")&&strstr(line,"nv2a_accepted=3 nv2a_rejected=1")&&strstr(line,"nv2a_first_unsupported=1ffc");
+            }fclose(trace);CHECK(submitted&&done&&blocked&&invalid&&wbc&&spin&&counts);}
         /* Linear DMA object at PRAMIN+0x100. Object-relative jump to +8. */
         CHECK(xr_guest_store(&mem,0xfd700100,4,2)&&xr_guest_store(&mem,0xfd700104,4,0xff)&&xr_guest_store(&mem,0xfd700108,4,0x4000));
         CHECK(xr_guest_store(&mem,0x4000,4,9)&&xr_guest_store(&mem,0x4008,4,(1u<<18)|0x200)&&xr_guest_store(&mem,0x400c,4,640u<<16));

@@ -287,3 +287,11 @@ reservation. The same checked bus handles direct and aliased registers,
 including PFB WBC and USER DMA_PUT. Independent Cemu 2.6 regression:
 **6140/6140** across ten suites. Optional devices still require backends;
 see the core README for supported physical windows and protection flags.
+
+
+Physical USER DMA bootstrap now accepts 28-bit RAM end pointers backed by
+a pinned guest allocation, including initial zero GET without a DMA
+descriptor. Doorbell, PFB WBC and spin-wait telemetry explain blocked and
+rejected submissions. The independent Cemu 2.6 regression passed
+**6169/6169** across ten suites; a physical USER stream presented one
+frame with GET=PUT, 9 accepted methods and a normal exit.

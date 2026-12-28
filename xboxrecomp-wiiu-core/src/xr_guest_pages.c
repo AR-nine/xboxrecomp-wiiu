@@ -138,6 +138,18 @@ bool xr_pages_query(XrGuestPages *p,uint32_t a,uint32_t *base,uint32_t *alloc,ui
 }
 static unsigned run_base(XrGuestPages *p,unsigned i){while(i&&p->run[i]==CONT)i--;return i;}
 static bool is_committed(XrGuestPages *p,unsigned i){return p->run[i]&&(p->kind[run_base(p,i)]!=NTVIRTUAL||p->committed[i]);}
+bool xr_pages_dma_acquire(XrGuestPages *p,uint32_t phys,uint32_t *lo,uint32_t *hi){
+    if(!p||!lo||!hi||phys<p->start||phys>=p->start+p->count*XR_PAGE_SIZE)return false;
+    OSLockMutex(&p->lock);
+    unsigned i=run_base(p,(phys-p->start)/XR_PAGE_SIZE),n=p->run[i];
+    unsigned kind=p->kind[i];bool ok=n&&n!=CONT&&(kind==CONTIGUOUS||kind==VIRTUAL||kind==NTVIRTUAL||kind==POOL);
+    uint32_t a=p->start+i*XR_PAGE_SIZE,end=a+n*XR_PAGE_SIZE;
+    if(ok)ok=xr_memory_access(p->memory,a,end-a,XR_ACCESS_READ);
+    if(ok)for(unsigned j=0;j<n;j++)if(!is_committed(p,i+j)||p->pins[i+j]==UINT16_MAX){ok=false;break;}
+    if(ok){for(unsigned j=0;j<n;j++)p->pins[i+j]++;*lo=a;*hi=end;}
+    OSUnlockMutex(&p->lock);return ok;
+}
+void xr_pages_dma_release(XrGuestPages *p,uint32_t lo,uint32_t hi){if(hi>lo)xr_pages_pin(p,lo,hi-lo,true);}
 bool xr_pages_pin(XrGuestPages *p,uint32_t a,uint32_t bytes,bool unlock){
     if(!p||!bytes)return false;
     if(a>=PHYS&&a<PHYS+XR_RAM_BYTES)a-=PHYS;

@@ -101,6 +101,7 @@ int main(int argc,char **argv){
     hal_xr_audio_prepare();ax=xa2_init()!=0;if(!ax){note(log,"error=ax");goto cleanup;}
     shader_ok=hal_xr_shader_load(&shader);gpu=xr_nv2a_create(&memory);
     if(!shader_ok||!gpu){note(log,"error=nv2a_init");goto cleanup;}
+    xr_nv2a_set_guest_pages(gpu,image.pages);
     exec=xr_pb_init(&memory,gpu);if(!exec){note(log,"error=nv2a_executor");goto cleanup;}
     HalXrNvConfig cfg={.context=&memory,.read=xr_memory_ram_read,.width=p->viewport_width,.height=p->viewport_height,.shader=&shader};
     backend=hal_xr_nv2a_register(&cfg);if(!backend){note(log,"error=nv2a_backend");goto cleanup;}

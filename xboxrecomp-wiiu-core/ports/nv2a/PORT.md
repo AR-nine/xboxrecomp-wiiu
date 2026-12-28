@@ -26,3 +26,10 @@ or guest IRQ injection is claimed.
 PFB WBC (0x410) now stores non-trigger bits and clears NV_PFB_WBC_FLUSH
 on every write; no asynchronous calibration/flush is modeled. W1C lane
 tests cover the four requested IRQ blocks, including PMC aggregation.
+
+
+USER DMA physical bootstrap uses a pinned guest allocation and absolute
+branches if an absent/identity or clearly absolute linear RAM descriptor
+permits it. Unprogrammed FIFO controls may allow the initial USER kick,
+but explicit disables and error latches are retained. GET never advances
+on a rejected walk; the bounded object-relative path is preserved.

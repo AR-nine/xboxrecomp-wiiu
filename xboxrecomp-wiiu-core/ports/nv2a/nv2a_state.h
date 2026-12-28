@@ -84,7 +84,10 @@ typedef struct NV2AState {
     bool irq_asserted;
     uint32_t *mmio_shadow;
     uint64_t clock_start_ns,last_vblank_frame;
-    XrPbResult (*dma_sink)(void *,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t *);
+    XrNv2aDmaSink dma_sink;
+    struct XrGuestPages *guest_pages;
+    uint32_t dma_programmed;
+    bool user_pending;
     void *dma_context;
 
     VGACommonState vga;

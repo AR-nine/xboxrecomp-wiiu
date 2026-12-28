@@ -10,6 +10,8 @@
 
 #include "nv2a_state.h"
 #include "xr_nv2a_port.h"
+#include "xr_guest_pages.h"
+#include "xr_telemetry.h"
 
 /* ============================================================
  * Global state
@@ -313,6 +315,7 @@ void pfb_write(void *opaque, hwaddr addr, uint64_t val, unsigned int size)
     switch (addr) {
     case NV_PFB_CSTATUS:break;
     case NV_PFB_WBC: /* Flush/calibration completes synchronously in this model. */
+        xr_telemetry_nv_pfb_wbc((uint32_t)val);
         d->pfb.regs[addr] = (uint32_t)val & ~NV_PFB_WBC_FLUSH;
         break;
     default:
@@ -832,6 +835,14 @@ bool xr_nv2a_method(NV2AState *d,uint32_t sub,uint32_t method,uint32_t value){
     d->pgraph.regs[method/4]=value;return true;
 }
 void xr_nv2a_set_dma_sink(NV2AState *d,XrNv2aDmaSink sink,void *ctx){if(d){d->dma_sink=sink;d->dma_context=ctx;}}
+void xr_nv2a_set_guest_pages(NV2AState *d,XrGuestPages *p){if(d)d->guest_pages=p;}
+enum {DMA_PUSH0=1,DMA_PUSH1=2,DMA_PUSH=4,DMA_PULL0=8};
+static unsigned control_reg(uint32_t a){
+    switch(a){case 0x2000+NV_PFIFO_CACHE1_PUSH0:return DMA_PUSH0;
+    case 0x2000+NV_PFIFO_CACHE1_PUSH1:return DMA_PUSH1;
+    case 0x2000+NV_PFIFO_CACHE1_DMA_PUSH:return DMA_PUSH;
+    case 0x2000+NV_PFIFO_CACHE1_PULL0:return DMA_PULL0;default:return 0;}
+}
 static bool active_user(NV2AState *d,uint32_t a){return a>=USER_BASE&&a<USER_BASE+32*0x10000u&&((a-USER_BASE)>>16)==(d->pfifo.regs[NV_PFIFO_CACHE1_PUSH1]&31);}
 static bool user_alias(NV2AState *d,uint32_t a,uint32_t *reg){
     if(!active_user(d,a))return false;
@@ -853,21 +864,59 @@ static void word_write(NV2AState *d,uint32_t a,uint32_t v){
 }
 static bool kick_reg(NV2AState *d,uint32_t a){uint32_t reg;if(user_alias(d,a,&reg))return reg==NV_PFIFO_CACHE1_DMA_PUT;
     return a==0x2000+NV_PFIFO_CACHE1_DMA_PUT||a==0x2000+NV_PFIFO_CACHE1_PUSH0||a==0x2000+NV_PFIFO_CACHE1_PUSH1||a==0x2000+NV_PFIFO_CACHE1_DMA_PUSH||a==0x2000+NV_PFIFO_CACHE1_PULL0||a==0x400000+NV_PGRAPH_FIFO||a==NV_PMC_ENABLE;}
-static void dma_kick(NV2AState *d){
-    uint32_t *r=d->pfifo.regs,get=r[NV_PFIFO_CACHE1_DMA_GET],put=r[NV_PFIFO_CACHE1_DMA_PUT];
-    if(!d->dma_sink||get==put||(r[NV_PFIFO_CACHE1_DMA_STATE]&NV_PFIFO_CACHE1_DMA_STATE_ERROR)||
-       !(d->pmc.enable&NV_PMC_ENABLE_PFIFO)||!(d->pmc.enable&NV_PMC_ENABLE_PGRAPH)||
-       !(r[NV_PFIFO_CACHE1_PUSH0]&NV_PFIFO_CACHE1_PUSH0_ACCESS)||!(r[NV_PFIFO_CACHE1_PUSH1]&NV_PFIFO_CACHE1_PUSH1_MODE)||
-       !(r[NV_PFIFO_CACHE1_DMA_PUSH]&NV_PFIFO_CACHE1_DMA_PUSH_ACCESS)||!(r[NV_PFIFO_CACHE1_PULL0]&NV_PFIFO_CACHE1_PULL0_ACCESS)||!(d->pgraph.regs[NV_PGRAPH_FIFO]&NV_PGRAPH_FIFO_ACCESS))return;
+/* Return the reason rather than silently discarding a doorbell. The
+ * bootstrap accepts unprogrammed FIFO controls only for a USER submit
+ * backed by a tracked data allocation; explicit disables remain honored. */
+static const char *dma_kick(NV2AState *d,uint32_t *words,const char **mode,uint32_t *blocked){
+    uint32_t *r=d->pfifo.regs,raw_get=r[NV_PFIFO_CACHE1_DMA_GET],raw_put=r[NV_PFIFO_CACHE1_DMA_PUT];
     uint32_t instance=(r[NV_PFIFO_CACHE1_DMA_INSTANCE]&0xffff)*16;
     DMAObject dma=nv_dma_load(d,instance);uint64_t bytes=dma.limit+1,base=dma.address;
-    XrPbResult result=XR_PB_BAD_ADDRESS;uint32_t words=0;
-    /* Only a linear RAM DMA object, no tile/PCI/AGP, no unvalidated host pointers. */
-    if((dma.dma_class==NV_DMA_FROM_MEMORY_CLASS||dma.dma_class==NV_DMA_IN_MEMORY_CLASS)&&dma.dma_target==0&&
-       base<XR_RAM_BYTES&&bytes<=XR_RAM_BYTES-base&&bytes>=4&&!(base&3)&&!(bytes&3)&&get<=bytes&&put<=bytes&&!(get&3)&&!(put&3))
-        result=d->dma_sink(d->dma_context,(uint32_t)base,(uint32_t)(base+bytes),(uint32_t)(base+get),(uint32_t)(base+put),&words);
-    if(result==XR_PB_DONE)r[NV_PFIFO_CACHE1_DMA_GET]=put;
-    else {SET_MASK(r[NV_PFIFO_CACHE1_DMA_STATE],NV_PFIFO_CACHE1_DMA_STATE_ERROR,result==XR_PB_BAD_ADDRESS?NV_PFIFO_CACHE1_DMA_STATE_ERROR_PROTECTION:NV_PFIFO_CACHE1_DMA_STATE_ERROR_RESERVED_CMD);d->pfifo.pending_interrupts|=NV_PFIFO_INTR_0_DMA_PUSHER;nv2a_update_irq(d);}
+    bool linear=(dma.dma_class==NV_DMA_FROM_MEMORY_CLASS||dma.dma_class==NV_DMA_IN_MEMORY_CLASS)&&dma.dma_target==0&&
+       base<XR_RAM_BYTES&&bytes<=XR_RAM_BYTES-base&&bytes>=4&&!(base&3)&&!(bytes&3);
+    bool absent=!instance&&!ldl_le_p(d->ramin_ptr)&&!ldl_le_p(d->ramin_ptr+4)&&!ldl_le_p(d->ramin_ptr+8);
+    uint32_t get=raw_get&0x0fffffffu,put=raw_put&0x0fffffffu;
+    /* Prefer native object-relative offsets. Identity RAM descriptors and
+     * clearly absolute pointers may use the physical allocation path. */
+    bool direct=d->user_pending&&(absent||(linear&&(!base||(raw_put>bytes&&put>=base&&put<=base+bytes))));
+    *mode=direct?"physical":"object";
+    if(!d->dma_sink)return "no_sink";
+    if(raw_get==raw_put){d->user_pending=false;return "idle";}
+    if(absent&&!d->user_pending)return "await_user";
+    if(r[NV_PFIFO_CACHE1_DMA_STATE]&NV_PFIFO_CACHE1_DMA_STATE_ERROR)return "dma_error";
+    *blocked=0;
+    if(!(d->pmc.enable&NV_PMC_ENABLE_PFIFO))*blocked|=0x10;
+    if(!(d->pmc.enable&NV_PMC_ENABLE_PGRAPH))*blocked|=0x20;
+    if(!(d->pgraph.regs[NV_PGRAPH_FIFO]&NV_PGRAPH_FIFO_ACCESS))*blocked|=0x40;
+    unsigned require=direct?d->dma_programmed:15;
+    if((require&DMA_PUSH0)&&!(r[NV_PFIFO_CACHE1_PUSH0]&NV_PFIFO_CACHE1_PUSH0_ACCESS))*blocked|=DMA_PUSH0;
+    if((require&DMA_PUSH1)&&!(r[NV_PFIFO_CACHE1_PUSH1]&NV_PFIFO_CACHE1_PUSH1_MODE))*blocked|=DMA_PUSH1;
+    if((require&DMA_PUSH)&&!(r[NV_PFIFO_CACHE1_DMA_PUSH]&NV_PFIFO_CACHE1_DMA_PUSH_ACCESS))*blocked|=DMA_PUSH;
+    if((require&DMA_PULL0)&&!(r[NV_PFIFO_CACHE1_PULL0]&NV_PFIFO_CACHE1_PULL0_ACCESS))*blocked|=DMA_PULL0;
+    if(*blocked)return "blocked";
+    XrPbResult result=XR_PB_BAD_ADDRESS;bool executed=false;
+    if(direct){
+        uint32_t lo=0,hi=0;
+        /* PUT is an exclusive end, not a start. With no GET, only a known
+         * allocator-owned run containing PUT-1 can supply the initial GET. */
+        if(put>0&&put<=XR_RAM_BYTES&&!(put&3)&&!(get&3)&&get<XR_RAM_BYTES&&
+           xr_pages_dma_acquire(d->guest_pages,get?get:put-1,&lo,&hi)){
+            uint32_t first=get?get:lo;
+            if(first>=lo&&first<hi&&put>=lo&&put<=hi&&(!linear||(lo>=base&&hi<=base+bytes))){
+                executed=true;
+                result=d->dma_sink(d->dma_context,lo,hi,first,put,words,false);
+            }
+            xr_pages_dma_release(d->guest_pages,lo,hi);
+        }
+    }else if(linear&&raw_get<=bytes&&raw_put<=bytes&&!(raw_get&3)&&!(raw_put&3)){
+        executed=true;
+        result=d->dma_sink(d->dma_context,(uint32_t)base,(uint32_t)(base+bytes),(uint32_t)(base+raw_get),(uint32_t)(base+raw_put),words,true);
+    }
+    d->user_pending=false;
+    if(!executed)xr_telemetry_nv_walk(result,0);
+    if(result==XR_PB_DONE){r[NV_PFIFO_CACHE1_DMA_GET]=raw_put;return "done";}
+    SET_MASK(r[NV_PFIFO_CACHE1_DMA_STATE],NV_PFIFO_CACHE1_DMA_STATE_ERROR,result==XR_PB_BAD_ADDRESS?NV_PFIFO_CACHE1_DMA_STATE_ERROR_PROTECTION:NV_PFIFO_CACHE1_DMA_STATE_ERROR_RESERVED_CMD);
+    d->pfifo.pending_interrupts|=NV_PFIFO_INTR_0_DMA_PUSHER;nv2a_update_irq(d);
+    switch(result){case XR_PB_BAD_ADDRESS:return "bad_address";case XR_PB_BAD_COMMAND:return "bad_command";case XR_PB_LIMIT:return "budget";default:return "sink_rejected";}
 }
 static bool valid_access(NV2AState *d,uint32_t a,unsigned n){return d&&(n==1||n==2||n==4||n==8)&&a<MMIO_BYTES&&n<=MMIO_BYTES-a;}
 static bool bus_read(void *ctx,uint32_t a,unsigned n,uint64_t *v){
@@ -879,12 +928,24 @@ static bool bus_read(void *ctx,uint32_t a,unsigned n,uint64_t *v){
 }
 static bool bus_write(void *ctx,uint32_t a,unsigned n,uint64_t v){
     NV2AState *d=ctx;if(!valid_access(d,a,n))return false;
-    qemu_mutex_lock(&d->pfifo.lock);unsigned done=0;bool kick=false;
+    qemu_mutex_lock(&d->pfifo.lock);unsigned done=0;bool kick=false,doorbell=false;
     while(done<n){uint32_t addr=a+done,aligned=addr&~3u;unsigned lane=addr&3,c=4-lane;if(c>n-done)c=n-done;
         uint32_t mask=(c==4?UINT32_MAX:(1u<<(8*c))-1)<<(lane*8),part=((uint32_t)(v>>(8*done))<<(lane*8))&mask;
         /* W1C must never clear latched bits in untouched byte lanes. */
-        word_write(d,aligned,is_w1c(aligned)||mask==UINT32_MAX?part:(word_read(d,aligned)&~mask)|part);kick|=kick_reg(d,aligned);done+=c;}
-    if(kick)dma_kick(d);
+        uint32_t value=is_w1c(aligned)||mask==UINT32_MAX?part:(word_read(d,aligned)&~mask)|part;
+        word_write(d,aligned,value);d->dma_programmed|=control_reg(aligned);
+        if(aligned>=USER_BASE&&aligned<USER_BASE+32*0x10000u&&(aligned&0xffff)==NV_USER_DMA_PUT){
+            if(active_user(d,aligned)){doorbell=true;d->user_pending=true;}
+            else xr_telemetry_nv_doorbell(value,d->pfifo.regs[NV_PFIFO_CACHE1_DMA_GET],d->pfifo.regs[NV_PFIFO_CACHE1_DMA_INSTANCE],"inactive_channel","none",0,0);
+        }
+        kick|=kick_reg(d,aligned);done+=c;}
+    if(kick){
+        uint32_t *r=d->pfifo.regs,words=0,blocked=0;const char *mode="none";
+        bool report=doorbell||d->user_pending;
+        if(doorbell)xr_telemetry_nv_doorbell(r[NV_PFIFO_CACHE1_DMA_PUT],r[NV_PFIFO_CACHE1_DMA_GET],r[NV_PFIFO_CACHE1_DMA_INSTANCE],"submit","pending",0,0);
+        const char *status=dma_kick(d,&words,&mode,&blocked);
+        if(report)xr_telemetry_nv_doorbell(r[NV_PFIFO_CACHE1_DMA_PUT],r[NV_PFIFO_CACHE1_DMA_GET],r[NV_PFIFO_CACHE1_DMA_INSTANCE],status,mode,words,blocked);
+    }
     qemu_mutex_unlock(&d->pfifo.lock);return true;
 }
 XrMmioDevice xr_nv2a_bus(NV2AState *d){return (XrMmioDevice){d,bus_read,bus_write};}

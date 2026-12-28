@@ -156,7 +156,7 @@ static inline void recomp_popfd(uint32_t v){g_eflags=(v&RECOMP_EFL_WRITABLE)|2u;
  * The callee owns RET, just as in the uninstrumented desktop ABI. */
 #define RECOMP_ABI_CALL(va,fn) do {xr_recomp_direct_target((uint32_t)(va));(fn)();}while(0)
 #define RECOMP_ITAIL(v) RECOMP_ICALL(v)
-#define RECOMP_SPIN_WAIT(va) do {if(__atomic_load_n(&g_xbox_spin_sleep,__ATOMIC_RELAXED)||__atomic_load_n(&g_xbox_irq_pending,__ATOMIC_RELAXED))xbox_SpinWait((uint32_t)(va));}while(0)
+#define RECOMP_SPIN_WAIT(va) do {xbox_SpinWait((uint32_t)(va));}while(0)
 #define RECOMP_UNIMPL(text,va) recomp_unimpl((text),(uint32_t)(va))
 /* Unknown targets are fatal, never a fabricated success. */
 #define RECOMP_ICALL_SAFE(v,sp) do {(void)(sp);RECOMP_ICALL(v);}while(0)

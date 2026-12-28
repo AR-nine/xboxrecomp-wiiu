@@ -7,7 +7,7 @@ static XrPbResult fetch(XrMemory *m,uint32_t *get,uint32_t lo,uint32_t hi,uint32
 }
 static XrPbResult walk(NV2AState *d,XrMemory *mem,uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words,bool relative){
     uint32_t n=0,ret=0;bool called=false;XrPbResult r=XR_PB_DONE;
-    if(!d||!mem||lo>=hi||hi>XR_RAM_BYTES||((lo|hi|get|put)&3)||get<lo||get>hi||put<lo||put>hi||!xr_ram_span(mem,lo,hi-lo)){r=XR_PB_BAD_ADDRESS;goto end;}
+    if(!d||!mem||lo>=hi||hi>XR_RAM_BYTES||((lo|hi|get|put)&3)||get<lo||get>hi||put<lo||put>hi||!xr_memory_access(mem,lo,hi-lo,XR_ACCESS_READ)){r=XR_PB_BAD_ADDRESS;goto end;}
     while(get!=put||called){uint32_t w;r=fetch(mem,&get,lo,hi,budget,&n,&w);if(r)break;
         if((w&3)==1||(w&0xe0000003u)==0x20000000u){uint32_t dest=(w&3)==1?w&~3u:w&0x1ffffffcu;if(relative&&dest>=hi-lo){r=XR_PB_BAD_ADDRESS;break;}get=(relative?lo:0)+dest;}
         else if((w&3)==2){if(called){r=XR_PB_BAD_COMMAND;break;}called=true;ret=get;uint32_t dest=w&~3u;if(relative&&dest>=hi-lo){r=XR_PB_BAD_ADDRESS;break;}get=(relative?lo:0)+dest;}
