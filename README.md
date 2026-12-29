@@ -848,3 +848,18 @@ pause/resume, final EBO, notifier, IRQ/idle trap, and non-completion of a
 looping ADPCM voice. The primary user's subsequent successful save is
 confirmed by the presence of nonempty Profile 1 (59904 bytes) and SaveMeta.xbx
 (54 bytes); the original files were not modified for this test.
+
+### MCPX APU interrupt routing
+
+The first static-buffer game run completed 14 format 0x5000e0c3 voices but
+still polled DirectSound status with no further draws (presented=457,
+989574 NV2A methods, 932 push buffers, 174 VFS calls). The guest had
+registered the APU ISR on vector 5, while the cooperative runtime incorrectly
+shared the APU pending level with OHCI vector 1. Use the upstream MCPX vector
+5 for APU (AC97 remains 6; OHCI remains 1/9). Check the same device line both
+before dispatch and between ISR calls. The new regression triggers a real
+APU buffer-completion IRQ, verifies CLI deferral, delivery on STI at IRQL 5,
+ISR acknowledgement, preserved guest stack/IRQL and no USB ISR invocation.
+Cemu 2.6 regression 79: 8111/8111 checks, 11/11 suites, zero unexpected errors.
+The live second run confirmed static voice completion followed by the
+corresponding idle traps, and actual SSL PCM delivery to AX.

@@ -312,13 +312,24 @@ void xr_set_interrupts_enabled(int enabled){
         abort();
     }
 }
+/* MCPX interrupt lines: APU VP/GP uses vector 5, AC97 vector 6.
+ * OHCI owns vector 1/9 independently of APU notifications. */
+static bool device_irq_pending(XrMemory *m,unsigned vector){
+    switch(vector){
+    case 3:return xr_nv2a_irq_pending(m);
+    case 5:return xr_apu_irq_pending(m);
+    case 6:return xr_ac97_irq_pending(m);
+    case 1:case 9:return xr_ohci_irq_pending(m,vector);
+    default:return false;
+    }
+}
 bool xr_recomp_wait_pump(XrNt *nt){
     if(!xr_recomp_wait_can_pump(nt))return true;
     CPUContext *c=OSGetThreadSpecific(SLOT);XrGuestThread *t=c->thread;
-    const unsigned vectors[]={3,1,9,6};for(unsigned vi=0;vi<sizeof vectors/sizeof vectors[0];vi++){unsigned vector=vectors[vi];if(!(vector==3?xr_nv2a_irq_pending(t->memory):vector==6?xr_ac97_irq_pending(t->memory):(xr_ohci_irq_pending(t->memory,vector)||(vector==1&&xr_apu_irq_pending(t->memory)))))continue;
+    const unsigned vectors[]={3,1,9,5,6};for(unsigned vi=0;vi<sizeof vectors/sizeof vectors[0];vi++){unsigned vector=vectors[vi];if(!device_irq_pending(t->memory,vector))continue;
         unsigned cursor=0;XrInterruptCall call;
         while(xr_nt_interrupt_next(nt,vector,&cursor,&call)){
-            if(!(vector==3?xr_nv2a_irq_pending(t->memory):vector==6?xr_ac97_irq_pending(t->memory):(xr_ohci_irq_pending(t->memory,vector)||(vector==1&&xr_apu_irq_pending(t->memory))))){xr_nt_interrupt_leave(nt);break;}
+            if(!device_irq_pending(t->memory,vector)){xr_nt_interrupt_leave(nt);break;}
             uint64_t old=0;uint32_t sp=t->frame.esp;
             if(!xr_fs_load(t,0x24,1,&old)||old>=call.irql||
                !xr_icall_has_target(c->calls,call.routine)||sp<12||sp-12<t->stack||

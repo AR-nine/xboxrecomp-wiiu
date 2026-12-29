@@ -2,6 +2,7 @@
 #include "xr_worker_lifecycle.h"
 #include "xr_nt_guest.h"
 #include "xr_nv2a_port.h"
+#include "xr_apu_mmio.h"
 #include "xr_io.h"
 #include "xr_telemetry.h"
 #include "xr_pb_exec.h"
@@ -86,6 +87,14 @@ static void system_worker(void){
     }
     g_esp+=12;
 }
+static unsigned apu_isr_calls,usb_isr_calls;static uint32_t apu_idle_handle,apu_isr_irql;
+static void apu_test_isr(void){
+    apu_isr_calls++;apu_isr_irql=MEM_READ8(g_fs_base+0x24);
+    apu_idle_handle=MEM_READ32(0xfe801304);
+    MEM_WRITE32(0xfe801000,0x71);MEM_WRITE32(0xfe801100,0);
+    g_eax=1;g_esp+=12;
+}
+static void usb_test_isr(void){usb_isr_calls++;g_eax=1;g_esp+=12;}
 static void gpu_isr(void){
     MEM_WRITE32(0x7690,MEM_READ32(g_esp+4));MEM_WRITE32(0x7694,MEM_READ32(g_esp+8));
     MEM_WRITE32(0x7698,MEM_READ8(g_fs_base+0x24));
@@ -160,14 +169,14 @@ static void io_tests(XrImports *r){
 }
 static void run(XrMemory *m,const char *root){
     XrGuestPages *pages=xr_pages_create(m,0x200000,0x200000);XrMounts mounts={root,root,root,root};XrNt *nt=xr_nt_create(&mounts);
-    XrGuestThread t={0},other={0};CPUContext ctx={0};XrImports imports={m,nt,pages};XrIcallTable *calls=xr_icall_create(16);
+    XrGuestThread t={0},other={0};CPUContext ctx={0};XrImports imports={m,nt,pages};XrIcallTable *calls=xr_icall_create(20);
     CHECK(pages&&nt&&calls);if(!pages||!nt||!calls)goto done;
     uint32_t tlsdir[]={0x7510,0x7518,0x750c,0,16,0};
     for(unsigned i=0;i<6;i++)CHECK(xr_guest_store(m,0x75a0+i*4,4,tlsdir[i]));
     CHECK(xr_guest_store(m,0x7510,4,0x11335577));CHECK(xr_guest_store(m,0x7514,4,0x22446688));
     CHECK(xr_thread_guest_init_tls_directory(&t,m,pages,65536,0x75a0));CHECK(xr_thread_guest_init(&other,m,pages,65536,0,0,0));
     CHECK(xr_icall_add_manual(calls,0x11000,manual_a));CHECK(xr_icall_add_manual(calls,0x11004,manual_b));
-    CHECK(xr_icall_add_manual(calls,0x1100c,manual_dpc));CHECK(xr_icall_add_manual(calls,0x11010,system_worker));CHECK(xr_icall_add_manual(calls,0x11018,firmware_exit));CHECK(!xr_icall_lookup_manual(calls,0x11000));CHECK(xr_icall_add_manual(calls,0x1101c,interrupt_sync));CHECK(xr_icall_add_manual(calls,0x11020,bugcheck_entry));CHECK(xr_icall_add_manual(calls,0x11024,shutdown_note));CHECK(xr_icall_add_manual(calls,0x11028,seh_handler));CHECK(xr_icall_add_manual(calls,0x1102c,io_dispatch));CHECK(xr_icall_add_manual(calls,0x11030,io_start));CHECK(xr_icall_add_manual(calls,0x11034,io_completion));CHECK(xr_icall_add_manual(calls,0x11038,sentinel_indirect));CHECK(xr_icall_add_manual(calls,0x1103c,sentinel_corrupt));CHECK(xr_icall_add_manual(calls,0x11040,fault_entry));CHECK(xr_icall_add_manual(calls,0x11044,gpu_isr));CHECK(xr_icall_seal(calls));
+    CHECK(xr_icall_add_manual(calls,0x1100c,manual_dpc));CHECK(xr_icall_add_manual(calls,0x11010,system_worker));CHECK(xr_icall_add_manual(calls,0x11018,firmware_exit));CHECK(!xr_icall_lookup_manual(calls,0x11000));CHECK(xr_icall_add_manual(calls,0x1101c,interrupt_sync));CHECK(xr_icall_add_manual(calls,0x11020,bugcheck_entry));CHECK(xr_icall_add_manual(calls,0x11024,shutdown_note));CHECK(xr_icall_add_manual(calls,0x11028,seh_handler));CHECK(xr_icall_add_manual(calls,0x1102c,io_dispatch));CHECK(xr_icall_add_manual(calls,0x11030,io_start));CHECK(xr_icall_add_manual(calls,0x11034,io_completion));CHECK(xr_icall_add_manual(calls,0x11038,sentinel_indirect));CHECK(xr_icall_add_manual(calls,0x1103c,sentinel_corrupt));CHECK(xr_icall_add_manual(calls,0x11040,fault_entry));CHECK(xr_icall_add_manual(calls,0x11044,gpu_isr));CHECK(xr_icall_add_manual(calls,0x11048,apu_test_isr));CHECK(xr_icall_add_manual(calls,0x1104c,usb_test_isr));CHECK(xr_icall_seal(calls));
     bool attached=xr_recomp_attach(&ctx,&t,&imports,calls);CHECK(attached);if(!attached)goto done;
     CHECK(xr_guest_current(OS_THREAD_SPECIFIC_10)==&t&&g_mxcsr==0x1f80);
     MEM32(0x6080)=g_mxcsr;CHECK(MEM32(0x6080)==0x1f80);
@@ -342,6 +351,26 @@ static void run(XrMemory *m,const char *root){
         CHECK(xr_ke_wait_many_guest(nt,m,(uint32_t[]){0x76a0},1,false,&zero,0,false)==0);
         CHECK(MEM32(0x7690)==0x7700&&MEM32(0x7694)==0xfeed&&MEM32(0x7698)==3&&MEM8(g_fs_base+0x24)==0&&g_esp==sp);
         CHECK(!xr_nv2a_irq_pending(m)&&xr_nt_interrupt_connect(nt,m,0x7700,false));
+        /* Real MCPX APU notification: vector 5 must be delivered, not USB 1. */
+        xr_memory_bind_device(m,XR_MMIO_APU,(XrMmioDevice){0});
+        XrApuMmio *audio=xr_apu_mmio_create(m);CHECK(audio!=NULL);
+        if(audio){
+            uint32_t ai[]={0x7700,0x11048,0,5,5,0,0},ui[]={0x7780,0x1104c,0,1,1,0,0};
+            CHECK(xr_nt_interrupt_init(nt,m,ai)==0&&xr_nt_interrupt_connect(nt,m,0x7700,true));
+            CHECK(xr_nt_interrupt_init(nt,m,ui)==0&&xr_nt_interrupt_connect(nt,m,0x7780,true));
+            MEM_WRITE32(0xfe80202c,0x9000);MEM_WRITE32(0xfe80115c,0x9800);
+            MEM_WRITE32(0xfe801504,0x8000);MEM_WRITE32(0xfe801100,0);MEM_WRITE32(0xfe801004,0x71);
+            MEM_WRITE32(0x9004,0x5000e0c3);MEM_WRITE32(0x905c,31);MEM_WRITE32(0x907c,0);
+            MEM_WRITE32(0xfe820120,0x10000);MEM_WRITE32(0xfe820124,0x22000000);
+            xr_set_interrupts_enabled(0);xr_sleep_ns(3000000);xr_apu_tick(audio);
+            CHECK(xr_apu_irq_pending(m)&&MEM_READ16(0x982e)==0x0101);
+            CHECK(xr_dispatch_pending_irq()&&apu_isr_calls==0&&usb_isr_calls==0);
+            xr_set_interrupts_enabled(1);
+            CHECK(apu_isr_calls==1&&apu_isr_irql==5&&apu_idle_handle==0&&usb_isr_calls==0);
+            CHECK(!xr_apu_irq_pending(m)&&MEM_READ8(g_fs_base+0x24)==0&&g_esp==sp);
+            CHECK(xr_nt_interrupt_connect(nt,m,0x7700,false)&&xr_nt_interrupt_connect(nt,m,0x7780,false));
+            xr_apu_mmio_destroy(audio);
+        }
         xr_memory_bind(m,saved_gpu,saved_apu);xr_nv2a_destroy(irqgpu);
     }
     memcpy(XBOX_PTR_BYTES(0x7800,9),"dbg %x\n",8);
