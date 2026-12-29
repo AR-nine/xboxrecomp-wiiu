@@ -863,3 +863,16 @@ ISR acknowledgement, preserved guest stack/IRQL and no USB ISR invocation.
 Cemu 2.6 regression 79: 8111/8111 checks, 11/11 suites, zero unexpected errors.
 The live second run confirmed static voice completion followed by the
 corresponding idle traps, and actual SSL PCM delivery to AX.
+
+### Writable Z with NV2A occlusion optimizations
+
+The second game run passed the prior DirectSound completion polling and
+reached a new Kelvin draw: 24 inline words, FLOAT3 + BYTE4 + FLOAT2,
+triangle strip, no texture, depth test and write enabled, method 0x1d84=3.
+The deferred-state gate previously allowed the two occlusion optimization
+bits only with disabled or read-only depth. Permit their use with writable
+Z when stencil is off; preserve explicit GX2 depth comparison/write and
+alpha test, rather than implementing hardware-specific hierarchical Z.
+Stencil-enabled rasterization is still rejected. The synthetic GX2 contract
+uses four vertices, implicit strip indices, the color-only combiner and
+writable Z. Cemu regression 81: 8115/8115, 11/11 suites, no unexpected errors.
