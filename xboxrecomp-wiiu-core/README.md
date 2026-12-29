@@ -1865,3 +1865,6 @@ Projective 2D and cube stages ignore the stored bump matrix and luminance parame
 
 ### Passthrough lines and P8 frame memory
 The streak program consumes all four T0 coordinates without sampling an image, clamps them and interpolates fog. P8 snapshots can reuse a previous frame-local allocation after byte comparison of expanded colors, including palette changes. The per-frame limit is 48 MiB and the pending queue remains capped at 64 MiB. The connected contract covers repeated P8 draws followed by passthrough lines.
+
+### Three-stage P8 and cube reflection
+The lacquer variant modulates cube RGB by C0 alpha, doubles the diffuse texture × vertex color and interpolates the two by vertex alpha. Texture alpha survives the final combiner. The connected test exercises a 19-index strip with a 512×256 P8 image and six 128×128 faces.
