@@ -457,6 +457,12 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
             fminf(1.f,fmaxf(0.f,col[2])),fminf(1.f,fmaxf(0.f,col[3])),uv[0],uv[1]};
         for(unsigned t=1;t<4;t++){data[8+t*2]=out.o[NV2A_VSH_O_T0+t][0];data[9+t*2]=out.o[NV2A_VSH_O_T0+t][1];}
         for(unsigned k=0;k<4;k++)data[16+k]=fminf(1.f,fmaxf(0.f,out.o[NV2A_VSH_O_D1][k]));
+        /* The mist variant does not consume secondary color. Carry the
+         * ABGR fog constant and the per-vertex oFog factor in that varying. */
+        if(v.fog_enable){
+            for(unsigned j=0;j<3;j++)data[16+j]=((v.fog_color>>(8*j))&255)/255.f;
+            data[19]=nv2a_fog_factor(1,v.fog_mode,v.fog_param[0],v.fog_param[1],out.o[NV2A_VSH_O_FOG][0]);
+        }
         /* Cube mode uses T1.xyz. Transport Z in the unused T2.x lane. */
         if(v.shader_prog==0x61)data[12]=out.o[NV2A_VSH_O_T0+1][2];
         for(unsigned k=0;k<20;k++){if(!isfinite(data[k])){xr_telemetry_note("telemetry=nv2a_vsh_failure reason=nonfinite vertex=%u component=%u",i,k);return false;}program_vertices[i*20+k]=as_word(data[k]);}
@@ -481,7 +487,7 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
             for(unsigned j=0;j<count;j++,out++){
                 memcpy(flat_vertices+out*20,program_vertices+t[j]*20,80);
                 memcpy(flat_vertices+out*20+4,program_vertices+provoking*20+4,16);
-                memcpy(flat_vertices+out*20+16,program_vertices+provoking*20+16,16);
+                if(!v.fog_enable)memcpy(flat_vertices+out*20+16,program_vertices+provoking*20+16,16);
             }
         }
         d->prim=NV_PRIM_TRIANGLES;d->idx_count=out;
@@ -514,7 +520,7 @@ static void log_draw_rejected(const Subchannel *s,const char *phase,uint32_t pri
 extern void xr_nt_cs_progress(void);
 static bool emit(const Subchannel *s){
     bool program=(v.mode&3)==2;
-    if(!backend||!backend->on_draw||!g.clip_w||!g.clip_h||g.clip_x+g.clip_w>4096||g.clip_y+g.clip_h>4096||((v.mode&3)&&!program)||v.stencil_enable||v.fog_enable||
+    if(!backend||!backend->on_draw||!g.clip_w||!g.clip_h||g.clip_x+g.clip_w>4096||g.clip_y+g.clip_h>4096||((v.mode&3)&&!program)||v.stencil_enable||(v.fog_enable&&(!program||nv2a_wiiu_four_variant(&v)!=NV2A_GSH_MIST))||
        (program&&(v.cxt_write||!v.prog_dwords))||
        (g.blend_enable&&g.blend_equation&&!blend_equation_supported(g.blend_equation)))return false;
     if(!(program&&g.attr[0].type==6&&g.attr[0].size==1)&&
@@ -712,6 +718,7 @@ static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
     case 0x38c:case 0x390:if(p<0x1b00||p>0x1b02)return false;s->deferred[m/4]=p!=0x1b02;return true;
     case 0x39c:if(p!=0x404&&p!=0x405&&p!=0x408)return false;v.cull_face=p;return true;
     case 0x3a0:if(p!=0x900&&p!=0x901)return false;v.front_face=p;return true;
+    case 0x9c0:case 0x9c4:case 0x9c8:v.fog_param[(m-0x9c0)/4]=as_float(p);return true;
     case 0x29c:v.fog_mode=p;return true;
     case 0x2a0:v.fog_gen=p;return true;
     case 0x2a8:v.fog_color=p;return true;

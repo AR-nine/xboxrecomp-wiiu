@@ -49,13 +49,17 @@ if(mag.x>=mag.y && mag.x>=mag.z){
 }
 st=0.5*(st/(major==0.0?1.0:major)+1.0);"""]
         frag += [f"if(face=={i}) r9=textureLod(t{i+1},st,0.0);" for i in range(6)]
+    # Single-texture fog programs reserve secondary RGBA for fog color and factor.
+    if p.get("fog_secondary"):frag += ["r3=vSecondary;"]
     if p.get("fog_disabled"):frag += ["r3.a=1.0;"]
     frag += ["r12.a=r8.a;"]
     def inp(b,alpha=False,final=False,i=None):
         reg=b&15; a=b&16; m=b>>5
         if reg not in validin and not(final and reg in (14,15)): raise ValueError("input register")
         # With fog disabled A = fog.a = 1 makes final C irrelevant.
-        if reg==3:
+        if reg==5 and p.get("fog_secondary"):
+            raise ValueError("secondary color is reserved for fog")
+        if reg==3 and not p.get("fog_secondary"):
             if not p.get("fog_disabled") or (not a and not (final and i==2 and byt(p["final0"],0)==0x13)):
                 raise ValueError("requires variable fog input")
         t=f"r{reg}"+(".a" if a else ".b") if alpha else (f"vec3(r{reg}.a)" if a else f"r{reg}.rgb")

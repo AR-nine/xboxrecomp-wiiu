@@ -1248,3 +1248,6 @@ Kelvin's T0.rgb with T0.a × C0.a maps to ordinary modulation by white with the 
 
 ### Single-texture constant modulation and scanout
 The generated GX2 factor shader multiplies T0 by stage constants, with independent RGB and alpha selectors for C0/C1 and either AB operand order. The connected contract draws both selectors with blending and alpha testing. Direct 640x480 display draws and resolved frames use a centered 4:3 viewport with matching scissors on TV and DRC. Offscreen targets retain native coordinates.
+
+### Programmable vertex fog on doubled diffuse textures
+For the one-stage doubled T0 × primary pass with FOG.a interpolation, the vertex path evaluates oFog with the upstream factor function and interpolates it independently of flat color. The GX2 shader mixes against the guest ABGR fog color via the unused secondary varying. Other fog programs remain subject to signature checks.
