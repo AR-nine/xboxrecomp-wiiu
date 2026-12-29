@@ -11,6 +11,7 @@
 #include "nv2a_wiiu_vertex.h"
 #include "nv2a_regs.h"
 #include "nv2a_vsh_fields.h"
+#include "xr_vsh_cache.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -473,15 +474,11 @@ static bool program_input(const VertexAttr *a,unsigned idx,bool inl,const uint8_
 /* Execute the actual uploaded vertex program, converting its output to the
  * screen-space ABI consumed by GX2. Do not infer a shader from its inputs. */
 static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,bool first){
-    unsigned pc=v.start;bool final=false;
-    for(;pc<NV2A_VSH_SLOTS;pc++){
-        const uint32_t *w=v.prog[pc];
-        if(NV2A_VSH_MAC(w)>13){xr_telemetry_note("telemetry=nv2a_vsh_failure reason=mac pc=%u",pc);return false;}
-        if(NV2A_VSH_FINAL(w)){final=true;break;}
-    }
+    const XrVshProgram *plan=xr_vsh_prepare(v.prog,v.start);
+    bool final=plan!=NULL;
     if(!final||!reserve_program(&program_vertices,&program_capacity,d->idx_count)){xr_telemetry_note("telemetry=nv2a_vsh_failure reason=program_bounds final=%u count=%u",final,d->idx_count);return false;}
     const bool interpolate_fog=v.fog_enable&&(v.rc_fcw0==0x130c0300||v.rc_fcw0==0x13000300);
-    float c[NV2A_VSH_CONSTANTS][4];memcpy(c,v.c,sizeof c);
+
     /* Constant writes are disabled. Memoize pure shader invocations only
      * within this draw. Preserve per-corner results for flat shading. */
     static uint16_t previous[65536],remap[65536];
@@ -507,7 +504,7 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
                 return false;
             }
         }
-        nv2a_vsh_run(v.prog,v.start,c,0,input,&out);
+        xr_vsh_eval(plan,v.c,input,&out);
         float *p=out.o[NV2A_VSH_O_POS],*col=out.o[NV2A_VSH_O_D0],*uv=out.o[NV2A_VSH_O_T0];
         /* Keep signed reciprocal W for GX2 homogeneous clipping. One vertex
          * behind the eye must not invalidate the entire primitive stream. */

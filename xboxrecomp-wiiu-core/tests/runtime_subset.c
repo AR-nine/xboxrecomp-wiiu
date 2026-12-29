@@ -29,6 +29,29 @@ static int wait_job(void *arg){WaitJob *j=arg;int64_t timeout=-10000000;OSSignal
 typedef struct {XrDeviceCond cond;OSMutex mutex;OSEvent ready;bool result;} CondJob;
 static int cond_job(void *arg){CondJob *j=arg;uint32_t ms=500;OSLockMutex(&j->mutex);OSSignalEvent(&j->ready);j->result=xr_device_cond_wait(&j->cond,&j->mutex,&ms);OSUnlockMutex(&j->mutex);return 0;}
 /* Standalone synthetic setup stream, no title data or code. */
+#include "xr_vsh_cache.h"
+static void test_vsh_cache(void){
+    static uint32_t code[NV2A_VSH_SLOTS][4];
+    static float c[NV2A_VSH_CONSTANTS][4],in[16][4];
+    Nv2aVshOut ref,got;
+    CHECK(!xr_vsh_prepare(code,3));
+    for(unsigned j=0;j<16;j++)for(unsigned k=0;k<4;k++)in[j][k]=0.25f*(j+k+1);
+    for(unsigned mac=0;mac<14;mac++)for(unsigned ilu=0;ilu<8;ilu++){
+        code[3][1]=(mac<<21)|(ilu<<25)|(1<<13)|0x1b;
+        code[3][2]=(2<<26)|(3<<11)|(0x1b<<17)|(0x1b<<2);
+        code[3][3]=(2<<28)|(15<<24)|(7<<16)|0xf800;
+        code[4][1]=(1<<21)|0x1b;code[4][2]=(1<<26)|(1<<28);code[4][3]=0xf819;
+        const XrVshProgram *p=xr_vsh_prepare(code,3);
+        CHECK(p&&p==xr_vsh_prepare(code,3));
+        if(!p)continue;
+        for(unsigned n=0;n<2;n++){
+            for(unsigned k=0;k<4;k++)c[1][k]=n+k+.5f;
+            nv2a_vsh_run(code,3,c,0,in,&ref);xr_vsh_eval(p,c,in,&got);
+            CHECK(got.ok&&got.steps==ref.steps&&!memcmp(got.o,ref.o,sizeof got.o));
+        }
+    }
+    code[4][3]&=~1u;CHECK(!xr_vsh_prepare(code,3));
+}
 static void class_copy_test(XrMemory *mem,XrGuestPages *pages,const char *root){
     NV2AState *gpu=xr_nv2a_create(mem);CHECK(gpu!=NULL);if(!gpu)return;
     xr_memory_bind(mem,xr_nv2a_bus(gpu),(XrMmioDevice){0});
@@ -578,6 +601,7 @@ int main(void){WHBProcInit();if(!WHBMountSdCard()){WHBProcShutdown();return 2;}
         xr_pb_shutdown();xr_memory_bind(&mem,(XrMmioDevice){0},(XrMmioDevice){0});xr_nv2a_destroy(gpu);
     }
     object_setup_test(&mem,pages,root);
+    test_vsh_cache();
     class_copy_test(&mem,pages,root);
     uint8_t sample[]={0x34,0x12,0x00,0x80};CHECK(xr_apu_dma_write(&mem,0x80005001,sample,sizeof sample));
     CHECK(xr_apu_submit_pcm(&mem,0x5001,1,pcm)&&samples==1&&left==0x1234&&right==-32768);
