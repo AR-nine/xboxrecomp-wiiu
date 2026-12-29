@@ -1305,3 +1305,15 @@ NV097 X8 views (swizzled 0x07, linear 0x1E) select constant one for alpha. RGB56
 
 ### GX2 submission and lifetime
 The renderer batches mesh retirement (16 uploads or a 2 MiB threshold), fences the texture cache once at frame cleanup and uses a GPU cache transition for normal offscreen sampling. Active-target copies remain fenced. A synchronous pushbuffer walk validates GPU-owned alias bytes once per RAM epoch. New submissions, DMA copies, notifier writes and semaphore releases invalidate the comparison cache. Seeded surfaces retain full checks. Cemu regression: 8,258 checks across 11 suites.
+
+### Two-source scene resolve on GX2
+
+For a depth-free, unblended textured quad with the Kelvin resolve program
+(0xC9D120C8, 0xD8301010), draw the scene through the clip-space texture
+shader and add the filtered contribution only when C0.a is nonzero.
+RGB = saturate(2 * scene + 2 * C0.a * bloom). Alpha comes from the scene.
+The intermediate UNORM write may change rounding by one code value.
+Other states retain the generated shader. The first four successful
+submissions emit gx2_resolve with the source, destination and gain.
+The connected contract checks both weights and the submitted draw path.
+Submission counters alone do not verify the resulting pixels.

@@ -811,6 +811,40 @@ static bool retire_meshes(MeshBatch *batch){
     batch->count=0;batch->bytes=0;
     return true;
 }
+/* Lower the two-input NV097 resolve to the clip-space texture shader.
+ * RGB = saturate(2*T0 + 2*C0.a*T1), A = T0.a. Both inputs are UNORM.
+ * An additive RGB pass cannot reduce a saturated channel. The intermediate
+ * UNORM store may introduce one LSB of rounding. */
+enum { KELVIN_RESOLVE=10 };
+static bool resolve_scene(const Cmd *c,const float m[16]){
+    HalNvDrawState state=c->state;
+    state.combiner_factors=NULL;state.extra_count=0;
+    state.guest_blend=true;state.blend=false;
+    uint8_t vertices[4*40];
+    for(unsigned pass=0;pass<2;pass++){
+        float gain=pass?2.f*c->factors[0][3]:2.f;
+        if(gain==0.f)continue;
+        if(pass){
+            state.texture=c->state.extra_texture[0];
+            state.blend=true;state.color_keep|=0xff000000u;
+            if(!hal_nv2a_blend_decode(1,1,0x8006,0,&state.blend_state))return false;
+        }
+        for(unsigned i=0;i<4;i++){
+            const uint8_t *src=c->vertices+80*i;
+            uint8_t *dst=vertices+40*i;
+            memcpy(dst,src,16);
+            memcpy(dst+16,src+(pass?40:16),8);
+            for(unsigned j=0;j<3;j++)putf(dst+24+4*j,gain);
+            putf(dst+36,1.f);
+        }
+        HalNvMesh mesh={0};
+        if(!hal_nv2a_mesh_upload(&mesh,vertices,sizeof vertices,4,c->indices,12,6,2))return false;
+        bool ok=hal_nv2a_draw(&mesh,a.cfg.shader,&state,m);
+        hal_nv2a_mesh_destroy(&mesh);
+        if(!ok)return false;
+    }
+    return true;
+}
 static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIMARY){if(p->extra)p->extra(view,p->context);return;}float m[16];hal_mvp_identity(m);static const uint8_t white[4]={255,255,255,255};HalGX2Texture white_tex={0};HalTexImage image={HAL_TEX_RGBA8,1,1,white,4,0};if(!hal_gx2_texture_create(&white_tex,&image,false)){p->errors++;return;}
     DrawTexture slots[DRAW_TEXTURE_SLOTS]={0};unsigned next=0,hits=0,uploads=0,refreshes=0;
     RenderSlot rt[RT_SLOTS]={0};
@@ -869,9 +903,26 @@ static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIM
         if(!count)c->state.texture=&white_tex;
         if(c->four&&t==count)for(unsigned k=count?count:1;k<4;k++)c->state.extra_texture[k-1]=c->state.texture;
         if(c->four)c->state.combiner_factors=&c->factors[0][0];
+        c->state.fit_display=display&&!dest;
+        if(c->four==KELVIN_RESOLVE&&c->vc==4&&c->ic==6&&t==2&&count==2&&c->rt_source&&
+           c->extra[0]->rt_source&&!c->state.depth_test&&!c->state.alpha_test&&
+           !c->state.blend&&c->state.primitive==HAL_NV_TRIANGLES&&
+           target_bpp(c->target_format)==4){
+            bool ok=resolve_scene(c,m);
+            if(!ok)p->errors++;
+            else{
+                if(display)p->draws++;else p->offscreen_passes++;
+                OSLockMutex(&a.lock);unsigned n=++a.stats.scene_resolves;OSUnlockMutex(&a.lock);
+                if(xr_telemetry_note&&n<=4)xr_telemetry_note(
+                    "telemetry=gx2_resolve scene=%08x bloom=%08x dst=%08x display=%u gain_alpha=%u cull=%u/%u",
+                    c->texture_offset,c->extra[0]->texture_offset,c->surface,(unsigned)display,
+                    (unsigned)(255.f*c->factors[0][3]+.5f),c->state.cull_front,c->state.cull_back);
+            }
+            hal_gx2_offscreen_destroy(&snapshot);
+            continue;
+        }
         HalNvMesh mesh={0};bool uploaded=c->four?hal_nv2a_mesh_upload_extended(&mesh,c->vertices,(size_t)c->vc*80,c->vc,c->indices,(size_t)c->ic*2,c->ic,2):hal_nv2a_mesh_upload(&mesh,c->vertices,(size_t)c->vc*40,c->vc,c->indices,(size_t)c->ic*2,c->ic,2);
         bool ok=uploaded&&t==count;
-        c->state.fit_display=display&&!dest;
         if(ok)ok=hal_nv2a_draw(&mesh,c->four?&a.four_shader[c->four-1]:a.cfg.shader,&c->state,m);
         if(ok&&count==4)p->four++;
         if(!ok)p->errors++;else if(!display)p->offscreen_passes++;else if(c->guest_draw){p->draws++;if(c->yuv)p->yuv_draws++;}

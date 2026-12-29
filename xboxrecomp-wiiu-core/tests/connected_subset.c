@@ -667,7 +667,7 @@ static void render_test(void){
             /* Resolve the 160x120 filtered image and an active framebuffer snapshot. */
             cmd(0x1e70,0x21);cmd(0x1e60,0x11101);cmd(0x1b8c,0);cmd(0x1bcc,0);
             cmd(0xac0,0xc9d120c8);cmd(0x260,0xd8301010);cmd(0x1e40,0x10c00);cmd(0xaa0,0xc0);
-            cmd(0x288,0xc00);cmd(0x28c,0x1c80);cmd(0xa60,0);
+            cmd(0x288,0xc00);cmd(0x28c,0x1c80);cmd(0xa60,page?0x40000000:0);
             cmd(0x1b00,fb);cmd(0x1b04,0x11229);cmd(0x1b10,2560u<<16);cmd(0x1b1c,(640u<<16)|480);
             cmd(0x1b40,0x02da4000);cmd(0x1b44,0x11129);cmd(0x1b50,320u<<16);cmd(0x1b5c,(160u<<16)|120);
             cmd(0x17fc,8);
@@ -682,6 +682,7 @@ static void render_test(void){
             s=hal_xr_nv2a_stats();CHECK(s.offscreen_passes==old.offscreen_passes+4+6*page&&s.offscreen_samples==old.offscreen_samples+17+page);
             CHECK(s.draws_presented==old.draws_presented+3&&!s.render_errors);
             CHECK(!s.texture_fail_reason&&!s.dropped);CHECK(!s.alias_reason);
+            CHECK(s.scene_resolves==old.scene_resolves+1);
             CHECK(s.four_submitted==old.four_submitted+4);CHECK(s.four_presented==old.four_presented+4);
         }
         /* Clear alpha to zero, draw RGB into the scene, then source-over a blue background. */
