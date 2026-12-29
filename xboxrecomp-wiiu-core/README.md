@@ -1841,3 +1841,6 @@ For the one-stage doubled T0 × primary pass with FOG.a interpolation, the verte
 
 ### Fog and texture alpha
 Specular, tint and untextured programs with final word 0x130c0300 now select the interpolated fog factor when enabled. The adapter supplies unity when disabled. The connected regression exercises the T0.a × C0.a fog variant after the constant-alpha draw.
+
+### Fogged constant-color materials
+The haze program applies per-draw C0.rgb to texture zero before fog interpolation and takes alpha independently from C1.a. The connected contract uses different nonzero constants for the two inputs.
