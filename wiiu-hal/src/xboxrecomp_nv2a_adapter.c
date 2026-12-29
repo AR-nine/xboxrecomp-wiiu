@@ -64,6 +64,17 @@ static void putf(uint8_t *b,float f){uint32_t v;memcpy(&v,&f,4);put32(b,v);}
 static float readf(const uint8_t *b){uint32_t v=le32(b);float f;memcpy(&f,&v,4);return f;}
 static void color(uint32_t v,float out[4]){out[0]=((v>>16)&255)/255.f;out[1]=((v>>8)&255)/255.f;out[2]=(v&255)/255.f;out[3]=(v>>24)/255.f;}
 static bool read_guest(uint32_t p,void *dst,size_t n){return n<=UINT32_MAX&&p<=UINT32_MAX-(uint32_t)(n?n-1:0)&&a.cfg.read(a.cfg.context,p,dst,n);}
+/* Program outputs are tightly packed in index order by program_batch.
+ * Verify the full layout before skipping generic sparse attribute decode. */
+static bool packed_program(const struct nv2a_pb_draw *d,unsigned lo,unsigned hi){
+    if(!d->inline_data||!d->inline_buf||lo||d->inline_bytes!=(hi+1u)*80u)return false;
+    static const unsigned slot[]={0,3,4,9,10,11,12},offset[]={0,16,64,32,40,48,56};
+    for(unsigned i=0;i<7;i++){
+        const VertexAttr *a=&d->attr[slot[i]];
+        if(a->offset!=offset[i]||a->stride!=80||a->type!=2||a->size!=(i<3?4:2))return false;
+    }
+    return true;
+}
 static bool attr(const struct nv2a_pb_draw *d,unsigned slot,unsigned index,float out[4]){
     const VertexAttr *v=&d->attr[slot];out[0]=out[1]=out[2]=0;out[3]=1;if(!v->size)return true;
     if(v->size>4)return false;
@@ -533,10 +544,27 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
     c->vertices=malloc((size_t)c->vc*stride);c->indices=malloc((size_t)c->ic*2);if(!c->vertices||!c->indices)goto fail;
     /* Decode only indexed vertices, including sparse buffers. Position 0 is
      * already screen-space; reconstruct clip w from D3D RHW when present. */
-    memset(c->vertices,0,(size_t)c->vc*stride);
-    uint8_t *seen=calloc(c->vc,1);if(!seen)goto fail;
-    for(unsigned i=0;i<c->ic;i++){unsigned j=d->idx[i]-lo;c->indices[2*i]=(uint8_t)j;c->indices[2*i+1]=(uint8_t)(j>>8);if(seen[j])continue;seen[j]=1;
-        float p[4],uv[4],col[4]={1,1,1,1};if(!attr(d,0,j+lo,p)||!attr(d,9,j+lo,uv)||(d->attr[3].size&&!attr(d,3,j+lo,col))){free(seen);goto fail;}
+    const bool packed=packed_program(d,lo,hi);
+    uint8_t *seen=NULL;
+    if(!packed){
+        memset(c->vertices,0,(size_t)c->vc*stride);
+        seen=calloc(c->vc,1);if(!seen)goto fail;
+    }
+    for(unsigned i=0;i<c->ic;i++){
+        unsigned j=d->idx[i]-lo;
+        c->indices[2*i]=(uint8_t)j;c->indices[2*i+1]=(uint8_t)(j>>8);
+    }
+    for(unsigned i=0;i<(packed?c->vc:c->ic);i++){
+        unsigned j=packed?i:d->idx[i]-lo;
+        float p[4],uv[4],col[4]={1,1,1,1};
+        const uint32_t *src=packed?d->inline_buf+20*j:NULL;
+        if(packed){
+            memcpy(p,src,16);memcpy(col,src+4,16);memcpy(uv,src+8,8);
+        }else{
+            if(seen[j])continue;
+            seen[j]=1;
+            if(!attr(d,0,j+lo,p)||!attr(d,9,j+lo,uv)||(d->attr[3].size&&!attr(d,3,j+lo,col))){free(seen);goto fail;}
+        }
         if(rc==RC_TEXTURE||rc==RC_TEXTURE_CONSTANT_ALPHA){
             col[0]=col[1]=col[2]=1.f;
             col[3]=rc==RC_TEXTURE?1.f:(float)(v->rc_f0[0]>>24)/255.f;
@@ -557,7 +585,7 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
         if(four){
             q[4]=uv[0];q[5]=uv[1]; /* stage zero normalized above */
             for(unsigned t=1;t<units;t++){
-                float u[4];if(!attr(d,9+t,j+lo,u)){free(seen);goto fail;}
+                float u[4];if(packed)memcpy(u,src+8+2*t,8);else if(!attr(d,9+t,j+lo,u)){free(seen);goto fail;}
                 bool linear=stages[t].color==0x11||stages[t].color==0x12;
                 q[8+2*t]=linear?u[0]/stages[t].width:u[0];q[9+2*t]=linear?u[1]/stages[t].height:u[1];
             }
@@ -565,7 +593,7 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
                 float z[4];if(!attr(d,11,j+lo,z)){free(seen);goto fail;}
                 q[12]=z[0];
             }
-            if(d->attr[4].size&&!attr(d,4,j+lo,q+16)){free(seen);goto fail;}
+            if(packed)memcpy(q+16,src+16,16);else if(d->attr[4].size&&!attr(d,4,j+lo,q+16)){free(seen);goto fail;}
             if(!v->fog_enable&&(v->rc_fcw0==0x130c0300||v->rc_fcw0==0x13000300))q[19]=1.f;
             if(v->shader_prog==4){
                 float zw[4];

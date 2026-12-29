@@ -477,6 +477,7 @@ static bool program_input(const VertexAttr *a,unsigned idx,bool inl,const uint8_
 extern bool hal_xr_matrix_ready(const struct nv2a_pb_backend *) __attribute__((weak));
 extern void hal_xr_matrix_draw(const struct nv2a_pb_draw *,const float [4][4],
                                const float *,const float *) __attribute__((weak));
+static inline float saturate_color(float x){return x>0.f?(x<1.f?x:1.f):0.f;}
 static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,bool first,
                           XrMatrixPlan *matrix,bool *accelerated){
     const XrVshProgram *plan=xr_vsh_prepare(v.prog,v.start);
@@ -547,10 +548,10 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
          * behind the eye must not invalidate the entire primitive stream. */
         if(!out.ok||!isfinite(p[3])){xr_telemetry_note("telemetry=nv2a_vsh_failure reason=position vertex=%u ok=%u w=%08x",i,out.ok,as_word(p[3]));return false;}
         float data[20]={p[0],p[1],p[2],p[3]?1.f/p[3]:1.f,
-            fminf(1.f,fmaxf(0.f,col[0])),fminf(1.f,fmaxf(0.f,col[1])),
-            fminf(1.f,fmaxf(0.f,col[2])),fminf(1.f,fmaxf(0.f,col[3])),uv[0],uv[1]};
+            saturate_color(col[0]),saturate_color(col[1]),
+            saturate_color(col[2]),saturate_color(col[3]),uv[0],uv[1]};
         for(unsigned t=1;t<4;t++){data[8+t*2]=out.o[NV2A_VSH_O_T0+t][0];data[9+t*2]=out.o[NV2A_VSH_O_T0+t][1];}
-        for(unsigned k=0;k<4;k++)data[16+k]=fminf(1.f,fmaxf(0.f,out.o[NV2A_VSH_O_D1][k]));
+        for(unsigned k=0;k<4;k++)data[16+k]=saturate_color(out.o[NV2A_VSH_O_D1][k]);
         /* The supported fog variants do not consume secondary color. Carry the
          * ABGR fog constant and the per-vertex oFog factor in that varying. */
         if(interpolate_fog){
