@@ -440,6 +440,7 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
         if(NV2A_VSH_FINAL(w)){final=true;break;}
     }
     if(!final||!reserve_program(&program_vertices,&program_capacity,d->idx_count)){xr_telemetry_note("telemetry=nv2a_vsh_failure reason=program_bounds final=%u count=%u",final,d->idx_count);return false;}
+    const bool interpolate_fog=v.fog_enable&&v.rc_fcw0==0x130c0300;
     float c[NV2A_VSH_CONSTANTS][4];memcpy(c,v.c,sizeof c);
     for(unsigned i=0;i<d->idx_count;i++){
         float input[16][4];Nv2aVshOut out;
@@ -459,7 +460,7 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
         for(unsigned k=0;k<4;k++)data[16+k]=fminf(1.f,fmaxf(0.f,out.o[NV2A_VSH_O_D1][k]));
         /* The supported fog variants do not consume secondary color. Carry the
          * ABGR fog constant and the per-vertex oFog factor in that varying. */
-        if(v.fog_enable){
+        if(interpolate_fog){
             for(unsigned j=0;j<3;j++)data[16+j]=((v.fog_color>>(8*j))&255)/255.f;
             data[19]=nv2a_fog_factor(1,v.fog_mode,v.fog_param[0],v.fog_param[1],out.o[NV2A_VSH_O_FOG][0]);
         }
@@ -487,7 +488,7 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
             for(unsigned j=0;j<count;j++,out++){
                 memcpy(flat_vertices+out*20,program_vertices+t[j]*20,80);
                 memcpy(flat_vertices+out*20+4,program_vertices+provoking*20+4,16);
-                if(!v.fog_enable)memcpy(flat_vertices+out*20+16,program_vertices+provoking*20+16,16);
+                if(!interpolate_fog)memcpy(flat_vertices+out*20+16,program_vertices+provoking*20+16,16);
             }
         }
         d->prim=NV_PRIM_TRIANGLES;d->idx_count=out;

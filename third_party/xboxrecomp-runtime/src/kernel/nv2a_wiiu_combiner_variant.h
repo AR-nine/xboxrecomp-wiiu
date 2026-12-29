@@ -3,7 +3,7 @@
 #include "nv2a_pb_state.h"
 /* Same order as the baked shaders. Factors are supplied at draw time.
  * Only enabled stages participate in the key. Fog-capable shaders interpolate oFog. */
-#define NV2A_GSH_COUNT 18
+#define NV2A_GSH_COUNT 19
 #define NV2A_GSH_MIST 15
 #define NV2A_GSH_FACTOR 14
 static const struct {
@@ -93,6 +93,7 @@ static const struct {
     {1,0x11101,0x130c0300,0x1c80,{0xc8c10000},{0xd2301010},{0xc0},{0xc0}},
     {1,0x11101,0x130c0300,0x1c80,{0xc8c10000},{0xd8d21010},{0xc0},{0xc0}},
     {0x1,0x11102,0x130c0300,0x1c80,{0xc8c40000,0xdcc120cc},{0xd8d41010,0x0},{0x100c0,0xc00},{0xc0,0x0}},
+    {0x1,0x11101,0xc00,0x80,{0xc8200000},{0xd8301010},{0xc0},{0xc0}},
 };
 /* T0 and constant are UNORM, so signed/unsigned identity coincide.
  * Only AB is written. C and D have no observable result. */
@@ -106,7 +107,8 @@ static inline unsigned nv2a_factor_source(uint32_t icw,unsigned lane){
 static inline int nv2a_wiiu_four_variant(const struct nv2a_pb_vsh *v){
     if(!v->rc_set||!v->shader_set)return 0;
     for(unsigned i=0;i<NV2A_GSH_COUNT;i++){
-        if(v->fog_enable&&nv2a_programs[i].final0!=0x130c0300)continue;
+        /* A bound program that does not read FOG is unchanged by SET_FOG_ENABLE.
+         * Programs that do read it are baked with the secondary fog varying. */
         if(!v->fog_enable&&i+1==NV2A_GSH_MIST)continue;
         if(v->shader_prog!=nv2a_programs[i].program||v->rc_ctl!=nv2a_programs[i].control||
            v->rc_fcw0!=nv2a_programs[i].final0||v->rc_fcw1!=nv2a_programs[i].final1)continue;

@@ -1263,3 +1263,6 @@ The veil shader preserves texture coverage by multiplying T0.a by C1.a independe
 
 ### Fogged two-stage diffuse highlights
 The sunlit GX2 program doubles texture × vertex RGB, multiplies texture and vertex alpha, and adds the second stage constant scaled by that coverage before fog. The connected contract submits the two-stage command sequence with independent stage constants.
+
+### Texture RGB with zero output alpha
+A fog enable bit alone no longer blocks baked programs that do not consume FOG. The vertex stage preserves secondary color and flat shading in that case. The connected contract samples RGB565 with final RGB from SPARE0 and zero alpha.
