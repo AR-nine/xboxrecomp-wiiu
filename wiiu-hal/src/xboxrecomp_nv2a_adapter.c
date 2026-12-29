@@ -328,13 +328,13 @@ static void on_draw(const struct nv2a_pb_draw *d){
     /* With fog disabled FOG.a is one. The RGB stage computes saturate(
      * 2 * T0 * primary). The modulate shader can fold the factor into
      * the interpolated color when alpha is completely unobservable. */
-    bool twice=v->rc_set&&v->rc_ctl==0x11101&&v->rc_cicw[0]==0xc8c40000&&
+    bool twice=!four&&v->rc_set&&v->rc_ctl==0x11101&&v->rc_cicw[0]==0xc8c40000&&
         v->rc_cocw[0]==0x100c0&&v->rc_fcw0==0x130c0300&&
         ((!v->rc_aicw[0]&&!v->rc_aocw[0]&&v->rc_fcw1==0x1180)||
          (v->rc_aicw[0]==0xd8d11010&&v->rc_aocw[0]==0xc0&&v->rc_fcw1==0x1c80))&&!v->fog_enable&&
         !g->blend_enable&&!v->atest_enable&&(g->color_keep&0xff000000u)==0xff000000u&&
         g->tex.valid&&d->attr[3].size;
-    Rc rc=(four||twice)?RC_MODULATE:classify(v,g->tex.valid);if(rc==RC_UNKNOWN||(rc!=RC_COLOR&&(!g->tex.valid||!d->attr[9].size))){OSLockMutex(&a.lock);a.stats.rc_words[0]=v->rc_fcw0;a.stats.rc_words[1]=v->rc_fcw1;a.stats.rc_words[2]=v->rc_cicw[0];a.stats.rc_words[3]=v->rc_aicw[0];a.stats.rc_words[4]=v->rc_cocw[0];a.stats.rc_words[5]=v->rc_aocw[0];
+    Rc rc=four&&!units?RC_COLOR:(four||twice)?RC_MODULATE:classify(v,g->tex.valid);if(rc==RC_UNKNOWN||(rc!=RC_COLOR&&(!g->tex.valid||!d->attr[9].size))){OSLockMutex(&a.lock);a.stats.rc_words[0]=v->rc_fcw0;a.stats.rc_words[1]=v->rc_fcw1;a.stats.rc_words[2]=v->rc_cicw[0];a.stats.rc_words[3]=v->rc_aicw[0];a.stats.rc_words[4]=v->rc_cocw[0];a.stats.rc_words[5]=v->rc_aocw[0];
         a.stats.rc_words[6]=v->rc_cicw[1];a.stats.rc_words[7]=v->rc_aicw[1];
         a.stats.rc_words[8]=v->rc_cocw[1];a.stats.rc_words[9]=v->rc_aocw[1];
         a.stats.rc_words[10]=v->shader_prog;a.stats.rc_words[11]=g->color_keep;
@@ -668,7 +668,8 @@ static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIM
             else c->state.texture=tex;
         }
         /* The extended HAL binds four slots. Unused slots share t0. */
-        if(c->four&&t==count)for(unsigned k=count;k<4;k++)c->state.extra_texture[k-1]=c->state.texture;
+        if(!count)c->state.texture=&white_tex;
+        if(c->four&&t==count)for(unsigned k=count?count:1;k<4;k++)c->state.extra_texture[k-1]=c->state.texture;
         if(c->four)c->state.combiner_factors=&c->factors[0][0];
         HalNvMesh mesh={0};bool uploaded=c->four?hal_nv2a_mesh_upload_extended(&mesh,c->vertices,(size_t)c->vc*80,c->vc,c->indices,(size_t)c->ic*2,c->ic,2):hal_nv2a_mesh_upload(&mesh,c->vertices,(size_t)c->vc*40,c->vc,c->indices,(size_t)c->ic*2,c->ic,2);
         bool ok=uploaded&&t==count;

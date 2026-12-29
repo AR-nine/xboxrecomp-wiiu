@@ -3,7 +3,7 @@
 #include "nv2a_pb_state.h"
 /* Same order as the baked shaders. Factors are supplied at draw time.
  * Only enabled stages participate in the key. Fog is disabled by the backend. */
-#define NV2A_GSH_COUNT 7
+#define NV2A_GSH_COUNT 9
 static const struct {
     uint32_t program, control, final0, final1;
     uint32_t ci[8],ai[8],co[8],ao[8];
@@ -50,6 +50,18 @@ static const struct {
      {0xd8d11010u},
      {0x000100c0u},
      {0x000000c0u}},
+    /* filter */
+    {0x00000421u, 0x00011102u, 0x00000c00u, 0x00000080u,
+     {0xc8c1c9c2u, 0xcac120ccu},
+     {0xd8d1d9d2u, 0xdad130dcu},
+     {0x00000c00u, 0x00000c00u},
+     {0x00000c00u, 0x00000c00u}},
+    /* untextured */
+    {0x00000000u, 0x00011101u, 0x130c0300u, 0x00001180u,
+     {0xc8c40000u},
+     {0x00000000u},
+     {0x000100c0u},
+     {0x00000000u}},
 };
 static inline int nv2a_wiiu_four_variant(const struct nv2a_pb_vsh *v){
     if(!v->rc_set||!v->shader_set||v->fog_enable)return 0;
@@ -67,7 +79,9 @@ static inline int nv2a_wiiu_four_variant(const struct nv2a_pb_vsh *v){
 static inline unsigned nv2a_wiiu_units(unsigned variant){
     if(!variant||variant>NV2A_GSH_COUNT)return 0;
     unsigned mode=nv2a_programs[variant-1].program;
-    return mode==1?1:mode==0x21?2:4;
+    unsigned units=0;
+    while(mode){units++;mode>>=5;}
+    return units;
 }
 /* Only independent, linear, single-mip 2D texture stages in this variant.
  * The capture layer checks the referenced byte spans. */

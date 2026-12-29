@@ -1217,3 +1217,7 @@ Stage zero uses the Kelvin texture descriptor and the complete texture_span vali
 ### Weighted reduction and blended mesh
 
 The connected sequence includes four taps of the 320x240 image into a 160x120 RGB565 target. A separate shader handles RGB double modulation with texture × constant alpha for blended draws. Shader selection compares all active stage input/output words, control and final words. Inactive stages and per-draw constants are excluded.
+
+### Three-tap RGB565 filter
+
+Texture unit counts follow the matched contiguous project2D program. The connected test filters a 160x120 RGB565 target through three UV sets and constant-alpha destination blending. The disabled texture program uses zero-initialized texture registers without reading stale memory. Baked double modulation bypasses the vertex-color fallback.

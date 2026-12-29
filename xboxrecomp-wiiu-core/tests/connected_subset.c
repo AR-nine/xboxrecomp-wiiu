@@ -381,6 +381,26 @@ static void render_test(void){
                 cmd(0x1520,word(0.f));cmd(0x1524,word(1.f));
             }
             cmd(0x17fc,0);
+            /* Three samples and destination constant alpha, same extent. */
+            cmd(0x210,0x02da4000);cmd(0x1e70,0x421);cmd(0x288,0xc00);
+            cmd(0xac4,0xcac120cc);cmd(0x264,0xdad130dc);cmd(0x1e44,0xc00);cmd(0xaa4,0xc00);
+            cmd(0xa60,0x656565);cmd(0xa64,0x656565);cmd(0xa80,0xff656565);cmd(0xa84,0);
+            cmd(0x304,1);cmd(0x344,1);cmd(0x348,0x8003);cmd(0x34c,0x80000000);
+            for(unsigned t=0;t<3;t++){
+                unsigned m=0x1b00+64*t;
+                cmd(m,0x02d98000);cmd(m+16,320u<<16);cmd(m+28,(160u<<16)|120);
+            }
+            cmd(0x17fc,5);
+            for(unsigned i=0;i<3;i++){
+                for(unsigned t=0;t<4;t++){
+                    cmd(0x18c8+8*t,word((i==1?320.f:0.f)+(t&1?0.5f:-0.5f)));
+                    cmd(0x18cc+8*t,word((i==2?240.f:0.f)+(t&2?0.5f:-0.5f)));
+                }
+                cmd(0x1518,word(i==1?320.f:0.f));cmd(0x151c,word(i==2?240.f:0.f));
+                cmd(0x1520,word(0.f));cmd(0x1524,word(1.f));
+            }
+            cmd(0x17fc,0);
+            cmd(0x304,0);
             for(unsigned t=0;t<4;t++){cmd(0x1b08+64*t,0x10303);cmd(0x1b14+64*t,0x02042000);}
             cmd(0xac0,0x11c8c931);cmd(0xac4,0x11ccca31);cmd(0x1e40,0xc00);cmd(0x1e44,0xc00);
             cmd(0xa60,0x7f003f7f);cmd(0xa64,0xa8003f7f);cmd(0x1e20,0xbf003f7f);
@@ -402,9 +422,9 @@ static void render_test(void){
                 for(unsigned t=0;t<4;t++){push(word(i==1||i==2?(t==3?(page?640.f:1.f):320.f):0.f));push(word(i>=2?(t==3?(page?480.f:1.f):240.f):0.f));}
             }
             cmd(0x17fc,0);cmd(0x12c,0);cmd(0x130,0);
-            CHECK(run());s=hal_xr_nv2a_stats();CHECK(s.accepted==old.accepted+5+4*page&&s.frames==old.frames+1&&!s.rejected);
+            CHECK(run());s=hal_xr_nv2a_stats();CHECK(s.accepted==old.accepted+6+4*page&&s.frames==old.frames+1&&!s.rejected);
             CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
-            s=hal_xr_nv2a_stats();CHECK(s.offscreen_passes==old.offscreen_passes+3+6*page&&s.offscreen_samples==old.offscreen_samples+12+page);
+            s=hal_xr_nv2a_stats();CHECK(s.offscreen_passes==old.offscreen_passes+4+6*page&&s.offscreen_samples==old.offscreen_samples+15+page);
             CHECK(s.draws_presented==old.draws_presented+2&&!s.render_errors);
             CHECK(!s.texture_fail_reason&&!s.dropped);CHECK(!s.alias_reason);
             CHECK(s.four_submitted==old.four_submitted+4);CHECK(s.four_presented==old.four_presented+4);
