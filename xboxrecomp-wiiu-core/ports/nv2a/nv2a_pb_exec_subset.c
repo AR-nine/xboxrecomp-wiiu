@@ -655,6 +655,10 @@ static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
     case 0x1810:{uint32_t count=(p>>24)+1,start=p&0xffffff;if(start>65535||count>65536-start||count>NV_MAX_INDICES-g.idx_count)return false;for(unsigned i=0;i<count;i++)if(!add_index(start+i))return false;return true;}
     case 0x1800:if(g.idx_count>NV_MAX_INDICES-2)return false;return add_index(p&65535)&&add_index(p>>16);case 0x1808:return add_index(p);
     case 0x1818:if(!g.prim||g.inline_count==NV_MAX_INLINE)return false;g.inline_buf[g.inline_count++]=p;return true;
+    /* Eye vector XYZ is retained in per-object method words. It is inert for
+     * explicit UV/color draws and vertex programs; the existing lighting and
+     * fixed-function texgen gates still reject draws relying on those modes. */
+    case 0x181c:case 0x1820:case 0x1824:return true;
     case 0x12c:if(flip_armed)return false;flip_armed=true;if(g.flip_modulo)g.flip_write=(g.flip_write+1)%g.flip_modulo;return true;
     case 0x130:if(!flip_armed||!surface_context_supported(s)||!backend||!backend->on_flip)return false;flip_armed=false;backend->on_flip(g.color_offset,g.pitch);xr_nt_cs_progress();return true;
     default:

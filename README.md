@@ -915,3 +915,13 @@ are unaffected. The connected GX2 contract enables back-face culling on the
 FLOAT3 strip, then disables it for the following line test. Cemu regression
 84: 8119/8119, 11/11 suites, zero unexpected errors. Pixel-accurate comparison
 of the full guest scene is not part of this contract.
+
+### Kelvin eye vector setup
+
+Game iteration 84 passed the earlier face-culling draw and reached 2,336,294
+accepted methods and 1,050 completed push buffers before rejecting method
+0x181C. Retain the XYZ eye vector (0x181C/0x1820/0x1824) as per-object state.
+It is not consumed by explicit UV/color draws or vertex programs; fixed-function
+lighting and automatic texture-coordinate modes still use their existing
+unsupported-state checks. Exercise three nonzero components prior to a GX2
+strip draw. Cemu regression 85: 8119/8119, 11/11 suites, zero unexpected errors.
