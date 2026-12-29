@@ -1,6 +1,8 @@
 #include "xr_default_main.h"
 #include "xr_kernel_data.h"
 #include "xr_telemetry.h"
+#include "xr_profile.h"
+#include <coreinit/time.h>
 #include "recomp_types.h"
 #include "xr_pb_exec.h"
 #include "xr_ohci.h"
@@ -135,7 +137,9 @@ int main(int argc,char **argv){
             HalInputSnapshot snapshot=hal_input_poll(0);
             HalFramePlan plan=hal_display_plan(&state);HalTouchEvent touch=hal_input_touch(&state,&snapshot);
             if(p->input)p->input(&snapshot,plan,touch,p->context);
+            OSTime audio_start=OSGetSystemTime();
             xr_apu_tick(apu);xr_ac97_tick(ac97);hal_xr_audio_pump();
+            xr_profile_audio(OSGetSystemTime()-audio_start);
             if(hal_xr_nv2a_present(plan,p->draw_extra,p->overlay,p->context))presented++;
             else if(!frames&&!hal_gx2_frame(plan,p->draw_extra,p->overlay,p->context))note(log,"error=gx2_initial_frame");
             if(!hal_gx2_healthy()){
@@ -145,7 +149,15 @@ int main(int argc,char **argv){
             frames++;
         }
         bool done=atomic_load_explicit(&guest_done,memory_order_acquire);
-        uint64_t now=xr_monotonic_ns();if(now>=next_beat){XrApuClock clock;if(xr_apu_clock(apu,&clock))xr_telemetry_note("telemetry=apu_clock vp_frames=%llu gp_periods=%llu ep_periods=%llu gp_reset=%08x ep_reset=%08x gp_commands=%llu",(unsigned long long)clock.vp_frames,(unsigned long long)clock.gp_periods,(unsigned long long)clock.ep_periods,clock.gp_reset,clock.ep_reset,(unsigned long long)clock.gp_commands);HalXrNvStats rs=hal_xr_nv2a_stats();extern uint32_t xr_nt_cs_yields(XrNt *);xr_telemetry_note("telemetry=runtime_progress texture_hits=%u texture_uploads=%u texture_refreshes=%u cs_poll_yields=%u texture_snapshot_hits=%u",rs.texture_hits,rs.texture_uploads,rs.texture_refreshes,xr_nt_cs_yields(nt),rs.texture_snapshot_hits);if(rs.rt_failure[1]){
+        uint64_t now=xr_monotonic_ns();if(now>=next_beat){XrApuClock clock;if(xr_apu_clock(apu,&clock))xr_telemetry_note("telemetry=apu_clock vp_frames=%llu gp_periods=%llu ep_periods=%llu gp_reset=%08x ep_reset=%08x gp_commands=%llu",(unsigned long long)clock.vp_frames,(unsigned long long)clock.gp_periods,(unsigned long long)clock.ep_periods,clock.gp_reset,clock.ep_reset,(unsigned long long)clock.gp_commands);HalXrNvStats rs=hal_xr_nv2a_stats();extern uint32_t xr_nt_cs_yields(XrNt *);
+            XrFrameProfile avg=xr_profile_interval();
+            xr_telemetry_note("telemetry=runtime_progress texture_hits=%u texture_uploads=%u texture_refreshes=%u cs_poll_yields=%u texture_snapshot_hits=%u"
+                              " profile_frames=%u guest_us=%llu nv2a_us=%llu tex_us=%llu gx2_us=%llu apu_us=%llu tex_decode_us=%llu tex_bind_us=%llu",
+                              rs.texture_hits,rs.texture_uploads,rs.texture_refreshes,xr_nt_cs_yields(nt),rs.texture_snapshot_hits,
+                              avg.frames,(unsigned long long)avg.guest,(unsigned long long)avg.nv2a,
+                              (unsigned long long)avg.tex,(unsigned long long)avg.gx2,(unsigned long long)avg.apu,
+                              (unsigned long long)avg.decode,(unsigned long long)avg.bind);
+            if(rs.rt_failure[1]){
             const uint32_t *t=rs.rt_failure;
             xr_telemetry_note("telemetry=gx2_rt_failure offset=%08x fmt=%08x pitch=%u clip=%u,%u,%u,%u depth=%u bytes=%u shader=%08x",t[0],t[1],t[2],t[3],t[4],t[5],t[6],t[7],t[8],t[9]);
         }

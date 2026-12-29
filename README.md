@@ -1358,3 +1358,23 @@ upload. The HAL keeps separate minification and magnification modes for
 single-level atlases and borrowed render targets. A change to MAG alone
 invalidates the sampler binding. The adapter contract checks asymmetric
 colors, alpha, a point-magnified glyph edge and six seconds of GX2 draws.
+
+### Runtime frame timings
+
+Each `telemetry=runtime_progress` record reports mean elapsed microseconds per
+presented Kelvin frame using `OSGetSystemTime()`. Weight interval means by
+`profile_frames` and skip zero-count intervals. The first partial frame and
+PVIDEO are excluded. The queue carries producer timings with the frame.
+
+| Field | Scope |
+| --- | --- |
+| guest_us | Time between flips outside DMA walks, including guest waits and scheduling |
+| nv2a_us | DMA processing and queue waits excluding texture preparation |
+| tex_us | Producer snapshot/decode (tex_decode_us) plus presenter texture binding and uploads (tex_bind_us) |
+| gx2_us | Presenter time including GX2 submission, fences and swap, excluding texture binding |
+| apu_us | Main-loop APU, AC97 and audio pump time between presentations |
+
+Producer and presenter run concurrently. Adding the columns double-counts
+overlap. Measure FPS from changes in presented and elapsed_ms. GX2 times
+measure host-side elapsed time and do not isolate GPU execution.
+The Cemu contract run passed 8,326 checks across 11 suites.

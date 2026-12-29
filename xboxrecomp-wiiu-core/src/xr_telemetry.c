@@ -1,5 +1,6 @@
 #include "xr_telemetry.h"
 #include "xr_profile.h"
+#include <coreinit/time.h>
 #include "xr_recomp_diagnostics.h"
 #include <inttypes.h>
 #include <stdarg.h>
@@ -18,6 +19,61 @@ typedef struct {
     uint64_t vfs_seen[2][256];unsigned vfs_seen_count[2];
 } Telemetry;
 static Telemetry s;
+/* No timer or lock per guest instruction. Split a DMA walk at each flip,
+ * including multiple flips within one walk. Keep the first partial frame
+ * out of the averages. */
+static struct {uint64_t flip,start,busy;} producer;
+static XrFrameProfile interval;
+static uint64_t audio_ticks;
+
+void xr_profile_dma_begin(void){
+    if(xr_telemetry_active())producer.start=OSGetSystemTime();
+}
+void xr_profile_dma_end(void){
+    if(!producer.start)return;
+    producer.busy+=OSGetSystemTime()-producer.start;
+    producer.start=0;
+}
+void xr_profile_flip(uint64_t *guest,uint64_t *dma){
+    if(!producer.start)return;
+    uint64_t now=OSGetSystemTime();
+    uint64_t elapsed=now-producer.flip;
+    uint64_t busy=producer.busy+(now-producer.start);
+    if(producer.flip && busy<=elapsed){
+        *guest=elapsed-busy;
+        *dma=busy;
+    }
+    producer.start=producer.flip=now;
+    producer.busy=0;
+}
+void xr_profile_audio(uint64_t ticks){audio_ticks+=ticks;}
+void xr_profile_present(uint64_t guest,uint64_t dma,uint64_t decode,
+                        uint64_t submit,uint64_t bind){
+    uint64_t audio=audio_ticks;
+    audio_ticks=0;
+    if(!guest&&!dma)return;
+    if(decode>dma||bind>submit)return;
+    interval.frames++;
+    interval.guest+=guest;
+    interval.nv2a+=dma-decode;
+    interval.tex+=decode+bind;
+    interval.decode+=decode;
+    interval.bind+=bind;
+    interval.gx2+=submit-bind;
+    interval.apu+=audio;
+}
+static uint64_t average_us(uint64_t ticks,unsigned frames){
+    return frames?OSTicksToMicroseconds(ticks)/frames:0;
+}
+XrFrameProfile xr_profile_interval(void){
+    const XrFrameProfile t=interval;
+    interval=(XrFrameProfile){0};
+    return (XrFrameProfile){
+        .guest=average_us(t.guest,t.frames),.nv2a=average_us(t.nv2a,t.frames),
+        .tex=average_us(t.tex,t.frames),.gx2=average_us(t.gx2,t.frames),
+        .apu=average_us(t.apu,t.frames),.frames=t.frames,
+        .decode=average_us(t.decode,t.frames),.bind=average_us(t.bind,t.frames)};
+}
 static OSMutex lock;
 static atomic_bool enabled,full_trace,icall_quiet;
 static _Atomic uint32_t last_guest_va;
@@ -45,6 +101,7 @@ void xr_profile_leave(XrProfileScope *scope){
 bool xr_telemetry_active(void){return atomic_load_explicit(&enabled,memory_order_acquire);}
 bool xr_telemetry_begin(FILE *log){
     if(!log||xr_telemetry_active())return false;
+    memset(&producer,0,sizeof producer);interval=(XrFrameProfile){0};audio_ticks=0;
     memset(&s,0,sizeof s);for(unsigned i=0;i<PROFILE_SLOTS;i++){atomic_store(&profile[i].va,0);atomic_store(&profile[i].calls,0);profile[i].samples=0;profile[i].ns=0;}for(unsigned i=0;i<THREAD_TRACE_SLOTS;i++){atomic_store(&thread_trace[i].thread,0);atomic_store(&thread_trace[i].va,0);atomic_store(&thread_trace[i].esp,0);atomic_store(&thread_trace[i].calls,0);}atomic_store_explicit(&full_trace,false,memory_order_relaxed);atomic_store_explicit(&icall_quiet,false,memory_order_relaxed);atomic_store_explicit(&last_guest_va,0,memory_order_relaxed);OSInitMutex(&lock);s.log=log;s.start=xr_monotonic_ns();s.last_beat=s.start;
     atomic_store_explicit(&enabled,true,memory_order_release);return true;
 }

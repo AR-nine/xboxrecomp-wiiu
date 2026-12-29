@@ -12,6 +12,7 @@
 #include "xr_nv2a_port.h"
 #include "xr_guest_pages.h"
 #include "xr_telemetry.h"
+#include "xr_profile.h"
 #include "xr_pvideo.h"
 
 /* ============================================================
@@ -1114,7 +1115,9 @@ static bool bus_write(void *ctx,uint32_t a,unsigned n,uint64_t v){
         uint32_t *r=d->pfifo.regs,words=0,blocked=0;const char *mode="none";
         bool report=doorbell||d->user_pending;
         if(doorbell)xr_telemetry_nv_doorbell(r[NV_PFIFO_CACHE1_DMA_PUT],r[NV_PFIFO_CACHE1_DMA_GET],r[NV_PFIFO_CACHE1_DMA_INSTANCE],"submit","pending",0,0);
+        xr_profile_dma_begin();
         const char *status=dma_kick(d,&words,&mode,&blocked);
+        xr_profile_dma_end();
         if(report)xr_telemetry_nv_doorbell(r[NV_PFIFO_CACHE1_DMA_PUT],r[NV_PFIFO_CACHE1_DMA_GET],r[NV_PFIFO_CACHE1_DMA_INSTANCE],status,mode,words,blocked);
     }
     qemu_mutex_unlock(&d->pfifo.lock);return true;
