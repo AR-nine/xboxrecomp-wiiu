@@ -1767,3 +1767,16 @@ to a pending target are rejected. GPU contents do not persist across frames.
 Depth is local to the pooled target, with no independent zeta alias model.
 
 Cemu 2.6 regression 98 passed 8213/8213 checks across 11 suites, including 451 connected and 56 adapter checks.
+
+Game run 98 reached CAR1.bgv after 488 frames, with 33 texture drops.
+The next VSH rejection was a finite negative W at vertex zero of a 1545
+index strip. The C3_V1 audio bank open succeeded.
+
+### Attachment extent and alias diagnostics
+
+A scissored full-width clear preserves the configured display height.
+The PFIFO contract samples all 480 rows after clearing only 448 rows.
+Cemu regression 99 passed 8215/8215 checks across 11 suites.
+gx2_alias_failure distinguishes missing owner (1), incompatible dimensions
+or layout (2), overlapping destination (3), intervening writer (4),
+guest read failure (5), and changed guest bytes (6).

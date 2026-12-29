@@ -242,7 +242,10 @@ static void render_test(void){
                 CHECK(xr_guest_store(&mem,0x9200+t*64+i*4,4,0xff102030u+(t<<16)));
             pos=0x4000;cmd(0x200,640u<<16);cmd(0x204,480u<<16);cmd(0x208,0x128);
             cmd(0x20c,0x0a000a00);cmd(0x210,fb);cmd(0x214,0x200000);
-            cmd(0x1d98,639u<<16);cmd(0x1d9c,479u<<16);cmd(0x1d90,0xff234567);if(!page)cmd(0x1d94,0xf0);
+            cmd(0x1d98,639u<<16);cmd(0x1d9c,479u<<16);cmd(0x1d90,0xff234567);if(!page){
+                cmd(0x204,448u<<16);cmd(0x1d9c,447u<<16);cmd(0x1d94,0xf0);
+                cmd(0x204,480u<<16);cmd(0x1d9c,479u<<16);
+            }
             /* A FLOAT3 scene before downsampling. Page 1 starts without a clear. */
             cmd(0x1e94,6);cmd(0x1ea0,0);cmd(0x310,0);
             cmd(0x1e70,1);cmd(0x1e60,0x10101);cmd(0xac0,0x08200000);cmd(0x260,0x18200000);
@@ -303,7 +306,7 @@ static void render_test(void){
             CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
             s=hal_xr_nv2a_stats();CHECK(s.offscreen_passes==old.offscreen_passes+1&&s.offscreen_samples==old.offscreen_samples+4+page);
             CHECK(s.draws_presented==old.draws_presented+2&&!s.render_errors);
-            CHECK(!s.texture_fail_reason&&!s.dropped);
+            CHECK(!s.texture_fail_reason&&!s.dropped);CHECK(!s.alias_reason);
             CHECK(s.four_submitted==old.four_submitted+2&&s.four_presented==old.four_presented+2);
         }
         xr_telemetry_end();pos=0x4000;cmd(0x320,0);cmd(0x324,0);cmd(0x1d84,0);cmd(0x1760,0x1042);cmd(0x1768,0);cmd(0x300,0);CHECK(run());

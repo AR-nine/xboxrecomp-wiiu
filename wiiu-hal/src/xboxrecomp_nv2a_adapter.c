@@ -123,6 +123,15 @@ static size_t mark_primary(Cmd *c){
     if(!read_guest(c->surface,c->rt_initial,n)){free(c->rt_initial);c->rt_initial=NULL;return 0;}
     c->rt_seed=true;c->rt_owner=c;return n;
 }
+static bool alias_failure(unsigned reason,const Cmd *q,uint32_t at){
+    OSLockMutex(&a.lock);
+    a.stats.alias_reason=reason;a.stats.alias_addr=q->surface;
+    a.stats.alias_width=q->target_w;a.stats.alias_height=q->target_h;
+    a.stats.alias_pitch=q->target_pitch;a.stats.alias_format=q->target_format;
+    a.stats.alias_byte=at;
+    OSUnlockMutex(&a.lock);
+    return false;
+}
 /* Return false on a known mixed GPU/CPU or overlapping alias hazard. A raw
  * RAM snapshot would lose pending GPU writes; do not silently substitute it. */
 static bool texture_target(const Cmd *c,const Texture *t,Cmd **out){
@@ -131,22 +140,26 @@ static bool texture_target(const Cmd *c,const Texture *t,Cmd **out){
     Cmd *p=NULL;
     for(Cmd *q=a.build.head;q;q=q->next)if(q->surface==t->offset&&q->rt_owner==q&&q->rt_initial)p=q;
     if(!p){
-        if(c->four)for(Cmd *q=a.build.head;q;q=q->next)if(q->surface==t->offset)return false;
+        if(c->four)for(Cmd *q=a.build.head;q;q=q->next)if(q->surface==t->offset)return alias_failure(1,q,t->pitch);
         return true;
     }
     unsigned bpp=target_bpp(p->target_format);
     if(p->target_w!=t->width||p->target_h!=t->height||p->target_pitch!=t->pitch||
-       (bpp==2?t->color!=0x11:t->color!=0x12))return false;
+       (bpp==2?t->color!=0x11:t->color!=0x12))return alias_failure(2,p,t->pitch);
     uint64_t bytes=(uint64_t)t->pitch*t->height,end=(uint64_t)t->offset+bytes;
-    if(c->rt_owner!=p&&(uint64_t)c->surface<end&&(uint64_t)t->offset<(uint64_t)c->surface+(uint64_t)c->target_pitch*c->target_h)return false;
+    if(c->rt_owner!=p&&(uint64_t)c->surface<end&&(uint64_t)t->offset<(uint64_t)c->surface+(uint64_t)c->target_pitch*c->target_h)return alias_failure(3,c,t->offset);
     for(Cmd *q=p->next;q;q=q->next){
         if(q->rt_owner==p)continue;
         uint64_t qend=(uint64_t)q->surface+(uint64_t)q->target_pitch*q->target_h;
-        if(q->surface==p->surface||((uint64_t)q->surface<end&&(uint64_t)t->offset<qend))return false;
+        if(q->surface==p->surface||((uint64_t)q->surface<end&&(uint64_t)t->offset<qend))return alias_failure(4,q,t->offset);
     }
     uint8_t tmp[4096];
     for(size_t off=0;off<bytes;){size_t n=bytes-off;if(n>sizeof tmp)n=sizeof tmp;
-        if(!read_guest(t->offset+(uint32_t)off,tmp,n)||memcmp(tmp,p->rt_initial+off,n))return false;
+        if(!read_guest(t->offset+(uint32_t)off,tmp,n))return alias_failure(5,p,(uint32_t)off);
+        if(memcmp(tmp,p->rt_initial+off,n)){
+            size_t j=0;while(j<n&&tmp[j]==p->rt_initial[off+j])j++;
+            return alias_failure(6,p,(uint32_t)(off+j));
+        }
         off+=n;
     }
     *out=p;return true;
@@ -385,7 +398,9 @@ static void queue_clear(bool depth,uint32_t mask){
     size_t marker_bytes=0;
     unsigned bpp=target_bpp(g->format);
     bool full_color=mask==0xf0||(bpp==2&&mask==0x70);
+    /* A full-width scissored clear does not shrink the display allocation. */
     if(!depth&&full_color&&!c->rt_owner&&bpp&&
+       !(bpp==4&&g->pitch==a.cfg.width*4u&&g->clip_h<a.cfg.height)&&
        !g->clip_x&&!g->clip_y&&g->clip_w&&g->clip_h&&g->clip_w<=a.cfg.width&&g->clip_h<=a.cfg.height&&
        g->pitch==g->clip_w*bpp){
         uint32_t box[4];
