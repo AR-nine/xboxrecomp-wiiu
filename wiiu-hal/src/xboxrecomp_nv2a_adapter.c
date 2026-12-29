@@ -14,10 +14,10 @@ extern int nv2a_pb_dither_enabled(void);
 /* All pushbuffer data is copied on the ack thread. Only the presenter calls GX2. */
 enum { BUDGET=32*1024*1024, MAX_COMMANDS=1024, MAX_PENDING=64, QUEUE_BUDGET=64*1024*1024 };
 typedef enum { COLOR, DEPTH, DRAW } Kind;
-typedef struct Cmd {struct Cmd *next;Kind kind;uint32_t surface,target_w,target_h,target_pitch,target_format,target_zeta;struct Cmd *rt_owner,*rt_source,*extra[3];unsigned four;float factors[19][4];uint8_t *rt_initial;bool rt_needed,rt_seed;float rgba[4],depth;HalNvDrawState state;uint8_t *vertices,*indices,*tex;uint32_t vc,ic,texture_offset,texture_guest_format,texture_fail;HalTexMipLevel mip;unsigned mip_count;size_t texture_bytes;uint32_t mip_filter,mip_control;bool filtered,guest_draw,yuv,shared_tex,force_alpha;GX2TexBorderType border;GX2TexClampMode clamp_u,clamp_v;} Cmd;
+typedef struct Cmd {struct Cmd *next;Kind kind;uint32_t surface,target_w,target_h,target_pitch,target_format,target_zeta;struct Cmd *rt_owner,*rt_source,*extra[6];unsigned four;float factors[19][4];uint8_t *rt_initial;bool rt_needed,rt_seed;float rgba[4],depth;HalNvDrawState state;uint8_t *vertices,*indices,*tex;uint32_t vc,ic,texture_offset,texture_guest_format,texture_fail;HalTexMipLevel mip;unsigned mip_count;size_t texture_bytes;uint32_t mip_filter,mip_control;bool filtered,guest_draw,yuv,shared_tex,force_alpha;GX2TexBorderType border;GX2TexClampMode clamp_u,clamp_v;} Cmd;
 typedef struct {Cmd *head,*tail;size_t bytes;unsigned count;bool bad,video;uint32_t surface;} Frame;
 static struct {OSMutex lock;bool registered;HalXrNvConfig cfg;Frame pending[MAX_PENDING],build;unsigned pending_head,pending_count,video_frames;size_t pending_bytes;HalXrNvStats stats;WHBGfxShaderGroup four_shader[NV2A_GSH_COUNT];bool four_loaded[NV2A_GSH_COUNT];const struct nv2a_pb_backend *previous;} a;
-static void free_cmd(Cmd *c){if(c){for(unsigned i=0;i<3;i++)free_cmd(c->extra[i]);free(c->vertices);free(c->indices);free(c->rt_initial);if(!c->shared_tex)free(c->tex);free(c);}}
+static void free_cmd(Cmd *c){if(c){for(unsigned i=0;i<6;i++)free_cmd(c->extra[i]);free(c->vertices);free(c->indices);free(c->rt_initial);if(!c->shared_tex)free(c->tex);free(c);}}
 static void free_frame(Frame *f){Cmd *c=f->head;while(c){Cmd *next=c->next;free_cmd(c);c=next;}memset(f,0,sizeof *f);}
 enum {REJECT_BUDGET=1,REJECT_DRAW_STATE,REJECT_COMBINER,REJECT_SHADER,REJECT_CLIP,REJECT_ALLOC,REJECT_VERTEX,REJECT_TEXTURE,REJECT_CLEAR};
 static void reject(unsigned reason,uint32_t detail){
@@ -350,14 +350,24 @@ static void on_draw(const struct nv2a_pb_draw *d){
     if(!four&&v->shader_set&&(v->shader_prog&~31u)){reject(REJECT_SHADER,v->shader_prog);return;}
     if(!four&&rc!=RC_COLOR&&v->shader_set&&(v->shader_prog&31u)!=1){reject(REJECT_SHADER,v->shader_prog);return;}
     if(!g->clip_w||!g->clip_h||g->clip_x>a.cfg.width||g->clip_w>a.cfg.width-g->clip_x||g->clip_y>a.cfg.height||g->clip_h>a.cfg.height-g->clip_y){reject(REJECT_CLIP,g->clip_h);return;}
-    Texture stages[4]={g->tex};
+    bool cube=four&&v->shader_prog==0x61;
+    Texture stages[7]={g->tex};
     const uint32_t *regs=nv2a_pb_tex_regs();
     if(four)for(unsigned i=1;i<units;i++){
-        if(!nv2a_wiiu_four_texture(regs+16*i,&stages[i])||!d->attr[9+i].size){reject(REJECT_TEXTURE,i);return;}
+        if(!nv2a_wiiu_four_texture(regs+16*i,&stages[i],cube&&i==1)||!d->attr[9+i].size){reject(REJECT_TEXTURE,i);return;}
+    }
+    if(cube){
+        for(unsigned i=0;i<6;i++){
+            stages[i+1]=stages[1];
+            stages[i+1].offset=regs[16]+i*stages[1].face_stride;
+        }
+        for(unsigned i=1;i<=6;i++)stages[i].face_stride=0;
     }
     unsigned lo=65535,hi=0;for(unsigned i=0;i<d->idx_count;i++){unsigned x=d->idx[i];if(x<lo)lo=x;if(x>hi)hi=x;}
     Cmd *c=calloc(1,sizeof *c);if(!c){reject(REJECT_ALLOC,0);return;}c->kind=DRAW;c->guest_draw=true;c->four=four;c->surface=g->color_offset;capture_target(c,g,v);c->vc=hi-lo+1;c->ic=d->idx_count;
     unsigned stride=four?80:40;size_t bytes=(size_t)c->vc*stride+(size_t)c->ic*2;
+    /* First draw may establish the native display or a cube face without a clear. */
+    if(four&&g->pitch==c->target_w*4u)bytes+=mark_primary(c);
     if(four&&!c->rt_owner&&(g->clip_w<a.cfg.width||g->clip_h<a.cfg.height)){
         unsigned bpp=target_bpp(g->format);
         if(!bpp||g->clip_x||g->clip_y||g->pitch!=g->clip_w*bpp||v->depth_enable){
@@ -400,22 +410,26 @@ static void on_draw(const struct nv2a_pb_draw *d){
                 bool linear=stages[t].color==0x11||stages[t].color==0x12;
                 q[8+2*t]=linear?u[0]/stages[t].width:u[0];q[9+2*t]=linear?u[1]/stages[t].height:u[1];
             }
+            if(cube){
+                float z[4];if(!attr(d,11,j+lo,z)){free(seen);goto fail;}
+                q[12]=z[0];
+            }
             if(d->attr[4].size&&!attr(d,4,j+lo,q+16)){free(seen);goto fail;}
         }
         for(unsigned k=0;k<stride/4;k++){if(!isfinite(q[k])){free(seen);goto fail;}putf(c->vertices+(size_t)j*stride+k*4,q[k]);}
     }free(seen);
     if(rc!=RC_COLOR){if(!texture(c,&stages[0],!four&&!g->blend_enable&&!v->atest_enable&&(g->color_keep&0xff000000u)==0xff000000u,regs)){OSLockMutex(&a.lock);a.stats.texture_fail_reason=c->texture_fail;a.stats.texture_fail_format=g->tex.color;a.stats.texture_fail_width=g->tex.width;a.stats.texture_fail_height=g->tex.height;a.stats.texture_fail_offset=g->tex.offset;a.stats.texture_fail_frame_bytes=a.build.bytes;OSUnlockMutex(&a.lock);free_cmd(c);reject(REJECT_TEXTURE,g->tex.filter);return;}if(!c->shared_tex)bytes+=c->texture_bytes?c->texture_bytes:c->mip.image.length;}
     if(four){
-        for(unsigned t=1;t<units;t++){
+        for(unsigned t=1;t<(cube?7:units);t++){
             Cmd *x=calloc(1,sizeof *x);if(!x)goto fail;c->extra[t-1]=x;
             x->four=four;x->surface=c->surface;x->rt_owner=c->rt_owner;x->target_pitch=c->target_pitch;x->target_h=c->target_h;
             Cmd *same=NULL;
-            for(unsigned k=0;k<t;k++)if(!memcmp(&stages[k],&stages[t],sizeof(Texture))&&
+            for(unsigned k=0;!cube&&k<t;k++)if(!memcmp(&stages[k],&stages[t],sizeof(Texture))&&
                regs[k*16+3]==regs[t*16+3]&&regs[k*16+9]==regs[t*16+9]){same=k?c->extra[k-1]:c;break;}
             if(same){x->tex=same->tex;x->mip=same->mip;x->shared_tex=true;x->rt_source=same->rt_source;
                 x->border=same->border;x->filtered=same->filtered;x->clamp_u=same->clamp_u;x->clamp_v=same->clamp_v;
                 x->texture_offset=same->texture_offset;x->texture_guest_format=same->texture_guest_format;
-            }else if(!texture(x,&stages[t],false,regs+16*t)){free_cmd(c);reject(REJECT_TEXTURE,t);return;}
+            }else if(!texture(x,&stages[t],false,regs+16*(cube?1:t))){free_cmd(c);reject(REJECT_TEXTURE,t);return;}
             if(!x->shared_tex)bytes+=x->texture_bytes?x->texture_bytes:x->mip.image.length;
         }
         for(unsigned i=0;i<8;i++){nv2a_rc_unpack(v->rc_f0[i],c->factors[2*i]);nv2a_rc_unpack(v->rc_f1[i],c->factors[2*i+1]);}
@@ -609,7 +623,7 @@ static bool seed_color(const Cmd *c,const float m[16]){
     if(ok)ok=blit_color(&tex,w,h,m);
     hal_gx2_texture_destroy(&tex);return ok;
 }
-enum { RT_SLOTS=8 };
+enum { RT_SLOTS=16 };
 typedef struct {Cmd *owner;HalGX2Offscreen target;} RenderSlot;
 /* Borrow the color allocation unless this draw also writes it. In that
  * case all reads share a single immutable pre-draw copy. */
@@ -656,8 +670,10 @@ static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIM
         if(c->kind!=DRAW){hal_nv2a_clear(view,c->kind==COLOR,c->kind==DEPTH,c->rgba,c->depth);if(!display)p->offscreen_passes++;continue;}
         HalGX2Offscreen snapshot={0};HalGX2Texture borrowed={0};DrawTexture separate[DRAW_TEXTURE_SLOTS]={0};unsigned local_next=0;
         DrawTexture *use_slots=c->four?separate:slots;unsigned *use_next=c->four?&local_next:&next;
-        HalGX2Texture more[3]={0};
+        HalGX2Texture more[6]={0};
         unsigned count=c->four?nv2a_wiiu_units(c->four):1,t;
+        if(c->extra[5])count=7;
+        c->state.extra_count=count==7?6:3;
         for(t=0;t<count;t++){
             Cmd *x=t?c->extra[t-1]:c;
             if(!x)break;

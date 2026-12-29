@@ -28,7 +28,8 @@ typedef struct {
     bool cull_front,cull_back;
     const HalGX2Texture *texture;
     unsigned sampler_slot;
-    const HalGX2Texture *extra_texture[3];
+    const HalGX2Texture *extra_texture[6];
+    unsigned extra_count;
     const float *combiner_factors; /* 19 vec4, native floats */
     bool guest_clip;
     uint32_t clip_x,clip_y,clip_w,clip_h,source_w,source_h,color_keep;

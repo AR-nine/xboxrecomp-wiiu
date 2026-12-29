@@ -2,7 +2,7 @@
 Register layout and math match xboxrecomp's nv2a_combiner.h/.c.
 Constants are uniforms, never baked into the program key. Input JSON words
 may be integers or hex strings. Texture shader support: independent 2D
-sampling (mode 1) or disabled (mode 0); all others rejected.
+sampling (mode 1) or disabled (mode 0), 2D plus cube (0x61); all others rejected.
 """
 import argparse, json
 from pathlib import Path
@@ -10,7 +10,7 @@ from pathlib import Path
 def generate(p):
     ctl=p["control"]; stages=ctl&255; modes=p["shader"]
     if not 0<=stages<=8 or ctl & ~0x111ff: raise ValueError("combiner control")
-    if modes>>20 or any((modes>>(5*i)&31) not in (0,1) for i in range(4)): raise ValueError("texture program")
+    if modes!=0x61 and (modes>>20 or any((modes>>(5*i)&31) not in (0,1) for i in range(4))): raise ValueError("texture program")
     validin={0,1,2,3,4,5,8,9,10,11,12,13}
     validout={0,4,5,8,9,10,11,12,13}
     vert=["#version 430","layout(location=0) in vec4 aPosition;",
@@ -25,9 +25,30 @@ def generate(p):
              "layout(std140,binding=0) uniform MatrixBlock { mat4 uModelViewProj; };",
              "void main(){ gl_Position=uModelViewProj*aPosition; vColor=aColor; vSecondary=aSecondary;"]
     vert += [f"vUV{i}=aUV{i};" for i in range(4)]+["}"]
+    if modes==0x61:
+        frag += [f"layout(binding={i}) uniform sampler2D t{i};" for i in range(4,7)]
     frag += ["void main(){"]+[f"vec4 r{i}=vec4(0.0);" for i in range(16)]
     frag += ["r4=vColor; r5=vSecondary;"]  # fog unsupported unless input zero
-    frag += [f"r{8+i}=texture(t{i},vUV{i});" for i in range(4) if modes>>(5*i)&31]
+    frag += [f"r{8+i}=texture(t{i},vUV{i});" for i in range(4) if (modes>>(5*i)&31)==1]
+    if modes==0x61:
+        # Same dominant axis and UV orientation as nv2a_cube_face.
+        frag += ["""vec3 dir=vec3(vUV1,vUV2.x);
+vec3 mag=abs(dir);
+float major=max(max(mag.x,mag.y),mag.z);
+vec2 st;
+int face;
+if(mag.x>=mag.y && mag.x>=mag.z){
+    face=dir.x>0.0?0:1;
+    st=vec2(dir.x>0.0?-dir.z:dir.z,-dir.y);
+}else if(mag.y>=mag.z){
+    face=dir.y>0.0?2:3;
+    st=vec2(dir.x,dir.y>0.0?dir.z:-dir.z);
+}else{
+    face=dir.z>0.0?4:5;
+    st=vec2(dir.z>0.0?dir.x:-dir.x,-dir.y);
+}
+st=0.5*(st/(major==0.0?1.0:major)+1.0);"""]
+        frag += [f"if(face=={i}) r9=textureLod(t{i+1},st,0.0);" for i in range(6)]
     if p.get("fog_disabled"):frag += ["r3.a=1.0;"]
     frag += ["r12.a=r8.a;"]
     def inp(b,alpha=False,final=False,i=None):

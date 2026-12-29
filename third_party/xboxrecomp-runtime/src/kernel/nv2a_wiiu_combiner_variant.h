@@ -3,7 +3,7 @@
 #include "nv2a_pb_state.h"
 /* Same order as the baked shaders. Factors are supplied at draw time.
  * Only enabled stages participate in the key. Fog is disabled by the backend. */
-#define NV2A_GSH_COUNT 10
+#define NV2A_GSH_COUNT 11
 static const struct {
     uint32_t program, control, final0, final1;
     uint32_t ci[8],ai[8],co[8],ao[8];
@@ -68,6 +68,12 @@ static const struct {
      {0xd8301010u},
      {0x00010c00u},
      {0x000000c0u}},
+    /* reflection */
+    {0x00000061u, 0x00011108u, 0x011d000cu, 0x00002080u,
+     {0xc8c40000u, 0x00000000u, 0x00000000u, 0x1cc9cc3cu, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u},
+     {0x31d430d1u, 0xd8dc1010u, 0xdcd11010u, 0x00000000u, 0xd8d91010u, 0xdcd11010u, 0xdd30c150u, 0x1dd11010u},
+     {0x000100c0u, 0x00000000u, 0x00000000u, 0x00000c00u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u},
+     {0x00000c00u, 0x000000c0u, 0x000000c0u, 0x00000000u, 0x000000c0u, 0x000000d0u, 0x00000d00u, 0x000200d0u}},
 };
 static inline int nv2a_wiiu_four_variant(const struct nv2a_pb_vsh *v){
     if(!v->rc_set||!v->shader_set||v->fog_enable)return 0;
@@ -91,7 +97,7 @@ static inline unsigned nv2a_wiiu_units(unsigned variant){
 }
 /* Only independent, linear, single-mip 2D texture stages in this variant.
  * The capture layer checks the referenced byte spans. */
-static inline int nv2a_wiiu_four_texture(const uint32_t *r,Texture *t){
+static inline int nv2a_wiiu_four_texture(const uint32_t *r,Texture *t,int cube){
     unsigned color=(r[1]>>8)&255,w=r[7]>>16,h=r[7]&65535,pitch=r[4]>>16;
     unsigned bpp=color==0x11?2:color==0x12?4:0;
     unsigned bc=color==0xc?8:color==0xe||color==0xf?16:0;
@@ -99,9 +105,10 @@ static inline int nv2a_wiiu_four_texture(const uint32_t *r,Texture *t){
     if(bc){w=1u<<((r[1]>>20)&15);h=1u<<((r[1]>>24)&15);pitch=((w+3)/4)*bc;}
     unsigned u=r[2]&15,v=(r[2]>>8)&15;
     if((!bpp&&!bc)||!w||!h||w>4096||h>4096||(bpp&&pitch<w*bpp)||
-       !(r[3]&(1u<<30))||((r[1]>>16)&15)>1||(r[1]&4)||
+       !(r[3]&(1u<<30))||((r[1]>>16)&15)>1||!!(r[1]&4)!=cube||
+       (cube&&(color!=6||w!=h||w>1024))||
        ((r[1]>>4)&15)!=2||u<1||u>4||v<1||v>4)return 0;
-    *t=(Texture){.offset=r[0],.width=w,.height=h,.pitch=pitch,.color=color,
+    *t=(Texture){.face_stride=cube?((pitch*h+127u)&~127u):0,.offset=r[0],.width=w,.height=h,.pitch=pitch,.color=color,
         .addr_u=u,.addr_v=v,.filter=r[5],.valid=1};
     return 1;
 }

@@ -165,7 +165,8 @@ bool hal_nv2a_draw(const HalNvMesh *m,const WHBGfxShaderGroup *shader,const HalN
     if(s->texture)hal_gx2_texture_bind(s->texture,s->sampler_slot);
     if(s->combiner_factors){
         if(!pixel_factors(shader->pixelShader,s->combiner_factors))return false;
-        for(unsigned i=0;i<3;i++){if(!s->extra_texture[i]||!s->extra_texture[i]->valid)return false;hal_gx2_texture_bind(s->extra_texture[i],i+1);}
+        if(s->extra_count>6)return false;
+        for(unsigned i=0;i<s->extra_count;i++){if(!s->extra_texture[i]||!s->extra_texture[i]->valid)return false;hal_gx2_texture_bind(s->extra_texture[i],i+1);}
     }
     GX2RSetAttributeBuffer(clip?&transformed:(GX2RBuffer *)&m->vertices,0,sizeof(HalNvVertex),0);
     GX2PrimitiveMode mode=s->primitive==HAL_NV_LINES?GX2_PRIMITIVE_MODE_LINES:s->primitive==HAL_NV_TRIANGLE_STRIP?GX2_PRIMITIVE_MODE_TRIANGLE_STRIP:GX2_PRIMITIVE_MODE_TRIANGLES;

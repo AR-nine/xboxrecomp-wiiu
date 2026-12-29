@@ -300,8 +300,8 @@ static bool render_state_supported(const Subchannel *s){
         for(unsigned stage=1;stage<nv2a_wiiu_units(four);stage++){
             Texture t;
             const uint32_t *r=s->value+(NV_TEX_FIRST+0x40*stage)/4;
-            if(!nv2a_wiiu_four_texture(r,&t)||!addr(t.offset)||
-               !xr_memory_access(mem,t.offset,(size_t)t.pitch*((t.color==0xc||t.color==0xe||t.color==0xf)?(t.height+3)/4:t.height),XR_ACCESS_READ))return false;
+            if(!nv2a_wiiu_four_texture(r,&t,stage==1&&v.shader_prog==0x61)||!addr(t.offset)||
+               !xr_memory_access(mem,t.offset,t.face_stride?6u*t.face_stride:(size_t)t.pitch*((t.color==0xc||t.color==0xe||t.color==0xf)?(t.height+3)/4:t.height),XR_ACCESS_READ))return false;
         }
     }
     bool deferred=false;unsigned logged=0;
@@ -455,6 +455,8 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
             fminf(1.f,fmaxf(0.f,col[2])),fminf(1.f,fmaxf(0.f,col[3])),uv[0],uv[1]};
         for(unsigned t=1;t<4;t++){data[8+t*2]=out.o[NV2A_VSH_O_T0+t][0];data[9+t*2]=out.o[NV2A_VSH_O_T0+t][1];}
         for(unsigned k=0;k<4;k++)data[16+k]=fminf(1.f,fmaxf(0.f,out.o[NV2A_VSH_O_D1][k]));
+        /* Cube mode uses T1.xyz. Transport Z in the unused T2.x lane. */
+        if(v.shader_prog==0x61)data[12]=out.o[NV2A_VSH_O_T0+1][2];
         for(unsigned k=0;k<20;k++){if(!isfinite(data[k])){xr_telemetry_note("telemetry=nv2a_vsh_failure reason=nonfinite vertex=%u component=%u",i,k);return false;}program_vertices[i*20+k]=as_word(data[k]);}
     }
     /* Replicate the provoking color on each triangle without modifying

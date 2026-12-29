@@ -1816,3 +1816,7 @@ The final immediate quad samples the native 640x480 attachment via a feedback sn
 ### Packed vertex normals and capture budget
 
 CMP (type 6, count 1) consumes one little-endian word. Signed 11/11/10 fields are divided by 1023/1023/511 as in xboxrecomp. Both the vertex interpreter and direct adapter use the same decoder. Frame capture is bounded at 32 MiB with a separate 64 MiB pending queue. The connected contract uses 0x1768=0x1816, a DP3 light, sixteen distinct 1024x1024 BC3 maps and a ten-level 512x128 chain in one frame.
+
+### Vehicle reflection pass
+
+The 0x61 program samples the base map and a single-level swizzled RGBA cube. Six individually addressable 2D faces can reuse the current frame's color attachments. Pixel selection follows nv2a_cube_face with per-face filtering (no cross-face filtering). T1.z travels in unused T2.x. The connected test uses DP3 lighting, a packed normal and eight combiner stages. A depth-tested first draw may establish a native display or swizzled attachment without a prior clear.

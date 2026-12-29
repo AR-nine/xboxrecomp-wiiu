@@ -268,6 +268,28 @@ static void render_test(void){
         CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
         s=hal_xr_nv2a_stats();CHECK(!s.texture_fail_reason&&!s.dropped&&!s.render_errors);
         CHECK(s.draws_presented==pre.draws_presented+17&&s.frames==pre.frames+1);
+        /* DP3 lighting plus a cube direction from the packed normal. */
+        pre=s;pos=0x4000;cmd(0x1e9c,50);
+        cmd(0xb00,0);cmd(0xb04,(1u<<21)|(9u<<9)|0x1b);cmd(0xb08,2u<<26);cmd(0xb0c,0xf848);
+        cmd(0xb00,0);cmd(0xb04,(1u<<21)|(2u<<9)|0x1b);cmd(0xb08,2u<<26);cmd(0xb0c,0xf851);
+        cmd(0x200,640u<<16);cmd(0x204,480u<<16);cmd(0x208,0x128);
+        cmd(0x20c,0xa000a00);cmd(0x210,0x02c44000);cmd(0x214,0x02b18000);cmd(0x30c,1);
+        cmd(0x1e70,0x61);cmd(0x1e60,0x11108);cmd(0x288,0x011d000c);cmd(0x28c,0x2080);
+        cmd(0x1e20,0x19ffe8d2);cmd(0x1e24,0x44ffffa5);
+        const uint32_t alpha_in[]={0x31d430d1,0xd8dc1010,0xdcd11010,0,0xd8d91010,0xdcd11010,0xdd30c150,0x1dd11010};
+        const uint32_t alpha_out[]={0xc00,0xc0,0xc0,0,0xc0,0xd0,0xd00,0x200d0};
+        for(unsigned i=0;i<8;i++){
+            cmd(0xac0+4*i,i==0?0xc8c40000:i==3?0x1cc9cc3c:0);
+            cmd(0x1e40+4*i,i==0?0x100c0:i==3?0xc00:0);
+            cmd(0x260+4*i,alpha_in[i]);cmd(0xaa0+4*i,alpha_out[i]);
+        }
+        cmd(0x1b40,0x02dd6000);cmd(0x1b44,0x0771062d);cmd(0x1b48,0x10303);
+        cmd(0x1b4c,0x4003ffc0);cmd(0x1b54,0x02042000);
+        cmd(0x17fc,6);cmd(0x1810,0x02000000);cmd(0x17fc,0);
+        cmd(0x12c,0);cmd(0x130,0);cmd(0x30c,0);cmd(0x1b4c,0);CHECK(run());
+        CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+        s=hal_xr_nv2a_stats();CHECK(!s.rejected&&!s.dropped&&!s.render_errors);
+        CHECK(s.draws_presented==pre.draws_presented+1&&s.frames==pre.frames+1);
         /* Full Kelvin packet path: 52 inline dwords, ordered quad, packed
          * pitch 0x0a000280, actual uploaded vertex program and four samplers.
          * Synthetic textures only; no title data. */
@@ -485,7 +507,7 @@ static void render_test(void){
         xr_telemetry_end();bool logged=false;
         if(report&&log_start>=0&&fseek(report,log_start,SEEK_SET)==0){char line[1024];while(fgets(line,sizeof line,report))if(strstr(line,"telemetry=nv2a_draw_rejected phase=end")&&strstr(line,"pos_type=")&&strstr(line,"tex_format="))logged=true;fseek(report,0,SEEK_END);}
         CHECK(logged);
-        CHECK(hal_xr_nv2a_stats().frames==34&&hal_xr_nv2a_stats().draws_presented==54);
+        CHECK(hal_xr_nv2a_stats().frames==35&&hal_xr_nv2a_stats().draws_presented==55);
         s=hal_xr_nv2a_stats();CHECK(s.probe_attempts>0&&s.probe_attempts<=4);if(report)fprintf(report,"probe_readable=%u probe_samples=%u probe_changed=%u probe_nonblack=%u probe_nonuniform=%u probe_hash=%08x\n",s.probe_ok,s.probe.samples,s.probe.changed,s.probe.nonblack,s.probe.nonuniform,s.probe.hash);
         /* Synthetic YUY2: two rows, padded stride; base and offset distinct.
          * 0x8900 is BASE0, 0x8700 is the hardware buffer doorbell. */
