@@ -457,7 +457,7 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
             fminf(1.f,fmaxf(0.f,col[2])),fminf(1.f,fmaxf(0.f,col[3])),uv[0],uv[1]};
         for(unsigned t=1;t<4;t++){data[8+t*2]=out.o[NV2A_VSH_O_T0+t][0];data[9+t*2]=out.o[NV2A_VSH_O_T0+t][1];}
         for(unsigned k=0;k<4;k++)data[16+k]=fminf(1.f,fmaxf(0.f,out.o[NV2A_VSH_O_D1][k]));
-        /* The mist variant does not consume secondary color. Carry the
+        /* The supported fog variants do not consume secondary color. Carry the
          * ABGR fog constant and the per-vertex oFog factor in that varying. */
         if(v.fog_enable){
             for(unsigned j=0;j<3;j++)data[16+j]=((v.fog_color>>(8*j))&255)/255.f;
@@ -520,7 +520,7 @@ static void log_draw_rejected(const Subchannel *s,const char *phase,uint32_t pri
 extern void xr_nt_cs_progress(void);
 static bool emit(const Subchannel *s){
     bool program=(v.mode&3)==2;
-    if(!backend||!backend->on_draw||!g.clip_w||!g.clip_h||g.clip_x+g.clip_w>4096||g.clip_y+g.clip_h>4096||((v.mode&3)&&!program)||v.stencil_enable||(v.fog_enable&&(!program||nv2a_wiiu_four_variant(&v)!=NV2A_GSH_MIST))||
+    if(!backend||!backend->on_draw||!g.clip_w||!g.clip_h||g.clip_x+g.clip_w>4096||g.clip_y+g.clip_h>4096||((v.mode&3)&&!program)||v.stencil_enable||(v.fog_enable&&(!program||!nv2a_wiiu_four_variant(&v)))||
        (program&&(v.cxt_write||!v.prog_dwords))||
        (g.blend_enable&&g.blend_equation&&!blend_equation_supported(g.blend_equation)))return false;
     if(!(program&&g.attr[0].type==6&&g.attr[0].size==1)&&

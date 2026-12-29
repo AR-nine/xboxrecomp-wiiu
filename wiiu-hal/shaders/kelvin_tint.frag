@@ -30,7 +30,7 @@ vec4 r14=vec4(0.0);
 vec4 r15=vec4(0.0);
 r4=vColor; r5=vSecondary;
 r8=texture(t0,vUV0);
-r3.a=1.0;
+r3=vSecondary;
 r12.a=r8.a;
 {
 r1=factors[0]; r2=factors[1];

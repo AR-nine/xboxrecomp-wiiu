@@ -1251,3 +1251,6 @@ The generated GX2 factor shader multiplies T0 by stage constants, with independe
 
 ### Programmable vertex fog on doubled diffuse textures
 For the one-stage doubled T0 × primary pass with FOG.a interpolation, the vertex path evaluates oFog with the upstream factor function and interpolates it independently of flat color. The GX2 shader mixes against the guest ABGR fog color via the unused secondary varying. Other fog programs remain subject to signature checks.
+
+### Fog and texture alpha
+Specular, tint and untextured programs with final word 0x130c0300 now select the interpolated fog factor when enabled. The adapter supplies unity when disabled. The connected regression exercises the T0.a × C0.a fog variant after the constant-alpha draw.

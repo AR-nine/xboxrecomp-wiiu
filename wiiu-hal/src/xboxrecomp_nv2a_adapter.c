@@ -342,9 +342,10 @@ static void on_draw(const struct nv2a_pb_draw *d){
     const struct nv2a_pb_gpu *g=nv2a_pb_gpu_state();const struct nv2a_pb_vsh *v=nv2a_pb_vsh_state();
     HalNvBlend blend={0};
     if(!d||!d->attr||!d->idx||!d->idx_count||d->idx_count>NV_MAX_INDICES||d->program||d->attr[0].type!=2||d->attr[0].size<2||
-       (d->prim!=NV_PRIM_LINES&&d->prim!=NV_PRIM_TRIANGLES&&d->prim!=NV_PRIM_TRIANGLE_STRIP)||v->stencil_enable||(v->fog_enable&&nv2a_wiiu_four_variant(v)!=NV2A_GSH_MIST)||v->poly_offset||
+       (d->prim!=NV_PRIM_LINES&&d->prim!=NV_PRIM_TRIANGLES&&d->prim!=NV_PRIM_TRIANGLE_STRIP)||v->stencil_enable||(v->fog_enable&&!nv2a_wiiu_four_variant(v))||v->poly_offset||
        (g->blend_enable&&!hal_nv2a_blend_decode(g->blend_sfactor,g->blend_dfactor,g->blend_equation,g->blend_color,&blend))){reject(REJECT_DRAW_STATE,0);return;}
     unsigned four=nv2a_wiiu_four_variant(v);if(four&&!a.four_loaded[four-1])four=0;
+    if(v->fog_enable&&!four){reject(REJECT_SHADER,v->shader_prog);return;}
     unsigned units=nv2a_wiiu_units(four);
     /* With fog disabled FOG.a is one. The RGB stage computes saturate(
      * 2 * T0 * primary). The modulate shader can fold the factor into
@@ -439,6 +440,7 @@ static void on_draw(const struct nv2a_pb_draw *d){
                 q[12]=z[0];
             }
             if(d->attr[4].size&&!attr(d,4,j+lo,q+16)){free(seen);goto fail;}
+            if(!v->fog_enable&&v->rc_fcw0==0x130c0300)q[19]=1.f;
         }
         for(unsigned k=0;k<stride/4;k++){if(!isfinite(q[k])){free(seen);goto fail;}putf(c->vertices+(size_t)j*stride+k*4,q[k]);}
     }free(seen);

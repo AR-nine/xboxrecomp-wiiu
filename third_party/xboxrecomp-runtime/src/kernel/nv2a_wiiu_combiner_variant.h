@@ -103,7 +103,8 @@ static inline unsigned nv2a_factor_source(uint32_t icw,unsigned lane){
 static inline int nv2a_wiiu_four_variant(const struct nv2a_pb_vsh *v){
     if(!v->rc_set||!v->shader_set)return 0;
     for(unsigned i=0;i<NV2A_GSH_COUNT;i++){
-        if(!!v->fog_enable!=(i+1==NV2A_GSH_MIST))continue;
+        if(v->fog_enable&&nv2a_programs[i].final0!=0x130c0300)continue;
+        if(!v->fog_enable&&i+1==NV2A_GSH_MIST)continue;
         if(v->shader_prog!=nv2a_programs[i].program||v->rc_ctl!=nv2a_programs[i].control||
            v->rc_fcw0!=nv2a_programs[i].final0||v->rc_fcw1!=nv2a_programs[i].final1)continue;
         if(i+1==NV2A_GSH_FACTOR&&v->rc_cocw[0]==0xc0&&v->rc_aocw[0]==0xc0&&

@@ -325,12 +325,14 @@ static void render_test(void){
         cmd(0xac0,0xc8c40000);cmd(0x260,0);cmd(0x1e40,0x100c0);cmd(0xaa0,0);
         cmd(0x288,0x130c0300);cmd(0x28c,0x1180);
         cmd(0x17fc,6);cmd(0x1810,0x02000000);cmd(0x17fc,0);
+        cmd(0x260,0xd8d11010);cmd(0xaa0,0xc0);cmd(0x28c,0x1c80);
+        cmd(0x17fc,6);cmd(0x1810,0x02000000);cmd(0x17fc,0);
         cmd(0x2a4,0);cmd(0x12c,0);cmd(0x130,0);cmd(0x30c,0);cmd(0x1b4c,0);CHECK(run());
         CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
         s=hal_xr_nv2a_stats();CHECK(!s.rejected&&!s.dropped&&!s.render_errors);
-        CHECK(s.draws_presented==pre.draws_presented+6&&s.frames==pre.frames+1);
+        CHECK(s.draws_presented==pre.draws_presented+7&&s.frames==pre.frames+1);
         CHECK(s.texture_snapshot_hits>pre.texture_snapshot_hits);
-        CHECK(s.offscreen_samples==pre.offscreen_samples+5&&s.offscreen_passes==pre.offscreen_passes+1);
+        CHECK(s.offscreen_samples==pre.offscreen_samples+6&&s.offscreen_passes==pre.offscreen_passes+1);
         /* Full Kelvin packet path: 52 inline dwords, ordered quad, packed
          * pitch 0x0a000280, actual uploaded vertex program and four samplers.
          * Synthetic textures only; no title data. */
@@ -548,7 +550,7 @@ static void render_test(void){
         xr_telemetry_end();bool logged=false;
         if(report&&log_start>=0&&fseek(report,log_start,SEEK_SET)==0){char line[1024];while(fgets(line,sizeof line,report))if(strstr(line,"telemetry=nv2a_draw_rejected phase=end")&&strstr(line,"pos_type=")&&strstr(line,"tex_format="))logged=true;fseek(report,0,SEEK_END);}
         CHECK(logged);
-        CHECK(hal_xr_nv2a_stats().frames==35&&hal_xr_nv2a_stats().draws_presented==60);
+        CHECK(hal_xr_nv2a_stats().frames==35&&hal_xr_nv2a_stats().draws_presented==61);
         s=hal_xr_nv2a_stats();CHECK(s.probe_attempts>0&&s.probe_attempts<=4);if(report)fprintf(report,"probe_readable=%u probe_samples=%u probe_changed=%u probe_nonblack=%u probe_nonuniform=%u probe_hash=%08x\n",s.probe_ok,s.probe.samples,s.probe.changed,s.probe.nonblack,s.probe.nonuniform,s.probe.hash);
         /* Synthetic YUY2: two rows, padded stride; base and offset distinct.
          * 0x8900 is BASE0, 0x8700 is the hardware buffer doorbell. */
