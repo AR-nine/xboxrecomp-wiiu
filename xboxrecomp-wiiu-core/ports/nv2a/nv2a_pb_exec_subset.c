@@ -446,7 +446,7 @@ static void log_draw_rejected(const Subchannel *s,const char *phase,uint32_t pri
 extern void xr_nt_cs_progress(void);
 static bool emit(const Subchannel *s){
     bool program=(v.mode&3)==2;
-    if(!backend||!backend->on_draw||!g.clip_w||!g.clip_h||g.clip_x+g.clip_w>4096||g.clip_y+g.clip_h>4096||((v.mode&3)&&!program)||v.stencil_enable||v.cull_enable||v.fog_enable||
+    if(!backend||!backend->on_draw||!g.clip_w||!g.clip_h||g.clip_x+g.clip_w>4096||g.clip_y+g.clip_h>4096||((v.mode&3)&&!program)||v.stencil_enable||v.fog_enable||
        (program&&(v.cxt_write||!v.prog_dwords))||
        (g.blend_enable&&g.blend_equation&&!blend_equation_supported(g.blend_equation)))return false;
     if(g.attr[0].type!=2||g.attr[0].size<2||g.attr[0].size>4)return false;
@@ -597,8 +597,8 @@ static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
     case 0x380:return true;
     case 0x37c:if(p!=0x1d00&&p!=0x1d01)return false;s->deferred[m/4]=p==0x1d00;return true;
     case 0x38c:case 0x390:if(p<0x1b00||p>0x1b02)return false;s->deferred[m/4]=p!=0x1b02;return true;
-    case 0x39c:v.cull_face=p;return true;
-    case 0x3a0:v.front_face=p;return true;
+    case 0x39c:if(p!=0x404&&p!=0x405&&p!=0x408)return false;v.cull_face=p;return true;
+    case 0x3a0:if(p!=0x900&&p!=0x901)return false;v.front_face=p;return true;
     case 0x29c:v.fog_mode=p;return true;
     case 0x2a0:v.fog_gen=p;return true;
     case 0x2a8:v.fog_color=p;return true;

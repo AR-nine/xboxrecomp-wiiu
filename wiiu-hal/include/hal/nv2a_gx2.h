@@ -24,6 +24,8 @@ typedef struct {
     bool guest_blend;
     HalNvBlend blend_state;
     HalNvPrimitive primitive;
+    GX2FrontFace front_face;
+    bool cull_front,cull_back;
     const HalGX2Texture *texture;
     unsigned sampler_slot;
     bool guest_clip;

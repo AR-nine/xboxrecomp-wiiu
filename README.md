@@ -903,3 +903,15 @@ coverage, and smoothing of polygons themselves is still deferred. The connected
 contract submits a line list with both selectors enabled, checks presentation,
 and restores the selectors before testing unsupported state. Cemu regression
 83: 8119/8119, 11/11 suites, zero unexpected errors.
+
+### Kelvin face culling
+
+Game iteration 83 passed smooth-line rendering and reached 1,430,000 accepted
+methods, 973 complete push buffers and 475 frames before rejecting a textured
+FLOAT3 triangle strip with face culling enabled. Validate NV097 front winding
+(CW/CCW) and cull selector (FRONT/BACK/FRONT_AND_BACK), pass them with queued
+GX2 draw state and apply per draw via GX2SetCullOnlyControl. Independent lines
+are unaffected. The connected GX2 contract enables back-face culling on the
+FLOAT3 strip, then disables it for the following line test. Cemu regression
+84: 8119/8119, 11/11 suites, zero unexpected errors. Pixel-accurate comparison
+of the full guest scene is not part of this contract.

@@ -130,7 +130,7 @@ bool hal_nv2a_draw(const HalNvMesh *m,const WHBGfxShaderGroup *shader,const HalN
         GX2RUnlockBufferEx(&transformed,GX2R_RESOURCE_BIND_NONE);
         GX2Invalidate(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER,transformed.buffer,m->vertex_count*sizeof(HalNvVertex));
     }else if(!hal_gx2_mvp_bind(shader->vertexShader,"uModelViewProj",mvp))return false;
-    GX2SetCullOnlyControl(GX2_FRONT_FACE_CCW,FALSE,FALSE);
+    GX2SetCullOnlyControl(s->front_face,s->cull_front,s->cull_back);
     GX2SetDepthOnlyControl(s->depth_test,s->depth_write,s->depth_compare);
     GX2SetAlphaTest(s->alpha_test,s->alpha_compare,s->alpha_ref);
     if(s->guest_blend)guest_blend(s);else hal_gx2_blend(s->blend);
