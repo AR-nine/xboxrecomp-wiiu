@@ -1,40 +1,73 @@
 #ifndef NV2A_WIIU_COMBINER_VARIANT_H
 #define NV2A_WIIU_COMBINER_VARIANT_H
 #include "nv2a_pb_state.h"
-/* Structural key of kelvin_four.gsh, generated from kelvin_four.json.
- * Factor values are independent uniforms. Other programs are not substituted. */
+/* Same order as the baked shaders. Factors are supplied at draw time.
+ * Only enabled stages participate in the key. Fog is disabled by the backend. */
+#define NV2A_GSH_COUNT 7
+static const struct {
+    uint32_t program, control, final0, final1;
+    uint32_t ci[8],ai[8],co[8],ao[8];
+} nv2a_programs[NV2A_GSH_COUNT]={
+    /* four */
+    {0x00008421u, 0x00011102u, 0x110c0b00u, 0x00001c80u,
+     {0x11c8c931u, 0x11ccca31u},
+     {0x11d8d931u, 0x11dcda31u},
+     {0x00000c00u, 0x00000c00u},
+     {0x00000c00u, 0x00000c00u}},
+    /* composite */
+    {0x00008421u, 0x00011102u, 0x0000000cu, 0x00001c80u,
+     {0x11c8c931u, 0x11ccca31u},
+     {0x00000000u, 0xdbd41010u},
+     {0x00000c00u, 0x00000c00u},
+     {0x00000000u, 0x000000c0u}},
+    /* dual */
+    {0x00000021u, 0x00011102u, 0x00000c00u, 0x00000080u,
+     {0xc1c90000u, 0xcdddc83du},
+     {0xd1d91010u, 0xddddd83du},
+     {0x000000d0u, 0x00000c00u},
+     {0x000000d0u, 0x00000c00u}},
+    /* threshold */
+    {0x00008421u, 0x00011104u, 0x0108090eu, 0x00000080u,
+     {0xc820c140u, 0xc920c140u, 0xca20c140u, 0xcb20c140u},
+     {0xd830d150u, 0xd930d150u, 0xda30d150u, 0xdb30d150u},
+     {0x00010800u, 0x00010900u, 0x00000c00u, 0x00000500u},
+     {0x00010800u, 0x00010900u, 0x00000c00u, 0x00000500u}},
+    /* tint */
+    {0x00000001u, 0x00011102u, 0x130c0300u, 0x00001880u,
+     {0xc8c40000u, 0xd8c120ccu},
+     {0x00000000u, 0x00000000u},
+     {0x000100c0u, 0x00000c00u},
+     {0x00000000u, 0x00000000u}},
+    /* reduce */
+    {0x00008421u, 0x00011102u, 0x00000c0du, 0x00000080u,
+     {0xc8c1c9c2u, 0xcac1cbc2u},
+     {0xd8d1d9d2u, 0xdad1dbd2u},
+     {0x00000c00u, 0x00000d00u},
+     {0x00000c00u, 0x00000d00u}},
+    /* spec */
+    {0x00000001u, 0x00011101u, 0x130c0300u, 0x00001c80u,
+     {0xc8c40000u},
+     {0xd8d11010u},
+     {0x000100c0u},
+     {0x000000c0u}},
+};
 static inline int nv2a_wiiu_four_variant(const struct nv2a_pb_vsh *v){
-    if(v->rc_set&&v->shader_set&&v->shader_prog==0x8421&&v->rc_ctl==0x11104&&
-       v->rc_fcw0==0x0108090e&&v->rc_fcw1==0x80){
-        static const unsigned outputs[]={0x10800,0x10900,0xc00,0x500};
-        for(unsigned i=0;i<4;i++)
-            if(v->rc_cicw[i]!=0xc820c140u+(i<<24)||v->rc_aicw[i]!=0xd830d150u+(i<<24)||
-               v->rc_cocw[i]!=outputs[i]||v->rc_aocw[i]!=outputs[i])return 0;
-        return 4;
+    if(!v->rc_set||!v->shader_set||v->fog_enable)return 0;
+    for(unsigned i=0;i<NV2A_GSH_COUNT;i++){
+        if(v->shader_prog!=nv2a_programs[i].program||v->rc_ctl!=nv2a_programs[i].control||
+           v->rc_fcw0!=nv2a_programs[i].final0||v->rc_fcw1!=nv2a_programs[i].final1)continue;
+        unsigned j=0;
+        for(;j<(v->rc_ctl&255);j++)
+            if(v->rc_cicw[j]!=nv2a_programs[i].ci[j]||v->rc_aicw[j]!=nv2a_programs[i].ai[j]||
+               v->rc_cocw[j]!=nv2a_programs[i].co[j]||v->rc_aocw[j]!=nv2a_programs[i].ao[j])break;
+        if(j==(v->rc_ctl&255))return i+1;
     }
-    if(!v->fog_enable&&v->rc_set&&v->shader_set&&v->shader_prog==1&&v->rc_ctl==0x11102&&
-       v->rc_cicw[0]==0xc8c40000&&v->rc_cicw[1]==0xd8c120cc&&
-       v->rc_cocw[0]==0x100c0&&v->rc_cocw[1]==0xc00&&
-       !v->rc_aicw[0]&&!v->rc_aicw[1]&&!v->rc_aocw[0]&&!v->rc_aocw[1]&&
-       v->rc_fcw0==0x130c0300&&v->rc_fcw1==0x1880)return 5;
-    /* Two independent project2D inputs, spare1 modulation and alpha mix. */
-    if(v->rc_set&&v->shader_set&&v->shader_prog==0x21&&v->rc_ctl==0x11102&&
-       v->rc_cicw[0]==0xc1c90000&&v->rc_aicw[0]==0xd1d91010&&
-       v->rc_cocw[0]==0xd0&&v->rc_aocw[0]==0xd0&&
-       v->rc_cicw[1]==0xcdddc83d&&v->rc_aicw[1]==0xddddd83d&&
-       v->rc_cocw[1]==0xc00&&v->rc_aocw[1]==0xc00&&
-       v->rc_fcw0==0xc00&&v->rc_fcw1==0x80)return 3;
-    if(!v->rc_set||!v->shader_set||v->shader_prog!=0x8421||v->rc_ctl!=0x11102||
-       v->rc_cicw[0]!=0x11c8c931||v->rc_cicw[1]!=0x11ccca31||
-       v->rc_cocw[0]!=0xc00||v->rc_cocw[1]!=0xc00||v->rc_fcw1!=0x1c80)return 0;
-    if(v->rc_aicw[0]==0x11d8d931&&v->rc_aicw[1]==0x11dcda31&&
-       v->rc_aocw[0]==0xc00&&v->rc_aocw[1]==0xc00&&v->rc_fcw0==0x110c0b00)return 1;
-    if(!v->rc_aicw[0]&&v->rc_aicw[1]==0xdbd41010&&
-       !v->rc_aocw[0]&&v->rc_aocw[1]==0xc0&&v->rc_fcw0==0xc)return 2;
     return 0;
 }
 static inline unsigned nv2a_wiiu_units(unsigned variant){
-    return variant==3?2:variant==5?1:variant?4:0;
+    if(!variant||variant>NV2A_GSH_COUNT)return 0;
+    unsigned mode=nv2a_programs[variant-1].program;
+    return mode==1?1:mode==0x21?2:4;
 }
 /* Only independent, linear, single-mip 2D texture stages in this variant.
  * The capture layer checks the referenced byte spans. */

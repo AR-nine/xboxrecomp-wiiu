@@ -1,10 +1,12 @@
 #include "hal/xboxrecomp_adapter.h"
 #include "bridge_gsh.h"
-#include "kelvin_gsh.h"
+#include "kelvin_four_gsh.h"
 #include "kelvin_composite_gsh.h"
 #include "kelvin_dual_gsh.h"
 #include "kelvin_threshold_gsh.h"
 #include "kelvin_tint_gsh.h"
+#include "kelvin_reduce_gsh.h"
+#include "kelvin_spec_gsh.h"
 #include <stddef.h>
 #include <string.h>
 #include <gx2/event.h>
@@ -33,8 +35,13 @@ void hal_xr_shader_free(WHBGfxShaderGroup *s){if(s&&hal_gx2_owner()&&hal_gx2_syn
 bool hal_xr_four_shader_load(WHBGfxShaderGroup *s,unsigned variant){
     if(!hal_gx2_owner()||!s)return false;
     memset(s,0,sizeof *s);
-    static const uint8_t *const shaders[]={kelvin_gsh,kelvin_composite_gsh,kelvin_dual_gsh,
-        kelvin_threshold_gsh,kelvin_tint_gsh};
+    static const uint8_t *const shaders[]={kelvin_four_gsh,
+        kelvin_composite_gsh,
+        kelvin_dual_gsh,
+        kelvin_threshold_gsh,
+        kelvin_tint_gsh,
+        kelvin_reduce_gsh,
+        kelvin_spec_gsh};
     if(!variant||variant>sizeof shaders/sizeof *shaders||
        !WHBGfxLoadGFDShaderGroup(s,0,shaders[variant-1]))return false;
     hal_gx2_fix_vertex_semantics(s->vertexShader);
