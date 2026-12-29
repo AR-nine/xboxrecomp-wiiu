@@ -299,7 +299,7 @@ static bool render_state_supported(const Subchannel *s){
             Texture t;
             const uint32_t *r=s->value+(NV_TEX_FIRST+0x40*stage)/4;
             if(!nv2a_wiiu_four_texture(r,&t)||!addr(t.offset)||
-               !xr_memory_access(mem,t.offset,(size_t)t.pitch*t.height,XR_ACCESS_READ))return false;
+               !xr_memory_access(mem,t.offset,(size_t)t.pitch*((t.color==0xc||t.color==0xe||t.color==0xf)?(t.height+3)/4:t.height),XR_ACCESS_READ))return false;
         }
     }
     bool deferred=false;unsigned logged=0;
@@ -323,7 +323,7 @@ static bool render_state_supported(const Subchannel *s){
             if(!(s->value[(0x1b0c+stage*0x40)/4]&(1u<<30))&&
                !(v.shader_prog&(31u<<(stage*5))))continue;
         }
-        if(m==0x310&&four&&(g.format&15)==3&&s->value[i]<=1)continue;
+        if(m==0x310&&four&&((g.format&15)==3||(g.format&15)==8)&&s->value[i]<=1)continue;
         if(m==0x1b24&&texture_address_supported(g.tex.addr_u)&&texture_address_supported(g.tex.addr_v))continue;
         /* Polygon smoothing does not affect independent lines; line smoothing
          * does not affect polygons. GX2's single-sample line rasterizer provides

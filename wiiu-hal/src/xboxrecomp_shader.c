@@ -1,6 +1,7 @@
 #include "hal/xboxrecomp_adapter.h"
 #include "bridge_gsh.h"
 #include "kelvin_gsh.h"
+#include "kelvin_composite_gsh.h"
 #include <stddef.h>
 #include <string.h>
 #include <gx2/event.h>
@@ -26,10 +27,10 @@ bool hal_xr_shader_load(WHBGfxShaderGroup *s){
 }
 void hal_xr_shader_free(WHBGfxShaderGroup *s){if(s&&hal_gx2_owner()&&hal_gx2_sync()){WHBGfxFreeShaderGroup(s);memset(s,0,sizeof *s);}}
 
-bool hal_xr_four_shader_load(WHBGfxShaderGroup *s){
+bool hal_xr_four_shader_load(WHBGfxShaderGroup *s,unsigned variant){
     if(!hal_gx2_owner()||!s)return false;
     memset(s,0,sizeof *s);
-    if(!WHBGfxLoadGFDShaderGroup(s,0,kelvin_gsh))return false;
+    if(variant<1||variant>2||!WHBGfxLoadGFDShaderGroup(s,0,variant==1?kelvin_gsh:kelvin_composite_gsh))return false;
     hal_gx2_fix_vertex_semantics(s->vertexShader);
     if(s->vertexShader->mode!=s->pixelShader->mode||
        !WHBGfxInitShaderAttribute(s,"aPosition",0,offsetof(HalNvVertex,pos),GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32)||

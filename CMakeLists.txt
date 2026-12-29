@@ -31,9 +31,14 @@ set(kelvin_h "${CMAKE_CURRENT_BINARY_DIR}/kelvin_gsh.h")
 add_custom_command(OUTPUT "${kelvin_h}"
     COMMAND "${CMAKE_COMMAND}" "-DINPUT=${kelvin_gsh}" "-DOUTPUT=${kelvin_h}" -DSYMBOL=kelvin_gsh -P "${HAL_DIR}/cmake/embed_gsh.cmake"
     DEPENDS "${kelvin_gsh}" "${HAL_DIR}/cmake/embed_gsh.cmake" VERBATIM)
+set(composite_gsh "${HAL_DIR}/shaders/kelvin_composite.gsh")
+set(composite_h "${CMAKE_CURRENT_BINARY_DIR}/kelvin_composite_gsh.h")
+add_custom_command(OUTPUT "${composite_h}"
+    COMMAND "${CMAKE_COMMAND}" "-DINPUT=${composite_gsh}" "-DOUTPUT=${composite_h}" -DSYMBOL=kelvin_composite_gsh -P "${HAL_DIR}/cmake/embed_gsh.cmake"
+    DEPENDS "${composite_gsh}" "${HAL_DIR}/cmake/embed_gsh.cmake" VERBATIM)
 add_library(xboxrecomp_wiiu_adapters STATIC
     "${HAL_DIR}/src/xboxrecomp_nv2a_adapter.c" "${HAL_DIR}/src/xboxrecomp_audio_adapter.c"
-    "${HAL_DIR}/src/xboxrecomp_shader.c" "${gsh_h}" "${kelvin_h}")
+    "${HAL_DIR}/src/xboxrecomp_shader.c" "${gsh_h}" "${kelvin_h}" "${composite_h}")
 target_include_directories(xboxrecomp_wiiu_adapters PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
     "${XBOXRECOMP_DIR}/src/kernel" "${XBOXRECOMP_DIR}/src/apu" "${XBOXRECOMP_DIR}/src/soundtrack")
 target_link_libraries(xboxrecomp_wiiu_adapters PUBLIC wiiu_hal_lab)

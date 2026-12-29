@@ -22,6 +22,7 @@ bool hal_gx2_target_size(unsigned *w,unsigned *h);
 /* Owner-thread offscreen resources. Bind only during an active view. */
 typedef struct {GX2ColorBuffer color;GX2DepthBuffer depth;bool valid;} HalGX2Offscreen;
 bool hal_gx2_offscreen_create(HalGX2Offscreen *target,unsigned width,unsigned height,GX2SurfaceFormat format);
+bool hal_gx2_view_snapshot(HalGX2Offscreen *target);
 bool hal_gx2_offscreen_bind(HalGX2Offscreen *target);
 bool hal_gx2_offscreen_restore(void);
 bool hal_gx2_offscreen_sample(HalGX2Offscreen *target);

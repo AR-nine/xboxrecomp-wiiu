@@ -1684,3 +1684,30 @@ Cemu 2.6 regression 95: 8160/8160 checks, 11/11 suites, no unexpected Cemu
 errors. The adapter contract submits a synthetic 52-word quad with the
 recorded combiner words to a 320x240 RGB565 surface and samples it in the
 same frame. Submission/pass counters are verified, not pixel-perfect readback.
+
+Game run 95 (150.434 s): 443 frames, 8408 draws presented, 2,187,062
+accepted methods, 922 PBs, 4265 rejected PB attempts, one rejected END.
+The first four-stage command passed; the next composite to 640x480 used
+RGB565 stages 0..2 and BC3 stage 3, final CW0 0x0000000c, alpha ICW
+0x00000000/0xdbd41010 and alpha OCW 0/0xc0. In that run both RTT counters
+were still zero, so passing the command alone did not prove rendering.
+
+### Second combiner variant and actual dependent passes
+
+The same generator baked a second structural program (kelvin_composite.json).
+Both variants use a cached GX2 shader pair, dynamic factors and four UVs.
+Single-mip BC1/2/3 use the swizzled format dimensions and normalized UVs;
+linear images use pitch and texel coordinates. A verified full opaque ordered
+rectangle can establish a smaller target without a preceding clear. Full-size
+clears also record an RTT owner; if that address is the presented surface,
+a synchronized GPU copy of the active view is sampled from a separate
+texture. This copy has the view's physical resolution, not an independent
+native-resolution 640x480 framebuffer. CPU writeback and cross-frame
+persistence are not implemented. Known unmapped GPU-source dependencies
+are rejected instead of substituting stale guest bytes. Added separate
+four_submitted/four_presented telemetry. Connected PFIFO contract now
+executes both complete 52-dword quads, an uploaded four-UV vertex program,
+packed pitch 0x0a000280, full-overwrite RGB565, a view snapshot, and a
+BC3 composite. The adapter contract also checks the CPU reference formula.
+Regression 96 (Cemu 2.6): 8187/8187 checks, 11/11 suites, zero unexpected
+Cemu errors. Actual GPU pass counts are checked; pixel-exact readback is not.

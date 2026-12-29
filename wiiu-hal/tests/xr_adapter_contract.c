@@ -133,6 +133,19 @@ int main(void){
             for(unsigned i=0;i<2;i++)v.rc_cocw[i]=v.rc_aocw[i]=0xc00;
             v.rc_f0[0]=0x7f003f7f;v.rc_f0[1]=0xa8003f7f;
             v.rc_fcw0=0x110c0b00;v.rc_fcw1=0x1c80;v.rc_sf[0]=0xbf003f7f;
+            Nv2aCombiner reference={.control=v.rc_ctl,.final0=v.rc_fcw0,.final1=v.rc_fcw1,.final_c0=v.rc_sf[0]};
+            memcpy(reference.color_icw,v.rc_cicw,sizeof reference.color_icw);
+            memcpy(reference.alpha_icw,v.rc_aicw,sizeof reference.alpha_icw);
+            memcpy(reference.color_ocw,v.rc_cocw,sizeof reference.color_ocw);
+            memcpy(reference.alpha_ocw,v.rc_aocw,sizeof reference.alpha_ocw);
+            memcpy(reference.factor0,v.rc_f0,sizeof reference.factor0);
+            float test_tex[4][4]={{1,0,0,1},{0,1,0,1},{0,0,1,1},{1,1,1,1}},actual[4];
+            nv2a_rc_eval(&reference,col,zero,zero,test_tex,actual);
+            float a0=127.f/255,a1=168.f/255,af=191.f/255;
+            CHECK(fabsf(actual[0]-(af*a1*a0+1-af))<.0001f);
+            CHECK(fabsf(actual[1]-(af*a1*(1-a0)+1-af))<.0001f);
+            CHECK(fabsf(actual[2]-(af*(1-a1)+1-af))<.0001f&&fabsf(actual[3]-1)<.0001f);
+
             hooks->on_draw(&four);
             g.color_offset=16;g.pitch=2560;g.format=0x128;g.clip_w=640;g.clip_h=480;
             v=(struct nv2a_pb_vsh){0};g.tex=(Texture){.offset=base,.width=320,.height=240,.pitch=640,.color=0x11,.addr_u=3,.addr_v=3,.valid=1};
