@@ -286,6 +286,22 @@ static void render_test(void){
         cmd(0x1b40,0x02dd6000);cmd(0x1b44,0x0771062d);cmd(0x1b48,0x10303);
         cmd(0x1b4c,0x4003ffc0);cmd(0x1b54,0x02042000);
         cmd(0x17fc,6);cmd(0x1810,0x02000000);cmd(0x17fc,0);
+        /* Five-stage blended material. Render a swizzled RGB565 face
+         * adjacent to the cube and sample it in the following pass. */
+        cmd(0x200,128u<<16);cmd(0x204,128u<<16);cmd(0x208,0x07070213);
+        cmd(0x20c,0x0a000100);cmd(0x210,0x02dce000);cmd(0x30c,0);cmd(0x304,1);
+        cmd(0x1e60,0x11105);cmd(0x288,0xc00);cmd(0x28c,0x1c80);
+        const uint32_t gloss_in[]={0xc1d430d1,0xd930c150,0x1dd11010,0xdc30dd30,0xdcd81010};
+        const uint32_t gloss_out[]={0xc00,0xd00,0x200d0,0xc00,0xc0};
+        for(unsigned i=0;i<5;i++){
+            cmd(0xac0+4*i,i==0?0xc9200000:i==3?0xc1dd20cc:0);
+            cmd(0x1e40+4*i,i==0?0xc0:i==3?0xc00:0);
+            cmd(0x260+4*i,gloss_in[i]);cmd(0xaa0+4*i,gloss_out[i]);
+        }
+        cmd(0x17fc,6);cmd(0x1810,0x02000000);cmd(0x17fc,0);
+        cmd(0x200,640u<<16);cmd(0x204,480u<<16);cmd(0x208,0x128);
+        cmd(0x20c,0x0a000a00);cmd(0x210,0x02c44000);cmd(0x304,0);
+        cmd(0x1b00,0x02dce000);cmd(0x1b04,0x07710529);
         /* Leave the cube enabled but select a single texture program. */
         cmd(0x1e70,1);cmd(0x1e60,0x11101);cmd(0x288,0xc00);cmd(0x28c,0x1c80);
         cmd(0xac0,0xc8c40000);cmd(0x260,0xd8301010);cmd(0x1e40,0x100c0);cmd(0xaa0,0xc0);
@@ -295,6 +311,7 @@ static void render_test(void){
         s=hal_xr_nv2a_stats();CHECK(!s.rejected&&!s.dropped&&!s.render_errors);
         CHECK(s.draws_presented==pre.draws_presented+2&&s.frames==pre.frames+1);
         CHECK(s.texture_snapshot_hits>pre.texture_snapshot_hits);
+        CHECK(s.offscreen_samples==pre.offscreen_samples+1&&s.offscreen_passes==pre.offscreen_passes+1);
         /* Full Kelvin packet path: 52 inline dwords, ordered quad, packed
          * pitch 0x0a000280, actual uploaded vertex program and four samplers.
          * Synthetic textures only; no title data. */

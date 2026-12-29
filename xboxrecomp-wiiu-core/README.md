@@ -1824,3 +1824,7 @@ The 0x61 program samples the base map and a single-level swizzled RGBA cube. Six
 ### Diffuse after reflection
 
 A disabled project stage no longer samples a still-bound cube. The connected test switches from reflection to a single-sampler diffuse program and checks reuse of an unchanged BC mip chain. Every mip byte is compared before borrowing a snapshot. GX2 target rejections include pitch, format, clip, depth, shader and frame bytes.
+
+### Swizzled RGB565 targets
+
+Surface 0x213 uses log2 extents and two bytes per Morton texel. Initial snapshots expand to RGBA for upload, while following 0x05 samples borrow the RGB565 color attachment. The test renders a five-stage reflection material to a 128x128 image immediately below the first cube face and samples the result on the main display.

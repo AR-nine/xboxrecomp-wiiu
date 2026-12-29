@@ -99,7 +99,7 @@ static bool snapshot_matches(const Cmd *old,const Texture *t,size_t bytes,size_t
  * target with exact aliasing and unchanged guest bytes. CPU writes, partial
  * overlaps, swizzled layouts and cross-frame dependencies are not inferred. */
 static unsigned target_bpp(uint32_t fmt){
-    switch(fmt&0xff0fu){case 0x103:return 2;case 0x108:case 0x208:return 4;default:return 0;}
+    switch(fmt&0xff0fu){case 0x103:case 0x203:return 2;case 0x108:case 0x208:return 4;default:return 0;}
 }
 static GX2SurfaceFormat target_gx2_format(uint32_t fmt){
     return target_bpp(fmt)==2?GX2_SURFACE_FORMAT_UNORM_R5_G6_B5:GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8;
@@ -123,19 +123,19 @@ static void capture_target(Cmd *c,const struct nv2a_pb_gpu *g,const struct nv2a_
        (g->clip_h==448||g->clip_h==480||v->depth_enable)){
         c->target_w=640;c->target_h=480;
     }
-    if((g->format&0xff0f)==0x208){
+    if((g->format&0xff00)==0x200&&target_bpp(g->format)){
         c->target_w=1u<<((g->format>>16)&15);
         c->target_h=1u<<((g->format>>24)&15);
     }
     Cmd *p=target_owner(c->surface,g->pitch,g->format);
-    if(p&&(!((g->format&0xff0f)==0x208)||p->target_format==g->format)&&g->clip_x+g->clip_w<=p->target_w&&g->clip_y+g->clip_h<=p->target_h){
+    if(p&&(!((g->format&0xff00)==0x200&&target_bpp(g->format))||p->target_format==g->format)&&g->clip_x+g->clip_w<=p->target_w&&g->clip_y+g->clip_h<=p->target_h){
         c->rt_owner=p;c->target_w=p->target_w;c->target_h=p->target_h;
     }
 }
 /* A color attachment survives changes in clip and the depth attachment.
  * Record its first write, including a draw or partial clear. Allocate GX2
  * storage lazily only if a later command samples the attachment. */
-static bool morton_target(const Cmd *c){return (c->target_format&0xff0f)==0x208;}
+static bool morton_target(const Cmd *c){return (c->target_format&0xff00)==0x200&&target_bpp(c->target_format);}
 static size_t mark_primary(Cmd *c){
     if(c->rt_owner||target_bpp(c->target_format)!=4||c->target_pitch!=c->target_w*4u||c->target_h>4096||c->target_w>4096)return 0;
     size_t n=(size_t)c->target_pitch*c->target_h;
@@ -166,7 +166,7 @@ static bool texture_target(const Cmd *c,const Texture *t,Cmd **out){
     unsigned bpp=target_bpp(p->target_format);
     uint32_t pitch=morton_target(p)?p->target_pitch:t->pitch;
     if(p->target_w!=t->width||p->target_h!=t->height||p->target_pitch!=pitch||
-       (morton_target(p)?t->color!=0x06:bpp==2?t->color!=0x11:t->color!=0x12))return alias_failure(2,p,t->pitch);
+       (morton_target(p)?t->color!=(bpp==2?5:6):bpp==2?t->color!=0x11:t->color!=0x12))return alias_failure(2,p,t->pitch);
     uint64_t bytes=(uint64_t)pitch*t->height,end=(uint64_t)t->offset+bytes;
     if(c->rt_owner!=p&&(uint64_t)c->surface<end&&(uint64_t)t->offset<(uint64_t)c->surface+(uint64_t)c->target_pitch*c->target_h)return alias_failure(3,c,t->offset);
     for(Cmd *q=p->next;q;q=q->next){
@@ -628,11 +628,17 @@ static bool seed_color(const Cmd *c,const float m[16]){
     unsigned w=c->target_w,h=c->target_h,bpp=target_bpp(c->target_format);
     if(!w||!h||!bpp||!c->rt_initial)return false;
     size_t n=(size_t)w*h*4;uint8_t *rgba=malloc(n);if(!rgba)return false;
-    if(morton_target(c)){
+    if(morton_target(c)&&bpp==4){
         HalTexImage source={HAL_TEX_BGRA8,w,h,c->rt_initial,n,0};
         if(!hal_tex_copy_morton(&source,rgba,n,w*4)){free(rgba);return false;}
     }else for(unsigned y=0;y<h;y++)for(unsigned x=0;x<w;x++){
-        const uint8_t *src=c->rt_initial+(size_t)y*c->target_pitch+x*bpp;
+        size_t offset=(size_t)y*c->target_pitch+x*bpp;
+        if(morton_target(c)){
+            size_t texel;
+            if(!hal_tex_morton_offset(w,h,x,y,&texel)||texel>=(size_t)w*h){free(rgba);return false;}
+            offset=texel*bpp;
+        }
+        const uint8_t *src=c->rt_initial+offset;
         uint8_t *dst=rgba+((size_t)y*w+x)*4;
         if(bpp==2){unsigned p=src[0]|(unsigned)src[1]<<8;dst[0]=((p>>11)*255+15)/31;dst[1]=(((p>>5)&63)*255+31)/63;dst[2]=((p&31)*255+15)/31;dst[3]=255;}
         else{dst[0]=src[2];dst[1]=src[1];dst[2]=src[0];dst[3]=src[3];}
