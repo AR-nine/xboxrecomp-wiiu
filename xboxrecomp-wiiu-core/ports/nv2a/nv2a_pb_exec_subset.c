@@ -444,7 +444,7 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
         if(NV2A_VSH_FINAL(w)){final=true;break;}
     }
     if(!final||!reserve_program(&program_vertices,&program_capacity,d->idx_count)){xr_telemetry_note("telemetry=nv2a_vsh_failure reason=program_bounds final=%u count=%u",final,d->idx_count);return false;}
-    const bool interpolate_fog=v.fog_enable&&v.rc_fcw0==0x130c0300;
+    const bool interpolate_fog=v.fog_enable&&(v.rc_fcw0==0x130c0300||v.rc_fcw0==0x13000300);
     float c[NV2A_VSH_CONSTANTS][4];memcpy(c,v.c,sizeof c);
     for(unsigned i=0;i<d->idx_count;i++){
         float input[16][4];Nv2aVshOut out;
@@ -468,6 +468,8 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
             for(unsigned j=0;j<3;j++)data[16+j]=((v.fog_color>>(8*j))&255)/255.f;
             data[19]=nv2a_fog_factor(1,v.fog_mode,v.fog_param[0],v.fog_param[1],out.o[NV2A_VSH_O_FOG][0]);
         }
+        /* T0 passthrough consumes all four lanes, including z for alpha. */
+        if(v.shader_prog==4){data[10]=uv[2];data[11]=uv[3];}
         /* Cube mode uses T1.xyz. Transport Z in the unused T2.x lane. */
         if(v.shader_prog==0x61)data[12]=out.o[NV2A_VSH_O_T0+1][2];
         for(unsigned k=0;k<20;k++){if(!isfinite(data[k])){xr_telemetry_note("telemetry=nv2a_vsh_failure reason=nonfinite vertex=%u component=%u",i,k);return false;}program_vertices[i*20+k]=as_word(data[k]);}

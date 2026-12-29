@@ -1862,3 +1862,6 @@ Two independent UV sets feed a SPARE1 alpha-weighted crossfade. The contract bin
 
 ### Persistent bump state
 Projective 2D and cube stages ignore the stored bump matrix and luminance parameters. The contract changes from bump to dual 2D sampling without clearing the matrix first, including nonzero methods 0x1b68 and 0x1b70.
+
+### Passthrough lines and P8 frame memory
+The streak program consumes all four T0 coordinates without sampling an image, clamps them and interpolates fog. P8 snapshots can reuse a previous frame-local allocation after byte comparison of expanded colors, including palette changes. The per-frame limit is 48 MiB and the pending queue remains capped at 64 MiB. The connected contract covers repeated P8 draws followed by passthrough lines.

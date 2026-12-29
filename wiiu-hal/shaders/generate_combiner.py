@@ -2,7 +2,7 @@
 Register layout and math match xboxrecomp's nv2a_combiner.h/.c.
 Constants are uniforms, never baked into the program key. Input JSON words
 may be integers or hex strings. Texture shader support: independent 2D
-sampling (mode 1) or disabled (mode 0), 2D plus cube (0x61), signed G8B8 bump (0xc1); all others rejected.
+sampling (mode 1) or disabled (mode 0), 2D plus cube (0x61), signed G8B8 bump (0xc1), T0 passthrough (4); all others rejected.
 """
 import argparse, json
 from pathlib import Path
@@ -10,7 +10,7 @@ from pathlib import Path
 def generate(p):
     ctl=p["control"]; stages=ctl&255; modes=p["shader"]
     if not 0<=stages<=8 or ctl & ~0x111ff: raise ValueError("combiner control")
-    if modes not in (0x61,0xc1) and (modes>>20 or any((modes>>(5*i)&31) not in (0,1) for i in range(4))): raise ValueError("texture program")
+    if modes not in (4,0x61,0xc1) and (modes>>20 or any((modes>>(5*i)&31) not in (0,1) for i in range(4))): raise ValueError("texture program")
     validin={0,1,2,3,4,5,8,9,10,11,12,13}
     validout={0,4,5,8,9,10,11,12,13}
     vert=["#version 430","layout(location=0) in vec4 aPosition;",
@@ -30,6 +30,8 @@ def generate(p):
     frag += ["void main(){"]+[f"vec4 r{i}=vec4(0.0);" for i in range(16)]
     frag += ["r4=vColor; r5=vSecondary;"]  # fog unsupported unless input zero
     frag += [f"r{8+i}=texture(t{i},vUV{i});" for i in range(4) if (modes>>(5*i)&31)==1]
+    if modes==4:
+        frag += ["r8=clamp(vec4(vUV0,vUV1),0.0,1.0);"]
     if modes==0xc1:
         if stages>7: raise ValueError("bump matrix requires factor slot 14")
         # Signed bytes are biased before filtering. NV2A stores the matrix by column.

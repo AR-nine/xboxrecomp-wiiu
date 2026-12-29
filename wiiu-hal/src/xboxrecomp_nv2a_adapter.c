@@ -14,7 +14,7 @@ extern int nv2a_pb_dither_enabled(void);
 #include <string.h>
 #include <math.h>
 /* All pushbuffer data is copied on the ack thread. Only the presenter calls GX2. */
-enum { BUDGET=32*1024*1024, MAX_COMMANDS=1024, MAX_PENDING=64, QUEUE_BUDGET=64*1024*1024 };
+enum { BUDGET=48*1024*1024, MAX_COMMANDS=1024, MAX_PENDING=64, QUEUE_BUDGET=64*1024*1024 };
 typedef enum { COLOR, DEPTH, DRAW } Kind;
 typedef struct Cmd {struct Cmd *next;Kind kind;uint32_t surface,target_w,target_h,target_pitch,target_format,target_zeta;struct Cmd *rt_owner,*rt_source,*extra[6];unsigned four;float factors[19][4];uint8_t *rt_initial;bool rt_needed,rt_seed;float rgba[4],depth;HalNvDrawState state;uint8_t *vertices,*indices,*tex;uint32_t vc,ic,texture_offset,texture_guest_format,texture_fail;HalTexMipLevel mip;unsigned mip_count;size_t texture_bytes;uint32_t mip_filter,mip_control;bool filtered,guest_draw,yuv,shared_tex,force_alpha;GX2TexBorderType border;GX2TexClampMode clamp_u,clamp_v;} Cmd;
 typedef struct {Cmd *head,*tail;size_t bytes;unsigned count;bool bad,video;uint32_t surface;} Frame;
@@ -264,7 +264,7 @@ static bool texture(Cmd *c,const Texture *t,bool opaque,const uint32_t *regs){
         /* P8 indices and expanded BGRA pixels have identical Morton order.
          * Snapshot both allocations before handing the image to CPU1. */
         size_t count=(size_t)t->width*t->height;
-        if(!count||count>BUDGET/4||count*4>BUDGET-a.build.bytes||!t->palette||!t->pal_len||t->pal_len>256)return false;
+        if(!count||count>BUDGET/4||!t->palette||!t->pal_len||t->pal_len>256)return false;
         uint8_t pal[1024];uint8_t *indices=malloc(count);
         c->tex=malloc(count*4);
         if(!indices||!c->tex||!read_guest(t->palette,pal,t->pal_len*4)||!read_guest(t->offset,indices,count)){free(indices);return false;}
@@ -273,6 +273,18 @@ static bool texture(Cmd *c,const Texture *t,bool opaque,const uint32_t *regs){
             if(indices[i]<t->pal_len)memcpy(dst,pal+4*indices[i],4);
             else{dst[0]=255;dst[1]=0;dst[2]=255;dst[3]=255;} /* upstream invalid-palette sentinel */
         }free(indices);
+        /* Compare the decoded image, so both palette and index updates
+         * invalidate it. Owners and borrowers retire with the same frame. */
+        for(Cmd *old=a.build.head;old;old=old->next){
+            if(!old->tex||old->shared_tex||old->texture_guest_format!=0x0b||
+               old->texture_offset!=t->offset||old->mip.image.width!=t->width||
+               old->mip.image.height!=t->height||old->mip.image.length!=count*4)continue;
+            if(memcmp(old->tex,c->tex,count*4))continue;
+            free(c->tex);c->tex=old->tex;c->shared_tex=true;
+            OSLockMutex(&a.lock);a.stats.texture_snapshot_hits++;OSUnlockMutex(&a.lock);
+            break;
+        }
+        if(!c->shared_tex&&count*4>BUDGET-a.build.bytes)return false;
         c->mip=(HalTexMipLevel){{fmt,t->width,t->height,c->tex,count*4,0},true};
         unsigned min=(t->filter>>16)&63,mag=(t->filter>>24)&15;c->filtered=min==2||min==4||min==6||mag==2;return true;
     }
@@ -463,7 +475,12 @@ static void on_draw(const struct nv2a_pb_draw *d){
                 q[12]=z[0];
             }
             if(d->attr[4].size&&!attr(d,4,j+lo,q+16)){free(seen);goto fail;}
-            if(!v->fog_enable&&v->rc_fcw0==0x130c0300)q[19]=1.f;
+            if(!v->fog_enable&&(v->rc_fcw0==0x130c0300||v->rc_fcw0==0x13000300))q[19]=1.f;
+            if(v->shader_prog==4){
+                float zw[4];
+                if(!d->attr[10].size||!attr(d,10,j+lo,zw)){free(seen);goto fail;}
+                q[10]=zw[0];q[11]=zw[1];
+            }
         }
         for(unsigned k=0;k<stride/4;k++){if(!isfinite(q[k])){free(seen);goto fail;}putf(c->vertices+(size_t)j*stride+k*4,q[k]);}
     }free(seen);

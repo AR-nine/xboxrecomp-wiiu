@@ -3,7 +3,7 @@
 #include "nv2a_pb_state.h"
 /* Same order as the baked shaders. Factors are supplied at draw time.
  * Only enabled stages participate in the key. Fog-capable shaders interpolate oFog. */
-#define NV2A_GSH_COUNT 21
+#define NV2A_GSH_COUNT 22
 #define NV2A_GSH_MIST 15
 #define NV2A_GSH_FACTOR 14
 static const struct {
@@ -96,6 +96,7 @@ static const struct {
     {0x1,0x11101,0xc00,0x80,{0xc8200000},{0xd8301010},{0xc0},{0xc0}},
     {0xc1,0x11101,0xc00,0x3c80,{0xc4200000},{0xd9301010},{0xc0},{0xc0}},
     {0x21,0x11102,0xc00,0x80,{0xc1c90000,0xcdddc83d},{0xd1d91010,0xddddd83d},{0xd0,0xc00},{0xd0,0xc00}},
+    {0x4,0x11101,0x13000300,0x1c80,{0x34280000},{0x34281010},{0xc0},{0xc0}},
 };
 /* T0 and constant are UNORM, so signed/unsigned identity coincide.
  * Only AB is written. C and D have no observable result. */
@@ -127,6 +128,7 @@ static inline int nv2a_wiiu_four_variant(const struct nv2a_pb_vsh *v){
 static inline unsigned nv2a_wiiu_units(unsigned variant){
     if(!variant||variant>NV2A_GSH_COUNT)return 0;
     unsigned mode=nv2a_programs[variant-1].program;
+    if(mode==4)return 0; /* PASSTHRU consumes coordinates, no texture. */
     unsigned units=0;
     while(mode){units++;mode>>=5;}
     return units;
