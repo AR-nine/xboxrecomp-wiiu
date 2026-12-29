@@ -37,6 +37,11 @@ static bool reserve_transform(size_t words){
 static struct nv2a_pb_vsh v;
 static const struct nv2a_pb_backend *backend;
 static XrMemory *mem;static NV2AState *device;
+/* A submit owns its GPU inputs until completion. End the validation
+ * interval early whenever a method can modify the guest backing store. */
+static uint64_t ram_epoch;
+static bool walking;
+uint64_t nv2a_pb_ram_epoch(void){return walking?ram_epoch:0;}
 static bool fault,texture_enabled,texture_offset_set,texture_format_supported,flip_armed;
 static unsigned matrix_mask;
 static unsigned depth_probes[16];
@@ -176,6 +181,7 @@ static bool copy_rows(const XrNv2aObject *src,const XrNv2aObject *dst,
     bool ok=true;
     if(overlap)for(uint32_t i=0;i<count&&ok;i++)
         ok=xr_memory_ram_read(mem,(uint32_t)((int64_t)src->base+in+(int64_t)i*ipitch),buf+(size_t)i*length,length);
+    ++ram_epoch;
     for(uint32_t i=0;i<count&&ok;i++){
         if(!overlap)ok=xr_memory_ram_read(mem,(uint32_t)((int64_t)src->base+in+(int64_t)i*ipitch),buf,length);
         if(ok)ok=xr_memory_ram_write(mem,(uint32_t)((int64_t)dst->base+out+(int64_t)i*opitch),buf+(overlap?(size_t)i*length:0),length);
@@ -191,6 +197,7 @@ static bool m2mf(Subchannel *s,uint32_t notify){
     if(count>2047||!copy_rows(&s->dma[1],&s->dma[2],s->value[NV039_OFFSET_IN/4],s->value[NV039_OFFSET_OUT/4],
            (int32_t)s->value[NV039_PITCH_IN/4],(int32_t)s->value[NV039_PITCH_OUT/4],length,count))return false;
     uint64_t time=xr_nv2a_notifier_time(device);
+    ++ram_epoch;
     if(!xr_guest_store(mem,record,8,time)||!xr_guest_store(mem,record+8,4,0)||
        !xr_guest_store(mem,record+12,4,0))return false;
     if(notify)xr_nv2a_buffer_notify(device);
@@ -238,6 +245,7 @@ static bool semaphore(Subchannel *s,bool release,uint32_t p){
     XrNv2aObject *o=&s->dma[i];uint32_t off=s->sem_offset,address;
     if((off&3)||!dma_range(o,off,4,release,&address))return false;
     uint64_t v;
+    if(release)++ram_epoch;
     return release?xr_guest_store(mem,address,4,p):
         (xr_guest_load(mem,address,4,&v)&&v==p);
 }
@@ -930,7 +938,15 @@ static bool method(void *ctx,uint32_t sub,uint32_t m,uint32_t p){
     if(!ok&&m==0x17fc&&sub<8)log_draw_rejected(&subs[sub],p?"begin":"end",p?p:g.prim);
     xr_telemetry_nv_method(sub,klass,m,p,ok,unknown);return ok;
 }
-static XrPbResult execute(uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words,bool relative){if(words)*words=0;if(!device||fault)return XR_PB_SINK_REJECTED;uint32_t n=0;XrPbResult r=relative?xr_nv2a_walk_dma(device,mem,lo,hi,get,put,budget,&n):xr_nv2a_walk(device,mem,lo,hi,get,put,budget,&n);if(words)*words=n;if(r)fault=true;return r;}
+static XrPbResult execute(uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words,bool relative){if(words)*words=0;if(!device||fault)return XR_PB_SINK_REJECTED;uint32_t n=0;
+    bool nested=walking;walking=true;++ram_epoch;
+    XrPbResult r=relative?xr_nv2a_walk_dma(device,mem,lo,hi,get,put,budget,&n):xr_nv2a_walk(device,mem,lo,hi,get,put,budget,&n);
+    walking=nested;
+    if(nested)++ram_epoch;
+    if(words)*words=n;
+    if(r)fault=true;
+    return r;
+}
 static XrPbResult dma_execute(void *ctx,uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t *words,bool relative){
     (void)ctx;
     /* A legal DMA submission can exceed 256 KiB. Size the bounded walk from

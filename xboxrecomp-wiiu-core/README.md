@@ -1889,3 +1889,6 @@ All texture units use one 32-slot frame cache. Each draw pins its active slots u
 
 ### Opaque scene views
 NV097 X8 views (swizzled 0x07, linear 0x1E) select constant one for alpha. RGB565 (0x11) remains a 16-bit layout. For a separate same-size source-over composite, zero-cleared 0x128 A8 storage with RGB-only writes can be viewed as opaque. Other A8 passes retain stored alpha. The connected Cemu contract verifies submission and the bound component selector. GPU pixel readback may be unavailable.
+
+### GX2 submission and lifetime
+The renderer batches mesh retirement (16 uploads or a 2 MiB threshold), fences the texture cache once at frame cleanup and uses a GPU cache transition for normal offscreen sampling. Active-target copies remain fenced. A synchronous pushbuffer walk validates GPU-owned alias bytes once per RAM epoch. New submissions, DMA copies, notifier writes and semaphore releases invalidate the comparison cache. Seeded surfaces retain full checks. Cemu regression: 8,258 checks across 11 suites.

@@ -104,9 +104,10 @@ bool hal_gx2_offscreen_restore(void){
 }
 bool hal_gx2_offscreen_sample(HalGX2Offscreen *t){
     if(!hal_gx2_healthy()||!in_frame||!t||!t->valid||target_color==&t->color)return false;
-    /* Complete writes before the same allocation is used as a texture. */
+    /* Transition on the same ordered GX2 stream. The CPU never touches
+     * the allocation. Copies and retirement still use completion fences. */
     GX2Invalidate(GX2_INVALIDATE_MODE_COLOR_BUFFER|GX2_INVALIDATE_MODE_TEXTURE,t->color.surface.image,t->color.surface.imageSize);
-    return hal_gx2_sync();
+    return true;
 }
 void hal_gx2_offscreen_destroy(HalGX2Offscreen *t){
     if(!t||!t->valid||!hal_gx2_owner()||target_color==&t->color||!hal_gx2_sync())return;
