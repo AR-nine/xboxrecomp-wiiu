@@ -37,6 +37,9 @@ foreach(variant IN LISTS kelvin_variants)
         DEPENDS "${input}" "${HAL_DIR}/cmake/embed_gsh.cmake" VERBATIM)
     list(APPEND kelvin_headers "${header}")
 endforeach()
+# Recompile the embedding TU in the same build that regenerates the headers.
+set_property(SOURCE "${HAL_DIR}/src/xboxrecomp_shader.c" APPEND PROPERTY
+    OBJECT_DEPENDS "${gsh_h};${kelvin_headers}")
 add_library(xboxrecomp_wiiu_adapters STATIC
     "${HAL_DIR}/src/xboxrecomp_nv2a_adapter.c" "${HAL_DIR}/src/xboxrecomp_audio_adapter.c"
     "${HAL_DIR}/src/xboxrecomp_shader.c" "${gsh_h}" ${kelvin_headers})

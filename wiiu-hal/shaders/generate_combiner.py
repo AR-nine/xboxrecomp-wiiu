@@ -22,8 +22,7 @@ def generate(p):
         vert += [f"layout(location={3+i}) in vec2 aUV{i};",f"layout(location={2+i}) out vec2 vUV{i};"]
         frag += [f"layout(location={2+i}) in vec2 vUV{i};",f"layout(binding={i}) uniform sampler2D t{i};"]
     vert += ["layout(location=0) out vec4 vColor;","layout(location=1) out vec4 vSecondary;",
-             "layout(std140,binding=0) uniform MatrixBlock { mat4 uModelViewProj; };",
-             "void main(){ gl_Position=uModelViewProj*aPosition; vColor=aColor; vSecondary=aSecondary;"]
+             "void main(){ gl_Position=aPosition; vColor=aColor; vSecondary=aSecondary;"]
     vert += [f"vUV{i}=aUV{i};" for i in range(4)]+["}"]
     if modes==0x61:
         frag += [f"layout(binding={i}) uniform sampler2D t{i};" for i in range(4,7)]

@@ -395,6 +395,8 @@ static bool full_quad_target(const struct nv2a_pb_draw *d,unsigned w,unsigned h)
     for(unsigned i=0;i<4;i++){unsigned delta=corner[i]^corner[(i+1)&3];if(delta!=1&&delta!=2)return false;}
     return true;
 }
+/* Indices in nv2a_wiiu_combiner_variant.h. */
+enum { KELVIN_RESOLVE=10, KELVIN_DIFFUSE=12, KELVIN_OPAQUE_RGB=19 };
 static void on_draw(const struct nv2a_pb_draw *d){
     if(a.build.bad)return;
     const struct nv2a_pb_gpu *g=nv2a_pb_gpu_state();const struct nv2a_pb_vsh *v=nv2a_pb_vsh_state();
@@ -404,6 +406,14 @@ static void on_draw(const struct nv2a_pb_draw *d){
        (g->blend_enable&&!hal_nv2a_blend_decode(g->blend_sfactor,g->blend_dfactor,g->blend_equation,g->blend_color,&blend))){reject(REJECT_DRAW_STATE,0);return;}
     unsigned four=nv2a_wiiu_four_variant(v);if(four&&!a.four_loaded[four-1])four=0;
     if(v->fog_enable&&!four){reject(REJECT_SHADER,v->shader_prog);return;}
+    /* Fold single-stage UNORM products into the clip shader. With
+     * blending and dithering disabled the target clamps the product.
+     * Diffuse preserves T0.a, the RGB-only program exports zero alpha. */
+    unsigned direct=0;
+    if((four==KELVIN_DIFFUSE||four==KELVIN_OPAQUE_RGB)&&
+       !g->blend_enable&&!v->atest_enable&&target_bpp(g->format)==4){
+        direct=four;four=0;
+    }
     unsigned units=nv2a_wiiu_units(four);
     /* With fog disabled FOG.a is one. The RGB stage computes saturate(
      * 2 * T0 * primary). The modulate shader can fold the factor into
@@ -414,7 +424,7 @@ static void on_draw(const struct nv2a_pb_draw *d){
          (v->rc_aicw[0]==0xd8d11010&&v->rc_aocw[0]==0xc0&&v->rc_fcw1==0x1c80))&&!v->fog_enable&&
         !g->blend_enable&&!v->atest_enable&&(g->color_keep&0xff000000u)==0xff000000u&&
         g->tex.valid&&d->attr[3].size;
-    Rc rc=four&&!units?RC_COLOR:(four||twice)?RC_MODULATE:classify(v,g->tex.valid);if(rc==RC_UNKNOWN||(rc!=RC_COLOR&&(!g->tex.valid||!d->attr[9].size))){OSLockMutex(&a.lock);a.stats.rc_words[0]=v->rc_fcw0;a.stats.rc_words[1]=v->rc_fcw1;a.stats.rc_words[2]=v->rc_cicw[0];a.stats.rc_words[3]=v->rc_aicw[0];a.stats.rc_words[4]=v->rc_cocw[0];a.stats.rc_words[5]=v->rc_aocw[0];
+    Rc rc=four&&!units?RC_COLOR:(four||twice||direct)?RC_MODULATE:classify(v,g->tex.valid);if(rc==RC_UNKNOWN||(rc!=RC_COLOR&&(!g->tex.valid||!d->attr[9].size))){OSLockMutex(&a.lock);a.stats.rc_words[0]=v->rc_fcw0;a.stats.rc_words[1]=v->rc_fcw1;a.stats.rc_words[2]=v->rc_cicw[0];a.stats.rc_words[3]=v->rc_aicw[0];a.stats.rc_words[4]=v->rc_cocw[0];a.stats.rc_words[5]=v->rc_aocw[0];
         a.stats.rc_words[6]=v->rc_cicw[1];a.stats.rc_words[7]=v->rc_aicw[1];
         a.stats.rc_words[8]=v->rc_cocw[1];a.stats.rc_words[9]=v->rc_aocw[1];
         a.stats.rc_words[10]=v->shader_prog;a.stats.rc_words[11]=g->color_keep;
@@ -476,7 +486,9 @@ static void on_draw(const struct nv2a_pb_draw *d){
             col[0]=col[1]=col[2]=1.f;
             col[3]=rc==RC_TEXTURE?1.f:(float)(v->rc_f0[0]>>24)/255.f;
         }
-        if(twice)for(unsigned k=0;k<3;k++)col[k]*=2.f;
+        if(twice||direct==KELVIN_DIFFUSE)for(unsigned k=0;k<3;k++)col[k]*=2.f;
+        if(direct==KELVIN_DIFFUSE)col[3]=1.f;
+        if(direct==KELVIN_OPAQUE_RGB){col[0]=col[1]=col[2]=1.f;col[3]=0.f;}
         float w=1;if(d->attr[0].size==4){if(p[3]==0||!isfinite(1/p[3])){free(seen);goto fail;}w=1/p[3];}
         float zmax=nv2a_zmax(g->format);
         /* The executor stores screen-space Z in depth units. */
@@ -557,7 +569,7 @@ static void on_draw(const struct nv2a_pb_draw *d){
         c->state.cull_front=v->cull_face==0x404||v->cull_face==0x408;
         c->state.cull_back=v->cull_face==0||v->cull_face==0x405||v->cull_face==0x408;
     }
-    if(append(c,bytes)){OSLockMutex(&a.lock);a.stats.accepted++;if(four&&units==4)a.stats.four_submitted++;OSUnlockMutex(&a.lock);}return;
+    if(append(c,bytes)){OSLockMutex(&a.lock);a.stats.accepted++;if(direct==KELVIN_DIFFUSE)a.stats.clip_diffuse++;if(four&&units==4)a.stats.four_submitted++;OSUnlockMutex(&a.lock);}return;
 fail:free_cmd(c);reject(REJECT_VERTEX,0);
 }
 static void queue_clear(bool depth,uint32_t mask){
@@ -623,7 +635,7 @@ static void on_flip(uint32_t surface,uint32_t pitch){
             OSSleepTicks(OSMillisecondsToTicks(1));
             OSLockMutex(&a.lock);
         }while((a.pending_count==MAX_PENDING||a.build.bytes>QUEUE_BUDGET-a.pending_bytes)&&
-               OSGetSystemTime()-start<(OSTime)OSMillisecondsToTicks(50));
+               OSGetSystemTime()-start<(OSTime)OSMillisecondsToTicks(1500));
     }
     if(a.build.bad||a.pending_count==MAX_PENDING||a.build.bytes>QUEUE_BUDGET-a.pending_bytes){
         a.stats.dropped++;if(!a.build.bad)a.stats.queue_overflow++;free_frame(&a.build);
@@ -815,7 +827,6 @@ static bool retire_meshes(MeshBatch *batch){
  * RGB = saturate(2*T0 + 2*C0.a*T1), A = T0.a. Both inputs are UNORM.
  * An additive RGB pass cannot reduce a saturated channel. The intermediate
  * UNORM store may introduce one LSB of rounding. */
-enum { KELVIN_RESOLVE=10 };
 static bool resolve_scene(const Cmd *c,const float m[16]){
     HalNvDrawState state=c->state;
     state.combiner_factors=NULL;state.extra_count=0;

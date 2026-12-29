@@ -134,7 +134,18 @@ bool hal_nv2a_draw(const HalNvMesh *m,const WHBGfxShaderGroup *shader,const HalN
     GX2SetShaderMode(shader->vertexShader->mode);
     GX2SetFetchShader(&shader->fetchShader);GX2SetVertexShader(shader->vertexShader);GX2SetPixelShader(shader->pixelShader);
     GX2RBuffer transformed={0};bool clip=hal_gx2_clip_shader(shader->vertexShader);
-    if(clip){
+    /* Kelvin vertices are already homogeneous clip coordinates. A baked
+     * seven-attribute shader has no MatrixBlock. Do not silently discard
+     * a nonidentity transform supplied by another caller. */
+    bool kelvin=s->combiner_factors&&shader->vertexShader->attribVarCount==7&&
+        !shader->vertexShader->uniformBlockCount&&!shader->vertexShader->uniformVarCount;
+    bool identity=true;
+    for(unsigned i=0;i<16;i++)if(mvp[i]!=(i%5==0?1.f:0.f)){identity=false;break;}
+    /* The input is already an uploaded HalNvVertex. Reuse it for the
+     * identity case rather than allocating and fencing a second copy. */
+    bool transform=clip&&!identity;
+    if(kelvin&&!identity)return false;
+    if(transform){
         if(!buffer_create(&transformed,m->vertex_count,sizeof(HalNvVertex),GX2R_RESOURCE_BIND_VERTEX_BUFFER))return false;
         HalNvVertex *dest=GX2RLockBufferEx(&transformed,GX2R_RESOURCE_BIND_NONE);
         if(!dest){GX2RDestroyBufferEx(&transformed,GX2R_RESOURCE_BIND_NONE);return false;}
@@ -142,7 +153,7 @@ bool hal_nv2a_draw(const HalNvMesh *m,const WHBGfxShaderGroup *shader,const HalN
         for(unsigned i=0;i<m->vertex_count;i++){dest[i]=src[i];hal_mvp_transform(dest[i].pos,mvp,src[i].pos);}
         GX2RUnlockBufferEx(&transformed,GX2R_RESOURCE_BIND_NONE);
         GX2Invalidate(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER,transformed.buffer,m->vertex_count*sizeof(HalNvVertex));
-    }else if(!hal_gx2_mvp_bind(shader->vertexShader,"uModelViewProj",mvp))return false;
+    }else if(!kelvin&&!clip&&!hal_gx2_mvp_bind(shader->vertexShader,"uModelViewProj",mvp))return false;
     GX2SetCullOnlyControl(s->front_face,s->cull_front,s->cull_back);
     GX2SetDepthOnlyControl(s->depth_test,s->depth_write,s->depth_compare);
     GX2SetAlphaTest(s->alpha_test,s->alpha_compare,s->alpha_ref);
@@ -171,7 +182,7 @@ bool hal_nv2a_draw(const HalNvMesh *m,const WHBGfxShaderGroup *shader,const HalN
         if(s->extra_count>6)return false;
         for(unsigned i=0;i<s->extra_count;i++){if(!s->extra_texture[i]||!s->extra_texture[i]->valid)return false;hal_gx2_texture_bind(s->extra_texture[i],i+1);}
     }
-    GX2RSetAttributeBuffer(clip?&transformed:(GX2RBuffer *)&m->vertices,0,sizeof(HalNvVertex),0);
+    GX2RSetAttributeBuffer(transform?&transformed:(GX2RBuffer *)&m->vertices,0,sizeof(HalNvVertex),0);
     GX2PrimitiveMode mode=s->primitive==HAL_NV_LINES?GX2_PRIMITIVE_MODE_LINES:s->primitive==HAL_NV_TRIANGLE_STRIP?GX2_PRIMITIVE_MODE_TRIANGLE_STRIP:GX2_PRIMITIVE_MODE_TRIANGLES;
     if(m->index_count)GX2DrawIndexedEx(mode,count,m->index_size==2?GX2_INDEX_TYPE_U16:GX2_INDEX_TYPE_U32,m->indices.buffer,0,1);
     else GX2DrawEx(mode,count,0,1);
@@ -180,7 +191,7 @@ bool hal_nv2a_draw(const HalNvMesh *m,const WHBGfxShaderGroup *shader,const HalN
         GX2SetScissor(0,0,target_w,target_h);
         GX2SetTargetChannelMasks(GX2_CHANNEL_MASK_RGBA,0,0,0,0,0,0,0);
     }
-    if(clip){if(!hal_gx2_sync())return false;GX2RDestroyBufferEx(&transformed,GX2R_RESOURCE_BIND_NONE);}
+    if(transform){if(!hal_gx2_sync())return false;GX2RDestroyBufferEx(&transformed,GX2R_RESOURCE_BIND_NONE);}
     return true;
 }
 void hal_nv2a_clear(HalView view,bool color,bool depth,const float c[4],float d){

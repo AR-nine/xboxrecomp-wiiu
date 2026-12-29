@@ -41,6 +41,18 @@ static void render_test(void){
     NV2AState *gpu=xr_nv2a_create(&mem);CHECK(gpu!=NULL);if(!gpu)return;
     bool gx=hal_gx2_init();CHECK(gx);WHBGfxShaderGroup shader={0};bool loaded=gx&&hal_xr_shader_load(&shader);CHECK(loaded);
     bool exec=xr_pb_init(&mem,gpu);CHECK(exec);bool reg=false;
+    if(loaded){
+        for(unsigned variant=1;variant<=26;variant++){
+            WHBGfxShaderGroup group={0};
+            bool ok=hal_xr_four_shader_load(&group,variant);
+            CHECK(ok);
+            if(ok){
+                CHECK(group.vertexShader->attribVarCount==7&&!group.vertexShader->uniformBlockCount&&
+                      !group.vertexShader->uniformVarCount&&group.pixelShader->uniformBlockCount==1);
+                hal_xr_shader_free(&group);
+            }
+        }
+    }
     if(loaded&&exec){HalXrNvConfig cfg={.context=&mem,.read=xr_memory_read,.width=1280,.height=720,.probe_frames=true,.shader=&shader};reg=hal_xr_nv2a_register(&cfg);CHECK(reg);}
     if(reg){
         const float verts[3][4]={{60,60,0,1},{540,80,0,1},{160,400,0,1}};
@@ -470,6 +482,7 @@ static void render_test(void){
         cmd(0x2a4,0);cmd(0x12c,0);cmd(0x130,0);cmd(0x30c,0);cmd(0x1b4c,0);CHECK(run());
         CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
         s=hal_xr_nv2a_stats();CHECK(!s.rejected&&!s.dropped&&!s.render_errors);
+        CHECK(s.clip_diffuse>pre.clip_diffuse);
         CHECK(s.texture_hits>pre.texture_hits);
         CHECK(s.draws_presented==pre.draws_presented+23&&s.frames==pre.frames+1);
         CHECK(s.texture_snapshot_hits>=pre.texture_snapshot_hits+2);

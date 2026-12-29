@@ -1904,3 +1904,20 @@ Other states retain the generated shader. The first four successful
 submissions emit gx2_resolve with the source, destination and gain.
 The connected contract checks both weights and the submitted draw path.
 Submission counters alone do not verify the resulting pixels.
+
+### Clip-space Kelvin materials
+
+The 26 Kelvin vertex programs now export the already projected float4
+position directly. All variants share the seven-attribute layout
+(position, primary, secondary and four UVs) without a MatrixBlock.
+The original pixel programs and combiner constants remain in use.
+For unblended 32-bit targets without alpha test, the one-texture diffuse
+and RGB-only products use the clip-space modulate shader. The diffuse
+path doubles primary RGB and preserves texture alpha. The RGB-only
+path exports zero alpha. Identity transforms reuse the uploaded buffer.
+
+The connected test checks the layout of each embedded program. In
+gx2_frames, clip_diffuse counts captured diffuse commands and
+scene_resolves counts successful two-source submissions. Neither counter
+measures visible pixels. A full frame queue now permits up to 1500 ms
+of backpressure on the producer while the owner presents heavy scenes.
