@@ -999,3 +999,13 @@ four-level BC1 texture and a 128x128 clip on the display surface. This is not a
 render-to-texture test. Offscreen pass dependencies and general four-stage
 register combiners are still unsupported; the car-selection trace requests
 W-buffer depth through CONTROL0 bit 16, independently of mesh size.
+
+Isolated game run 91 (154.140 s): 437 presented frames, 7756 guest draws
+presented, 1,978,547 accepted methods, 901 successful pushbuffers, one rejected
+END method (0x17FC), 5407 subsequent rejected pushbuffer submissions, no unknown
+methods, no unimplemented instructions, no HAL rejects, no dropped frames or
+GX2 render errors. VFS calls/returns 188/188; all 40 recorded D: opens succeeded.
+The automated path loaded _femain.rws and _FEMain.xmv but did not reach the car
+selection mesh. The first rejected draw was again the four-stage 320x240 quad
+(shader 0x8421, RC_CTL 0x11102, final 0x110c0b00 / 0x1c80). No fake single-stage
+substitution or ignoring render-to-texture dependencies was introduced.
