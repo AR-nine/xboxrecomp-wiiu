@@ -82,3 +82,39 @@ is local to the current call; no global or CPU-affinity-based register cache
 is used. Stubs, dispatch and desktop output keep their prior ABI. Regenerate
 CafeOS sources after applying the patch. The original generated fixture
 passed in Cemu with the new prologue.
+
+### Block-local flag elimination
+
+Apply `dead-flags.patch` after `cached-context.patch` from the root of the
+external xboxrecomp checkout. The standalone test runs against that checkout.
+
+```sh
+patches=/path/to/xboxrecomp-wiiu/tools/recomp-cafeos
+git apply --check "$patches/dead-flags.patch"
+git apply "$patches/dead-flags.patch"
+python -B "$patches/test_dead_flags_codegen.py" .
+```
+
+For an unpacked Windows source tree with CRLF line endings, pass
+`--ignore-space-change` to both git apply commands.
+
+Regenerate the split CafeOS sources, including the portable ABI fixture.
+The fixture checks carry propagation through SUB and ADC on two threads.
+A memory-source ADD also exercises the single-read MMIO contract. The branch
+sweep uses native GCC or Clang, or devkitPPC G++ for compile-time checks
+when no native compiler is available.
+
+The lifter scans each block backwards with CF, PF, ZF, SF and OF live on
+exit. It removes a shared snapshot only if all flags written by the
+instruction are overwritten before a reader. INC and DEC preserve CF.
+ADC and SBB consume CF even when their own flags are dead. Calls, control
+transfers, unknown instructions and shifts with a possibly zero effective
+count retain the incoming state. Dead comparisons still issue guest reads.
+Binary ADD and SUB reuse the captured memory source. Memory destinations
+use the truncated ALU result for flags without reading back a device register.
+
+Only a known current frame can suppress a repeated EBP publication.
+ESP already aliases the guest register. Calls, memory operations and
+block boundaries end frame reuse. Desktop generation and code annotated
+with `--patches` or `--mem-order` keep the previous lowering.
+Set `Lifter.eliminate_dead_flags = False` on the instance to compare output.

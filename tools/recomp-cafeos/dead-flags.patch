@@ -1,0 +1,410 @@
+diff --git a/tools/recomp/lifter.py b/tools/recomp/lifter.py
+--- a/tools/recomp/lifter.py
++++ b/tools/recomp/lifter.py
+@@ -1414,6 +1414,8 @@
+         self._fp_top = 0  # FPU stack top index
+         self.func_start = 0  # Set per-function by translator
+         self.func_end = 0
++        # Set false for differential tests against the original lowering.
++        self.eliminate_dead_flags = True
+         self.needs_cf = False  # Set per-function by translator (has adc/sbb)
+         self.publishes_ebp = False  # Set per-function: has a real frame
+         self.trace_exit_name = None  # Set per-function when traced
+@@ -1467,6 +1469,12 @@
+         # function, used to resolve `jmp <reg>`. See _lift_jmp.
+         self.imm_code_refs = set()
+
++    @property
++    def compact_cafeos(self):
++        # Patches and memory-order annotations can consume emitted statements.
++        return (self.eliminate_dead_flags and getattr(self, "cafeos_tls", False)
++                and self.patches is None and self.mem_order is None)
++
+     def _call_target_name(self, addr):
+         """Get the name for a call target address.
+
+@@ -1492,7 +1500,7 @@
+         self.referenced_calls[addr] = name
+         return name
+
+-    def lift_instruction(self, insn):
++    def lift_instruction(self, insn, flags_dead=False):
+         """
+         Translate a single x86 instruction to one or more C statements.
+         Returns a list of C statement strings.
+@@ -1516,6 +1524,11 @@
+
+         # ── Data movement ──
+         if m == "mov":
++            if (self.compact_cafeos
++                    and len(ops) == 2 and ops[0].type == ops[1].type == "reg"
++                    and ops[0].reg == ops[1].reg and ops[0].reg in
++                    ("eax", "ebx", "ecx", "edx", "esp", "ebp", "esi", "edi")):
++                return []
+             return self._lift_mov(insn, ops)
+         if m == "movzx":
+             return self._lift_movzx(insn, ops)
+@@ -1542,13 +1555,24 @@
+                 # family exists to avoid. Reported instead.
+                 return self._unimplemented(insn, m, " (locked)")
+
++        # CMP and TEST still perform their guest reads even if the
++        # comparison itself is dead. They can fault or acknowledge MMIO.
++        if flags_dead and m in ("cmp", "test"):
++            return [f"(void){_fmt_operand_read(op)};" for op in ops
++                    if op.type == "mem"]
++        if flags_dead and m in ("adc", "sbb"):
++            op = "+" if m == "adc" else "-"
++            dst, src = map(_fmt_operand_read, ops)
++            return [_fmt_operand_write(ops[0],
++                    f"(uint32_t)({dst}) {op} (uint32_t)({src}) {op} (uint32_t)_cf")]
++
+         # ── Arithmetic ──
+         if m in ("add", "sub", "and", "or", "xor"):
+-            return self._lift_alu_binop(insn, ops, m)
++            return self._lift_alu_binop(insn, ops, m, flags_dead)
+         if m in ("inc", "dec"):
+-            return self._lift_inc_dec(insn, ops, m)
++            return self._lift_inc_dec(insn, ops, m, flags_dead)
+         if m == "neg":
+-            return self._lift_neg(insn, ops)
++            return self._lift_neg(insn, ops, flags_dead=flags_dead)
+         if m == "not":
+             return self._lift_not(insn, ops)
+         if m == "imul":
+@@ -1560,11 +1584,11 @@
+         if m == "adc":
+             return self._lift_adc(insn, ops)
+         if m in ("shl", "sal"):
+-            return self._lift_shift(insn, ops, "<<")
++            return self._lift_shift(insn, ops, "<<", flags_dead)
+         if m == "shr":
+-            return self._lift_shift(insn, ops, ">>")
++            return self._lift_shift(insn, ops, ">>", flags_dead)
+         if m == "sar":
+-            return self._lift_sar(insn, ops)
++            return self._lift_sar(insn, ops, flags_dead)
+         if m in ("rol", "ror"):
+             return self._lift_rotate(insn, ops, m)
+         if m in ("rcl", "rcr"):
+@@ -2304,7 +2328,7 @@
+         return (f"_fa = (uint32_t)({dst}) & {mask};"
+                 f" _fas = (int32_t){sx}(_fa); /* {m} result */")
+
+-    def _lift_alu_binop(self, insn, ops, m):
++    def _lift_alu_binop(self, insn, ops, m, flags_dead=False):
+         if len(ops) < 2:
+             return [f"/* {m}: bad operands */"]
+         c_op = {"add": "+", "sub": "-", "and": "&", "or": "|", "xor": "^"}[m]
+@@ -2312,14 +2336,28 @@
+         src = _fmt_operand_read(ops[1])
+         # XOR reg, reg → zero
+         if m == "xor" and ops[0].type == "reg" and ops[1].type == "reg" and ops[0].reg == ops[1].reg:
++            if flags_dead:
++                return [_fmt_operand_write(ops[0], "0") + " /* xor self */"]
+             out = ["_cf = 0; /* xor clears CF */"] if self.needs_cf else []
+             out.append(_fmt_operand_write(ops[0], "0") + " /* xor self */")
+             out.append(self._result_snapshot(ops, m))
+             return out
+-        expr = f"{dst} {c_op} {src}"
++        if flags_dead:
++            return [_fmt_operand_write(ops[0], f"{dst} {c_op} {src}")]
+         out = []
++        portable = self.compact_cafeos
+         if m in _RESULT_SRC_SETTERS:
+             out.append(self._result_snapshot(ops, m, src_too=True))
++            if portable and ops[1].type == "mem":
++                # The snapshot already performed the only x86 source read.
++                src = "_fb"
++        store_result = portable and ops[0].type == "mem"
++        if store_result:
++            # Reading a device register back after writing it need not
++            # return the ALU result. Use the actual width-truncated value.
++            out.append(f"_fa = (uint32_t)({dst});")
++            dst = "_fa"
++        expr = f"{dst} {c_op} {src}"
+         if self.needs_cf:
+             # CF must be computed from the pre-write operands.
+             if m == "add":
+@@ -2329,11 +2367,17 @@
+                 out.append(f"_cf = (int)((uint32_t)({dst}) < (uint32_t)({src}));")
+             else:
+                 out.append("_cf = 0; /* logical op clears CF */")
+-        out.append(_fmt_operand_write(ops[0], expr))
+-        out.append(self._result_snapshot(ops, m))
++        if store_result:
++            width = _operand_width(ops[0])
++            out.append(f"_fa = ({expr}) & {self._SNAP_MASK[width]};"
++                       f" _fas = (int32_t){self._SNAP_SX[width]}(_fa);")
++            out.append(_fmt_operand_write(ops[0], "_fa"))
++        else:
++            out.append(_fmt_operand_write(ops[0], expr))
++            out.append(self._result_snapshot(ops, m))
+         return out
+
+-    def _lift_inc_dec(self, insn, ops, m):
++    def _lift_inc_dec(self, insn, ops, m, flags_dead=False):
+         if len(ops) < 1:
+             return [f"/* {m}: no operand */"]
+         val = _fmt_operand_read(ops[0])
+@@ -2345,6 +2389,8 @@
+             out = [f"{val}{'++' if m == 'inc' else '--'};"]
+         else:
+             out = [_fmt_operand_write(ops[0], f"{val} {op_char} {delta}")]
++        if flags_dead:
++            return out
+         size = _operand_width(ops[0]) or 4
+         mask, sx = self._SNAP_MASK[size], self._SNAP_SX[size]
+         overflow_result = (1 << (size * 8 - 1)) - (m == "dec")
+@@ -2352,7 +2398,7 @@
+                 f"_fas = (int32_t){sx}(_fa); _fb = (_fa == 0x{overflow_result:X}u); /* {m} result/SF/OF; CF unchanged */"]
+         return out
+
+-    def _lift_neg(self, insn, ops, preserve_carry=False):
++    def _lift_neg(self, insn, ops, preserve_carry=False, flags_dead=False):
+         if len(ops) < 1:
+             return ["/* neg: no operand */"]
+         if _is_locked(insn) and ops[0].type == "mem":
+@@ -2360,11 +2406,12 @@
+                                          force_cf=preserve_carry)
+         val = _fmt_operand_read(ops[0])
+         out = []
+-        if preserve_carry or self.needs_cf:
++        if not flags_dead and (preserve_carry or self.needs_cf):
+             # neg sets CF iff the operand was non-zero (neg/sbb sign-extract).
+             out.append(f"_cf = (int)(({val}) != 0);")
+         out.append(_fmt_operand_write(ops[0], f"(uint32_t)(-(int32_t){val})"))
+-        out.append(self._result_snapshot(ops, "neg"))
++        if not flags_dead:
++            out.append(self._result_snapshot(ops, "neg"))
+         return out
+
+     def _lift_not(self, insn, ops):
+@@ -2522,22 +2569,23 @@
+             ]
+         return [f"/* {m}: unhandled */"]
+
+-    def _lift_shift(self, insn, ops, c_op):
++    def _lift_shift(self, insn, ops, c_op, flags_dead=False):
+         if len(ops) < 2:
+             return [f"/* shift: bad operands */"]
+         dst = _fmt_operand_read(ops[0])
+         cnt = _fmt_operand_read(ops[1])
+         out = []
+-        if self.needs_cf:
++        if self.needs_cf and not flags_dead:
+             w = (_operand_width(ops[0]) or 4) * 8
+             # CF is the last bit shifted out; a zero count leaves CF alone.
+             bit = f"({cnt}) - 1" if c_op == ">>" else f"{w} - ({cnt})"
+             out.append(f"if ({cnt}) _cf = (int)((({dst}) >> ({bit})) & 1);")
+         out.append(_fmt_operand_write(ops[0], f"{dst} {c_op} {cnt}"))
+-        out.append(self._result_snapshot(ops, "shift"))
++        if not flags_dead:
++            out.append(self._result_snapshot(ops, "shift"))
+         return out
+
+-    def _lift_sar(self, insn, ops):
++    def _lift_sar(self, insn, ops, flags_dead=False):
+         """Arithmetic shift right, at the operand's own width.
+
+         Two things have to be right that a bare "(int32_t)dst >> cnt" gets
+@@ -2572,10 +2620,11 @@
+         width = (_operand_width(ops[0]) or 4) * 8
+         signed = f"(int32_t)(int{width}_t)({dst})"
+         out = []
+-        if self.needs_cf:
++        if self.needs_cf and not flags_dead:
+             out.append(f"if ({cnt}) _cf = (int)(((uint32_t)({signed}) >> (({cnt}) - 1)) & 1);")
+         out.append(_fmt_operand_write(ops[0], f"(uint32_t)(({signed}) >> {cnt})"))
+-        out.append(self._result_snapshot(ops, "sar"))
++        if not flags_dead:
++            out.append(self._result_snapshot(ops, "sar"))
+         return out
+
+     def _lift_rotate_carry(self, insn, ops, m):
+@@ -2744,7 +2793,7 @@
+     SETJMP_FN = None
+     LONGJMP_FN = None
+
+-    def _lift_call(self, insn, ops):
++    def _lift_call(self, insn, ops, frame_current=False):
+         # x86 'call' pushes the address of the following instruction, then jumps.
+         # Push that real guest address, not a placeholder: the value is visible
+         # to the callee, and plenty of x86 code reads it. __SEH_prolog locates
+@@ -2766,7 +2815,7 @@
+             # function, returned, then called the frameless sub_001DEC07, which
+             # inherited a long-dead frame of ~0xA6 and wrote [ebp-0xa2] and
+             # [ebp-0xa0] onto Xbox VA 4 and 6: exactly the fs:[4] corruption.
+-            if self.publishes_ebp:
++            if self.publishes_ebp and not frame_current:
+                 lines.append("g_ebp = ebp; /* frame stays current across calls */")
+                 lines.append("g_seh_ebp = ebp;")
+             # Non-local jumps have to move the native stack, not just the
+@@ -4292,6 +4341,63 @@
+                                    "scasb", "scasw", "scasd"))
+
+
++# The integer condition builder shares one operand snapshot across flags.
++# Track PF too (e.g. SETP and LAHF), and retain the entire snapshot whenever
++# even one produced bit survives. AF has no separate representation here.
++_CF, _PF, _ZF, _SF, _OF = 1, 4, 64, 128, 2048
++_ALL_CC = _CF | _PF | _ZF | _SF | _OF
++_FULL_CC = frozenset(("add", "sub", "and", "or", "xor", "cmp", "test",
++                      "neg", "adc", "sbb"))
++_SHIFT_CC = frozenset(("shl", "sal", "shr", "sar"))
++_TRANSPARENT_CC = _EFLAGS_PRESERVE.difference({
++    "lahf", "pushfd", "call", "ret", "int3", "int", "wait", "cli", "sti",
++    "loop", "loope", "loopne", "ljmp", "cmpsd",
++})
++
++
++def _dead_flag_writes(insns):
++    """Indices whose flag outputs are killed locally before any observer.
++
++    All flags escape at every block edge, including implicit fall-through.
++    Do not rely on a guessed successor or on a following branch being the
++    only consumer. Unknown instructions and control transfers are barriers.
++    """
++    live = _ALL_CC
++    dead = set()
++    for i in range(len(insns) - 1, -1, -1):
++        insn = insns[i]
++        m, ops = insn.mnemonic, insn.operands
++        reads = 0
++        if _is_locked(insn) or insn.is_cond_jump:
++            live = _ALL_CC
++            continue
++        if m in _FULL_CC and len(ops) == (1 if m == "neg" else 2):
++            writes = _ALL_CC
++            if m in ("adc", "sbb"):
++                reads = _CF
++        elif m in ("inc", "dec") and len(ops) == 1:
++            writes = _ALL_CC & ~_CF
++        elif m in _SHIFT_CC and len(ops) == 2:
++            # CL can be zero. An effective count of zero preserves flags.
++            # Treat unknown/zero counts as a barrier, also protecting the
++            # legacy snapshot observed by successors of such shifts.
++            if ops[1].type != "imm" or not (ops[1].imm & 31):
++                live = _ALL_CC
++                continue
++            writes = _ALL_CC
++        elif m in _TRANSPARENT_CC:
++            continue
++        else:
++            # Includes SETcc/CMOVcc, PUSHFD, LAHF, RCL/RCR, LOOPcc and
++            # zero-trip REP compares. Preserve even unmodelled consumers.
++            live = _ALL_CC
++            continue
++        if not (live & writes):
++            dead.add(i)
++        live = (live & ~writes) | reads
++    return dead
++
++
+ def lift_basic_block(lifter, bb, flag_state=None):
+     """
+     Lift a basic block to C statements.
+@@ -4311,6 +4417,10 @@
+     insns = bb.instructions
+     i = 0
+
++    optimize = lifter.compact_cafeos
++    dead = _dead_flag_writes(insns) if optimize else ()
++    frame_current = False
++
+     # Track the last instruction that set flags
+     if flag_state:
+         last_flag_setter, last_flag_ops = flag_state
+@@ -4320,6 +4430,22 @@
+
+     while i < len(insns):
+         curr = insns[i]
++        # A fresh frame remains published across register-only work.
++        # A call (including the first), memory access, partial BP write or
++        # side exit invalidates that knowledge. Never cache it across blocks.
++        reuse_frame = frame_current and curr.mnemonic == "call"
++        if optimize:
++            ops = curr.operands
++            if (curr.mnemonic == "mov" and len(ops) == 2
++                    and ops[0].type == ops[1].type == "reg"
++                    and ops[0].reg == "ebp" and ops[1].reg == "esp"):
++                frame_current = True
++            elif (curr.mnemonic not in ("mov", "movzx", "movsx", "nop", "add",
++                                        "sub", "and", "or", "xor")
++                  or any(op.type == "mem" or
++                         (op.type == "reg" and op.reg in ("ebp", "bp"))
++                         for op in ops)):
++                frame_current = False
+
+         # Try cmp/test + jcc pattern first (2-instruction match)
+         match = try_match_cmp_jcc(insns, i, lifter=lifter)
+@@ -4468,7 +4594,11 @@
+         # NEG sets CF when its operand is nonzero. Preserve that value when
+         # a later SBB/ADC consumes it, skipping over EFLAGS-preserving
+         # instructions (e.g. neg eax; push edi; sbb eax, eax).
+-        if curr.mnemonic == "neg":
++        if reuse_frame:
++            results = lifter._lift_call(curr, curr.operands, frame_current=True)
++        elif i in dead:
++            results = lifter.lift_instruction(curr, flags_dead=True)
++        elif curr.mnemonic == "neg":
+             j = i + 1
+             while (j < len(insns)
+                     # popfd is no longer in _EFLAGS_PRESERVE, so the set
+diff --git a/tools/recomp/translator.py b/tools/recomp/translator.py
+--- a/tools/recomp/translator.py
++++ b/tools/recomp/translator.py
+@@ -2143,10 +2143,13 @@
+         # and must NOT be declared locally, otherwise the local shadows
+         # the global and cross-function register passing breaks.
+         # Volatile registers (eax, ecx, edx, esp) are also global via macros.
++        compact = self.lifter.compact_cafeos
+         reg_decls = []
+         if "ebp" in used_regs:
+             reg_decls.append("ebp")
+-        if reg_decls:
++        if reg_decls and compact:
++            lines.append("    uint32_t ebp = g_ebp;")
++        elif reg_decls:
+             # Initialised, not just declared. A function with a real
+             # "push ebp; mov ebp, esp" prologue pushes ebp before it ever
+             # assigns one, so its first statement reads this local while the
+@@ -2173,12 +2176,12 @@
+         # would still hold. Deliberately not the same as making ebp global:
+         # that also changes save/restore, and a callee that fails to restore
+         # then corrupts its caller (tried; esp underflowed inside XapiStartup).
+-        if "ebp" in used_regs and self._func_has_prologue(instructions):
++        if not compact and "ebp" in used_regs and self._func_has_prologue(instructions):
+             # The prologue's first PUSH saves the incoming register before
+             # MOV establishes this function's frame. It must not push an
+             # uninitialized C local into the guest's saved-frame chain.
+             lines.append("    ebp = g_ebp;  /* prologue saves caller's frame */")
+-        elif "ebp" in used_regs:
++        elif not compact and "ebp" in used_regs:
+             lines.append("    ebp = g_ebp;  /* frameless: caller's frame */")
+
+         # Add _flags variable if function has conditional instructions
+@@ -2189,8 +2192,9 @@
+             or insn.mnemonic.startswith("cmov")
+             or "cmps" in insn.mnemonic or "scas" in insn.mnemonic
+             for insn in instructions)
++        flag_decl = len(lines)
+         if has_conditionals:
+-            lines.append(f"    int _flags = 0; /* fallback flag var */")
++            lines.append("    int _flags = 0; /* fallback flag var */")
+
+         # Flag snapshot temporaries: a cmp/test records its operands here,
+         # zero- and sign-extended to the compare's own width, so the branch
+@@ -2428,6 +2432,12 @@
+             lines.append(f"    g_seh_ebp = ebp; {ft_name}(); return;"
+                          f" /* fallthrough 0x{fallthrough_target:08X} */")
+             lines.append(f"")
++
++        # Most conditions use width-specific snapshots directly. Wait until
++        # all join fallbacks and string operations have been emitted.
++        if compact and has_conditionals and not any(
++                "_flags" in line for line in lines[flag_decl + 1:]):
++            del lines[flag_decl]
+
+         # Insert _icall_esp save points before RECOMP_ICALL_SAFE arg pushes.
+         # The pattern is: optional PUSH32 args, then

@@ -90,6 +90,21 @@ python tools/recomp-cafeos/recomp_cafeos.py /path/to/patched-xboxrecomp \
 
 The wrapper passes `--cafeos-tls` to upstream `tools.recomp`. Configure the optional generated-code contract with `-DXR_PORTABLE_CODEGEN_DIR=/absolute/path/to/build-fixture/gen`, then build `xr_portable_codegen_contract`. The fixture verifies direct call/RET, register aliases, endian-safe memory access, two independent thread contexts, and ELF-to-RPX conversion. It is not a title conversion pipeline or a complete recompiler distribution.
 
+### CafeOS flag liveness
+
+Apply [dead-flags.patch](tools/recomp-cafeos/dead-flags.patch) last in the
+[generator patch sequence](tools/recomp-cafeos/README.md#block-local-flag-elimination)
+and regenerate the split C sources. The pass removes overwritten integer
+flag computations inside a basic block, avoids duplicate ALU memory reads
+and reuses a published frame until it can change. The test suite covers
+all 16 integer branch conditions, partial flag writes, join edges, MMIO
+and frame publication.
+
+A local 24,002-function build emitted 1,787,693 physical lines across
+97 numbered C files, down from 1,870,670. The Cemu 2.6 regression ran
+8,313 checks in 11 suites, including the regenerated portable ABI fixture.
+Source size and guest frame throughput are measured separately.
+
 ## Integrating an external independent program
 
 For compatible, independently authored or authorized source projects, specify a directory outside this repository. It must contain C/C++ sources that obey the portable generated-C ABI; alternatively it can contain a CMakeLists.txt defining a `game_recomp` STATIC or OBJECT library. The source tree must supply its own application entry point or an explicit `xr_default_program` descriptor (see `xboxrecomp-wiiu-core/include/xr_default_main.h`). The optional default entry point mounts SD, loads a supplied XBE data image, registers callback functions, starts a guest worker and keeps GX2/input/audio presentation on the owner thread. No image or app data is bundled. Unresolved imports, unsupported helper operations and hardware state are not automatically fixed.
