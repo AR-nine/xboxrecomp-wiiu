@@ -74,7 +74,7 @@ int main(void){
         g.clip_x=0;g.clip_w=640;hooks->on_draw(&d);hooks->on_flip(16,2560);
         CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
         s=hal_xr_nv2a_stats();CHECK(s.texture_uploads==tex_before.texture_uploads+2);
-        CHECK(s.texture_hits==tex_before.texture_hits+2&&s.texture_refreshes==tex_before.texture_refreshes+1);
+        CHECK(s.texture_hits==tex_before.texture_hits+2&&s.texture_refreshes==tex_before.texture_refreshes+1);CHECK(s.texture_snapshot_hits==tex_before.texture_snapshot_hits+2);
         CHECK(s.draws_presented==tex_before.draws_presented+4&&!s.render_errors);
         g.tex.width=g.tex.height=1;g.tex.pitch=4;
         /* Multiple producer flips before the owner drains: preserve FIFO occupancy. */

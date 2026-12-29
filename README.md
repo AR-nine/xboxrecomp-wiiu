@@ -951,3 +951,21 @@ plane tracks stencil clears. The connected synthetic 3D mesh contract exercises
 0x83 before the indexed draw, verifies the method and stencil sample, and
 presents in Cemu. Stencil rasterization/readback is still not implemented.
 Cemu regression 87: 8128/8128, 11/11 suites, zero unexpected errors.
+
+### Immutable same-frame texture snapshots
+
+Game iteration 87 reached 2,118,468 accepted NV2A methods, 902 completed
+push buffers and 417 presented frames. The alternate frontend path stops on a
+four-texture, two-stage combiner draw (shader 0x8421), which the current single
+texture GX2 pipeline explicitly rejects. Before that, HAL reported 19 texture
+preparation failures. Reduce redundant per-frame snapshot memory for raw BC,
+swizzled BGRA and linear BGRA sources by exact byte comparison (including the
+existing opaque-alpha normalization) against earlier owned snapshots. Share
+unchanged data within the frame, charge the memory once, and preserve distinct
+snapshots for mutations. Converted YUV/palette/font paths are unchanged. Report
+texture failure reason, dimensions, format, address and frame allocation size;
+reason 2 is raw snapshot budget, 3 allocation, 4 guest read, 1 other validation.
+The adapter contract checks two snapshot hits across four draws including an
+interior-byte update, with two separate GPU uploads. Cemu regression 88:
+8129/8129 checks, 11/11 suites, zero unexpected errors. Multi-texture combiner
+execution remains unsupported; this change does not claim to implement it.
