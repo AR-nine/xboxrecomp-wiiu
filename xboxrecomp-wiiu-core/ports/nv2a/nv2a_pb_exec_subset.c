@@ -295,7 +295,8 @@ static bool texture_address_supported(unsigned mode){return mode>=1&&mode<=4;}
 static bool render_state_supported(const Subchannel *s){
     unsigned four=nv2a_wiiu_four_variant(&v);
     if(four){
-        for(unsigned stage=0;stage<nv2a_wiiu_units(four);stage++){
+        /* Stage zero is validated by emit/texture_span, including every mip. */
+        for(unsigned stage=1;stage<nv2a_wiiu_units(four);stage++){
             Texture t;
             const uint32_t *r=s->value+(NV_TEX_FIRST+0x40*stage)/4;
             if(!nv2a_wiiu_four_texture(r,&t)||!addr(t.offset)||

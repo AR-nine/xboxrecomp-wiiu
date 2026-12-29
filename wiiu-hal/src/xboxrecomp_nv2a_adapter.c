@@ -346,7 +346,7 @@ static void on_draw(const struct nv2a_pb_draw *d){
     if(!g->clip_w||!g->clip_h||g->clip_x>a.cfg.width||g->clip_w>a.cfg.width-g->clip_x||g->clip_y>a.cfg.height||g->clip_h>a.cfg.height-g->clip_y){reject(REJECT_CLIP,g->clip_h);return;}
     Texture stages[4]={g->tex};
     const uint32_t *regs=nv2a_pb_tex_regs();
-    if(four)for(unsigned i=0;i<units;i++){
+    if(four)for(unsigned i=1;i<units;i++){
         if(!nv2a_wiiu_four_texture(regs+16*i,&stages[i])||!d->attr[9+i].size){reject(REJECT_TEXTURE,i);return;}
     }
     unsigned lo=65535,hi=0;for(unsigned i=0;i<d->idx_count;i++){unsigned x=d->idx[i];if(x<lo)lo=x;if(x>hi)hi=x;}

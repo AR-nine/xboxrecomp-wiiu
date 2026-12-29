@@ -1209,3 +1209,7 @@ During BEGIN/END, SET_VERTEX_DATA updates current attributes. Completing positio
 ### Four-stage threshold and texture tint
 
 The threshold variant writes T0, T1, R0 and V1, then consumes the saturated V1+R0 sum. Stage and final factors stay dynamic. The connected test sends 192 words (three immediate register snapshots), four independent border-clamped UVs, full RGBA write mask and the 0x11104 program to a 320x240 RGB565 target before compositing. The tint variant handles a fog-disabled single-texture program with two RGB stages. Border modes support transparent black, opaque black and white. Cemu passed 8217/8217 checks in 11 suites.
+
+### Extended shader base texture
+
+Stage zero uses the Kelvin texture descriptor and the complete texture_span validation shared with single-sampler draws. Extra units retain independent range checks. The connected mesh contract exercises a 512x128 BC3 chain with ten levels through the tint shader.

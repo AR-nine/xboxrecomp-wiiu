@@ -264,6 +264,16 @@ static void render_test(void){
                     push(word(i?1.f:-1.f));push(0xff808080);push(word(.5f));push(word(.5f));
                 }
                 cmd(0x17fc,0);
+                /* Single sampler on the extended shader path, ten BC3 mip levels. */
+                cmd(0x1b00,0x180000);cmd(0x1b04,0x079a0f29);cmd(0x1b14,0x02063e01);
+                cmd(0x1e60,0x11102);cmd(0xac4,0xd8c120cc);cmd(0x264,0);
+                cmd(0x1e44,0xc00);cmd(0xaa4,0);cmd(0xa64,0xffe8d2);cmd(0x28c,0x1880);
+                cmd(0x358,0x1010101);cmd(0x17fc,6);push(0x40000000u|(28u<<18)|0x1818);
+                for(unsigned i=0;i<4;i++){
+                    push(word(i&1?112.f:16.f));push(word(i>=2?112.f:16.f));push(word(1.f));
+                    push(word(1.f));push(0xff808080);push(word(.5f));push(word(.5f));
+                }
+                cmd(0x17fc,0);cmd(0x1b14,0x02060000);
                 /* Two UV sets, swizzled RGBA + BC3, spare1 alpha interpolation. */
                 cmd(0x35c,0);cmd(0x358,0x1010101);cmd(0x1e70,0x21);cmd(0x1e60,0x11102);
                 cmd(0xac0,0xc1c90000);cmd(0x260,0xd1d91010);cmd(0x1e40,0xd0);cmd(0xaa0,0xd0);
@@ -371,9 +381,9 @@ static void render_test(void){
                 for(unsigned t=0;t<4;t++){push(word(i==1||i==2?(t==3?(page?640.f:1.f):320.f):0.f));push(word(i>=2?(t==3?(page?480.f:1.f):240.f):0.f));}
             }
             cmd(0x17fc,0);cmd(0x12c,0);cmd(0x130,0);
-            CHECK(run());s=hal_xr_nv2a_stats();CHECK(s.accepted==old.accepted+4+3*page&&s.frames==old.frames+1&&!s.rejected);
+            CHECK(run());s=hal_xr_nv2a_stats();CHECK(s.accepted==old.accepted+4+4*page&&s.frames==old.frames+1&&!s.rejected);
             CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
-            s=hal_xr_nv2a_stats();CHECK(s.offscreen_passes==old.offscreen_passes+2+5*page&&s.offscreen_samples==old.offscreen_samples+8+page);
+            s=hal_xr_nv2a_stats();CHECK(s.offscreen_passes==old.offscreen_passes+2+6*page&&s.offscreen_samples==old.offscreen_samples+8+page);
             CHECK(s.draws_presented==old.draws_presented+2&&!s.render_errors);
             CHECK(!s.texture_fail_reason&&!s.dropped);CHECK(!s.alias_reason);
             CHECK(s.four_submitted==old.four_submitted+3);CHECK(s.four_presented==old.four_presented+3);
