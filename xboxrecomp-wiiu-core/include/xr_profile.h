@@ -9,12 +9,13 @@ void xr_profile_leave(XrProfileScope *scope);
  * through the HAL queue. The remaining calls belong to the presenter. */
 void xr_profile_dma_begin(void);
 void xr_profile_dma_end(void);
-void xr_profile_flip(uint64_t *guest,uint64_t *dma);
+void xr_profile_flip(uint64_t *guest,uint64_t *dma,uint64_t phases[3]);
+void xr_profile_method(unsigned phase,uint64_t ticks);
 void xr_profile_present(uint64_t guest,uint64_t dma,uint64_t decode,
-                        uint64_t submit,uint64_t bind);
+                        uint64_t submit,uint64_t bind,const uint64_t phases[3]);
 void xr_profile_audio(uint64_t ticks);
 typedef struct {
-    uint64_t guest,nv2a,tex,gx2,apu,decode,bind;
+    uint64_t guest,nv2a,tex,gx2,apu,decode,bind,parse,vertex,state,wait;
     unsigned frames;
 } XrFrameProfile;
 XrFrameProfile xr_profile_interval(void);

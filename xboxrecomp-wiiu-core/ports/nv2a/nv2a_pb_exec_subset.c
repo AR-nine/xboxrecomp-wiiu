@@ -2,6 +2,8 @@
  * Registers/packet layout checked against upstream nv2a_pb_exec.c. This is
  * deliberately a subset, NOT a replacement for its complete semantics. */
 #include "xr_pb_exec.h"
+#include "xr_profile.h"
+#include <coreinit/time.h>
 #include "xr_telemetry.h"
 #include "nv2a_pb_state.h"
 #include "nv2a_wiiu_combiner_variant.h"
@@ -932,8 +934,13 @@ static bool method_impl(uint32_t sub,uint32_t m,uint32_t p,bool *unknown,uint32_
 }
 static bool method(void *ctx,uint32_t sub,uint32_t m,uint32_t p){
     (void)ctx;bool unknown=false;uint32_t klass=0xffff;
+    /* Raw stream payload and FLIP belong to the DMA walker. FLIP
+     * can close a frame, so never span it with a method timer. */
+    bool timed=m!=0x130&&m!=0x1818&&m!=0x1800&&m!=0x1808;
+    uint64_t t=timed?OSGetSystemTime():0;
     bool ok=method_impl(sub,m,p,&unknown,&klass);
     if(ok){subs[sub].value[m/4]=p;subs[sub].valid[m/4]=1;}
+    if(timed)xr_profile_method(m==0x17fc&&!p,OSGetSystemTime()-t);
     /* Include early dispatch/context failures, not just emit() failures. */
     if(!ok&&m==0x17fc&&sub<8)log_draw_rejected(&subs[sub],p?"begin":"end",p?p:g.prim);
     xr_telemetry_nv_method(sub,klass,m,p,ok,unknown);return ok;

@@ -1378,3 +1378,16 @@ Producer and presenter run concurrently. Adding the columns double-counts
 overlap. Measure FPS from changes in presented and elapsed_ms. GX2 times
 measure host-side elapsed time and do not isolate GPU execution.
 The Cemu contract run passed 8,326 checks across 11 suites.
+
+The NV2A total includes four non-overlapping producer measurements.
+`nv2a_vertex_us` covers END processing, vertex transforms and draw packing
+excluding snapshots. `nv2a_state_us` measures method execution outside END,
+raw payloads and flips. `nv2a_gx2_wait_us` measures flip queue lock and
+backpressure. `nv2a_pb_parse_us` is the remaining DMA time, including
+packet reads, dispatch, inline payloads and accounting overhead. Presenter
+fences remain in GX2 time. Integer rounding can leave up to 3 us difference.
+
+With frame probes enabled, `texture_rgb` reports the first ten distinct
+offset/format/size combinations after conversion and before sampling.
+RGB means exclude pitch padding. BC colors use decoded base-level endpoints.
+The adapter checks a known asymmetric BGRA texel against RGB (255,128,64).

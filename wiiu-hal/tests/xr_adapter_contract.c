@@ -8,6 +8,16 @@
 #include <whb/proc.h>
 #include <whb/sdcard.h>
 #include <stdio.h>
+#include <stdarg.h>
+#include <string.h>
+static char probes[10][144];
+static unsigned probe_count;
+void xr_telemetry_note(const char *fmt,...){
+    if(probe_count>=10||strncmp(fmt,"telemetry=texture_rgb ",22))return;
+    va_list args;va_start(args,fmt);
+    vsnprintf(probes[probe_count++],144,fmt,args);
+    va_end(args);
+}
 #include <string.h>
 #include <math.h>
 #include <coreinit/core.h>
@@ -64,7 +74,7 @@ int main(void){
         CHECK(!memcmp(&hud,&ref,sizeof hud));
     }
     if(loaded){
-        HalXrNvConfig cfg={.read=read_guest,.width=640,.height=480,.shader=&shader};
+        HalXrNvConfig cfg={.probe_frames=true,.read=read_guest,.width=640,.height=480,.shader=&shader};
         CHECK(hal_xr_nv2a_register(&cfg));CHECK(hooks&&hooks->on_draw&&hooks->on_clear&&hooks->on_flip);
         g.clip_w=640;g.clip_h=480;g.color_offset=16;g.format=0x20;
         VertexAttr attrs[16]={0};attrs[0]=(VertexAttr){0,2,4,16};
@@ -89,6 +99,7 @@ int main(void){
         nv2a_rc_eval(&rc,col,zero,zero,tex,out);CHECK(fabsf(out[0]-.1f)<.001f&&fabsf(out[3]-.4f)<.001f);
         hooks->on_draw(&d);hooks->on_flip(16,2560);s=hal_xr_nv2a_stats();CHECK(s.accepted==2&&s.frames==2&&s.rejected==0);
         CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+        CHECK(probe_count==1&&strstr(probes[0],"r=255 g=128 b=64"));
         /* Four draws share one GPU offset. An interior byte not sampled by
          * the fingerprint changes, so the full compare must force upload. */
         g.tex.width=g.tex.height=4;g.tex.pitch=16;memset(guest+128,0xff,64);
@@ -220,6 +231,6 @@ int main(void){
     if(xa2_is_active()){int16_t silence[128*2]={0};CHECK(xa2_submit_samples(silence,128));xa2_expect_drain();hal_xr_audio_pump();xa2_shutdown();}
     CHECK(!xa2_is_active());HalMediaCallbacks cb={.next=next};hal_xr_audio_set_transport(&cb);HalMediaCallbacks media=hal_xr_audio_media_callbacks();
     HalDisplayState state=hal_display_init();HalTouchEvent t={.active=true,.pressed=true,.x=260,.y=430};hal_media_touch(hal_display_plan(&state),t,&media);CHECK(called==1);hal_display_mode(&state,HAL_TWO_PLAYER);hal_media_touch(hal_display_plan(&state),t,&media);CHECK(called==1);
-    if(WHBMountSdCard()){char path[256];snprintf(path,sizeof path,"%s/xr_adapter_contract.txt",WHBGetSdCardMountPath());FILE *f=fopen(path,"w");if(f){fprintf(f,"checks=%u\nfail=%u\nshader_loaded=%d\nstress_frames=%u\nstress_ms=%llu\nowner_rejections=%u\n",checks,fail,loaded,stress_frames,(unsigned long long)stress_ms,hal_gx2_rejected_calls());fprintf(f,"gx2_frames=%u healthy=%d fault=%u\n%s",hal_gx2_frames(),hal_gx2_healthy(),hal_gx2_fault_code(),failures);if(gx){GX2ContextState *c=WHBGfxGetTVContextState();fprintf(f,"tv_ctx=%p size=%u first=%08x depth=%x\n",c,c->shadowDisplayListSize,c->shadowDisplayList[0],WHBGfxGetTVDepthBuffer()->surface.format);}fclose(f);}WHBUnmountSdCard();}
+    if(WHBMountSdCard()){char path[256];snprintf(path,sizeof path,"%s/xr_adapter_contract.txt",WHBGetSdCardMountPath());FILE *f=fopen(path,"w");if(f){for(unsigned j=0;j<probe_count;j++)fprintf(f,"%s\n",probes[j]);fprintf(f,"checks=%u\nfail=%u\nshader_loaded=%d\nstress_frames=%u\nstress_ms=%llu\nowner_rejections=%u\n",checks,fail,loaded,stress_frames,(unsigned long long)stress_ms,hal_gx2_rejected_calls());fprintf(f,"gx2_frames=%u healthy=%d fault=%u\n%s",hal_gx2_frames(),hal_gx2_healthy(),hal_gx2_fault_code(),failures);if(gx){GX2ContextState *c=WHBGfxGetTVContextState();fprintf(f,"tv_ctx=%p size=%u first=%08x depth=%x\n",c,c->shadowDisplayListSize,c->shadowDisplayList[0],WHBGfxGetTVDepthBuffer()->surface.format);}fclose(f);}WHBUnmountSdCard();}
     if(gx)hal_gx2_shutdown();WHBProcShutdown();return fail?1:0;
 }

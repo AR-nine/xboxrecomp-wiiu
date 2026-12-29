@@ -21,12 +21,13 @@ enum { BUDGET=48*1024*1024, MAX_COMMANDS=4096, MAX_PENDING=64, QUEUE_BUDGET=64*1
 typedef enum { COLOR, DEPTH, DRAW } Kind;
 typedef struct Cmd {struct Cmd *next;uint64_t validated_epoch;Kind kind;uint32_t surface,target_w,target_h,target_pitch,target_format,target_zeta;struct Cmd *rt_owner,*rt_source,*extra[6];unsigned four;float factors[19][4];uint8_t *rt_initial;bool rt_needed,rt_seed;float rgba[4],depth;HalNvDrawState state;uint8_t *vertices,*indices,*tex;uint32_t vc,ic,texture_offset,texture_guest_format,texture_fail;HalTexMipLevel mip;unsigned mip_count;size_t texture_bytes;uint32_t mip_filter,mip_control;bool filtered,guest_draw,yuv,shared_tex,force_alpha;GX2TexBorderType border;GX2TexClampMode clamp_u,clamp_v;} Cmd;
 typedef struct {Cmd *head,*tail;size_t bytes;unsigned count;bool bad,video;uint32_t surface;
-    uint64_t guest_ticks,dma_ticks,decode_ticks;
+    uint64_t guest_ticks,dma_ticks,decode_ticks,phases[3];
 } Frame;
 /* The standalone adapter contract does not require a core telemetry sink. */
-extern void xr_profile_flip(uint64_t *,uint64_t *) __attribute__((weak));
-extern void xr_profile_present(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t) __attribute__((weak));
-static struct {OSMutex lock;bool registered;HalXrNvConfig cfg;Frame pending[MAX_PENDING],build;unsigned pending_head,pending_count,video_frames;size_t pending_bytes;HalXrNvStats stats;WHBGfxShaderGroup four_shader[NV2A_GSH_COUNT];bool four_loaded[NV2A_GSH_COUNT];const struct nv2a_pb_backend *previous;} a;
+extern void xr_profile_flip(uint64_t *,uint64_t *,uint64_t *) __attribute__((weak));
+extern void xr_profile_present(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,const uint64_t *) __attribute__((weak));
+typedef struct {uint32_t offset,format,w,h;} ProbeKey;
+static struct {ProbeKey seen[10];unsigned probes;OSMutex lock;bool registered;HalXrNvConfig cfg;Frame pending[MAX_PENDING],build;unsigned pending_head,pending_count,video_frames;size_t pending_bytes;HalXrNvStats stats;WHBGfxShaderGroup four_shader[NV2A_GSH_COUNT];bool four_loaded[NV2A_GSH_COUNT];const struct nv2a_pb_backend *previous;} a;
 static void free_cmd(Cmd *c){if(c){for(unsigned i=0;i<6;i++)free_cmd(c->extra[i]);free(c->vertices);free(c->indices);free(c->rt_initial);if(!c->shared_tex)free(c->tex);free(c);}}
 static void free_frame(Frame *f){Cmd *c=f->head;while(c){Cmd *next=c->next;free_cmd(c);c=next;}memset(f,0,sizeof *f);}
 enum {REJECT_BUDGET=1,REJECT_DRAW_STATE,REJECT_COMBINER,REJECT_SHADER,REJECT_CLIP,REJECT_ALLOC,REJECT_VERTEX,REJECT_TEXTURE,REJECT_CLEAR};
@@ -634,7 +635,7 @@ static void queue_clear(bool depth,uint32_t mask){
 static void on_clear(uint32_t p){if(p&0xf0)queue_clear(false,p&0xf0);}
 static void on_zclear(uint32_t p){if(p&2){reject(REJECT_CLEAR,p);return;}if(p&1)queue_clear(true,0);}
 static void on_flip(uint32_t surface,uint32_t pitch){
-    (void)pitch;OSLockMutex(&a.lock);
+    (void)pitch;uint64_t queued=OSGetSystemTime();OSLockMutex(&a.lock);
     /* The presenter can reclaim pending bytes while the producer sleeps.
      * Bound the wait if scanout stalls, and never wait on the GX2 owner. */
     if(!a.build.bad&&a.build.head&&!hal_gx2_owner()&&
@@ -651,7 +652,8 @@ static void on_flip(uint32_t surface,uint32_t pitch){
         a.stats.dropped++;if(!a.build.bad)a.stats.queue_overflow++;free_frame(&a.build);
     }else if(a.build.head){
         a.build.surface=surface;unsigned tail=(a.pending_head+a.pending_count)%MAX_PENDING;
-        if(xr_profile_flip)xr_profile_flip(&a.build.guest_ticks,&a.build.dma_ticks);
+        a.build.phases[2]=OSGetSystemTime()-queued;
+        if(xr_profile_flip)xr_profile_flip(&a.build.guest_ticks,&a.build.dma_ticks,a.build.phases);
         a.pending[tail]=a.build;a.pending_bytes+=a.build.bytes;a.pending_count++;
         if(a.pending_count>a.stats.queue_peak)a.stats.queue_peak=a.pending_count;
         a.stats.queue_depth=a.pending_count;memset(&a.build,0,sizeof a.build);a.stats.frames++;
@@ -711,6 +713,34 @@ static void opaque_view(HalGX2Texture *view){
     view->texture.compMap=GX2_COMP_MAP(0,1,2,5);
     GX2InitTextureRegs(&view->texture);
 }
+extern void xr_telemetry_note(const char *,...) __attribute__((weak));
+/* Base level is linear here. Decode BC endpoints for diagnostics only. */
+static void probe_texture(const Cmd *c,const GX2Surface *s){
+    if(!a.cfg.probe_frames||a.probes>=10||!xr_telemetry_note)return;
+    ProbeKey k={c->texture_offset,c->texture_guest_format,s->width,s->height};
+    for(unsigned i=0;i<a.probes;i++)if(!memcmp(&k,&a.seen[i],sizeof k))return;
+    a.seen[a.probes++]=k;
+    uint64_t sum[3]={0};
+    const uint8_t *base=s->image;
+    bool bc1=s->format==GX2_SURFACE_FORMAT_UNORM_BC1;
+    for(unsigned y=0;y<k.h;y++)for(unsigned x=0;x<k.w;x++){
+        if(s->format==GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8){
+            const uint8_t *p=base+4*(y*s->pitch+x);
+            for(unsigned j=0;j<3;j++)sum[j]+=p[j];
+        }else{
+            const uint8_t *p=base+((y/4)*s->pitch+x/4)*(bc1?8:16)+(bc1?0:8);
+            unsigned u=p[0]+256u*p[1],v=p[2]+256u*p[3],i=(p[4+y%4]>>(2*(x%4)))&3;
+            for(unsigned j=0;j<3;j++){
+                unsigned sh=j==0?11:j==1?5:0,m=j==1?63:31;
+                unsigned l=((u>>sh)&m)*255/m,r=((v>>sh)&m)*255/m;
+                sum[j]+=i==0?l:i==1?r:bc1&&u<=v?(i==2?(l+r)/2:0):i==2?(2*l+r)/3:(l+2*r)/3;
+            }
+        }
+    }
+    unsigned n=k.w*k.h;
+    xr_telemetry_note("telemetry=texture_rgb offset=%08x format=%02x width=%u height=%u r=%u g=%u b=%u",
+        k.offset,k.format,k.w,k.h,(unsigned)(sum[0]/n),(unsigned)(sum[1]/n),(unsigned)(sum[2]/n));
+}
 static HalGX2Texture *draw_texture(DrawTexture *slots,unsigned *next,uint32_t *pinned,const Cmd *c,unsigned *hits,unsigned *uploads,unsigned *refreshes){
     uint32_t hash=texture_fingerprint(&c->mip.image);bool changed=false;
     for(unsigned i=0;i<DRAW_TEXTURE_SLOTS;i++){DrawTexture *s=&slots[i];
@@ -751,6 +781,7 @@ static HalGX2Texture *draw_texture(DrawTexture *slots,unsigned *next,uint32_t *p
         float lo=fminf(hi,(float)((c->mip_control>>18)&0xfff)/256.f);
         GX2InitSamplerLOD(&s->texture.sampler,lo,hi,nv2a_tex_lod_bias(f));
     }else if(!hal_gx2_texture_create_mips(&s->texture,&c->mip,1,c->filtered))return NULL;
+    probe_texture(c,&s->texture.texture.surface);
     hal_kelvin_xy_filter(&s->texture.sampler,c->mip_filter);
     if(c->texture_guest_format==7||c->texture_guest_format==0x1e)opaque_view(&s->texture);
     GX2InitSamplerBorderType(&s->texture.sampler,c->border);
@@ -987,5 +1018,5 @@ bool hal_xr_nv2a_present(HalFramePlan plan,HalDrawView extra,HalDrawOverlay ov,v
     bool video=p.frame.video;
     if(!p.errors&&xr_profile_present)
         xr_profile_present(p.frame.guest_ticks,p.frame.dma_ticks,p.frame.decode_ticks,
-                           OSGetSystemTime()-begin,p.bind_ticks);
+                           OSGetSystemTime()-begin,p.bind_ticks,p.frame.phases);
     free_frame(&p.frame);OSLockMutex(&a.lock);a.stats.render_errors+=p.errors;if(!p.errors){a.stats.draws_presented+=p.draws;a.stats.offscreen_passes+=p.offscreen_passes;a.stats.offscreen_samples+=p.offscreen_samples;a.stats.four_presented+=p.four;a.stats.yuv_draws_presented+=p.yuv_draws;if(video)a.video_frames++;}OSUnlockMutex(&a.lock);return !p.errors;}
