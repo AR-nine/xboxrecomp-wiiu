@@ -594,7 +594,7 @@ static bool emit(const Subchannel *s){
 }
 static bool add_index(uint32_t i){if(!g.prim||i>65535||g.idx_count>=NV_MAX_INDICES)return false;g.idx[g.idx_count++]=(uint16_t)i;return true;}
 /* SET_VERTEX_DATA* current values; byte order and signed short conversion
- * follow the upstream vsh_inline_attr implementation. Not immediate draws. */
+ * follow the upstream vsh_inline_attr implementation. */
 static bool inline_attr(uint32_t m,uint32_t p){
     unsigned a,k;float *d;
     if(m>=0x1880&&m<0x1900){a=(m-0x1880)/8;k=((m-0x1880)%8)/4;d=v.inl[a];d[k]=as_float(p);d[2]=0;d[3]=1;}
@@ -605,10 +605,40 @@ static bool inline_attr(uint32_t m,uint32_t p){
     else return false;
     inline_attr_mask|=1u<<a;return true;
 }
+/* Commit current attributes only on the last component of position.
+ * Use the existing bounded inline storage and restore array descriptors
+ * after END so following indexed draws keep their original layout. */
+static bool immediate;
+static bool immediate_attr(uint32_t m,uint32_t p){
+    if(m<0x1880){
+        bool three=m<=0x1508;
+        v.inl[0][(m-(three?0x1500:0x1518))/4]=as_float(p);
+        if(three)v.inl[0][3]=1;
+    }else if(!inline_attr(m,p))return false;
+    if(m!=0x1508&&m!=0x1524&&m!=0x1884&&m!=0x1900&&m!=0x1940&&m!=0x1984&&m!=0x1a0c)return true;
+    if(g.idx_count||(!immediate&&g.inline_count)||g.inline_count>NV_MAX_INLINE-64)return false;
+    immediate=true;
+    for(unsigned i=0;i<16;i++)for(unsigned k=0;k<4;k++)
+        g.inline_buf[g.inline_count++]=as_word(v.inl[i][k]);
+    return true;
+}
+static bool finish_primitive(const Subchannel *s){
+    VertexAttr saved[16];
+    if(immediate){
+        memcpy(saved,g.attr,sizeof saved);
+        for(unsigned i=0;i<16;i++)g.attr[i]=(VertexAttr){i*16,2,4,256};
+    }
+    bool ok=render_state_supported(s)&&emit(s);
+    if(immediate)memcpy(g.attr,saved,sizeof saved);
+    return ok;
+}
 static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
     if(m>=0x1720&&m<0x1760){if(g.prim||!addr(p))return false;g.attr[(m-0x1720)/4].offset=p;return true;}
     if(m>=0x1760&&m<0x17a0){if(g.prim)return false;VertexAttr *a=&g.attr[(m-0x1760)/4];a->type=p&15;a->size=(p>>4)&15;a->stride=(p>>8)&255;return !a->size||attr_bytes(*a);}
     if(m>=0x680&&m<0x6c0){if(g.prim)return false;unsigned i=(m-0x680)/4;float f=as_float(p);if(!isfinite(f))return false;matrix[i/4][i%4]=f;matrix_mask|=1u<<i;return xf_context(m,p);}
+    if(g.prim&&((m>=0x1880&&m<0x1b00)||(m>=0x1500&&m<=0x1508)||(m>=0x1518&&m<=0x1524)))
+        return immediate_attr(m,p);
+    if(g.prim&&immediate&&m!=0x17fc)return false;
     if(g.prim&&m!=0x17fc&&m!=0x1810&&m!=0x1818&&m!=0x1800&&m!=0x1808)return false;
     /* 32 rows of the polygon stipple bitmap are inert when stipple is
      * disabled. Only the enable state gates this non-stipple renderer. */
@@ -723,9 +753,9 @@ static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
         if(backend->on_zclear)backend->on_zclear(p&~2u);
         if(backend->on_clear)backend->on_clear(p);
         return true;
-    case 0x17fc:if(p){if(g.prim||(p!=NV_PRIM_LINES&&p!=NV_PRIM_TRIANGLES&&p!=NV_PRIM_TRIANGLE_STRIP&&p!=7&&p!=8))return false;g.prim=p;g.idx_count=g.inline_count=0;return true;}
+    case 0x17fc:if(p){if(g.prim||(p!=NV_PRIM_LINES&&p!=NV_PRIM_TRIANGLES&&p!=NV_PRIM_TRIANGLE_STRIP&&p!=7&&p!=8))return false;immediate=false;g.prim=p;g.idx_count=g.inline_count=0;return true;}
         if(!g.prim)return true;
-        if(!render_state_supported(s)||!emit(s)){
+        if(!finish_primitive(s)){
             return false;
         }
         g.prim=g.idx_count=g.inline_count=0;return true;

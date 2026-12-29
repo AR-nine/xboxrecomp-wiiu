@@ -11,7 +11,7 @@ typedef struct {
     bool probe_frames; /* diagnostic readback, up to four draws */
     const WHBGfxShaderGroup *shader; /* borrowed, owner thread */
 } HalXrNvConfig;
-typedef struct {uint32_t accepted,rejected,frames,dropped,render_errors,draws_presented,first_reject,last_reject,reject_detail,rc_words[6],probe_attempts,probe_ok,queue_depth,queue_peak,queue_overflow,yuv_draws_presented,linear_samples,linear_zero_alpha,linear_nonblack,linear_format,linear_opaque,texture_hits,texture_uploads,texture_refreshes,texture_snapshot_hits,texture_fail_reason,texture_fail_format,texture_fail_width,texture_fail_height,texture_fail_offset,texture_fail_frame_bytes,offscreen_passes,offscreen_samples,four_submitted,four_presented,alias_reason,alias_addr,alias_width,alias_height,alias_pitch,alias_format,alias_byte;HalGX2Probe probe;} HalXrNvStats;
+typedef struct {uint32_t accepted,rejected,frames,dropped,render_errors,draws_presented,first_reject,last_reject,reject_detail,rc_words[15],probe_attempts,probe_ok,queue_depth,queue_peak,queue_overflow,yuv_draws_presented,linear_samples,linear_zero_alpha,linear_nonblack,linear_format,linear_opaque,texture_hits,texture_uploads,texture_refreshes,texture_snapshot_hits,texture_fail_reason,texture_fail_format,texture_fail_width,texture_fail_height,texture_fail_offset,texture_fail_frame_bytes,offscreen_passes,offscreen_samples,four_submitted,four_presented,alias_reason,alias_addr,alias_width,alias_height,alias_pitch,alias_format,alias_byte;HalGX2Probe probe;} HalXrNvStats;
 /* Start/stop only with executor stopped. Pump on GX2 owner thread. */
 bool hal_xr_shader_load(WHBGfxShaderGroup *out);
 bool hal_xr_four_shader_load(WHBGfxShaderGroup *out,unsigned variant);

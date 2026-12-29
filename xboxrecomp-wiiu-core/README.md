@@ -1788,3 +1788,7 @@ A tightly pitched 640x480 guest display keeps its native dimensions with a 1280x
 ### Dual-stage texture mix
 
 The 640×480 → 320×240 RGB565 → display regression includes both guest pages, clipped clears, feedback and a two-UV swizzled RGBA/BC3 mesh pass. The dual shader uses a separate structural key (project2D × 2, spare1 modulation, spare0 mix) and dynamic factors. Its draws do not increment the four-texture counters. Regenerate with generate_combiner.py and kelvin_dual.json using the shared kelvin_four.vert. Cemu passed 8215 checks across 11 suites. In run 100 before this dual-stage addition, 68/68 four-texture draws completed, with 34 offscreen passes and zero dropped frames.
+
+### Immediate mesh input
+
+During BEGIN/END, SET_VERTEX_DATA updates current attributes. Completing position captures all 16 inputs in bounded inline storage for the existing vertex program. END restores the original array descriptors. Mixed immediate/array batches remain unsupported. The connected test emits distinct UVs with 0x18c8 and SET_VERTEX4F before resuming indexed draws. The GX2 rejection report now includes both combiner stages, texture program, mask and blend/test enables.
