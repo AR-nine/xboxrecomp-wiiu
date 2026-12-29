@@ -2,6 +2,8 @@
 #include "hal/pvideo.h"
 #include "nv2a_pb_state.h"
 #include "nv2a_combiner.h"
+#include "nv2a_wiiu_combiner_variant.h"
+extern int nv2a_pb_dither_enabled(void);
 #include "nv2a_backend_common.h"
 #include <coreinit/mutex.h>
 #include <gx2/event.h>
@@ -11,10 +13,10 @@
 /* All pushbuffer data is copied on the ack thread. Only the presenter calls GX2. */
 enum { BUDGET=16*1024*1024, MAX_COMMANDS=1024, MAX_PENDING=64, QUEUE_BUDGET=64*1024*1024 };
 typedef enum { COLOR, DEPTH, DRAW } Kind;
-typedef struct Cmd {struct Cmd *next;Kind kind;uint32_t surface,target_w,target_h,target_pitch,target_format,target_zeta;struct Cmd *rt_owner,*rt_source;uint8_t *rt_initial;bool rt_needed;float rgba[4],depth;HalNvDrawState state;uint8_t *vertices,*indices,*tex;uint32_t vc,ic,texture_offset,texture_guest_format,texture_fail;HalTexMipLevel mip;unsigned mip_count;size_t texture_bytes;uint32_t mip_filter,mip_control;bool filtered,guest_draw,yuv,shared_tex,force_alpha;GX2TexClampMode clamp_u,clamp_v;} Cmd;
+typedef struct Cmd {struct Cmd *next;Kind kind;uint32_t surface,target_w,target_h,target_pitch,target_format,target_zeta;struct Cmd *rt_owner,*rt_source,*extra[3];bool four;float factors[19][4];uint8_t *rt_initial;bool rt_needed;float rgba[4],depth;HalNvDrawState state;uint8_t *vertices,*indices,*tex;uint32_t vc,ic,texture_offset,texture_guest_format,texture_fail;HalTexMipLevel mip;unsigned mip_count;size_t texture_bytes;uint32_t mip_filter,mip_control;bool filtered,guest_draw,yuv,shared_tex,force_alpha;GX2TexClampMode clamp_u,clamp_v;} Cmd;
 typedef struct {Cmd *head,*tail;size_t bytes;unsigned count;bool bad,video;uint32_t surface;} Frame;
-static struct {OSMutex lock;bool registered;HalXrNvConfig cfg;Frame pending[MAX_PENDING],build;unsigned pending_head,pending_count,video_frames;size_t pending_bytes;HalXrNvStats stats;const struct nv2a_pb_backend *previous;} a;
-static void free_cmd(Cmd *c){if(c){free(c->vertices);free(c->indices);free(c->rt_initial);if(!c->shared_tex)free(c->tex);free(c);}}
+static struct {OSMutex lock;bool registered;HalXrNvConfig cfg;Frame pending[MAX_PENDING],build;unsigned pending_head,pending_count,video_frames;size_t pending_bytes;HalXrNvStats stats;WHBGfxShaderGroup four_shader;bool four_loaded;const struct nv2a_pb_backend *previous;} a;
+static void free_cmd(Cmd *c){if(c){for(unsigned i=0;i<3;i++)free_cmd(c->extra[i]);free(c->vertices);free(c->indices);free(c->rt_initial);if(!c->shared_tex)free(c->tex);free(c);}}
 static void free_frame(Frame *f){Cmd *c=f->head;while(c){Cmd *next=c->next;free_cmd(c);c=next;}memset(f,0,sizeof *f);}
 enum {REJECT_BUDGET=1,REJECT_DRAW_STATE,REJECT_COMBINER,REJECT_SHADER,REJECT_CLIP,REJECT_ALLOC,REJECT_VERTEX,REJECT_TEXTURE,REJECT_CLEAR};
 static void reject(unsigned reason,uint32_t detail){
@@ -136,13 +138,12 @@ static bool texture_target(const Cmd *c,const Texture *t,Cmd **out){
     }
     *out=p;return true;
 }
-static bool texture(Cmd *c,const Texture *t,bool opaque){
+static bool texture(Cmd *c,const Texture *t,bool opaque,const uint32_t *regs){
     c->texture_offset=t->offset;c->texture_guest_format=t->color;c->texture_fail=1;
     HalTexFormat fmt;bool morton=false;switch(t->color){case 0x06:case 0x0b:fmt=HAL_TEX_BGRA8;morton=true;break;case 0x12:case 0x1e:fmt=HAL_TEX_BGRA8;break;case 0x0c:fmt=HAL_TEX_BC1;break;case 0x0e:fmt=HAL_TEX_BC2;break;case 0x0f:fmt=HAL_TEX_BC3;break;case 0x24:case 0x25:fmt=HAL_TEX_RGBA8;c->yuv=true;break;default:if(!packed_font(t->color))return false;fmt=HAL_TEX_RGBA8;morton=nv2a_tex_size_from_format(t->color)!=0;break;}
     /* For single-level textures, a mip MIN filter
      * clamps both selections to level zero; preserve within-level filtering. */
     HalTexLayout lay;if(t->face_stride||!clamp_mode(t->addr_u,&c->clamp_u)||!clamp_mode(t->addr_v,&c->clamp_v)||nv2a_tex_signed_mask(t->filter)||!hal_tex_layout(fmt,t->width,t->height,&lay))return false;
-    const uint32_t *regs=nv2a_pb_tex_regs();
     unsigned levels=(regs[1]>>16)&15;
     if(levels<=1){
         Cmd *p=NULL;if(!texture_target(c,t,&p)){c->texture_fail=5;return false;}
@@ -257,17 +258,23 @@ static void on_draw(const struct nv2a_pb_draw *d){
     if(!d||!d->attr||!d->idx||!d->idx_count||d->idx_count>NV_MAX_INDICES||d->program||d->attr[0].type!=2||d->attr[0].size<2||
        (d->prim!=NV_PRIM_LINES&&d->prim!=NV_PRIM_TRIANGLES&&d->prim!=NV_PRIM_TRIANGLE_STRIP)||v->stencil_enable||v->fog_enable||v->poly_offset||
        (g->blend_enable&&!hal_nv2a_blend_decode(g->blend_sfactor,g->blend_dfactor,g->blend_equation,g->blend_color,&blend))){reject(REJECT_DRAW_STATE,0);return;}
-    Rc rc=classify(v,g->tex.valid);if(rc==RC_UNKNOWN||(rc!=RC_COLOR&&(!g->tex.valid||!d->attr[9].size))){OSLockMutex(&a.lock);a.stats.rc_words[0]=v->rc_fcw0;a.stats.rc_words[1]=v->rc_fcw1;a.stats.rc_words[2]=v->rc_cicw[0];a.stats.rc_words[3]=v->rc_aicw[0];a.stats.rc_words[4]=v->rc_cocw[0];a.stats.rc_words[5]=v->rc_aocw[0];OSUnlockMutex(&a.lock);reject(REJECT_COMBINER,v->rc_ctl);return;}
-    if(v->shader_set&&(v->shader_prog&~31u)){reject(REJECT_SHADER,v->shader_prog);return;}
-    if(rc!=RC_COLOR&&v->shader_set&&(v->shader_prog&31u)!=1){reject(REJECT_SHADER,v->shader_prog);return;}
+    bool four=nv2a_wiiu_four_variant(v)&&a.four_loaded;
+    Rc rc=four?RC_MODULATE:classify(v,g->tex.valid);if(rc==RC_UNKNOWN||(rc!=RC_COLOR&&(!g->tex.valid||!d->attr[9].size))){OSLockMutex(&a.lock);a.stats.rc_words[0]=v->rc_fcw0;a.stats.rc_words[1]=v->rc_fcw1;a.stats.rc_words[2]=v->rc_cicw[0];a.stats.rc_words[3]=v->rc_aicw[0];a.stats.rc_words[4]=v->rc_cocw[0];a.stats.rc_words[5]=v->rc_aocw[0];OSUnlockMutex(&a.lock);reject(REJECT_COMBINER,v->rc_ctl);return;}
+    if(!four&&v->shader_set&&(v->shader_prog&~31u)){reject(REJECT_SHADER,v->shader_prog);return;}
+    if(!four&&rc!=RC_COLOR&&v->shader_set&&(v->shader_prog&31u)!=1){reject(REJECT_SHADER,v->shader_prog);return;}
     if(!g->clip_w||!g->clip_h||g->clip_x>a.cfg.width||g->clip_w>a.cfg.width-g->clip_x||g->clip_y>a.cfg.height||g->clip_h>a.cfg.height-g->clip_y){reject(REJECT_CLIP,g->clip_h);return;}
+    Texture stages[4]={g->tex};
+    const uint32_t *regs=nv2a_pb_tex_regs();
+    if(four)for(unsigned i=0;i<4;i++){
+        if(!nv2a_wiiu_four_texture(regs+16*i,&stages[i])||!d->attr[9+i].size){reject(REJECT_TEXTURE,i);return;}
+    }
     unsigned lo=65535,hi=0;for(unsigned i=0;i<d->idx_count;i++){unsigned x=d->idx[i];if(x<lo)lo=x;if(x>hi)hi=x;}
-    Cmd *c=calloc(1,sizeof *c);if(!c){reject(REJECT_ALLOC,0);return;}c->kind=DRAW;c->guest_draw=true;c->surface=g->color_offset;capture_target(c,g,v);c->vc=hi-lo+1;c->ic=d->idx_count;
-    size_t bytes=(size_t)c->vc*40+(size_t)c->ic*2;if(bytes>BUDGET-a.build.bytes)goto fail;
-    c->vertices=malloc((size_t)c->vc*40);c->indices=malloc((size_t)c->ic*2);if(!c->vertices||!c->indices)goto fail;
+    Cmd *c=calloc(1,sizeof *c);if(!c){reject(REJECT_ALLOC,0);return;}c->kind=DRAW;c->guest_draw=true;c->four=four;c->surface=g->color_offset;capture_target(c,g,v);c->vc=hi-lo+1;c->ic=d->idx_count;
+    unsigned stride=four?80:40;size_t bytes=(size_t)c->vc*stride+(size_t)c->ic*2;if(bytes>BUDGET-a.build.bytes)goto fail;
+    c->vertices=malloc((size_t)c->vc*stride);c->indices=malloc((size_t)c->ic*2);if(!c->vertices||!c->indices)goto fail;
     /* Decode only indexed vertices, including sparse buffers. Position 0 is
      * already screen-space; reconstruct clip w from D3D RHW when present. */
-    memset(c->vertices,0,(size_t)c->vc*40);
+    memset(c->vertices,0,(size_t)c->vc*stride);
     uint8_t *seen=calloc(c->vc,1);if(!seen)goto fail;
     for(unsigned i=0;i<c->ic;i++){unsigned j=d->idx[i]-lo;c->indices[2*i]=(uint8_t)j;c->indices[2*i+1]=(uint8_t)(j>>8);if(seen[j])continue;seen[j]=1;
         float p[4],uv[4],col[4]={1,1,1,1};if(!attr(d,0,j+lo,p)||!attr(d,9,j+lo,uv)||(d->attr[3].size&&!attr(d,3,j+lo,col))){free(seen);goto fail;}
@@ -280,10 +287,35 @@ static void on_draw(const struct nv2a_pb_draw *d){
         if(rc!=RC_COLOR&&(g->tex.color==0x24||g->tex.color==0x25||g->tex.color==0x12||g->tex.color==0x1e||(packed_font(g->tex.color)&&!nv2a_tex_size_from_format(g->tex.color)))){
             uv[0]/=g->tex.width;uv[1]/=g->tex.height;
         }
-        float q[10]={(2*p[0]/c->target_w-1)*w,(1-2*p[1]/c->target_h)*w,z*w,w,uv[0],uv[1],col[0],col[1],col[2],col[3]};
-        for(unsigned k=0;k<10;k++){if(!isfinite(q[k])){free(seen);goto fail;}putf(c->vertices+(size_t)j*40+k*4,q[k]);}
+        float q[20]={(2*p[0]/c->target_w-1)*w,(1-2*p[1]/c->target_h)*w,z*w,w,uv[0],uv[1],col[0],col[1],col[2],col[3]};
+        if(four){
+            q[4]=uv[0];q[5]=uv[1]; /* stage zero normalized above */
+            for(unsigned t=1;t<4;t++){
+                float u[4];if(!attr(d,9+t,j+lo,u)){free(seen);goto fail;}
+                q[8+2*t]=u[0]/stages[t].width;q[9+2*t]=u[1]/stages[t].height;
+            }
+            if(d->attr[4].size&&!attr(d,4,j+lo,q+16)){free(seen);goto fail;}
+        }
+        for(unsigned k=0;k<stride/4;k++){if(!isfinite(q[k])){free(seen);goto fail;}putf(c->vertices+(size_t)j*stride+k*4,q[k]);}
     }free(seen);
-    if(rc!=RC_COLOR){if(!texture(c,&g->tex,!g->blend_enable&&!v->atest_enable&&(g->color_keep&0xff000000u)==0xff000000u)){OSLockMutex(&a.lock);a.stats.texture_fail_reason=c->texture_fail;a.stats.texture_fail_format=g->tex.color;a.stats.texture_fail_width=g->tex.width;a.stats.texture_fail_height=g->tex.height;a.stats.texture_fail_offset=g->tex.offset;a.stats.texture_fail_frame_bytes=a.build.bytes;OSUnlockMutex(&a.lock);free_cmd(c);reject(REJECT_TEXTURE,g->tex.filter);return;}if(!c->shared_tex)bytes+=c->texture_bytes?c->texture_bytes:c->mip.image.length;}
+    if(rc!=RC_COLOR){if(!texture(c,&stages[0],!four&&!g->blend_enable&&!v->atest_enable&&(g->color_keep&0xff000000u)==0xff000000u,regs)){OSLockMutex(&a.lock);a.stats.texture_fail_reason=c->texture_fail;a.stats.texture_fail_format=g->tex.color;a.stats.texture_fail_width=g->tex.width;a.stats.texture_fail_height=g->tex.height;a.stats.texture_fail_offset=g->tex.offset;a.stats.texture_fail_frame_bytes=a.build.bytes;OSUnlockMutex(&a.lock);free_cmd(c);reject(REJECT_TEXTURE,g->tex.filter);return;}if(!c->shared_tex)bytes+=c->texture_bytes?c->texture_bytes:c->mip.image.length;}
+    if(four){
+        for(unsigned t=1;t<4;t++){
+            Cmd *x=calloc(1,sizeof *x);if(!x)goto fail;c->extra[t-1]=x;
+            x->surface=c->surface;x->target_pitch=c->target_pitch;x->target_h=c->target_h;
+            Cmd *same=NULL;
+            for(unsigned k=0;k<t;k++)if(!memcmp(&stages[k],&stages[t],sizeof(Texture))&&
+               regs[k*16+3]==regs[t*16+3]){same=k?c->extra[k-1]:c;break;}
+            if(same){x->tex=same->tex;x->mip=same->mip;x->shared_tex=true;x->rt_source=same->rt_source;
+                x->filtered=same->filtered;x->clamp_u=same->clamp_u;x->clamp_v=same->clamp_v;
+                x->texture_offset=same->texture_offset;x->texture_guest_format=same->texture_guest_format;
+            }else if(!texture(x,&stages[t],false,regs+16*t)){free_cmd(c);reject(REJECT_TEXTURE,t);return;}
+            if(!x->shared_tex)bytes+=x->texture_bytes?x->texture_bytes:x->mip.image.length;
+        }
+        for(unsigned i=0;i<8;i++){nv2a_rc_unpack(v->rc_f0[i],c->factors[2*i]);nv2a_rc_unpack(v->rc_f1[i],c->factors[2*i+1]);}
+        nv2a_rc_unpack(v->rc_sf[0],c->factors[16]);nv2a_rc_unpack(v->rc_sf[1],c->factors[17]);
+        c->factors[18][0]=(g->format&15)==3&&nv2a_pb_dither_enabled()?1.f:0.f;
+    }
     c->state=(HalNvDrawState){.guest_clip=true,.clip_x=g->clip_x,.clip_y=g->clip_y,.clip_w=g->clip_w,.clip_h=g->clip_h,.source_w=c->target_w,.source_h=c->target_h,.color_keep=g->color_keep,.depth_test=v->depth_enable,.depth_write=v->depth_mask,.blend=g->blend_enable,.guest_blend=true,.blend_state=blend,.alpha_test=v->atest_enable,
       .depth_compare=(GX2CompareFunction)(v->depth_func>=0x200&&v->depth_func<=0x207?v->depth_func-0x200:7),.alpha_compare=(GX2CompareFunction)(v->atest_func>=0x200&&v->atest_func<=0x207?v->atest_func-0x200:7),.alpha_ref=(v->atest_ref&255)/255.f,.primitive=d->prim==NV_PRIM_LINES?HAL_NV_LINES:d->prim==NV_PRIM_TRIANGLES?HAL_NV_TRIANGLES:HAL_NV_TRIANGLE_STRIP};
     /* NV097 winding is screen-space (Y down), as is GX2's front-face
@@ -386,8 +418,8 @@ bool hal_xr_pvideo_submit(void *unused,uint8_t *rgba,unsigned w,unsigned h,unsig
 }
 unsigned hal_xr_pvideo_frames(void){if(!a.registered)return 0;OSLockMutex(&a.lock);unsigned n=a.video_frames;OSUnlockMutex(&a.lock);return n;}
 static const struct nv2a_pb_backend backend={.on_clear=on_clear,.on_zclear=on_zclear,.on_draw=on_draw,.on_flip=on_flip};
-bool hal_xr_nv2a_register(const HalXrNvConfig *cfg){if(a.registered||!cfg||!cfg->read||!cfg->shader||!cfg->width||!cfg->height)return false;memset(&a,0,sizeof a);OSInitMutex(&a.lock);a.cfg=*cfg;a.previous=nv2a_pb_get_backend();a.registered=true;nv2a_pb_set_backend(&backend);return true;}
-void hal_xr_nv2a_unregister(void){if(!a.registered)return;nv2a_pb_set_backend(a.previous);for(unsigned i=0;i<MAX_PENDING;i++)free_frame(&a.pending[i]);free_frame(&a.build);a.registered=false;}
+bool hal_xr_nv2a_register(const HalXrNvConfig *cfg){if(a.registered||!cfg||!cfg->read||!cfg->shader||!cfg->width||!cfg->height)return false;memset(&a,0,sizeof a);OSInitMutex(&a.lock);a.cfg=*cfg;a.four_loaded=hal_xr_four_shader_load(&a.four_shader);a.previous=nv2a_pb_get_backend();a.registered=true;nv2a_pb_set_backend(&backend);return true;}
+void hal_xr_nv2a_unregister(void){if(!a.registered)return;nv2a_pb_set_backend(a.previous);for(unsigned i=0;i<MAX_PENDING;i++)free_frame(&a.pending[i]);free_frame(&a.build);if(a.four_loaded)hal_xr_shader_free(&a.four_shader);a.registered=false;}
 HalXrNvStats hal_xr_nv2a_stats(void){if(!a.registered)return (HalXrNvStats){0};OSLockMutex(&a.lock);HalXrNvStats r=a.stats;OSUnlockMutex(&a.lock);return r;}
 typedef struct {Frame frame;HalDrawView extra;HalDrawOverlay overlay;void *context;unsigned errors,draws,yuv_draws,offscreen_passes,offscreen_samples;} Present;
 enum { DRAW_TEXTURE_SLOTS=16 };
@@ -456,18 +488,33 @@ static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIM
             active=dest;
         }
         if(c->kind!=DRAW){hal_nv2a_clear(view,c->kind==COLOR,c->kind==DEPTH,c->rgba,c->depth);if(dest)p->offscreen_passes++;continue;}
-        HalNvMesh mesh={0};bool ok=hal_nv2a_mesh_upload(&mesh,c->vertices,(size_t)c->vc*40,c->vc,c->indices,(size_t)c->ic*2,c->ic,2);
-        HalGX2Texture borrowed={0};
+        HalNvMesh mesh={0};bool ok=c->four?hal_nv2a_mesh_upload_extended(&mesh,c->vertices,(size_t)c->vc*80,c->vc,c->indices,(size_t)c->ic*2,c->ic,2):hal_nv2a_mesh_upload(&mesh,c->vertices,(size_t)c->vc*40,c->vc,c->indices,(size_t)c->ic*2,c->ic,2);
+        HalGX2Texture borrowed={0};DrawTexture separate[DRAW_TEXTURE_SLOTS]={0};unsigned local_next=0;
+        DrawTexture *use_slots=c->four?separate:slots;unsigned *use_next=c->four?&local_next:&next;
         if(c->rt_source){
             unsigned i;for(i=0;i<RT_SLOTS&&rt[i].owner!=c->rt_source;i++){}
             if(i==RT_SLOTS||!hal_gx2_offscreen_texture(&rt[i].target,&borrowed,c->filtered))ok=false;
             else{GX2InitSamplerClamping(&borrowed.sampler,c->clamp_u,c->clamp_v,GX2_TEX_CLAMP_MODE_CLAMP);p->offscreen_samples++;}
             c->state.texture=&borrowed;
-        }else c->state.texture=c->tex?draw_texture(slots,&next,c,&hits,&uploads,&refreshes):&white_tex;
+        }else c->state.texture=c->tex?draw_texture(use_slots,use_next,c,&hits,&uploads,&refreshes):&white_tex;
         if(!c->state.texture)ok=false;
-        if(ok)ok=hal_nv2a_draw(&mesh,a.cfg.shader,&c->state,m);
+        HalGX2Texture more[3]={0};
+        if(c->four){
+            for(unsigned t=0;t<3;t++){
+                Cmd *x=c->extra[t];if(!x){ok=false;break;}
+                if(x->rt_source){
+                    unsigned i;for(i=0;i<RT_SLOTS&&rt[i].owner!=x->rt_source;i++){}
+                    if(i==RT_SLOTS||!hal_gx2_offscreen_texture(&rt[i].target,&more[t],x->filtered)){ok=false;break;}
+                    GX2InitSamplerClamping(&more[t].sampler,x->clamp_u,x->clamp_v,GX2_TEX_CLAMP_MODE_CLAMP);
+                    c->state.extra_texture[t]=&more[t];p->offscreen_samples++;
+                }else c->state.extra_texture[t]=x->tex?draw_texture(use_slots,use_next,x,&hits,&uploads,&refreshes):NULL;
+                if(!c->state.extra_texture[t])ok=false;
+            }
+            c->state.combiner_factors=&c->factors[0][0];
+        }
+        if(ok)ok=hal_nv2a_draw(&mesh,c->four?&a.four_shader:a.cfg.shader,&c->state,m);
         if(!ok)p->errors++;else if(dest)p->offscreen_passes++;else if(c->guest_draw){p->draws++;if(c->yuv)p->yuv_draws++;}
-        hal_nv2a_mesh_destroy(&mesh);
+        hal_nv2a_mesh_destroy(&mesh);if(c->four)for(unsigned i=0;i<DRAW_TEXTURE_SLOTS;i++)hal_gx2_texture_destroy(&separate[i].texture);
     }
     if(active&&!hal_gx2_offscreen_restore())p->errors++;
     for(unsigned i=0;i<RT_SLOTS;i++)hal_gx2_offscreen_destroy(&rt[i].target);

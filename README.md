@@ -1076,3 +1076,25 @@ format must match; known mismatches are rejected. The 320x240 RGB565 clear,
 draw and sample contract uses pitch 640 (0x280); it checks submission and pass
 counts, not framebuffer pixels. Cemu 2.6 regression 94: 8157/8157 checks,
 11/11 suites, no unexpected Cemu errors. Multi-stage combiners are still gated.
+
+Game run 94 (146.117 s): 434 frames, 7619 draws presented, 1,948,743 accepted
+methods, 895 completed PBs, one rejected END; no GX2 errors. The four-stage
+pass was still gated at that point; RTT counters remained zero.
+
+### Four independent 2D textures and first compiled RC variant
+
+The offline GLSL generator implements the upstream combiner register math
+with simultaneous stage inputs, RGB/alpha outputs, signed mappings, dot,
+mux, scale, final E/F and V1+R0. The first baked CafeGLSL GX2 GSH has four
+independent sampler/UV streams, per-draw factor uniforms and a structural key
+from kelvin_four.json; arbitrary new keys are NOT yet compiled at runtime.
+Both inline and indexed input attributes survive the CPU vertex-program path.
+The four-stage path currently accepts single-level linear RGB565 or BGRA8
+textures, with exact offsets, bounds, pitch and address-mode validation.
+Dither on RGB565 uses a 4x4 ordered Bayer approximation in the new shader,
+not a bit-exact model of the NV2A dithering pattern. Fog input and non-2D
+texture modes remain rejected. RTT remains same-frame and full-clear based.
+Cemu 2.6 regression 95: 8160/8160 checks, 11/11 suites, no unexpected Cemu
+errors. The adapter contract submits a synthetic 52-word quad with the
+recorded combiner words to a 320x240 RGB565 surface and samples it in the
+same frame. Submission/pass counters are verified, not pixel-perfect readback.

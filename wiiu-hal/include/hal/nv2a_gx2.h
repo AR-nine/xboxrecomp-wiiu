@@ -5,7 +5,7 @@
 #include "hal/gx2_material.h"
 #include "hal/gx2_wiiu.h"
 typedef enum { HAL_NV_TRIANGLES, HAL_NV_TRIANGLE_STRIP, HAL_NV_LINES } HalNvPrimitive;
-typedef struct { float pos[4],uv[2],color[4]; } HalNvVertex;
+typedef struct { float pos[4],uv[2],color[4],uv_extra[3][2],secondary[4]; } HalNvVertex;
 typedef struct {
     GX2RBuffer vertices,indices;
     uint32_t vertex_count,index_count,index_size;
@@ -28,6 +28,8 @@ typedef struct {
     bool cull_front,cull_back;
     const HalGX2Texture *texture;
     unsigned sampler_slot;
+    const HalGX2Texture *extra_texture[3];
+    const float *combiner_factors; /* 19 vec4, native floats */
     bool guest_clip;
     uint32_t clip_x,clip_y,clip_w,clip_h,source_w,source_h,color_keep;
 } HalNvDrawState;
@@ -35,6 +37,8 @@ typedef struct {
  * (position4/UV2/color4), optional 16/32-bit LE index list; no guest pointers. */
 bool hal_nv2a_mesh_upload(HalNvMesh *out,const void *vertices,size_t bytes,uint32_t vertex_count,
                           const void *indices,size_t index_bytes,uint32_t index_count,unsigned index_size);
+bool hal_nv2a_mesh_upload_extended(HalNvMesh *out,const void *vertices,size_t bytes,uint32_t vertex_count,
+    const void *indices,size_t index_bytes,uint32_t index_count,unsigned index_size);
 void hal_nv2a_mesh_destroy(HalNvMesh *mesh);
 bool hal_nv2a_draw(const HalNvMesh *mesh,const WHBGfxShaderGroup *shader,const HalNvDrawState *state,const float mvp[16]);
 void hal_nv2a_clear(HalView view,bool color,bool depth,const float rgba[4],float depth_value);

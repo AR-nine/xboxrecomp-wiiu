@@ -4,6 +4,7 @@
 #include "xr_pb_exec.h"
 #include "xr_telemetry.h"
 #include "nv2a_pb_state.h"
+#include "nv2a_wiiu_combiner_variant.h"
 #include "nv2a_backend_common.h"
 #include "nv2a_regs.h"
 #include "nv2a_vsh_fields.h"
@@ -17,7 +18,7 @@ static size_t program_capacity,flat_capacity;
 static bool reserve_program(uint32_t **p,size_t *capacity,size_t vertices){
     if(vertices>65536)return false;
     if(vertices<=*capacity)return true;
-    uint32_t *next=realloc(*p,vertices*10*sizeof *next);
+    uint32_t *next=realloc(*p,vertices*20*sizeof *next);
     if(!next)return false;
     *p=next;*capacity=vertices;return true;
 }
@@ -292,6 +293,15 @@ static bool surface_context_supported(const Subchannel *s){
 }
 static bool texture_address_supported(unsigned mode){return mode>=1&&mode<=3;}
 static bool render_state_supported(const Subchannel *s){
+    bool four=nv2a_wiiu_four_variant(&v);
+    if(four){
+        for(unsigned stage=0;stage<4;stage++){
+            Texture t;
+            const uint32_t *r=s->value+(NV_TEX_FIRST+0x40*stage)/4;
+            if(!nv2a_wiiu_four_texture(r,&t)||!addr(t.offset)||
+               !xr_memory_access(mem,t.offset,(size_t)t.pitch*t.height,XR_ACCESS_READ))return false;
+        }
+    }
     bool deferred=false;unsigned logged=0;
     bool program=(v.mode&3)==2;
     for(unsigned i=0;i<METHOD_WORDS;i++)if(s->deferred[i]){
@@ -304,9 +314,16 @@ static bool render_state_supported(const Subchannel *s){
          * border color. Keep registers intact for later enabling. */
         if(m>=0x1b40&&m<0x1c00){
             unsigned stage=(m-0x1b00)/0x40;
+            if(four){
+                unsigned reg=(m-0x1b00)%0x40;
+                /* Independent project2D: offset/format/address/control/filter/rect and
+                 * unused border color with wrap/mirror/clamp-edge. */
+                if(reg==0||reg==4||reg==8||reg==0xc||reg==0x10||reg==0x14||reg==0x1c||reg==0x24)continue;
+            }
             if(!(s->value[(0x1b0c+stage*0x40)/4]&(1u<<30))&&
                !(v.shader_prog&(31u<<(stage*5))))continue;
         }
+        if(m==0x310&&four&&(g.format&15)==3&&s->value[i]<=1)continue;
         if(m==0x1b24&&texture_address_supported(g.tex.addr_u)&&texture_address_supported(g.tex.addr_v))continue;
         /* Polygon smoothing does not affect independent lines; line smoothing
          * does not affect polygons. GX2's single-sample line rasterizer provides
@@ -330,7 +347,7 @@ static bool render_state_supported(const Subchannel *s){
         if(m==0x1d84&&!v.stencil_enable)continue;
         /* Shadow/dot stage selectors do not affect ordinary stage-0 sample. */
         if((m==0x1e68||m==0x1e6c||m==0x1e74||m==0x1e78)&&
-           !(v.shader_prog&~1u))continue;
+           (!(v.shader_prog&~1u)||four))continue;
         /* An inclusive window enclosing the surface clip imposes no extra restriction. */
         if((m==0x2c0||m==0x2e0)&&!s->value[0x2b4/4]){
             uint32_t word=s->value[i],start=m==0x2c0?g.clip_x:g.clip_y,extent=m==0x2c0?g.clip_w:g.clip_h;
@@ -355,6 +372,7 @@ static bool render_state_supported(const Subchannel *s){
 }
 const struct nv2a_pb_gpu *nv2a_pb_gpu_state(void){return &g;}
 const struct nv2a_pb_vsh *nv2a_pb_vsh_state(void){return &v;}
+int nv2a_pb_dither_enabled(void){return subs[kelvin_sub].value[0x310/4]!=0;}
 const struct nv2a_pb_backend *nv2a_pb_get_backend(void){return backend;}
 void nv2a_pb_set_backend(const struct nv2a_pb_backend *b){backend=b;}
 static unsigned attr_bytes(VertexAttr a){if(!a.size)return 0;if(a.size>4)return 0;switch(a.type){case 0:return 4;case 2:return 4*a.size;case 4:return a.size;case 1:case 5:return 2*a.size;default:return 0;}}
@@ -427,15 +445,17 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
         nv2a_vsh_run(v.prog,v.start,c,0,input,&out);
         float *p=out.o[NV2A_VSH_O_POS],*col=out.o[NV2A_VSH_O_D0],*uv=out.o[NV2A_VSH_O_T0];
         if(!out.ok||!isfinite(p[3])||p[3]<0){xr_telemetry_note("telemetry=nv2a_vsh_failure reason=position vertex=%u ok=%u w=%08x",i,out.ok,as_word(p[3]));return false;}
-        float data[10]={p[0],p[1],p[2],p[3]?1.f/p[3]:1.f,
+        float data[20]={p[0],p[1],p[2],p[3]?1.f/p[3]:1.f,
             fminf(1.f,fmaxf(0.f,col[0])),fminf(1.f,fmaxf(0.f,col[1])),
             fminf(1.f,fmaxf(0.f,col[2])),fminf(1.f,fmaxf(0.f,col[3])),uv[0],uv[1]};
-        for(unsigned k=0;k<10;k++){if(!isfinite(data[k])){xr_telemetry_note("telemetry=nv2a_vsh_failure reason=nonfinite vertex=%u component=%u",i,k);return false;}program_vertices[i*10+k]=as_word(data[k]);}
+        for(unsigned t=1;t<4;t++){data[8+t*2]=out.o[NV2A_VSH_O_T0+t][0];data[9+t*2]=out.o[NV2A_VSH_O_T0+t][1];}
+        for(unsigned k=0;k<4;k++)data[16+k]=fminf(1.f,fmaxf(0.f,out.o[NV2A_VSH_O_D1][k]));
+        for(unsigned k=0;k<20;k++){if(!isfinite(data[k])){xr_telemetry_note("telemetry=nv2a_vsh_failure reason=nonfinite vertex=%u component=%u",i,k);return false;}program_vertices[i*20+k]=as_word(data[k]);}
     }
     /* Replicate the provoking color on each triangle without modifying
      * position/UV or the strip's alternating winding. */
     if(flat&&d->prim==NV_PRIM_LINES){
-        for(unsigned i=0;i<d->idx_count;i+=2)memcpy(program_vertices+(i+(first?1:0))*10+4,program_vertices+(i+(first?0:1))*10+4,16);
+        for(unsigned i=0;i<d->idx_count;i+=2)memcpy(program_vertices+(i+(first?1:0))*20+4,program_vertices+(i+(first?0:1))*20+4,16);
         flat=false; /* no triangle expansion for independent lines */
     }
     if(flat){
@@ -450,16 +470,19 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
             else {t[0]=0;t[1]=i+1;t[2]=i+2;provoking=t[first?0:2];}
             if(out+count>flat_capacity)return false;
             for(unsigned j=0;j<count;j++,out++){
-                memcpy(flat_vertices+out*10,program_vertices+t[j]*10,40);
-                memcpy(flat_vertices+out*10+4,program_vertices+provoking*10+4,16);
+                memcpy(flat_vertices+out*20,program_vertices+t[j]*20,80);
+                memcpy(flat_vertices+out*20+4,program_vertices+provoking*20+4,16);
+                memcpy(flat_vertices+out*20+16,program_vertices+provoking*20+16,16);
             }
         }
         d->prim=NV_PRIM_TRIANGLES;d->idx_count=out;
     }
     memset(attrs,0,16*sizeof *attrs);
-    attrs[0]=(VertexAttr){0,2,4,40};attrs[3]=(VertexAttr){16,2,4,40};attrs[9]=(VertexAttr){32,2,2,40};
+    attrs[0]=(VertexAttr){0,2,4,80};attrs[3]=(VertexAttr){16,2,4,80};
+    attrs[4]=(VertexAttr){64,2,4,80};
+    for(unsigned t=0;t<4;t++)attrs[9+t]=(VertexAttr){32+8*t,2,2,80};
     for(unsigned i=0;i<d->idx_count;i++)g.idx[i]=(uint16_t)i;
-    d->inline_data=1;d->inline_buf=flat?flat_vertices:program_vertices;d->inline_bytes=d->idx_count*40;
+    d->inline_data=1;d->inline_buf=flat?flat_vertices:program_vertices;d->inline_bytes=d->idx_count*80;
     return true;
 }
 /* 8009 is GL_BLEND_EQUATION (a query token), not an equation. */

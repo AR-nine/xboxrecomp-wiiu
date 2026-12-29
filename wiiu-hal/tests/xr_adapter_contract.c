@@ -16,6 +16,7 @@ static struct nv2a_pb_gpu g;
 static uint32_t tex_regs[NV_TEX_REGS];
 const uint32_t *nv2a_pb_tex_regs(void){return tex_regs;}
 static struct nv2a_pb_vsh v;
+int nv2a_pb_dither_enabled(void){return 1;}
 static const struct nv2a_pb_backend *hooks;
 const struct nv2a_pb_gpu *nv2a_pb_gpu_state(void){return &g;}
 const struct nv2a_pb_vsh *nv2a_pb_vsh_state(void){return &v;}
@@ -101,6 +102,43 @@ int main(void){
             CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
             s=hal_xr_nv2a_stats();
             CHECK(s.offscreen_passes==old.offscreen_passes+3&&s.offscreen_samples==old.offscreen_samples+1);
+            CHECK(s.draws_presented==old.draws_presented+1&&!s.render_errors&&!s.rejected);
+        }
+        /* Captured combiner program, synthetic textures & four independent UVs.
+         * The adapter receives ordered quad triangulation as six indices. */
+        {
+            HalXrNvStats old=hal_xr_nv2a_stats();
+            const unsigned base=0x2c0000;
+            uint32_t words[52]={0};float xy[4][2]={{0,0},{320,0},{320,240},{0,240}};
+            VertexAttr av[16]={0};av[0]=(VertexAttr){0,2,4,52};av[3]=(VertexAttr){16,0,4,52};
+            for(unsigned t=0;t<4;t++)av[9+t]=(VertexAttr){20+8*t,2,2,52};
+            for(unsigned i=0;i<4;i++){
+                float pos[4]={xy[i][0],xy[i][1],0,1};
+                memcpy(words+i*13,pos,sizeof pos);words[i*13+4]=0xffffffff;
+                for(unsigned t=0;t<4;t++){float uv[2]={(float)((i==1||i==2)?2-t*.25:0),(float)((i>=2)?2:0)};memcpy(words+i*13+5+2*t,uv,8);}
+            }
+            uint16_t quad[]={0,1,2,0,2,3};
+            struct nv2a_pb_draw four={.prim=NV_PRIM_TRIANGLES,.attr=av,.idx=quad,.idx_count=6,.inline_data=1,.inline_buf=words,.inline_bytes=sizeof words};
+            g.color_offset=base;g.pitch=0x280;g.format=0x113;g.clip_w=320;g.clip_h=240;g.clear_color=0xf800;
+            g.tex.valid=0;v=(struct nv2a_pb_vsh){0};hooks->on_clear(0x70);
+            for(unsigned t=0;t<4;t++){
+                unsigned off=0x10000+t*64;uint32_t *r=tex_regs+16*t;
+                r[0]=off;r[1]=0x11229;r[2]=0x10303;r[3]=0x4003ffc0;r[4]=8<<16;r[5]=0x02042000;r[7]=(2<<16)|2;
+                memset(guest+off,0x20+0x20*t,16);
+            }
+            g.tex=(Texture){.offset=0x10000,.width=2,.height=2,.pitch=8,.color=0x12,.valid=1,.addr_u=3,.addr_v=3,.filter=0x02042000};
+            v.rc_set=v.shader_set=1;v.shader_prog=0x8421;v.rc_ctl=0x11102;
+            v.rc_cicw[0]=0x11c8c931;v.rc_aicw[0]=0x11d8d931;
+            v.rc_cicw[1]=0x11ccca31;v.rc_aicw[1]=0x11dcda31;
+            for(unsigned i=0;i<2;i++)v.rc_cocw[i]=v.rc_aocw[i]=0xc00;
+            v.rc_f0[0]=0x7f003f7f;v.rc_f0[1]=0xa8003f7f;
+            v.rc_fcw0=0x110c0b00;v.rc_fcw1=0x1c80;v.rc_sf[0]=0xbf003f7f;
+            hooks->on_draw(&four);
+            g.color_offset=16;g.pitch=2560;g.format=0x128;g.clip_w=640;g.clip_h=480;
+            v=(struct nv2a_pb_vsh){0};g.tex=(Texture){.offset=base,.width=320,.height=240,.pitch=640,.color=0x11,.addr_u=3,.addr_v=3,.valid=1};
+            memset(tex_regs,0,sizeof tex_regs);hooks->on_draw(&d);hooks->on_flip(16,2560);
+            CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+            s=hal_xr_nv2a_stats();CHECK(s.offscreen_passes==old.offscreen_passes+2&&s.offscreen_samples==old.offscreen_samples+1);
             CHECK(s.draws_presented==old.draws_presented+1&&!s.render_errors&&!s.rejected);
         }
         g.tex=saved_tex;v=saved_v;g.format=saved_format;g.pitch=saved_pitch;
