@@ -329,6 +329,30 @@ static void render_test(void){
                 for(unsigned t=0;t<4;t++){push(word(i==1||i==2?(t?2.f-.25f*t:640.f):0.f));push(word(i>=2?(t?2.f:480.f):0.f));}
             }
             cmd(0x17fc,0);
+            /* Immediate TRIANGLES: three 16xfloat4 register snapshots = 192 words. */
+            cmd(0x1e60,0x11104);cmd(0x288,0x0108090e);cmd(0x28c,0x80);
+            cmd(0x1e20,0x80808080);cmd(0x1e24,0);cmd(0x310,0);
+            const unsigned dst[]={0x10800,0x10900,0xc00,0x500};
+            for(unsigned t=0;t<4;t++){
+                unsigned m=0x1b00+64*t;
+                cmd(m,fb);cmd(m+4,0x11229);cmd(m+8,0x10404);cmd(m+12,0x4003ffc0);
+                cmd(m+16,2560u<<16);cmd(m+20,0x02032000);cmd(m+28,(640u<<16)|480);cmd(m+36,0xff000000);
+                cmd(0xac0+4*t,0xc820c140u+(t<<24));cmd(0x260+4*t,0xd830d150u+(t<<24));
+                cmd(0x1e40+4*t,dst[t]);cmd(0xaa0+4*t,dst[t]);cmd(0xa60+4*t,0x00bfbfbf);
+            }
+            cmd(0x17fc,5);
+            for(unsigned i=0;i<3;i++){
+                for(unsigned t=0;t<4;t++){
+                    cmd(0x18c8+8*t,word((i==1?1280.f:0.f)+(t&1?0.5f:-0.5f)));
+                    cmd(0x18cc+8*t,word((i==2?960.f:0.f)+(t&2?0.5f:-0.5f)));
+                }
+                cmd(0x1518,word(i==1?640.f:0.f));cmd(0x151c,word(i==2?480.f:0.f));
+                cmd(0x1520,word(0.f));cmd(0x1524,word(1.f));
+            }
+            cmd(0x17fc,0);
+            for(unsigned t=0;t<4;t++){cmd(0x1b08+64*t,0x10303);cmd(0x1b14+64*t,0x02042000);}
+            cmd(0xac0,0x11c8c931);cmd(0xac4,0x11ccca31);cmd(0x1e40,0xc00);cmd(0x1e44,0xc00);
+            cmd(0xa60,0x7f003f7f);cmd(0xa64,0xa8003f7f);cmd(0x1e20,0xbf003f7f);
             /* A second pass samples the produced RGB565 target. */
             cmd(0x310,0);cmd(0x200,640u<<16);cmd(0x204,480u<<16);cmd(0x208,0x128);cmd(0x20c,0x0a000a00);
             cmd(0x210,fb);cmd(0x214,0x200000);
@@ -347,12 +371,12 @@ static void render_test(void){
                 for(unsigned t=0;t<4;t++){push(word(i==1||i==2?(t==3?(page?640.f:1.f):320.f):0.f));push(word(i>=2?(t==3?(page?480.f:1.f):240.f):0.f));}
             }
             cmd(0x17fc,0);cmd(0x12c,0);cmd(0x130,0);
-            CHECK(run());s=hal_xr_nv2a_stats();CHECK(s.accepted==old.accepted+3+3*page&&s.frames==old.frames+1&&!s.rejected);
+            CHECK(run());s=hal_xr_nv2a_stats();CHECK(s.accepted==old.accepted+4+3*page&&s.frames==old.frames+1&&!s.rejected);
             CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
-            s=hal_xr_nv2a_stats();CHECK(s.offscreen_passes==old.offscreen_passes+1+5*page&&s.offscreen_samples==old.offscreen_samples+4+page);
+            s=hal_xr_nv2a_stats();CHECK(s.offscreen_passes==old.offscreen_passes+2+5*page&&s.offscreen_samples==old.offscreen_samples+8+page);
             CHECK(s.draws_presented==old.draws_presented+2&&!s.render_errors);
             CHECK(!s.texture_fail_reason&&!s.dropped);CHECK(!s.alias_reason);
-            CHECK(s.four_submitted==old.four_submitted+2&&s.four_presented==old.four_presented+2);
+            CHECK(s.four_submitted==old.four_submitted+3);CHECK(s.four_presented==old.four_presented+3);
         }
         xr_telemetry_end();pos=0x4000;cmd(0x320,0);cmd(0x324,0);cmd(0x1d84,0);cmd(0x1760,0x1042);cmd(0x1768,0);cmd(0x300,0);CHECK(run());
         pos=0x4000;cmd(0x37c,0x1d01);cmd(0x1e94,6);cmd(0x1ea0,135);CHECK(run()&&!xr_pb_faulted());

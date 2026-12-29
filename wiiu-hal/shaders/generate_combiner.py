@@ -12,7 +12,7 @@ def generate(p):
     if not 0<=stages<=8 or ctl & ~0x111ff: raise ValueError("combiner control")
     if modes>>20 or any((modes>>(5*i)&31) not in (0,1) for i in range(4)): raise ValueError("texture program")
     validin={0,1,2,3,4,5,8,9,10,11,12,13}
-    validout={0,8,9,10,11,12,13}
+    validout={0,4,5,8,9,10,11,12,13}
     vert=["#version 430","layout(location=0) in vec4 aPosition;",
           "layout(location=1) in vec4 aColor;","layout(location=2) in vec4 aSecondary;"]
     frag=["#version 430","layout(location=0) in vec4 vColor;","layout(location=1) in vec4 vSecondary;",
@@ -28,11 +28,15 @@ def generate(p):
     frag += ["void main(){"]+[f"vec4 r{i}=vec4(0.0);" for i in range(16)]
     frag += ["r4=vColor; r5=vSecondary;"]  # fog unsupported unless input zero
     frag += [f"r{8+i}=texture(t{i},vUV{i});" for i in range(4) if modes>>(5*i)&31]
+    if p.get("fog_disabled"):frag += ["r3.a=1.0;"]
     frag += ["r12.a=r8.a;"]
-    def inp(b,alpha=False,final=False):
+    def inp(b,alpha=False,final=False,i=None):
         reg=b&15; a=b&16; m=b>>5
         if reg not in validin and not(final and reg in (14,15)): raise ValueError("input register")
-        if reg==3: raise ValueError("fog input not yet wired")
+        # With fog disabled A = fog.a = 1 makes final C irrelevant.
+        if reg==3:
+            if not p.get("fog_disabled") or (not a and not (final and i==2 and byt(p["final0"],0)==0x13)):
+                raise ValueError("requires variable fog input")
         t=f"r{reg}"+(".a" if a else ".b") if alpha else (f"vec3(r{reg}.a)" if a else f"r{reg}.rgb")
         z="0.0" if alpha else "vec3(0.0)"; one="1.0" if alpha else "vec3(1.0)"
         if final:
@@ -72,7 +76,7 @@ def generate(p):
              f"r15.rgb={inp(byt(f1,0),final=True)}*{inp(byt(f1,1),final=True)};",
              "r14.rgb="+("1.0-clamp(r5.rgb,0.0,1.0)" if f1&64 else "clamp(r5.rgb,0.0,1.0)")+"+("+("1.0-clamp(r12.rgb,0.0,1.0)" if f1&32 else "clamp(r12.rgb,0.0,1.0)") + ");"]
     if f1&128:frag += ["r14.rgb=clamp(r14.rgb,0.0,1.0);"]
-    for i,n in enumerate("ABCD"):frag += [f"vec3 {n}={inp(byt(f0,i),final=True)};"]
+    for i,n in enumerate("ABCD"):frag += [f"vec3 {n}={inp(byt(f0,i),final=True,i=i)};"]
     frag += [f"fragColor=vec4(clamp(A*B+(1.0-A)*C+D,0.0,1.0),{inp(byt(f1,2),alpha=True,final=True)});","if(factors[18].x>0.5){ vec2 p=mod(floor(gl_FragCoord.xy),4.0); vec2 lo=mod(p,2.0); vec2 hi=floor(p/2.0); float b0=2.0*lo.x+3.0*lo.y-4.0*lo.x*lo.y; float b1=2.0*hi.x+3.0*hi.y-4.0*hi.x*hi.y; float threshold=(4.0*b0+b1+0.5)/16.0; vec3 n=vec3(31.0,63.0,31.0); fragColor.rgb=floor(clamp(fragColor.rgb*n+threshold,vec3(0.0),n))/n; }","}"]
     return "\n".join(vert)+"\n","\n".join(frag)+"\n"
 if __name__=="__main__":

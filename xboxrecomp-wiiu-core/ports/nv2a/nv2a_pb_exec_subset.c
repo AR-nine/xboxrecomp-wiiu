@@ -291,11 +291,11 @@ static bool surface_context_supported(const Subchannel *s){
     return identity_dma(s,(NV097_SET_CONTEXT_DMA_COLOR-DMA_FIRST)/4)&&
            identity_dma(s,(NV097_SET_CONTEXT_DMA_ZETA-DMA_FIRST)/4);
 }
-static bool texture_address_supported(unsigned mode){return mode>=1&&mode<=3;}
+static bool texture_address_supported(unsigned mode){return mode>=1&&mode<=4;}
 static bool render_state_supported(const Subchannel *s){
     unsigned four=nv2a_wiiu_four_variant(&v);
     if(four){
-        for(unsigned stage=0;stage<(four==3?2u:4u);stage++){
+        for(unsigned stage=0;stage<nv2a_wiiu_units(four);stage++){
             Texture t;
             const uint32_t *r=s->value+(NV_TEX_FIRST+0x40*stage)/4;
             if(!nv2a_wiiu_four_texture(r,&t)||!addr(t.offset)||

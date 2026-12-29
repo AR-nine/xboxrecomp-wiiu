@@ -41,9 +41,19 @@ set(dual_h "${CMAKE_CURRENT_BINARY_DIR}/kelvin_dual_gsh.h")
 add_custom_command(OUTPUT "${dual_h}"
     COMMAND "${CMAKE_COMMAND}" "-DINPUT=${dual_gsh}" "-DOUTPUT=${dual_h}" -DSYMBOL=kelvin_dual_gsh -P "${HAL_DIR}/cmake/embed_gsh.cmake"
     DEPENDS "${dual_gsh}" "${HAL_DIR}/cmake/embed_gsh.cmake" VERBATIM)
+set(threshold_gsh "${HAL_DIR}/shaders/kelvin_threshold.gsh")
+set(threshold_h "${CMAKE_CURRENT_BINARY_DIR}/kelvin_threshold_gsh.h")
+add_custom_command(OUTPUT "${threshold_h}"
+    COMMAND "${CMAKE_COMMAND}" "-DINPUT=${threshold_gsh}" "-DOUTPUT=${threshold_h}" -DSYMBOL=kelvin_threshold_gsh -P "${HAL_DIR}/cmake/embed_gsh.cmake"
+    DEPENDS "${threshold_gsh}" "${HAL_DIR}/cmake/embed_gsh.cmake" VERBATIM)
+set(tint_gsh "${HAL_DIR}/shaders/kelvin_tint.gsh")
+set(tint_h "${CMAKE_CURRENT_BINARY_DIR}/kelvin_tint_gsh.h")
+add_custom_command(OUTPUT "${tint_h}"
+    COMMAND "${CMAKE_COMMAND}" "-DINPUT=${tint_gsh}" "-DOUTPUT=${tint_h}" -DSYMBOL=kelvin_tint_gsh -P "${HAL_DIR}/cmake/embed_gsh.cmake"
+    DEPENDS "${tint_gsh}" "${HAL_DIR}/cmake/embed_gsh.cmake" VERBATIM)
 add_library(xboxrecomp_wiiu_adapters STATIC
     "${HAL_DIR}/src/xboxrecomp_nv2a_adapter.c" "${HAL_DIR}/src/xboxrecomp_audio_adapter.c"
-    "${HAL_DIR}/src/xboxrecomp_shader.c" "${gsh_h}" "${kelvin_h}" "${composite_h}" "${dual_h}")
+    "${HAL_DIR}/src/xboxrecomp_shader.c" "${gsh_h}" "${kelvin_h}" "${composite_h}" "${dual_h}" "${threshold_h}" "${tint_h}")
 target_include_directories(xboxrecomp_wiiu_adapters PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
     "${XBOXRECOMP_DIR}/src/kernel" "${XBOXRECOMP_DIR}/src/apu" "${XBOXRECOMP_DIR}/src/soundtrack")
 target_link_libraries(xboxrecomp_wiiu_adapters PUBLIC wiiu_hal_lab)

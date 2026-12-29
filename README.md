@@ -1205,3 +1205,7 @@ The 640×480 → 320×240 RGB565 → display regression includes both guest page
 ### Immediate mesh input
 
 During BEGIN/END, SET_VERTEX_DATA updates current attributes. Completing position captures all 16 inputs in bounded inline storage for the existing vertex program. END restores the original array descriptors. Mixed immediate/array batches remain unsupported. The connected test emits distinct UVs with 0x18c8 and SET_VERTEX4F before resuming indexed draws. The GX2 rejection report now includes both combiner stages, texture program, mask and blend/test enables.
+
+### Four-stage threshold and texture tint
+
+The threshold variant writes T0, T1, R0 and V1, then consumes the saturated V1+R0 sum. Stage and final factors stay dynamic. The connected test sends 192 words (three immediate register snapshots), four independent border-clamped UVs, full RGBA write mask and the 0x11104 program to a 320x240 RGB565 target before compositing. The tint variant handles a fog-disabled single-texture program with two RGB stages. Border modes support transparent black, opaque black and white. Cemu passed 8217/8217 checks in 11 suites.

@@ -13,9 +13,9 @@ extern int nv2a_pb_dither_enabled(void);
 /* All pushbuffer data is copied on the ack thread. Only the presenter calls GX2. */
 enum { BUDGET=16*1024*1024, MAX_COMMANDS=1024, MAX_PENDING=64, QUEUE_BUDGET=64*1024*1024 };
 typedef enum { COLOR, DEPTH, DRAW } Kind;
-typedef struct Cmd {struct Cmd *next;Kind kind;uint32_t surface,target_w,target_h,target_pitch,target_format,target_zeta;struct Cmd *rt_owner,*rt_source,*extra[3];unsigned four;float factors[19][4];uint8_t *rt_initial;bool rt_needed,rt_seed;float rgba[4],depth;HalNvDrawState state;uint8_t *vertices,*indices,*tex;uint32_t vc,ic,texture_offset,texture_guest_format,texture_fail;HalTexMipLevel mip;unsigned mip_count;size_t texture_bytes;uint32_t mip_filter,mip_control;bool filtered,guest_draw,yuv,shared_tex,force_alpha;GX2TexClampMode clamp_u,clamp_v;} Cmd;
+typedef struct Cmd {struct Cmd *next;Kind kind;uint32_t surface,target_w,target_h,target_pitch,target_format,target_zeta;struct Cmd *rt_owner,*rt_source,*extra[3];unsigned four;float factors[19][4];uint8_t *rt_initial;bool rt_needed,rt_seed;float rgba[4],depth;HalNvDrawState state;uint8_t *vertices,*indices,*tex;uint32_t vc,ic,texture_offset,texture_guest_format,texture_fail;HalTexMipLevel mip;unsigned mip_count;size_t texture_bytes;uint32_t mip_filter,mip_control;bool filtered,guest_draw,yuv,shared_tex,force_alpha;GX2TexBorderType border;GX2TexClampMode clamp_u,clamp_v;} Cmd;
 typedef struct {Cmd *head,*tail;size_t bytes;unsigned count;bool bad,video;uint32_t surface;} Frame;
-static struct {OSMutex lock;bool registered;HalXrNvConfig cfg;Frame pending[MAX_PENDING],build;unsigned pending_head,pending_count,video_frames;size_t pending_bytes;HalXrNvStats stats;WHBGfxShaderGroup four_shader[3];bool four_loaded[3];const struct nv2a_pb_backend *previous;} a;
+static struct {OSMutex lock;bool registered;HalXrNvConfig cfg;Frame pending[MAX_PENDING],build;unsigned pending_head,pending_count,video_frames;size_t pending_bytes;HalXrNvStats stats;WHBGfxShaderGroup four_shader[5];bool four_loaded[5];const struct nv2a_pb_backend *previous;} a;
 static void free_cmd(Cmd *c){if(c){for(unsigned i=0;i<3;i++)free_cmd(c->extra[i]);free(c->vertices);free(c->indices);free(c->rt_initial);if(!c->shared_tex)free(c->tex);free(c);}}
 static void free_frame(Frame *f){Cmd *c=f->head;while(c){Cmd *next=c->next;free_cmd(c);c=next;}memset(f,0,sizeof *f);}
 enum {REJECT_BUDGET=1,REJECT_DRAW_STATE,REJECT_COMBINER,REJECT_SHADER,REJECT_CLIP,REJECT_ALLOC,REJECT_VERTEX,REJECT_TEXTURE,REJECT_CLEAR};
@@ -68,7 +68,7 @@ static Rc classify(const struct nv2a_pb_vsh *v,bool tex){
     }return RC_UNKNOWN;
 }
 static bool clamp_mode(unsigned mode,GX2TexClampMode *out){
-    switch(mode){case 1:*out=GX2_TEX_CLAMP_MODE_WRAP;return true;case 2:*out=GX2_TEX_CLAMP_MODE_MIRROR;return true;case 3:*out=GX2_TEX_CLAMP_MODE_CLAMP;return true;default:return false;}
+    switch(mode){case 1:*out=GX2_TEX_CLAMP_MODE_WRAP;return true;case 2:*out=GX2_TEX_CLAMP_MODE_MIRROR;return true;case 3:*out=GX2_TEX_CLAMP_MODE_CLAMP;return true;case 4:*out=GX2_TEX_CLAMP_MODE_CLAMP_BORDER;return true;default:return false;}
 }
 static bool packed_font(uint32_t f){switch(f){
     case 0x00:case 0x13:case 0x19:case 0x1f:case 0x02:case 0x04:case 0x05:
@@ -184,6 +184,14 @@ static bool texture(Cmd *c,const Texture *t,bool opaque,const uint32_t *regs){
     HalTexFormat fmt;bool morton=false;switch(t->color){case 0x06:case 0x0b:fmt=HAL_TEX_BGRA8;morton=true;break;case 0x12:case 0x1e:fmt=HAL_TEX_BGRA8;break;case 0x0c:fmt=HAL_TEX_BC1;break;case 0x0e:fmt=HAL_TEX_BC2;break;case 0x0f:fmt=HAL_TEX_BC3;break;case 0x24:case 0x25:fmt=HAL_TEX_RGBA8;c->yuv=true;break;default:if(!packed_font(t->color))return false;fmt=HAL_TEX_RGBA8;morton=nv2a_tex_size_from_format(t->color)!=0;break;}
     /* For single-level textures, a mip MIN filter
      * clamps both selections to level zero; preserve within-level filtering. */
+    if(t->addr_u==4||t->addr_v==4){
+        switch(regs[9]){
+        case 0:c->border=GX2_TEX_BORDER_TYPE_TRANSPARENT_BLACK;break;
+        case 0xff000000:c->border=GX2_TEX_BORDER_TYPE_BLACK;break;
+        case 0xffffffff:c->border=GX2_TEX_BORDER_TYPE_WHITE;break;
+        default:return false;
+        }
+    }
     HalTexLayout lay;if(t->face_stride||!clamp_mode(t->addr_u,&c->clamp_u)||!clamp_mode(t->addr_v,&c->clamp_v)||nv2a_tex_signed_mask(t->filter)||!hal_tex_layout(fmt,t->width,t->height,&lay))return false;
     unsigned levels=(regs[1]>>16)&15;
     if(levels<=1){
@@ -316,7 +324,7 @@ static void on_draw(const struct nv2a_pb_draw *d){
        (d->prim!=NV_PRIM_LINES&&d->prim!=NV_PRIM_TRIANGLES&&d->prim!=NV_PRIM_TRIANGLE_STRIP)||v->stencil_enable||v->fog_enable||v->poly_offset||
        (g->blend_enable&&!hal_nv2a_blend_decode(g->blend_sfactor,g->blend_dfactor,g->blend_equation,g->blend_color,&blend))){reject(REJECT_DRAW_STATE,0);return;}
     unsigned four=nv2a_wiiu_four_variant(v);if(four&&!a.four_loaded[four-1])four=0;
-    unsigned units=four==3?2:4;
+    unsigned units=nv2a_wiiu_units(four);
     /* With fog disabled FOG.a is one. The RGB stage computes saturate(
      * 2 * T0 * primary). The modulate shader can fold the factor into
      * the interpolated color when alpha is completely unobservable. */
@@ -397,9 +405,9 @@ static void on_draw(const struct nv2a_pb_draw *d){
             x->four=four;x->surface=c->surface;x->rt_owner=c->rt_owner;x->target_pitch=c->target_pitch;x->target_h=c->target_h;
             Cmd *same=NULL;
             for(unsigned k=0;k<t;k++)if(!memcmp(&stages[k],&stages[t],sizeof(Texture))&&
-               regs[k*16+3]==regs[t*16+3]){same=k?c->extra[k-1]:c;break;}
+               regs[k*16+3]==regs[t*16+3]&&regs[k*16+9]==regs[t*16+9]){same=k?c->extra[k-1]:c;break;}
             if(same){x->tex=same->tex;x->mip=same->mip;x->shared_tex=true;x->rt_source=same->rt_source;
-                x->filtered=same->filtered;x->clamp_u=same->clamp_u;x->clamp_v=same->clamp_v;
+                x->border=same->border;x->filtered=same->filtered;x->clamp_u=same->clamp_u;x->clamp_v=same->clamp_v;
                 x->texture_offset=same->texture_offset;x->texture_guest_format=same->texture_guest_format;
             }else if(!texture(x,&stages[t],false,regs+16*t)){free_cmd(c);reject(REJECT_TEXTURE,t);return;}
             if(!x->shared_tex)bytes+=x->texture_bytes?x->texture_bytes:x->mip.image.length;
@@ -514,8 +522,8 @@ bool hal_xr_pvideo_submit(void *unused,uint8_t *rgba,unsigned w,unsigned h,unsig
 }
 unsigned hal_xr_pvideo_frames(void){if(!a.registered)return 0;OSLockMutex(&a.lock);unsigned n=a.video_frames;OSUnlockMutex(&a.lock);return n;}
 static const struct nv2a_pb_backend backend={.on_clear=on_clear,.on_zclear=on_zclear,.on_draw=on_draw,.on_flip=on_flip};
-bool hal_xr_nv2a_register(const HalXrNvConfig *cfg){if(a.registered||!cfg||!cfg->read||!cfg->shader||!cfg->width||!cfg->height)return false;memset(&a,0,sizeof a);OSInitMutex(&a.lock);a.cfg=*cfg;for(unsigned i=0;i<3;i++)a.four_loaded[i]=hal_xr_four_shader_load(&a.four_shader[i],i+1);a.previous=nv2a_pb_get_backend();a.registered=true;nv2a_pb_set_backend(&backend);return true;}
-void hal_xr_nv2a_unregister(void){if(!a.registered)return;nv2a_pb_set_backend(a.previous);for(unsigned i=0;i<MAX_PENDING;i++)free_frame(&a.pending[i]);free_frame(&a.build);for(unsigned i=0;i<3;i++)if(a.four_loaded[i])hal_xr_shader_free(&a.four_shader[i]);a.registered=false;}
+bool hal_xr_nv2a_register(const HalXrNvConfig *cfg){if(a.registered||!cfg||!cfg->read||!cfg->shader||!cfg->width||!cfg->height)return false;memset(&a,0,sizeof a);OSInitMutex(&a.lock);a.cfg=*cfg;for(unsigned i=0;i<5;i++)a.four_loaded[i]=hal_xr_four_shader_load(&a.four_shader[i],i+1);a.previous=nv2a_pb_get_backend();a.registered=true;nv2a_pb_set_backend(&backend);return true;}
+void hal_xr_nv2a_unregister(void){if(!a.registered)return;nv2a_pb_set_backend(a.previous);for(unsigned i=0;i<MAX_PENDING;i++)free_frame(&a.pending[i]);free_frame(&a.build);for(unsigned i=0;i<5;i++)if(a.four_loaded[i])hal_xr_shader_free(&a.four_shader[i]);a.registered=false;}
 HalXrNvStats hal_xr_nv2a_stats(void){if(!a.registered)return (HalXrNvStats){0};OSLockMutex(&a.lock);HalXrNvStats r=a.stats;OSUnlockMutex(&a.lock);return r;}
 typedef struct {Frame frame;HalDrawView extra;HalDrawOverlay overlay;void *context;unsigned errors,draws,yuv_draws,offscreen_passes,offscreen_samples,four;} Present;
 enum { DRAW_TEXTURE_SLOTS=16 };
@@ -535,7 +543,7 @@ static HalGX2Texture *draw_texture(DrawTexture *slots,unsigned *next,const Cmd *
     uint32_t hash=texture_fingerprint(&c->mip.image);bool changed=false;
     for(unsigned i=0;i<DRAW_TEXTURE_SLOTS;i++){DrawTexture *s=&slots[i];if(!s->source||s->source->mip_count>1||c->mip_count>1||!same_layout(s->source,c))continue;
         if(s->fingerprint!=hash||memcmp(s->source->tex,c->tex,c->mip.image.length)){changed=true;continue;}
-        if(s->source->filtered!=c->filtered||s->source->clamp_u!=c->clamp_u||s->source->clamp_v!=c->clamp_v)continue;
+        if(s->source->border!=c->border||s->source->filtered!=c->filtered||s->source->clamp_u!=c->clamp_u||s->source->clamp_v!=c->clamp_v)continue;
         (*hits)++;return &s->texture;
     }
     DrawTexture *s=&slots[(*next)++%DRAW_TEXTURE_SLOTS];
@@ -560,6 +568,7 @@ static HalGX2Texture *draw_texture(DrawTexture *slots,unsigned *next,const Cmd *
         float lo=fminf(hi,(float)((c->mip_control>>18)&0xfff)/256.f);
         GX2InitSamplerLOD(&s->texture.sampler,lo,hi,nv2a_tex_lod_bias(f));
     }else if(!hal_gx2_texture_create_mips(&s->texture,&c->mip,1,c->filtered))return NULL;
+    GX2InitSamplerBorderType(&s->texture.sampler,c->border);
     GX2InitSamplerClamping(&s->texture.sampler,c->clamp_u,c->clamp_v,GX2_TEX_CLAMP_MODE_CLAMP);
     s->source=c;s->fingerprint=hash;(*uploads)++;if(changed)(*refreshes)++;return &s->texture;
 }
@@ -608,6 +617,7 @@ static bool bind_source(RenderSlot *pool,HalGX2Offscreen *active,HalGX2Offscreen
             target=copy;
         }
         if(!hal_gx2_offscreen_texture(target,tex,src->filtered))return false;
+        GX2InitSamplerBorderType(&tex->sampler,src->border);
         GX2InitSamplerClamping(&tex->sampler,src->clamp_u,src->clamp_v,GX2_TEX_CLAMP_MODE_CLAMP);
         return true;
     }
@@ -641,7 +651,7 @@ static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIM
         HalGX2Offscreen snapshot={0};HalGX2Texture borrowed={0};DrawTexture separate[DRAW_TEXTURE_SLOTS]={0};unsigned local_next=0;
         DrawTexture *use_slots=c->four?separate:slots;unsigned *use_next=c->four?&local_next:&next;
         HalGX2Texture more[3]={0};
-        unsigned count=c->four==3?2:c->four?4:1,t;
+        unsigned count=c->four?nv2a_wiiu_units(c->four):1,t;
         for(t=0;t<count;t++){
             Cmd *x=t?c->extra[t-1]:c;
             if(!x)break;
@@ -658,7 +668,7 @@ static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIM
             else c->state.texture=tex;
         }
         /* The extended HAL binds four slots. Unused slots share t0. */
-        if(count==2&&t==2)c->state.extra_texture[1]=c->state.extra_texture[2]=c->state.texture;
+        if(c->four&&t==count)for(unsigned k=count;k<4;k++)c->state.extra_texture[k-1]=c->state.texture;
         if(c->four)c->state.combiner_factors=&c->factors[0][0];
         HalNvMesh mesh={0};bool uploaded=c->four?hal_nv2a_mesh_upload_extended(&mesh,c->vertices,(size_t)c->vc*80,c->vc,c->indices,(size_t)c->ic*2,c->ic,2):hal_nv2a_mesh_upload(&mesh,c->vertices,(size_t)c->vc*40,c->vc,c->indices,(size_t)c->ic*2,c->ic,2);
         bool ok=uploaded&&t==count;
