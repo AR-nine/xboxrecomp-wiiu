@@ -293,9 +293,9 @@ static bool surface_context_supported(const Subchannel *s){
 }
 static bool texture_address_supported(unsigned mode){return mode>=1&&mode<=3;}
 static bool render_state_supported(const Subchannel *s){
-    bool four=nv2a_wiiu_four_variant(&v);
+    unsigned four=nv2a_wiiu_four_variant(&v);
     if(four){
-        for(unsigned stage=0;stage<4;stage++){
+        for(unsigned stage=0;stage<(four==3?2u:4u);stage++){
             Texture t;
             const uint32_t *r=s->value+(NV_TEX_FIRST+0x40*stage)/4;
             if(!nv2a_wiiu_four_texture(r,&t)||!addr(t.offset)||

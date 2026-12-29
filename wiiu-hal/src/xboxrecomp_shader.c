@@ -2,6 +2,7 @@
 #include "bridge_gsh.h"
 #include "kelvin_gsh.h"
 #include "kelvin_composite_gsh.h"
+#include "kelvin_dual_gsh.h"
 #include <stddef.h>
 #include <string.h>
 #include <gx2/event.h>
@@ -30,7 +31,7 @@ void hal_xr_shader_free(WHBGfxShaderGroup *s){if(s&&hal_gx2_owner()&&hal_gx2_syn
 bool hal_xr_four_shader_load(WHBGfxShaderGroup *s,unsigned variant){
     if(!hal_gx2_owner()||!s)return false;
     memset(s,0,sizeof *s);
-    if(variant<1||variant>2||!WHBGfxLoadGFDShaderGroup(s,0,variant==1?kelvin_gsh:kelvin_composite_gsh))return false;
+    if(variant<1||variant>3||!WHBGfxLoadGFDShaderGroup(s,0,variant==1?kelvin_gsh:variant==2?kelvin_composite_gsh:kelvin_dual_gsh))return false;
     hal_gx2_fix_vertex_semantics(s->vertexShader);
     if(s->vertexShader->mode!=s->pixelShader->mode||
        !WHBGfxInitShaderAttribute(s,"aPosition",0,offsetof(HalNvVertex,pos),GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32)||

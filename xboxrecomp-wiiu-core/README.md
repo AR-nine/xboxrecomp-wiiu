@@ -1784,3 +1784,7 @@ guest read failure (5), and changed guest bytes (6).
 ### Guest frame size and mesh clipping
 
 A tightly pitched 640x480 guest display keeps its native dimensions with a 1280x720 host viewport, including 448-line clears. Swizzled 32-bit targets use the encoded dimensions. Preserve signed clip W for hardware clipping and fold the opaque, fog-disabled RGB double-modulate case into vertex color. The connected contract exercises the host/guest size mismatch and a signed-W mesh in a 128x128 target.
+
+### Dual-stage texture mix
+
+The 640×480 → 320×240 RGB565 → display regression includes both guest pages, clipped clears, feedback and a two-UV swizzled RGBA/BC3 mesh pass. The dual shader uses a separate structural key (project2D × 2, spare1 modulation, spare0 mix) and dynamic factors. Its draws do not increment the four-texture counters. Regenerate with generate_combiner.py and kelvin_dual.json using the shared kelvin_four.vert. Cemu passed 8215 checks across 11 suites. In run 100 before this dual-stage addition, 68/68 four-texture draws completed, with 34 offscreen passes and zero dropped frames.
