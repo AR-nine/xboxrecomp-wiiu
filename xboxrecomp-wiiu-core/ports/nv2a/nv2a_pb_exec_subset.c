@@ -12,7 +12,26 @@
 #include <string.h>
 static struct nv2a_pb_gpu g;
 static uint16_t quad_indices[NV_MAX_INDICES];
-static uint32_t program_vertices[NV_MAX_INLINE], flat_vertices[NV_MAX_INLINE];
+static uint32_t *program_vertices,*flat_vertices;
+static size_t program_capacity,flat_capacity;
+static bool reserve_program(uint32_t **p,size_t *capacity,size_t vertices){
+    if(vertices>65536)return false;
+    if(vertices<=*capacity)return true;
+    uint32_t *next=realloc(*p,vertices*10*sizeof *next);
+    if(!next)return false;
+    *p=next;*capacity=vertices;return true;
+}
+/* CPU-side fixed-function expansion is not limited by the packet's inline
+ * payload. 65536 vertices, up to sixteen float4 attributes. Grow on demand. */
+static uint32_t *transform_vertices;
+static size_t transform_capacity;
+static bool reserve_transform(size_t words){
+    if(words>65536u*64u)return false;
+    if(words<=transform_capacity)return true;
+    uint32_t *p=realloc(transform_vertices,words*sizeof *p);
+    if(!p)return false;
+    transform_vertices=p;transform_capacity=words;return true;
+}
 static struct nv2a_pb_vsh v;
 static const struct nv2a_pb_backend *backend;
 static XrMemory *mem;static NV2AState *device;
@@ -85,6 +104,8 @@ bool xr_pb_method_state(uint32_t sub,uint32_t method,uint32_t *value){
     if(sub>=8||method>=0x2000||(method&3)||!value||!subs[sub].valid[method/4])return false;
     *value=subs[sub].value[method/4];return true;
 }
+const uint32_t *nv2a_pb_tex_regs(void){return subs[kelvin_sub].value+NV_TEX_FIRST/4;}
+const uint8_t *nv2a_pb_tex_regs_set(void){return subs[kelvin_sub].valid+NV_TEX_FIRST/4;}
 bool xr_pb_subchannel_object(uint32_t sub,XrNv2aObject *out){
     if(sub>=8||!out||!subs[sub].bound)return false;
     *out=subs[sub].object;return true;
@@ -352,13 +373,22 @@ static unsigned font_bpp(uint32_t f){switch(f){
     case 0x00:case 0x13:case 0x19:case 0x1f:return 1;
     case 0x02:case 0x04:case 0x05:case 0x1a:case 0x10:case 0x11:case 0x1d:case 0x20:return 2;
     default:return 0;}}
-static bool texture_span(void){uint32_t w=g.tex.width,h=g.tex.height;if(!w||!h||w>4096||h>4096)return false;
+static bool texture_span(unsigned levels){uint32_t w=g.tex.width,h=g.tex.height;if(!w||!h||w>4096||h>4096)return false;
     uint64_t row,rows=h;if(g.tex.color==6||g.tex.color==0x12||g.tex.color==0x1e){row=(uint64_t)w*4;if(g.tex.color==0x12||g.tex.color==0x1e){if(g.tex.pitch<row)return false;row=g.tex.pitch;}}
     else if(font_bpp(g.tex.color)){row=(uint64_t)w*font_bpp(g.tex.color);if(!nv2a_tex_size_from_format(g.tex.color)){if(g.tex.pitch<row)return false;row=g.tex.pitch;}}
     else if(g.tex.color==0x0b){row=w;if(!g.tex.palette||!g.tex.pal_len||!xr_memory_access(mem,g.tex.palette,g.tex.pal_len*4u,XR_ACCESS_READ))return false;}
     else if(g.tex.color==0x24||g.tex.color==0x25){row=((uint64_t)w+1)/2*4;if(g.tex.pitch<row)return false;row=g.tex.pitch;}
     else if(g.tex.color==12||g.tex.color==14||g.tex.color==15){row=((w+3)/4)*(g.tex.color==12?8u:16u);rows=(h+3)/4;}else return false;
-    uint64_t bytes=row*rows;return bytes<=XR_RAM_BYTES&&xr_memory_access(mem,g.tex.offset,(size_t)bytes,XR_ACCESS_READ)&&xr_ram_span(mem,g.tex.offset,(size_t)bytes)!=NULL;
+    uint64_t bytes=row*rows;
+    if(levels>1){
+        if(g.tex.color!=12&&g.tex.color!=14&&g.tex.color!=15)return false;
+        for(unsigned i=1;i<levels;i++){
+            if(w==1&&h==1)return false;
+            w=w>1?w/2:1;h=h>1?h/2:1;
+            bytes+=(uint64_t)((w+3)/4)*((h+3)/4)*(g.tex.color==12?8u:16u);
+        }
+    }
+    return bytes<=XR_RAM_BYTES&&xr_memory_access(mem,g.tex.offset,(size_t)bytes,XR_ACCESS_READ)&&xr_ram_span(mem,g.tex.offset,(size_t)bytes)!=NULL;
 }
 static bool program_input(const VertexAttr *a,unsigned idx,bool inl,float o[4]){
     unsigned n=attr_bytes(*a);
@@ -386,7 +416,7 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
         if(NV2A_VSH_MAC(w)>13){xr_telemetry_note("telemetry=nv2a_vsh_failure reason=mac pc=%u",pc);return false;}
         if(NV2A_VSH_FINAL(w)){final=true;break;}
     }
-    if(!final||d->idx_count>NV_MAX_INLINE/10){xr_telemetry_note("telemetry=nv2a_vsh_failure reason=program_bounds final=%u count=%u",final,d->idx_count);return false;}
+    if(!final||!reserve_program(&program_vertices,&program_capacity,d->idx_count)){xr_telemetry_note("telemetry=nv2a_vsh_failure reason=program_bounds final=%u count=%u",final,d->idx_count);return false;}
     float c[NV2A_VSH_CONSTANTS][4];memcpy(c,v.c,sizeof c);
     for(unsigned i=0;i<d->idx_count;i++){
         float input[16][4];Nv2aVshOut out;
@@ -411,13 +441,14 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
     if(flat){
         unsigned n=d->idx_count, out=0;
         unsigned groups=d->prim==8?n/4:d->prim==5?n/3:n-2;
+        if(!reserve_program(&flat_vertices,&flat_capacity,(size_t)groups*(d->prim==8?6u:3u)))return false;
         for(unsigned i=0;i<groups;i++){
             unsigned t[6], count=3, provoking;
             if(d->prim==8){unsigned j=i*4;t[0]=j;t[1]=j+1;t[2]=j+2;t[3]=j;t[4]=j+2;t[5]=j+3;count=6;provoking=j+(first?0:3);}
             else if(d->prim==5){t[0]=i*3;t[1]=t[0]+1;t[2]=t[0]+2;provoking=t[first?0:2];}
             else if(d->prim==6){t[0]=i;t[1]=i+1;t[2]=i+2;provoking=t[first?0:2];if(i&1){unsigned a=t[0];t[0]=t[1];t[1]=a;}}
             else {t[0]=0;t[1]=i+1;t[2]=i+2;provoking=t[first?0:2];}
-            if(out+count>NV_MAX_INLINE/10||out+count>NV_MAX_INDICES)return false;
+            if(out+count>flat_capacity)return false;
             for(unsigned j=0;j<count;j++,out++){
                 memcpy(flat_vertices+out*10,program_vertices+t[j]*10,40);
                 memcpy(flat_vertices+out*10+4,program_vertices+provoking*10+4,16);
@@ -450,22 +481,30 @@ static bool emit(const Subchannel *s){
        (program&&(v.cxt_write||!v.prog_dwords))||
        (g.blend_enable&&g.blend_equation&&!blend_equation_supported(g.blend_equation)))return false;
     if(g.attr[0].type!=2||g.attr[0].size<2||g.attr[0].size>4)return false;
-    if((v.depth_enable&&(v.control0&0x10000u))||
-       (v.clip_set&&(as_float(v.clip_min)!=0.f||as_float(v.clip_max)<nv2a_zmax(g.format))))return false;
-    if(!program&&matrix_mask&&matrix_mask!=0xffffu)return false;
+    if(v.depth_enable&&(v.control0&0x10000u)){
+        xr_telemetry_note("telemetry=nv2a_draw_constraint reason=w_buffer control0=%08x",v.control0);return false;
+    }
+    if(v.clip_set&&(as_float(v.clip_min)!=0.f||as_float(v.clip_max)<nv2a_zmax(g.format))){
+        xr_telemetry_note("telemetry=nv2a_draw_constraint reason=depth_range min=%08x max=%08x",v.clip_min,v.clip_max);return false;
+    }
+    if(!program&&matrix_mask&&matrix_mask!=0xffffu){
+        xr_telemetry_note("telemetry=nv2a_draw_constraint reason=partial_matrix mask=%04x",matrix_mask);return false;
+    }
     bool xf=!program&&!identity(),inl=g.inline_count!=0;VertexAttr attrs[16];memcpy(attrs,g.attr,sizeof attrs);unsigned stride=0;
     if(inl||xf){for(unsigned i=0;i<16;i++)if(attrs[i].size){unsigned n=attr_bytes(attrs[i]);if(!n)return false;attrs[i].offset=stride;stride+=(n+3)&~3u;}
         if(!stride)return false;
         for(unsigned i=0;i<16;i++)if(attrs[i].size)attrs[i].stride=stride;
     }
-    unsigned source_vertices=0;
+    unsigned source_vertices=0;uint32_t *batch_buf=g.inline_buf;
     if(inl){if((g.inline_count*4)%stride)return false;source_vertices=g.inline_count*4/stride;
         if(!source_vertices||source_vertices>65536)return false;
         if(g.idx_count){for(unsigned i=0;i<g.idx_count;i++)if(g.idx[i]>=source_vertices)return false;}
         else {if(source_vertices>NV_MAX_INDICES)return false;g.idx_count=source_vertices;for(unsigned i=0;i<g.idx_count;i++)g.idx[i]=(uint16_t)i;}
-    }else if(xf){if(g.idx_count>65536||g.idx_count>NV_MAX_INLINE/(stride/4))return false;
+    }else if(xf){
+        if(g.idx_count>65536||!reserve_transform((size_t)g.idx_count*((stride/4)+4-attrs[0].size)))return false;
+        batch_buf=transform_vertices;
         for(unsigned i=0;i<g.idx_count;i++)for(unsigned j=0;j<16;j++)if(attrs[j].size){uint64_t p=(uint64_t)g.attr[j].offset+(uint64_t)g.idx[i]*g.attr[j].stride;
-            if(p>UINT32_MAX||!read_words((uint32_t)p,attr_bytes(attrs[j]),g.inline_buf+i*(stride/4)+attrs[j].offset/4))return false;}
+            if(p>UINT32_MAX||!read_words((uint32_t)p,attr_bytes(attrs[j]),batch_buf+i*(stride/4)+attrs[j].offset/4))return false;}
         for(unsigned i=0;i<g.idx_count;i++)g.idx[i]=(uint16_t)i;
         g.inline_count=g.idx_count*(stride/4);source_vertices=g.idx_count;inl=true;
     }
@@ -476,19 +515,25 @@ static bool emit(const Subchannel *s){
         /* Expand homogeneous position in place, walking backward so other
          * attributes (normal, color, UV) keep their original byte values. */
         unsigned old=attrs[0].size,extra=(4-old)*4,new_stride=stride+extra;
-        if(extra){if(source_vertices>NV_MAX_INLINE/(new_stride/4))return false;
-            for(unsigned i=source_vertices;i-- >0;){uint32_t *src=g.inline_buf+i*(stride/4),*dst=g.inline_buf+i*(new_stride/4);
+        if(extra){
+            size_t words=(size_t)source_vertices*(new_stride/4);
+            if(batch_buf==g.inline_buf&&words>NV_MAX_INLINE){
+                if(!reserve_transform(words))return false;
+                memcpy(transform_vertices,g.inline_buf,(size_t)g.inline_count*4);
+                batch_buf=transform_vertices;
+            }
+            for(unsigned i=source_vertices;i-- >0;){uint32_t *src=batch_buf+i*(stride/4),*dst=batch_buf+i*(new_stride/4);
                 memmove(dst+4,src+old,stride-old*4);memmove(dst,src,old*4);
                 if(old==2){dst[2]=0;}dst[3]=as_word(1.f);}
             attrs[0].size=4;for(unsigned j=0;j<16;j++)if(attrs[j].size){if(j)attrs[j].offset+=extra;attrs[j].stride=new_stride;}
             stride=new_stride;g.inline_count=source_vertices*(stride/4);}
-        for(unsigned i=0;i<source_vertices;i++)if(!transform(g.inline_buf+i*(stride/4),4))return false;
+        for(unsigned i=0;i<source_vertices;i++)if(!transform(batch_buf+i*(stride/4),4))return false;
     }
     if(!inl){for(unsigned j=0;j<16;j++)if(attrs[j].size){unsigned bytes=attr_bytes(attrs[j]);if(!bytes)return false;
         for(unsigned i=0;i<g.idx_count;i++){uint64_t p=(uint64_t)attrs[j].offset+(uint64_t)g.idx[i]*attrs[j].stride;if(p>UINT32_MAX||!addr((uint32_t)p)||!xr_ram_span(mem,(uint32_t)p,bytes))return false;}}}
     g.tex.valid=texture_enabled&&texture_offset_set&&g.tex.width&&g.tex.height;
-    if(texture_enabled&&(!texture_format_supported||!texture_address_supported(g.tex.addr_u)||!texture_address_supported(g.tex.addr_v)||!g.tex.valid||!texture_span()))return false;
-    struct nv2a_pb_draw d={.prim=g.prim,.attr=attrs,.idx=g.idx,.idx_count=g.idx_count,.inline_data=inl,.inline_buf=g.inline_buf,.inline_bytes=g.inline_count*4};
+    if(texture_enabled&&(!texture_format_supported||!texture_address_supported(g.tex.addr_u)||!texture_address_supported(g.tex.addr_v)||!g.tex.valid||!texture_span((s->value[0x1b04/4]>>16)&15)))return false;
+    struct nv2a_pb_draw d={.prim=g.prim,.attr=attrs,.idx=g.idx,.idx_count=g.idx_count,.inline_data=inl,.inline_buf=batch_buf,.inline_bytes=g.inline_count*4};
     if(program&&!program_batch(&d,attrs,s->value[0x37c/4]==0x1d00,s->value[0x9fc/4]==1)){
         xr_telemetry_note("telemetry=nv2a_program_rejected start=%u dwords=%u vertices=%u",v.start,v.prog_dwords,d.idx_count);return false;
     }
@@ -623,7 +668,8 @@ static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
     case 0x1ea4:if(p>=NV2A_VSH_CONSTANTS)return false;v.cload=p;v.const_loads++;return true;
     case 0x1b00:if(!addr(p))return false;g.tex.offset=p;texture_offset_set=true;return true;
     case 0x1b04:g.tex.color=(p>>8)&255;g.tex.width=g.tex.height=0;
-        texture_format_supported=!(p&4)&&((p>>16)&15)<=1&&((p>>4)&15)<=2;
+        texture_format_supported=!(p&4)&&((p>>4)&15)<=2&&
+            (((p>>16)&15)<=1||(((p>>16)&15)<=13&&(g.tex.color==12||g.tex.color==14||g.tex.color==15)));
         if(g.tex.color==6||g.tex.color==0x0b||g.tex.color==12||g.tex.color==14||g.tex.color==15||(font_bpp(g.tex.color)&&nv2a_tex_size_from_format(g.tex.color))){g.tex.width=1u<<((p>>20)&15);g.tex.height=1u<<((p>>24)&15);}else if(g.tex.color!=0x12&&g.tex.color!=0x1e&&g.tex.color!=0x24&&g.tex.color!=0x25&&!font_bpp(g.tex.color))texture_format_supported=false;return true;
     case 0x1b08:g.tex.addr_u=p&15;g.tex.addr_v=(p>>8)&15;return true;
     case 0x1b0c:texture_enabled=(p&(1u<<30))!=0;return true;
@@ -772,6 +818,6 @@ static XrPbResult dma_execute(void *ctx,uint32_t lo,uint32_t hi,uint32_t get,uin
     return r;
 }
 bool xr_pb_init(XrMemory *m,NV2AState *gpu){if(mem||!m||!m->ram||!gpu)return false;mem=m;device=gpu;memset(texture_seen,0,sizeof texture_seen);memset(blend_seen,0,sizeof blend_seen);line_smooth_noted=false;memset(&g,0,sizeof g);memset(&v,0,sizeof v);for(unsigned i=0;i<16;i++)v.inl[i][3]=1.f;memset(subs,0,sizeof subs);channel=xr_nv2a_channel(gpu);kelvin_bound=false;kelvin_instance=kelvin_sub=dma_bind_logs=0;memset(matrix,0,sizeof matrix);for(unsigned i=0;i<4;i++)matrix[i][i]=1;matrix_mask=inline_attr_mask=0;fault=texture_enabled=texture_offset_set=texture_format_supported=flip_armed=false;xr_nv2a_set_method_sink(gpu,method,NULL);xr_nv2a_set_dma_sink(gpu,dma_execute,NULL);return true;}
-void xr_pb_shutdown(void){if(device){xr_nv2a_set_dma_sink(device,NULL,NULL);xr_nv2a_set_method_sink(device,NULL,NULL);}stencil_reset();device=NULL;mem=NULL;backend=NULL;}
+void xr_pb_shutdown(void){if(device){xr_nv2a_set_dma_sink(device,NULL,NULL);xr_nv2a_set_method_sink(device,NULL,NULL);}stencil_reset();free(transform_vertices);transform_vertices=NULL;transform_capacity=0;free(program_vertices);free(flat_vertices);program_vertices=flat_vertices=NULL;program_capacity=flat_capacity=0;device=NULL;mem=NULL;backend=NULL;}
 bool xr_pb_faulted(void){return fault;}
 XrPbResult xr_pb_execute(uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words){uint32_t n=0;XrPbResult r=execute(lo,hi,get,put,budget,&n,false);if(words)*words=n;xr_telemetry_nv_walk(r,n);return r;}

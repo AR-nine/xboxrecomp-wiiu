@@ -13,6 +13,8 @@
 #include <coreinit/thread.h>
 #include <coreinit/time.h>
 static struct nv2a_pb_gpu g;
+static uint32_t tex_regs[NV_TEX_REGS];
+const uint32_t *nv2a_pb_tex_regs(void){return tex_regs;}
 static struct nv2a_pb_vsh v;
 static const struct nv2a_pb_backend *hooks;
 const struct nv2a_pb_gpu *nv2a_pb_gpu_state(void){return &g;}

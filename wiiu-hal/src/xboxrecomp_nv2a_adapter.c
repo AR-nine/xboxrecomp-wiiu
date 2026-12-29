@@ -11,7 +11,7 @@
 /* All pushbuffer data is copied on the ack thread. Only the presenter calls GX2. */
 enum { BUDGET=16*1024*1024, MAX_COMMANDS=1024, MAX_PENDING=64, QUEUE_BUDGET=64*1024*1024 };
 typedef enum { COLOR, DEPTH, DRAW } Kind;
-typedef struct Cmd {struct Cmd *next;Kind kind;uint32_t surface;float rgba[4],depth;HalNvDrawState state;uint8_t *vertices,*indices,*tex;uint32_t vc,ic,texture_offset,texture_guest_format,texture_fail;HalTexMipLevel mip;bool filtered,guest_draw,yuv,shared_tex,force_alpha;GX2TexClampMode clamp_u,clamp_v;} Cmd;
+typedef struct Cmd {struct Cmd *next;Kind kind;uint32_t surface;float rgba[4],depth;HalNvDrawState state;uint8_t *vertices,*indices,*tex;uint32_t vc,ic,texture_offset,texture_guest_format,texture_fail;HalTexMipLevel mip;unsigned mip_count;size_t texture_bytes;uint32_t mip_filter,mip_control;bool filtered,guest_draw,yuv,shared_tex,force_alpha;GX2TexClampMode clamp_u,clamp_v;} Cmd;
 typedef struct {Cmd *head,*tail;size_t bytes;unsigned count;bool bad,video;uint32_t surface;} Frame;
 static struct {OSMutex lock;bool registered;HalXrNvConfig cfg;Frame pending[MAX_PENDING],build;unsigned pending_head,pending_count,video_frames;size_t pending_bytes;HalXrNvStats stats;const struct nv2a_pb_backend *previous;} a;
 static void free_cmd(Cmd *c){if(c){free(c->vertices);free(c->indices);if(!c->shared_tex)free(c->tex);free(c);}}
@@ -90,9 +90,29 @@ static bool snapshot_matches(const Cmd *old,const Texture *t,size_t bytes,size_t
 static bool texture(Cmd *c,const Texture *t,bool opaque){
     c->texture_offset=t->offset;c->texture_guest_format=t->color;c->texture_fail=1;
     HalTexFormat fmt;bool morton=false;switch(t->color){case 0x06:case 0x0b:fmt=HAL_TEX_BGRA8;morton=true;break;case 0x12:case 0x1e:fmt=HAL_TEX_BGRA8;break;case 0x0c:fmt=HAL_TEX_BC1;break;case 0x0e:fmt=HAL_TEX_BC2;break;case 0x0f:fmt=HAL_TEX_BC3;break;case 0x24:case 0x25:fmt=HAL_TEX_RGBA8;c->yuv=true;break;default:if(!packed_font(t->color))return false;fmt=HAL_TEX_RGBA8;morton=nv2a_tex_size_from_format(t->color)!=0;break;}
-    /* The executor validates a single mip level. A mip MIN filter then
+    /* For single-level textures, a mip MIN filter
      * clamps both selections to level zero; preserve within-level filtering. */
     HalTexLayout lay;if(t->face_stride||!clamp_mode(t->addr_u,&c->clamp_u)||!clamp_mode(t->addr_v,&c->clamp_v)||nv2a_tex_signed_mask(t->filter)||!hal_tex_layout(fmt,t->width,t->height,&lay))return false;
+    const uint32_t *regs=nv2a_pb_tex_regs();
+    unsigned levels=(regs[1]>>16)&15;
+    if(levels>1){
+        /* BC chains are tightly packed, including the final 1x1 block. */
+        if(levels>13||fmt<HAL_TEX_BC1)return false;
+        size_t bytes=0;
+        for(unsigned i=0;i<levels;i++){
+            HalTexLayout l;
+            if(!hal_tex_layout(fmt,nv2a_tex_level_dim(t->width,i),nv2a_tex_level_dim(t->height,i),&l))return false;
+            if(l.rows>BUDGET/l.row_bytes||l.rows*l.row_bytes>BUDGET-bytes)return false;
+            bytes+=l.rows*l.row_bytes;
+        }
+        if(!bytes||bytes>BUDGET-a.build.bytes)return false;
+        c->tex=malloc(bytes);
+        if(!c->tex||!read_guest(t->offset,c->tex,bytes))return false;
+        c->mip=(HalTexMipLevel){{fmt,t->width,t->height,c->tex,lay.rows*lay.row_bytes,lay.row_bytes},false};
+        c->mip_count=levels;c->texture_bytes=bytes;c->mip_filter=t->filter;c->mip_control=regs[3];
+        c->filtered=nv2a_tex_filter_linear(t->filter,0);
+        return true;
+    }
     if(t->color==0x0b){
         /* P8 indices and expanded BGRA pixels have identical Morton order.
          * Snapshot both allocations before handing the image to CPU1. */
@@ -153,7 +173,7 @@ static bool texture(Cmd *c,const Texture *t,bool opaque){
     c->force_alpha=t->color==0x1e||(t->color==0x12&&opaque);
     for(Cmd *old=a.build.head;old;old=old->next){
         const HalTexImage *im=&old->mip.image;
-        if(!old->tex||old->shared_tex||old->texture_offset!=t->offset||old->texture_guest_format!=t->color||
+        if(!old->tex||old->shared_tex||old->mip_count>1||old->texture_offset!=t->offset||old->texture_guest_format!=t->color||
            old->force_alpha!=c->force_alpha||im->format!=fmt||im->width!=t->width||im->height!=t->height||
            im->length!=bytes||im->row_bytes!=(morton?0:pitch)||old->mip.morton!=morton)continue;
         if(snapshot_matches(old,t,bytes,pitch,c->force_alpha)){
@@ -210,7 +230,7 @@ static void on_draw(const struct nv2a_pb_draw *d){
         float q[10]={(2*p[0]/a.cfg.width-1)*w,(1-2*p[1]/a.cfg.height)*w,z*w,w,uv[0],uv[1],col[0],col[1],col[2],col[3]};
         for(unsigned k=0;k<10;k++){if(!isfinite(q[k])){free(seen);goto fail;}putf(c->vertices+(size_t)j*40+k*4,q[k]);}
     }free(seen);
-    if(rc!=RC_COLOR){if(!texture(c,&g->tex,!g->blend_enable&&!v->atest_enable&&(g->color_keep&0xff000000u)==0xff000000u)){OSLockMutex(&a.lock);a.stats.texture_fail_reason=c->texture_fail;a.stats.texture_fail_format=g->tex.color;a.stats.texture_fail_width=g->tex.width;a.stats.texture_fail_height=g->tex.height;a.stats.texture_fail_offset=g->tex.offset;a.stats.texture_fail_frame_bytes=a.build.bytes;OSUnlockMutex(&a.lock);free_cmd(c);reject(REJECT_TEXTURE,g->tex.filter);return;}if(!c->shared_tex)bytes+=c->mip.image.length;}
+    if(rc!=RC_COLOR){if(!texture(c,&g->tex,!g->blend_enable&&!v->atest_enable&&(g->color_keep&0xff000000u)==0xff000000u)){OSLockMutex(&a.lock);a.stats.texture_fail_reason=c->texture_fail;a.stats.texture_fail_format=g->tex.color;a.stats.texture_fail_width=g->tex.width;a.stats.texture_fail_height=g->tex.height;a.stats.texture_fail_offset=g->tex.offset;a.stats.texture_fail_frame_bytes=a.build.bytes;OSUnlockMutex(&a.lock);free_cmd(c);reject(REJECT_TEXTURE,g->tex.filter);return;}if(!c->shared_tex)bytes+=c->texture_bytes?c->texture_bytes:c->mip.image.length;}
     c->state=(HalNvDrawState){.guest_clip=true,.clip_x=g->clip_x,.clip_y=g->clip_y,.clip_w=g->clip_w,.clip_h=g->clip_h,.source_w=a.cfg.width,.source_h=a.cfg.height,.color_keep=g->color_keep,.depth_test=v->depth_enable,.depth_write=v->depth_mask,.blend=g->blend_enable,.guest_blend=true,.blend_state=blend,.alpha_test=v->atest_enable,
       .depth_compare=(GX2CompareFunction)(v->depth_func>=0x200&&v->depth_func<=0x207?v->depth_func-0x200:7),.alpha_compare=(GX2CompareFunction)(v->atest_func>=0x200&&v->atest_func<=0x207?v->atest_func-0x200:7),.alpha_ref=(v->atest_ref&255)/255.f,.primitive=d->prim==NV_PRIM_LINES?HAL_NV_LINES:d->prim==NV_PRIM_TRIANGLES?HAL_NV_TRIANGLES:HAL_NV_TRIANGLE_STRIP};
     /* NV097 winding is screen-space (Y down), as is GX2's front-face
@@ -313,7 +333,7 @@ static bool same_layout(const Cmd *a,const Cmd *b){
 }
 static HalGX2Texture *draw_texture(DrawTexture *slots,unsigned *next,const Cmd *c,unsigned *hits,unsigned *uploads,unsigned *refreshes){
     uint32_t hash=texture_fingerprint(&c->mip.image);bool changed=false;
-    for(unsigned i=0;i<DRAW_TEXTURE_SLOTS;i++){DrawTexture *s=&slots[i];if(!s->source||!same_layout(s->source,c))continue;
+    for(unsigned i=0;i<DRAW_TEXTURE_SLOTS;i++){DrawTexture *s=&slots[i];if(!s->source||s->source->mip_count>1||c->mip_count>1||!same_layout(s->source,c))continue;
         if(s->fingerprint!=hash||memcmp(s->source->tex,c->tex,c->mip.image.length)){changed=true;continue;}
         if(s->source->filtered!=c->filtered||s->source->clamp_u!=c->clamp_u||s->source->clamp_v!=c->clamp_v)continue;
         (*hits)++;return &s->texture;
@@ -321,7 +341,25 @@ static HalGX2Texture *draw_texture(DrawTexture *slots,unsigned *next,const Cmd *
     DrawTexture *s=&slots[(*next)++%DRAW_TEXTURE_SLOTS];
     if(s->texture.valid){hal_gx2_texture_destroy(&s->texture);if(s->texture.valid)return NULL;}
     s->source=NULL;
-    if(!hal_gx2_texture_create_mips(&s->texture,&c->mip,1,c->filtered))return NULL;
+    if(c->mip_count>1){
+        HalTexMipLevel levels[13];size_t offset=0;
+        for(unsigned i=0;i<c->mip_count;i++){
+            unsigned w=nv2a_tex_level_dim(c->mip.image.width,i),h=nv2a_tex_level_dim(c->mip.image.height,i);
+            HalTexLayout l;if(!hal_tex_layout(c->mip.image.format,w,h,&l))return NULL;
+            size_t bytes=l.row_bytes*l.rows;
+            if(offset>c->texture_bytes||bytes>c->texture_bytes-offset)return NULL;
+            levels[i]=(HalTexMipLevel){{c->mip.image.format,w,h,c->tex+offset,bytes,l.row_bytes},false};
+            offset+=bytes;
+        }
+        if(offset!=c->texture_bytes||!hal_gx2_texture_create_mips(&s->texture,levels,c->mip_count,c->filtered))return NULL;
+        uint32_t f=c->mip_filter;int mode=nv2a_tex_filter_mip(f);
+        GX2InitSamplerXYFilter(&s->texture.sampler,nv2a_tex_filter_linear(f,1)?GX2_TEX_XY_FILTER_MODE_LINEAR:GX2_TEX_XY_FILTER_MODE_POINT,
+            nv2a_tex_filter_linear(f,0)?GX2_TEX_XY_FILTER_MODE_LINEAR:GX2_TEX_XY_FILTER_MODE_POINT,GX2_TEX_ANISO_RATIO_NONE);
+        GX2InitSamplerZMFilter(&s->texture.sampler,GX2_TEX_Z_FILTER_MODE_NONE,(GX2TexMipFilterMode)mode);
+        float hi=fminf((float)(c->mip_count-1),(float)((c->mip_control>>6)&0xfff)/256.f);
+        float lo=fminf(hi,(float)((c->mip_control>>18)&0xfff)/256.f);
+        GX2InitSamplerLOD(&s->texture.sampler,lo,hi,nv2a_tex_lod_bias(f));
+    }else if(!hal_gx2_texture_create_mips(&s->texture,&c->mip,1,c->filtered))return NULL;
     GX2InitSamplerClamping(&s->texture.sampler,c->clamp_u,c->clamp_v,GX2_TEX_CLAMP_MODE_CLAMP);
     s->source=c;s->fingerprint=hash;(*uploads)++;if(changed)(*refreshes)++;return &s->texture;
 }

@@ -980,3 +980,22 @@ the quad requires multiple UVs/textures and register-combiner evaluation, as
 well as checking offscreen render-target dependencies; it must not be silently
 reduced to a single texture. The user's original car-selection log and the two
 isolated game-run reports are kept outside the repository.
+
+### Large Kelvin batches and block-compressed mip chains
+
+The programmable and fixed-function vertex expansion buffers now grow on demand
+up to 65,536 vertices instead of being restricted by the 65,536-DWORD inline
+packet storage. Flat-shaded expansion remains bounded by the 16-bit vertex
+index space; larger expansions still require splitting. The GX2 adapter uses
+all packed BC1/BC2/BC3 mip levels, checks the entire source range, and sets
+independent MIN/MAG/mip filters and the encoded LOD clamp/bias. Multi-level
+textures currently use separate immutable snapshots rather than level-zero
+cache aliasing. W-buffer and partial fixed-function matrix draw rejections now
+identify their reason. These restrictions are not bypassed.
+
+Cemu regression 91: 8146/8146 checks; 11/11 suites; zero unexpected Cemu errors.
+The connected test renders synthetic 1545- and 65536-index FLOAT3 strips with a
+four-level BC1 texture and a 128x128 clip on the display surface. This is not a
+render-to-texture test. Offscreen pass dependencies and general four-stage
+register combiners are still unsupported; the car-selection trace requests
+W-buffer depth through CONTROL0 bit 16, independently of mesh size.

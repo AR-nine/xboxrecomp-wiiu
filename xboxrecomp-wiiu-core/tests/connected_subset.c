@@ -208,14 +208,38 @@ static void render_test(void){
         cmd(0x17fc,0);cmd(0x12c,0);cmd(0x130,0);
         CHECK(run());s=hal_xr_nv2a_stats();CHECK(s.accepted==29&&s.frames==29&&!s.rejected);
         CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));CHECK(hal_xr_nv2a_stats().render_errors==0);
-        pos=0x4000;cmd(0x320,0);cmd(0x324,0);cmd(0x1d84,0);cmd(0x1760,0x1042);cmd(0x1768,0);cmd(0x300,0);CHECK(run());
+        /* Synthetic FLOAT3 strip, complete BC1 mip chain, and 16-bit index
+         * boundary. The 128x128 clip is on the display surface, not RTT. */
+        bool vertices_ok=true;
+        for(unsigned i=0;i<65536;i++){
+            uint32_t base=0x400000+20*i;
+            float x=(i&1)?112.f:16.f,y=(float)(16+((i/2)%96));
+            vertices_ok=vertices_ok&&xr_guest_store(&mem,base,4,word(x))&&xr_guest_store(&mem,base+4,4,word(y))&&xr_guest_store(&mem,base+8,4,word(0.f))&&xr_guest_store(&mem,base+12,4,word((i&1)?1.f:0.f))&&xr_guest_store(&mem,base+16,4,word((float)((i/2)%96)/96.f));
+        }
+        CHECK(vertices_ok);
+        for(unsigned i=0;i<7;i++)CHECK(xr_guest_store(&mem,0x8e00+8*i,8,UINT64_C(0x00000000f800f800)));
+        CHECK(xr_telemetry_begin(report));
+        for(unsigned batch=0;batch<2;batch++){
+            unsigned count=batch?65536:1545;
+            pos=0x4000;cmd(0x320,0);cmd(0x324,0);cmd(0x1d84,0);cmd(0x30c,0);cmd(0x35c,0);cmd(0x200,128u<<16);cmd(0x204,128u<<16);
+            for(unsigned i=0;i<16;i++)cmd(0x680+4*i,word(i%5==0?1.f:i==3?1.f:0.f));cmd(0x1720,0x400000);cmd(0x1760,0x1432);cmd(0x176c,0);cmd(0x1744,0x40000c);cmd(0x1784,0x1422);
+            cmd(0x1b00,0x8e00);cmd(0x1b04,0x03340c20); /* 8x8, four levels */
+            cmd(0x1b08,0x101);cmd(0x1b0c,0x4003ffc0);cmd(0x1b14,0x02060000);
+            cmd(0x1e70,1);cmd(0xac0,0x08200000);cmd(0x260,0x18200000);
+            cmd(0x17fc,6);
+            for(unsigned i=0;i<count;){unsigned n=count-i;if(n>256)n=256;cmd(0x1810,((n-1)<<24)|i);i+=n;}
+            cmd(0x17fc,0);cmd(0x12c,0);cmd(0x130,0);
+            CHECK(run());s=hal_xr_nv2a_stats();CHECK(s.accepted==30+batch&&s.frames==30+batch&&!s.rejected);
+            CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));CHECK(hal_xr_nv2a_stats().render_errors==0);
+        }
+        xr_telemetry_end();pos=0x4000;cmd(0x320,0);cmd(0x324,0);cmd(0x1d84,0);cmd(0x1760,0x1042);cmd(0x1768,0);cmd(0x300,0);CHECK(run());
         pos=0x4000;cmd(0x37c,0x1d01);cmd(0x1e94,6);cmd(0x1ea0,135);CHECK(run()&&!xr_pb_faulted());
         long log_start=report?ftell(report):-1;CHECK(report&&xr_telemetry_begin(report));
         pos=0x4000;cmd(0x17fc,5);cmd(0x1810,0x02000000);cmd(0x17fc,0);CHECK(!run()&&xr_pb_faulted());
         xr_telemetry_end();bool logged=false;
         if(report&&log_start>=0&&fseek(report,log_start,SEEK_SET)==0){char line[1024];while(fgets(line,sizeof line,report))if(strstr(line,"telemetry=nv2a_draw_rejected phase=end")&&strstr(line,"pos_type=")&&strstr(line,"tex_format="))logged=true;fseek(report,0,SEEK_END);}
         CHECK(logged);
-        CHECK(hal_xr_nv2a_stats().frames==29&&hal_xr_nv2a_stats().draws_presented==29);
+        CHECK(hal_xr_nv2a_stats().frames==31&&hal_xr_nv2a_stats().draws_presented==31);
         s=hal_xr_nv2a_stats();CHECK(s.probe_attempts>0&&s.probe_attempts<=4);if(report)fprintf(report,"probe_readable=%u probe_samples=%u probe_changed=%u probe_nonblack=%u probe_nonuniform=%u probe_hash=%08x\n",s.probe_ok,s.probe.samples,s.probe.changed,s.probe.nonblack,s.probe.nonuniform,s.probe.hash);
         /* Synthetic YUY2: two rows, padded stride; base and offset distinct.
          * 0x8900 is BASE0, 0x8700 is the hardware buffer doorbell. */
