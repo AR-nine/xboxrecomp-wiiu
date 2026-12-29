@@ -1233,3 +1233,7 @@ CMP (type 6, count 1) consumes one little-endian word. Signed 11/11/10 fields ar
 ### Vehicle reflection pass
 
 The 0x61 program samples the base map and a single-level swizzled RGBA cube. Six individually addressable 2D faces can reuse the current frame's color attachments. Pixel selection follows nv2a_cube_face with per-face filtering (no cross-face filtering). T1.z travels in unused T2.x. The connected test uses DP3 lighting, a packed normal and eight combiner stages. A depth-tested first draw may establish a native display or swizzled attachment without a prior clear.
+
+### Diffuse after reflection
+
+A disabled project stage no longer samples a still-bound cube. The connected test switches from reflection to a single-sampler diffuse program and checks reuse of an unchanged BC mip chain. Every mip byte is compared before borrowing a snapshot. GX2 target rejections include pitch, format, clip, depth, shader and frame bytes.

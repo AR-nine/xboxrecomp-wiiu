@@ -120,7 +120,7 @@ static void capture_target(Cmd *c,const struct nv2a_pb_gpu *g,const struct nv2a_
     if((g->format&0xff0f)==0x108&&g->pitch==640u*4&&
        a.cfg.width>=640&&a.cfg.height>=480&&
        g->clip_x+g->clip_w<=640&&g->clip_y+g->clip_h<=480&&
-       (g->clip_h==448||g->clip_h==480)){
+       (g->clip_h==448||g->clip_h==480||v->depth_enable)){
         c->target_w=640;c->target_h=480;
     }
     if((g->format&0xff0f)==0x208){
@@ -213,6 +213,19 @@ static bool texture(Cmd *c,const Texture *t,bool opaque,const uint32_t *regs){
             if(!hal_tex_layout(fmt,nv2a_tex_level_dim(t->width,i),nv2a_tex_level_dim(t->height,i),&l))return false;
             if(l.rows>BUDGET/l.row_bytes||l.rows*l.row_bytes>BUDGET-bytes)return false;
             bytes+=l.rows*l.row_bytes;
+        }
+        /* Compare all levels. Sampler controls stay local to each draw. */
+        for(Cmd *old=a.build.head;old;old=old->next){
+            if(!old->tex||old->shared_tex||old->mip_count!=levels||old->texture_bytes!=bytes||
+               old->texture_offset!=t->offset||old->texture_guest_format!=t->color||
+               old->mip.image.width!=t->width||old->mip.image.height!=t->height)continue;
+            if(snapshot_matches(old,t,bytes,lay.row_bytes,false)){
+                c->tex=old->tex;c->shared_tex=true;c->mip=old->mip;c->mip_count=levels;
+                c->texture_bytes=bytes;c->mip_filter=t->filter;c->mip_control=regs[3];
+                c->filtered=nv2a_tex_filter_linear(t->filter,0);
+                OSLockMutex(&a.lock);a.stats.texture_snapshot_hits++;OSUnlockMutex(&a.lock);
+                return true;
+            }
         }
         if(!bytes||bytes>BUDGET-a.build.bytes)return false;
         c->tex=malloc(bytes);
@@ -371,6 +384,12 @@ static void on_draw(const struct nv2a_pb_draw *d){
     if(four&&!c->rt_owner&&(g->clip_w<a.cfg.width||g->clip_h<a.cfg.height)){
         unsigned bpp=target_bpp(g->format);
         if(!bpp||g->clip_x||g->clip_y||g->pitch!=g->clip_w*bpp||v->depth_enable){
+            OSLockMutex(&a.lock);
+            uint32_t *info=a.stats.rt_failure;
+            info[0]=g->color_offset;info[1]=g->format;info[2]=g->pitch;
+            info[3]=g->clip_x;info[4]=g->clip_y;info[5]=g->clip_w;info[6]=g->clip_h;
+            info[7]=v->depth_enable;info[8]=a.build.bytes;info[9]=v->shader_prog;
+            OSUnlockMutex(&a.lock);
             free_cmd(c);reject(REJECT_DRAW_STATE,0x5254);return;
         }
         /* Preserve guest color contents for partial draws, blending,

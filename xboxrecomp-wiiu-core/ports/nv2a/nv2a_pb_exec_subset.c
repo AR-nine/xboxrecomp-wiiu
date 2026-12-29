@@ -316,6 +316,8 @@ static bool render_state_supported(const Subchannel *s){
          * border color. Keep registers intact for later enabling. */
         if(m>=0x1b40&&m<0x1c00){
             unsigned stage=(m-0x1b00)/0x40;
+            /* Binding a texture alone does not activate its shader stage. */
+            if(v.shader_set&&!(v.shader_prog&(31u<<(stage*5))))continue;
             if(four){
                 unsigned reg=(m-0x1b00)%0x40;
                 /* Independent project2D: offset/format/address/control/filter/rect and

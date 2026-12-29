@@ -3,7 +3,7 @@
 #include "nv2a_pb_state.h"
 /* Same order as the baked shaders. Factors are supplied at draw time.
  * Only enabled stages participate in the key. Fog is disabled by the backend. */
-#define NV2A_GSH_COUNT 11
+#define NV2A_GSH_COUNT 12
 static const struct {
     uint32_t program, control, final0, final1;
     uint32_t ci[8],ai[8],co[8],ao[8];
@@ -74,6 +74,12 @@ static const struct {
      {0x31d430d1u, 0xd8dc1010u, 0xdcd11010u, 0x00000000u, 0xd8d91010u, 0xdcd11010u, 0xdd30c150u, 0x1dd11010u},
      {0x000100c0u, 0x00000000u, 0x00000000u, 0x00000c00u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u},
      {0x00000c00u, 0x000000c0u, 0x000000c0u, 0x00000000u, 0x000000c0u, 0x000000d0u, 0x00000d00u, 0x000200d0u}},
+    /* diffuse */
+    {0x00000001u, 0x00011101u, 0x00000c00u, 0x00001c80u,
+     {0xc8c40000u},
+     {0xd8301010u},
+     {0x000100c0u},
+     {0x000000c0u}},
 };
 static inline int nv2a_wiiu_four_variant(const struct nv2a_pb_vsh *v){
     if(!v->rc_set||!v->shader_set||v->fog_enable)return 0;
