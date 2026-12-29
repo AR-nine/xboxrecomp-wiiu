@@ -1844,3 +1844,6 @@ Specular, tint and untextured programs with final word 0x130c0300 now select the
 
 ### Fogged constant-color materials
 The haze program applies per-draw C0.rgb to texture zero before fog interpolation and takes alpha independently from C1.a. The connected contract uses different nonzero constants for the two inputs.
+
+### Fog with separate texture alpha modulation
+The veil shader preserves texture coverage by multiplying T0.a by C1.a independently of the fogged T0.rgb × C0.rgb color. The connected contract switches from constant alpha to texture alpha in one frame.

@@ -3,7 +3,7 @@
 #include "nv2a_pb_state.h"
 /* Same order as the baked shaders. Factors are supplied at draw time.
  * Only enabled stages participate in the key. Fog is disabled by the backend. */
-#define NV2A_GSH_COUNT 16
+#define NV2A_GSH_COUNT 17
 #define NV2A_GSH_MIST 15
 #define NV2A_GSH_FACTOR 14
 static const struct {
@@ -91,6 +91,7 @@ static const struct {
     {1,0x11101,0xc00,0x1c80,{0xc8c10000},{0xd8d11010},{0xc0},{0xc0}},
     {1,0x11101,0x130c0300,0x1180,{0xc8c40000},{0},{0x100c0},{0}},
     {1,0x11101,0x130c0300,0x1c80,{0xc8c10000},{0xd2301010},{0xc0},{0xc0}},
+    {1,0x11101,0x130c0300,0x1c80,{0xc8c10000},{0xd8d21010},{0xc0},{0xc0}},
 };
 /* T0 and constant are UNORM, so signed/unsigned identity coincide.
  * Only AB is written. C and D have no observable result. */
