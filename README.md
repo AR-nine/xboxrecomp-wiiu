@@ -1241,3 +1241,7 @@ A disabled project stage no longer samples a still-bound cube. The connected tes
 ### Swizzled RGB565 targets
 
 Surface 0x213 uses log2 extents and two bytes per Morton texel. Initial snapshots expand to RGBA for upload, while following 0x05 samples borrow the RGB565 color attachment. The test renders a five-stage reflection material to a 128x128 image immediately below the first cube face and samples the result on the main display.
+
+### Constant-alpha texture pass
+
+Kelvin's T0.rgb with T0.a × C0.a maps to ordinary modulation by white with the stage factor's alpha. The connected test blends the RGB565 feedback sample with a half-opacity constant. Game run 111 progressed to TrD_ENG.xmv without a rejected NV2A method.

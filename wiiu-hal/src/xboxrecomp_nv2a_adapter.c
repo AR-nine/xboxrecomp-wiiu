@@ -54,15 +54,17 @@ static bool attr(const struct nv2a_pb_draw *d,unsigned slot,unsigned index,float
 }
 /* Exact representable subset: final A*B with C=D=0, G=source alpha;
  * optional one general stage AB -> R0 for both RGB and alpha. */
-typedef enum { RC_COLOR, RC_TEXTURE, RC_MODULATE, RC_UNKNOWN } Rc;
+typedef enum { RC_COLOR, RC_TEXTURE, RC_TEXTURE_CONSTANT_ALPHA, RC_MODULATE, RC_UNKNOWN } Rc;
 static bool pair(uint32_t w,unsigned x,unsigned y){unsigned p=NV2A_RC_IN(w,0),q=NV2A_RC_IN(w,1);return ((p==x&&q==y)||(p==y&&q==x))&&!NV2A_RC_IN(w,2)&&!NV2A_RC_IN(w,3);}
 static bool final_source(uint32_t w,unsigned x){return w==x||pair(w,x,0x20);}
 static Rc classify(const struct nv2a_pb_vsh *v,bool tex){
     if(!v->rc_set)return tex?RC_MODULATE:RC_COLOR;
-    /* R0 = T0 * 1, final C = R0, G = R0.a. AB is the only live product. */
+    /* Final C = R0, G = R0.a. AB passes RGB and optionally scales alpha. */
     if(v->rc_ctl==0x11101&&v->rc_fcw0==0xc00&&v->rc_fcw1==0x1c80&&
-       v->rc_cicw[0]==0xc8200000&&v->rc_aicw[0]==0xd8301010&&
-       v->rc_cocw[0]==0xc0&&v->rc_aocw[0]==0xc0)return RC_TEXTURE;
+       v->rc_cicw[0]==0xc8200000&&v->rc_cocw[0]==0xc0&&v->rc_aocw[0]==0xc0){
+        if(v->rc_aicw[0]==0xd8301010)return RC_TEXTURE;
+        if(v->rc_aicw[0]==0xd8d11010)return RC_TEXTURE_CONSTANT_ALPHA;
+    }
     unsigned stages=NV2A_RC_CTL_STAGES(v->rc_ctl);
     if(v->rc_fcw1&0xffff007fu)return RC_UNKNOWN; /* E/F and flags unused */
     unsigned g=(v->rc_fcw1>>8)&255;
@@ -411,7 +413,10 @@ static void on_draw(const struct nv2a_pb_draw *d){
     uint8_t *seen=calloc(c->vc,1);if(!seen)goto fail;
     for(unsigned i=0;i<c->ic;i++){unsigned j=d->idx[i]-lo;c->indices[2*i]=(uint8_t)j;c->indices[2*i+1]=(uint8_t)(j>>8);if(seen[j])continue;seen[j]=1;
         float p[4],uv[4],col[4]={1,1,1,1};if(!attr(d,0,j+lo,p)||!attr(d,9,j+lo,uv)||(d->attr[3].size&&!attr(d,3,j+lo,col))){free(seen);goto fail;}
-        if(rc==RC_TEXTURE)for(unsigned k=0;k<4;k++)col[k]=1;
+        if(rc==RC_TEXTURE||rc==RC_TEXTURE_CONSTANT_ALPHA){
+            col[0]=col[1]=col[2]=1.f;
+            col[3]=rc==RC_TEXTURE?1.f:(float)(v->rc_f0[0]>>24)/255.f;
+        }
         if(twice)for(unsigned k=0;k<3;k++)col[k]*=2.f;
         float w=1;if(d->attr[0].size==4){if(p[3]==0||!isfinite(1/p[3])){free(seen);goto fail;}w=1/p[3];}
         float zmax=nv2a_zmax(g->format);
