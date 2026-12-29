@@ -322,6 +322,7 @@ static bool render_state_supported(const Subchannel *s){
                 unsigned reg=(m-0x1b00)%0x40;
                 /* Independent project2D: offset/format/address/control/filter/rect and
                  * unused border color with wrap/mirror/clamp-edge. */
+                if(stage==1&&v.shader_prog==0xc1&&reg>=0x28)continue;
                 if(reg==0||reg==4||reg==8||reg==0xc||reg==0x10||reg==0x14||reg==0x1c||reg==0x24)continue;
             }
             if(!(s->value[(0x1b0c+stage*0x40)/4]&(1u<<30))&&
@@ -393,7 +394,7 @@ static bool transform(uint32_t *p,unsigned size){float q[4]={as_float(p[0]),as_f
     for(unsigned i=0;i<3;i++){float t=o[i]/o[3];if(!isfinite(t))return false;p[i]=as_word(t);}if(size==4)p[3]=as_word(1.f/o[3]);return true;}
 static unsigned font_bpp(uint32_t f){switch(f){
     case 0x00:case 0x13:case 0x19:case 0x1f:return 1;
-    case 0x02:case 0x04:case 0x05:case 0x1a:case 0x10:case 0x11:case 0x1d:case 0x20:return 2;
+    case 0x28:case 0x02:case 0x04:case 0x05:case 0x1a:case 0x10:case 0x11:case 0x1d:case 0x20:return 2;
     default:return 0;}}
 static bool texture_span(unsigned levels){uint32_t w=g.tex.width,h=g.tex.height;if(!w||!h||w>4096||h>4096)return false;
     uint64_t row,rows=h;if(g.tex.color==6||g.tex.color==0x12||g.tex.color==0x1e){row=(uint64_t)w*4;if(g.tex.color==0x12||g.tex.color==0x1e){if(g.tex.pitch<row)return false;row=g.tex.pitch;}}
@@ -403,11 +404,11 @@ static bool texture_span(unsigned levels){uint32_t w=g.tex.width,h=g.tex.height;
     else if(g.tex.color==12||g.tex.color==14||g.tex.color==15){row=((w+3)/4)*(g.tex.color==12?8u:16u);rows=(h+3)/4;}else return false;
     uint64_t bytes=row*rows;
     if(levels>1){
-        if(g.tex.color!=12&&g.tex.color!=14&&g.tex.color!=15)return false;
+        if(g.tex.color!=0x28&&g.tex.color!=12&&g.tex.color!=14&&g.tex.color!=15)return false;
         for(unsigned i=1;i<levels;i++){
             if(w==1&&h==1)return false;
             w=w>1?w/2:1;h=h>1?h/2:1;
-            bytes+=(uint64_t)((w+3)/4)*((h+3)/4)*(g.tex.color==12?8u:16u);
+            bytes+=g.tex.color==0x28?(uint64_t)w*h*2:(uint64_t)((w+3)/4)*((h+3)/4)*(g.tex.color==12?8u:16u);
         }
     }
     return bytes<=XR_RAM_BYTES&&xr_memory_access(mem,g.tex.offset,(size_t)bytes,XR_ACCESS_READ)&&xr_ram_span(mem,g.tex.offset,(size_t)bytes)!=NULL;
@@ -511,6 +512,10 @@ static void log_draw_rejected(const Subchannel *s,const char *phase,uint32_t pri
                 phase,prim,g.prim,g.idx_count,g.inline_count,g.clip_x,g.clip_y,g.clip_w,g.clip_h,v.mode,v.stencil_enable,v.cull_enable,v.fog_enable,g.color_keep,g.blend_enable,g.blend_sfactor,g.blend_dfactor,g.blend_equation,matrix_mask,g.attr[0].type,g.attr[0].size,texture_enabled,g.tex.color);
             xr_telemetry_note("telemetry=nv2a_draw_state depth=%u depth_write=%u zmin=%08x zmax=%08x control0=%08x shader=%08x texture_fmt=%08x texture_ctrl=%08x texture_address=%08x texture_filter=%08x texture_size=%ux%u rc_ctl=%08x rc_final0=%08x rc_final1=%08x",
                 v.depth_enable,v.depth_mask,v.clip_min,v.clip_max,v.control0,v.shader_prog,s->value[0x1b04/4],s->value[0x1b0c/4],s->value[0x1b08/4],g.tex.filter,g.tex.width,g.tex.height,v.rc_ctl,v.rc_fcw0,v.rc_fcw1);
+            for(unsigned unit=1;unit<4;unit++)if((v.shader_prog>>(5*unit))&31){
+                const uint32_t *r=s->value+(NV_TEX_FIRST+0x40*unit)/4;
+                xr_telemetry_note("telemetry=nv2a_draw_sampler unit=%u offset=%08x format=%08x address=%08x control=%08x pitch=%08x filter=%08x rect=%08x",unit,r[0],r[1],r[2],r[3],r[4],r[5],r[7]);
+            }
             xr_telemetry_note("telemetry=nv2a_draw_surface color=%08x zeta=%08x format=%08x pitch=%08x",g.color_offset,v.zeta_offset,g.format,s->value[0x20c/4]);
             unsigned stages=v.rc_ctl&255;if(stages>8)stages=8;
             for(unsigned i=0;i<stages;i++)
@@ -577,6 +582,7 @@ static bool emit(const Subchannel *s){
     if(!inl){for(unsigned j=0;j<16;j++)if(attrs[j].size){unsigned bytes=attr_bytes(attrs[j]);if(!bytes)return false;
         for(unsigned i=0;i<g.idx_count;i++){uint64_t p=(uint64_t)attrs[j].offset+(uint64_t)g.idx[i]*attrs[j].stride;if(p>UINT32_MAX||!addr((uint32_t)p)||!xr_ram_span(mem,(uint32_t)p,bytes))return false;}}}
     g.tex.valid=texture_enabled&&texture_offset_set&&g.tex.width&&g.tex.height;
+    if(texture_enabled&&((g.tex.color==0x28)!=(v.shader_prog==0xc1)))return false;
     if(texture_enabled&&(!texture_format_supported||!texture_address_supported(g.tex.addr_u)||!texture_address_supported(g.tex.addr_v)||!g.tex.valid||!texture_span((s->value[0x1b04/4]>>16)&15)))return false;
     struct nv2a_pb_draw d={.prim=g.prim,.attr=attrs,.idx=g.idx,.idx_count=g.idx_count,.inline_data=inl,.inline_buf=batch_buf,.inline_bytes=g.inline_count*4};
     if(program&&!program_batch(&d,attrs,s->value[0x37c/4]==0x1d00,s->value[0x9fc/4]==1)){
@@ -745,7 +751,7 @@ static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
     case 0x1b00:if(!addr(p))return false;g.tex.offset=p;texture_offset_set=true;return true;
     case 0x1b04:g.tex.color=(p>>8)&255;g.tex.width=g.tex.height=0;
         texture_format_supported=!(p&4)&&((p>>4)&15)<=2&&
-            (((p>>16)&15)<=1||(((p>>16)&15)<=13&&(g.tex.color==12||g.tex.color==14||g.tex.color==15)));
+            (((p>>16)&15)<=1||(((p>>16)&15)<=13&&(g.tex.color==0x28||g.tex.color==12||g.tex.color==14||g.tex.color==15)));
         if(g.tex.color==6||g.tex.color==0x0b||g.tex.color==12||g.tex.color==14||g.tex.color==15||(font_bpp(g.tex.color)&&nv2a_tex_size_from_format(g.tex.color))){g.tex.width=1u<<((p>>20)&15);g.tex.height=1u<<((p>>24)&15);}else if(g.tex.color!=0x12&&g.tex.color!=0x1e&&g.tex.color!=0x24&&g.tex.color!=0x25&&!font_bpp(g.tex.color))texture_format_supported=false;return true;
     case 0x1b08:g.tex.addr_u=p&15;g.tex.addr_v=(p>>8)&15;return true;
     case 0x1b0c:texture_enabled=(p&(1u<<30))!=0;return true;

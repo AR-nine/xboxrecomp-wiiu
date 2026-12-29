@@ -189,7 +189,7 @@ static bool texture_target(const Cmd *c,const Texture *t,Cmd **out){
 }
 static bool texture(Cmd *c,const Texture *t,bool opaque,const uint32_t *regs){
     c->texture_offset=t->offset;c->texture_guest_format=t->color;c->texture_fail=1;
-    HalTexFormat fmt;bool morton=false;switch(t->color){case 0x06:case 0x0b:fmt=HAL_TEX_BGRA8;morton=true;break;case 0x12:case 0x1e:fmt=HAL_TEX_BGRA8;break;case 0x0c:fmt=HAL_TEX_BC1;break;case 0x0e:fmt=HAL_TEX_BC2;break;case 0x0f:fmt=HAL_TEX_BC3;break;case 0x24:case 0x25:fmt=HAL_TEX_RGBA8;c->yuv=true;break;default:if(!packed_font(t->color))return false;fmt=HAL_TEX_RGBA8;morton=nv2a_tex_size_from_format(t->color)!=0;break;}
+    HalTexFormat fmt;bool morton=false;switch(t->color){case 0x28:fmt=HAL_TEX_RGBA8;break;case 0x06:case 0x0b:fmt=HAL_TEX_BGRA8;morton=true;break;case 0x12:case 0x1e:fmt=HAL_TEX_BGRA8;break;case 0x0c:fmt=HAL_TEX_BC1;break;case 0x0e:fmt=HAL_TEX_BC2;break;case 0x0f:fmt=HAL_TEX_BC3;break;case 0x24:case 0x25:fmt=HAL_TEX_RGBA8;c->yuv=true;break;default:if(!packed_font(t->color))return false;fmt=HAL_TEX_RGBA8;morton=nv2a_tex_size_from_format(t->color)!=0;break;}
     /* For single-level textures, a mip MIN filter
      * clamps both selections to level zero; preserve within-level filtering. */
     if(t->addr_u==4||t->addr_v==4){
@@ -200,8 +200,29 @@ static bool texture(Cmd *c,const Texture *t,bool opaque,const uint32_t *regs){
         default:return false;
         }
     }
-    HalTexLayout lay;if(t->face_stride||!clamp_mode(t->addr_u,&c->clamp_u)||!clamp_mode(t->addr_v,&c->clamp_v)||nv2a_tex_signed_mask(t->filter)||!hal_tex_layout(fmt,t->width,t->height,&lay))return false;
+    HalTexLayout lay;if(t->face_stride||!clamp_mode(t->addr_u,&c->clamp_u)||!clamp_mode(t->addr_v,&c->clamp_v)||(t->color!=0x28&&nv2a_tex_signed_mask(t->filter))||!hal_tex_layout(fmt,t->width,t->height,&lay))return false;
     unsigned levels=(regs[1]>>16)&15;
+    if(t->color==0x28){
+        /* The bump shader expects biased signed bytes in B and G. Bias
+         * before bilinear filtering and retain Morton order for each mip. */
+        if(!levels)levels=1;
+        if(levels>13||(nv2a_tex_signed_mask(t->filter)&3)!=3)return false;
+        size_t pixels=0;
+        for(unsigned i=0;i<levels;i++)
+            pixels+=(size_t)nv2a_tex_level_dim(t->width,i)*nv2a_tex_level_dim(t->height,i);
+        if(!pixels||pixels>(BUDGET-a.build.bytes)/4)return false;
+        c->tex=malloc(4*pixels);
+        if(!c->tex||!read_guest(t->offset,c->tex,2*pixels))return false;
+        for(size_t i=pixels;i-- >0;){
+            uint8_t u=c->tex[2*i]^128,v=c->tex[2*i+1]^128;
+            c->tex[i*4]=c->tex[i*4+2]=u;
+            c->tex[i*4+1]=c->tex[i*4+3]=v;
+        }
+        c->mip=(HalTexMipLevel){{fmt,t->width,t->height,c->tex,lay.row_bytes*lay.rows,0},true};
+        c->mip_count=levels;c->texture_bytes=4*pixels;c->mip_filter=t->filter;c->mip_control=regs[3];
+        c->filtered=nv2a_tex_filter_linear(t->filter,0);
+        return true;
+    }
     if(levels<=1){
         Cmd *p=NULL;if(!texture_target(c,t,&p)){c->texture_fail=5;return false;}
         if(p){c->rt_source=p;p->rt_needed=true;c->filtered=nv2a_tex_filter_linear(t->filter,0);return true;}
@@ -459,6 +480,8 @@ static void on_draw(const struct nv2a_pb_draw *d){
             if(!x->shared_tex)bytes+=x->texture_bytes?x->texture_bytes:x->mip.image.length;
         }
         for(unsigned i=0;i<8;i++){nv2a_rc_unpack(v->rc_f0[i],c->factors[2*i]);nv2a_rc_unpack(v->rc_f1[i],c->factors[2*i+1]);}
+        /* Stage 1 SET_BUMP_ENV_MAT occupies 0x1b68..0x1b74. */
+        if(v->shader_prog==0xc1)memcpy(c->factors[14],regs+16+10,4*sizeof(float));
         if(four==NV2A_GSH_FACTOR){
             if(nv2a_factor_source(v->rc_cicw[0],0)==2)memcpy(c->factors[0],c->factors[1],3*sizeof(float));
             if(nv2a_factor_source(v->rc_aicw[0],16)==2)c->factors[0][3]=c->factors[1][3];
@@ -606,7 +629,7 @@ static HalGX2Texture *draw_texture(DrawTexture *slots,unsigned *next,const Cmd *
             HalTexLayout l;if(!hal_tex_layout(c->mip.image.format,w,h,&l))return NULL;
             size_t bytes=l.row_bytes*l.rows;
             if(offset>c->texture_bytes||bytes>c->texture_bytes-offset)return NULL;
-            levels[i]=(HalTexMipLevel){{c->mip.image.format,w,h,c->tex+offset,bytes,l.row_bytes},false};
+            levels[i]=(HalTexMipLevel){{c->mip.image.format,w,h,c->tex+offset,bytes,c->mip.morton?0:l.row_bytes},c->mip.morton};
             offset+=bytes;
         }
         if(offset!=c->texture_bytes||!hal_gx2_texture_create_mips(&s->texture,levels,c->mip_count,c->filtered))return NULL;

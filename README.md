@@ -1266,3 +1266,6 @@ The sunlit GX2 program doubles texture × vertex RGB, multiplies texture and ver
 
 ### Texture RGB with zero output alpha
 A fog enable bit alone no longer blocks baked programs that do not consume FOG. The vertex stage preserves secondary color and flat shading in that case. The connected contract samples RGB565 with final RGB from SPARE0 and zero alpha.
+
+### Signed G8B8 bump environment maps
+The 0xc1 program samples signed Morton G8B8 mip levels, applies the stage-one bump matrix to the filtered offsets and samples the second texture at the displaced coordinate. Connected coverage includes three mip levels and a nonidentity matrix. Draw failures now identify additional active sampler descriptors.
