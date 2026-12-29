@@ -312,6 +312,16 @@ static bool render_state_supported(const Subchannel *s){
         if(program&&((m>=0x440&&m<0x7c0)||(m>=0x840&&m<0x940)||
             (m>=0x9d0&&m<0x9e0)||(m>=0xa20&&m<0xa30)||(m>=0xa50&&m<0xa60)||(m>=0xaf0&&m<0xb00)||
             m==0x294||m==0x43c||m==0x9fc||m==0x37c))continue;
+        /* Unlit, explicit UV draws use the composite (already in screen
+         * units). Model/view, projection and texgen planes are not applied
+         * a second time. Enables for lighting, texgen and texture matrices
+         * remain validated independently. */
+        if(!program&&!s->value[0x314/4]&&!v.fog_enable){
+            if(m==0x294||m==0x43c||(m>=0x440&&m<0x680)||
+               (m>=0x840&&m<0x940)||(m>=0x9d0&&m<0x9e0)||
+               (m>=0xa20&&m<0xa30)||(m>=0xa50&&m<0xa60)||
+               (m>=0xaf0&&m<0xb00)||(m==0x9fc&&s->value[0x37c/4]!=0x1d00))continue;
+        }
         /* Disabled stages cannot sample, and wrap/mirror/clamp-to-edge never use the
          * border color. Keep registers intact for later enabling. */
         if(m>=0x1b40&&m<0x1c00){

@@ -1871,3 +1871,6 @@ The lacquer variant modulates cube RGB by C0 alpha, doubles the diffuse texture 
 
 ### Empty primitive sequences
 BEGIN followed by END without submitted vertices completes without rendering. Deferred state remains live for subsequent draws. The connected test verifies that no work reaches GX2, reads back the retained state and then submits a populated draw.
+
+### Unlit fixed-function sprites
+Unlit quads with explicit texture coordinates use the screen-space composite once and ignore unused light, eye, fog-plane and texgen parameters. The flare shader doubles texture × primary RGB and retains vertex alpha. Connected coverage includes a 24-word DXT1 quad with additive blending.
