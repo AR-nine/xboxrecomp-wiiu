@@ -1052,3 +1052,16 @@ snapshot. MSAA targets remain unsupported. Draw rejection diagnostics include
 color/zeta addresses, surface format/pitch, and every active combiner stage's
 ICW/OCW/factors plus final constants. This is information needed for a real
 four-stage shader; it does not implement that shader.
+Game run 93 (148.168 s): 441 frames, 8394 guest draws presented, 2,185,669
+accepted methods, 919 completed PBs, one rejected END, 4921 rejected PB attempts,
+198 VFS calls, no unknown methods or unimplemented instructions, no dropped
+frames, GX2 errors, or HAL draw rejections. Offscreen counters remain zero.
+The exact rejected target is color offset 0x02d70000, surface format 0x113
+(upstream color field 3 = R5G6B5), color pitch 0x280, dimensions 320x240.
+It requires RGB565 RTT support in addition to four independent UV/sampler
+streams and a genuine register-combiner implementation. Stage 0: color/alpha
+ICW 0x11c8c931/0x11d8d931, both OCW 0x00000c00, C0 0x7f003f7f, C1 0.
+Stage 1: color/alpha ICW 0x11ccca31/0x11dcda31, both OCW 0x00000c00,
+C0 0xa8003f7f, C1 0. Final constants C0 0xbf003f7f, C1 0.
+No successful four-stage submission or actual W-buffer depth-order verification
+was claimed. No car-model load was observed in either of these game runs.
