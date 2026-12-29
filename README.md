@@ -1349,3 +1349,12 @@ gx2_frames, clip_diffuse counts captured diffuse commands and
 scene_resolves counts successful two-source submissions. Neither counter
 measures visible pixels. A full frame queue now permits up to 1500 ms
 of backpressure on the producer while the owner presents heavy scenes.
+
+### Kelvin pixel and sampler contracts
+
+Packed RGB565, ARGB1555, ARGB4444 and LA88 decode from little-endian bytes
+before Morton addressing or pitched upload. BGRA32 is converted once on
+upload. The HAL keeps separate minification and magnification modes for
+single-level atlases and borrowed render targets. A change to MAG alone
+invalidates the sampler binding. The adapter contract checks asymmetric
+colors, alpha, a point-magnified glyph edge and six seconds of GX2 draws.

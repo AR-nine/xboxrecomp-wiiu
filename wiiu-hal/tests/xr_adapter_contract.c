@@ -1,6 +1,7 @@
 /* Test fixture only: synthetic executor and metadata ABI, never linked into external title. */
 #include "hal/xboxrecomp_adapter.h"
 #include "nv2a_pb_state.h"
+#include "hal/kelvin_texel.h"
 #include "nv2a_combiner.h"
 #include "apu_xaudio2.h"
 #include "xbox_soundtrack.h"
@@ -43,6 +44,26 @@ int main(void){
 #define CHECK(x) do{checks++;if(!(x)){fail++;if(flen<sizeof failures-1)flen+=snprintf(failures+flen,sizeof failures-flen,"%u:%s\n",__LINE__,#x);}}while(0)
     CHECK(loaded);
     if(loaded){
+        /* Pitched and Morton inputs, with asymmetric channels and alpha. */
+        static const uint8_t packed[][7]={
+            {5,0x00,0xf8,255,0,0,255},{0x11,0xe0,0x07,0,255,0,255},
+            {0x11,0x1f,0,0,0,255,255},{2,0,0xfc,255,0,0,255},
+            {0x10,31,0,0,0,255,0},{4,0x32,0x81,17,51,34,136},
+            {0x1d,0x12,0xaf,255,17,34,170},{0x1a,0x73,0xab,115,115,115,171}};
+        for(unsigned i=0;i<sizeof packed/sizeof packed[0];i++){
+            uint8_t out[4];const uint8_t *in=packed[i];
+            CHECK(hal_kelvin_unpack(nv2a_tex_linear_twin(in[0]),in+1,out)&&!memcmp(out,in+3,4));
+        }
+        const uint8_t bgra[]={0x11,0x22,0x33,0x44},expected[]={0x33,0x22,0x11,0x44};
+        uint8_t dst[4];HalTexImage image={HAL_TEX_BGRA8,1,1,bgra,4,0};
+        CHECK(hal_tex_copy_morton(&image,dst,4,4)&&!memcmp(dst,expected,4));
+        CHECK(hal_tex_copy_linear(&image,dst,4,4)&&!memcmp(dst,expected,4));
+        GX2Sampler hud={0},ref={0};
+        hal_kelvin_xy_filter(&hud,0x01020000);
+        GX2InitSamplerXYFilter(&ref,GX2_TEX_XY_FILTER_MODE_POINT,GX2_TEX_XY_FILTER_MODE_LINEAR,GX2_TEX_ANISO_RATIO_NONE);
+        CHECK(!memcmp(&hud,&ref,sizeof hud));
+    }
+    if(loaded){
         HalXrNvConfig cfg={.read=read_guest,.width=640,.height=480,.shader=&shader};
         CHECK(hal_xr_nv2a_register(&cfg));CHECK(hooks&&hooks->on_draw&&hooks->on_clear&&hooks->on_flip);
         g.clip_w=640;g.clip_h=480;g.color_offset=16;g.format=0x20;
@@ -80,6 +101,16 @@ int main(void){
         CHECK(s.texture_hits==tex_before.texture_hits+2&&s.texture_refreshes==tex_before.texture_refreshes+1);CHECK(s.texture_snapshot_hits==tex_before.texture_snapshot_hits+2);
         CHECK(s.draws_presented==tex_before.draws_presented+4&&!s.render_errors);
         g.tex.width=g.tex.height=1;g.tex.pitch=4;
+        /* A glyph edge with the same atlas and opposite MAG filters must
+         * produce independent sampler bindings, even on a snapshot hit. */
+        HalXrNvStats hud_before=s;
+        g.tex.width=2;g.tex.pitch=8;guest[131]=0;guest[135]=255;
+        g.tex.filter=0x01020000;hooks->on_draw(&d);
+        g.tex.filter=0x02020000;hooks->on_draw(&d);hooks->on_flip(16,2560);
+        CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+        s=hal_xr_nv2a_stats();
+        CHECK(s.texture_uploads==hud_before.texture_uploads+2&&s.draws_presented==hud_before.draws_presented+2);
+        g.tex.filter=0;g.tex.width=1;g.tex.pitch=4;
         /* Multiple producer flips before the owner drains: preserve FIFO occupancy. */
         unsigned before=s.frames;
         for(unsigned i=0;i<8;i++){hooks->on_draw(&d);hooks->on_flip(16,2560);}
@@ -163,13 +194,14 @@ int main(void){
                                     sizeof other_stack,16,OS_THREAD_ATTRIB_AFFINITY_CPU2)!=0;
         CHECK(created);if(created){int result=-1;OSResumeThread(&other);CHECK(OSJoinThread(&other,&result)&&result==0);}
         CHECK(hal_gx2_rejected_calls()==rejected_before+2);
-        unsigned start_frames=hal_gx2_frames();OSTime start=OSGetTime();
-        while(WHBProcIsRunning()&&OSGetTime()-start<OSSecondsToTicks(6)){
+        unsigned start_frames=hal_gx2_frames();OSTime start=OSGetSystemTime();
+        while(OSGetSystemTime()-start<OSSecondsToTicks(6)){
+            if(!WHBProcIsRunning()){CHECK(false && "ProcUI stop");break;}
             hooks->on_clear(0xf0);hooks->on_zclear(1);hooks->on_draw(&d);hooks->on_flip(16,2560);
             if(!hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL)){CHECK(false);break;}
             stress_frames++;
         }
-        stress_ms=OSTicksToMilliseconds(OSGetTime()-start);
+        stress_ms=OSTicksToMilliseconds(OSGetSystemTime()-start);
         CHECK(stress_ms>=6000);CHECK(stress_frames>=100);CHECK(hal_gx2_frames()-start_frames==stress_frames);
         s=hal_xr_nv2a_stats();CHECK(!s.rejected&&!s.render_errors&&!s.dropped);
         /* A CPU byte write into a GPU-produced surface is a mixed hazard:
