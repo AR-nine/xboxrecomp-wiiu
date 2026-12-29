@@ -649,6 +649,9 @@ static bool immediate_attr(uint32_t m,uint32_t p){
     return true;
 }
 static bool finish_primitive(const Subchannel *s){
+    /* BEGIN/END with no vertex submissions has no raster work. Keep
+     * deferred state intact for validation on the next populated draw. */
+    if(!g.idx_count&&!g.inline_count)return true;
     VertexAttr saved[16];
     if(immediate){
         memcpy(saved,g.attr,sizeof saved);

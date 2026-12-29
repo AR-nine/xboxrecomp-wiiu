@@ -1868,3 +1868,6 @@ The streak program consumes all four T0 coordinates without sampling an image, c
 
 ### Three-stage P8 and cube reflection
 The lacquer variant modulates cube RGB by C0 alpha, doubles the diffuse texture × vertex color and interpolates the two by vertex alpha. Texture alpha survives the final combiner. The connected test exercises a 19-index strip with a 512×256 P8 image and six 128×128 faces.
+
+### Empty primitive sequences
+BEGIN followed by END without submitted vertices completes without rendering. Deferred state remains live for subsequent draws. The connected test verifies that no work reaches GX2, reads back the retained state and then submits a populated draw.

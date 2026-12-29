@@ -48,6 +48,14 @@ static void render_test(void){
         const uint32_t colors[]={0xffff8080,0xff80ff80,0xff8080ff};
         for(unsigned i=0;i<3;i++){CHECK(xr_guest_store(&mem,0x8100+4*i,4,colors[i]));CHECK(xr_guest_store(&mem,0x8200+8*i,4,word(.5f)));CHECK(xr_guest_store(&mem,0x8204+8*i,4,word(.5f)));}
         CHECK(xr_guest_store(&mem,0x8300,4,0xffffffff));
+        /* No vertices, no render target and unused fixed-function state. */
+        pos=0x4000;cmd(0x294,0x00020001);cmd(0x43c,8);
+        cmd(0x17fc,8);cmd(0x17fc,0);
+        CHECK(run()&&!xr_pb_faulted());
+        CHECK(!hal_xr_nv2a_stats().accepted&&!hal_xr_nv2a_stats().rejected);
+        uint32_t retained=0;
+        CHECK(xr_pb_method_state(0,0x294,&retained)&&retained==0x00020001);
+        pos=0x4000;cmd(0x294,0);cmd(0x43c,0);CHECK(run());
         pos=0x4000;cmd(0x200,640u<<16);cmd(0x204,480u<<16);cmd(0x208,0x128);cmd(0x20c,0x0a000a00);cmd(0x210,0x10000);cmd(0x214,0x200000);cmd(0x1d8c,0xffffff5a);cmd(0x1d94,3);cmd(0x1d90,0xff123456);cmd(0x1d94,0xf0);cmd(0x1d8c,0xffffff5a);cmd(0x1d90,0x00123456);cmd(0x1d94,0x83);
         cmd(0x1720,0x8000);cmd(0x1760,0x1042);cmd(0x172c,0x8100);cmd(0x176c,0x440);cmd(0x1744,0x8200);cmd(0x1784,0x822);
         cmd(0x1b00,0x8300);cmd(0x1b04,0x1200);cmd(0x1b08,0x101);cmd(0x1b0c,0x40000000);cmd(0x1b10,4u<<16);cmd(0x1b1c,0x10001);
