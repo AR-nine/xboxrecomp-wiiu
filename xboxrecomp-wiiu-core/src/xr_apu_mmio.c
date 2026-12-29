@@ -7,7 +7,7 @@
 #include <math.h>
 #include <string.h>
 typedef struct {unsigned bank,seg;uint64_t cursor;bool live;} PcmStream;
-struct XrApuMmio {XrMemory *m;OSMutex lock;uint64_t clock_start,clock_last;XrApuClock clock;uint32_t gp_stage[4096],gp_bad_cmd,gp_bad_sge;uint32_t reg[0x80000/4];unsigned trace;uint32_t vp_seen[0x1000/4/32];bool idle_dirty,idle_pending[MCPX_HW_MAX_VOICES],releasing[MCPX_HW_MAX_VOICES];uint64_t release_frame[MCPX_HW_MAX_VOICES];struct {uint32_t address,count;} polls[128];uint32_t hrtf[HRTF_ENTRY_COUNT][16],ssl[MCPX_HW_MAX_VOICES][2];bool voice_lock[MCPX_HW_MAX_VOICES];PcmStream streams[MCPX_HW_MAX_VOICES];XrApuStreamSubmit submit;uint64_t stream_period;unsigned stream_done,stream_trace;};
+struct XrApuMmio {XrMemory *m;OSMutex lock;uint64_t clock_start,clock_last;XrApuClock clock;uint32_t gp_stage[4096],gp_bad_cmd,gp_bad_sge;uint32_t reg[0x80000/4];unsigned trace;uint32_t vp_seen[0x1000/4/32];bool idle_dirty,idle_pending[MCPX_HW_MAX_VOICES],releasing[MCPX_HW_MAX_VOICES];uint64_t release_frame[MCPX_HW_MAX_VOICES],sample_frame[MCPX_HW_MAX_VOICES];uint32_t sample_fraction[MCPX_HW_MAX_VOICES];struct {uint32_t address,count;} polls[128];uint32_t hrtf[HRTF_ENTRY_COUNT][16],ssl[MCPX_HW_MAX_VOICES][2];bool voice_lock[MCPX_HW_MAX_VOICES];PcmStream streams[MCPX_HW_MAX_VOICES];XrApuStreamSubmit submit;uint64_t stream_period;unsigned stream_done,stream_trace;};
 /* Calculate scheduled periods from a fixed time origin; no drift,
  * no dependency on the UI thread's presentation frequency. */
 static void clock_locked(XrApuMmio *a){
@@ -142,8 +142,57 @@ static bool voice_release(XrApuMmio *a,unsigned h){
     vs(a,va,NV_PAVS_VOICE_PAR_STATE,NV_PAVS_VOICE_PAR_STATE_EACUR|NV_PAVS_VOICE_PAR_STATE_EFCUR,0x66000000u);
     clock_locked(a);a->release_frame[h]=a->clock.vp_frames;a->releasing[h]=true;return true;
 }
+/* Static buffer playback clock. CBO/EBO/LBO are sample indices, even for
+ * ADPCM (upstream decodes 64 samples per compressed block).  This models
+ * completion timing, not audible sample mixing. SSL streams retain their
+ * separate sink-backed cursor; multipass voices have no linear buffer. */
+static bool timed_format(uint32_t fmt){
+    unsigned sample=(fmt>>28)&3,container=fmt>>30;
+    return !(fmt&(NV_PAVS_VOICE_CFG_FMT_DATA_TYPE|NV_PAVS_VOICE_CFG_FMT_MULTIPASS))&&
+           ((container==0&&sample==0)||(container==1&&sample==1)||
+            (container==2&&sample==1)||(container==3&&sample>=2));
+}
+static void buffer_voice_clock_locked(XrApuMmio *a,unsigned h){
+    if(h>=MCPX_HW_MAX_VOICES)return;
+        if(!a->streams[h].live)return;
+        uint64_t dt=a->clock.vp_frames-a->sample_frame[h];
+        a->sample_frame[h]=a->clock.vp_frames;
+        uint32_t va;if(!dt||a->voice_lock[h]||!voice_addr(a,h,&va))return;
+        uint32_t state=vg(a,va,NV_PAVS_VOICE_PAR_STATE),fmt=vg(a,va,NV_PAVS_VOICE_CFG_FMT);
+        if(!(state&NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE)||state&NV_PAVS_VOICE_PAR_STATE_PAUSED||!timed_format(fmt))return;
+        uint32_t cbo=vg(a,va,NV_PAVS_VOICE_PAR_OFFSET)&0xffffffu;
+        uint32_t ebo=vg(a,va,NV_PAVS_VOICE_PAR_NEXT)&0xffffffu;
+        uint32_t lbo=vg(a,va,NV_PAVS_VOICE_CUR_PSH_SAMPLE)&0xffffffu;
+        if(cbo>ebo)return;
+        int16_t pitch=(int16_t)(vg(a,va,NV_PAVS_VOICE_TAR_PITCH_LINK)>>16);
+        /* 32 samples per VP period, pitch is signed log2(rate) / 4096.
+         * Keep fractional samples across ticks, including low pitch. */
+        uint64_t step=(uint64_t)(exp2f(pitch/4096.f)*2097152.f);
+        /* Saturation is unnecessary for normal uptime; bound elapsed time
+         * before multiplication to prevent an integer rollover. */
+        if(step&&dt>(UINT64_MAX-a->sample_fraction[h])/step)dt=(UINT64_MAX-a->sample_fraction[h])/step;
+        uint64_t fixed=dt*step+a->sample_fraction[h];
+        uint64_t advance=fixed>>16; a->sample_fraction[h]=(uint32_t)fixed&0xffff;
+        if(!advance)return;
+        uint64_t end=(uint64_t)ebo+1, next=(uint64_t)cbo+advance;
+        if(next>=end){
+            if(fmt&NV_PAVS_VOICE_CFG_FMT_LOOP){
+                if(lbo>ebo)return;
+                next=lbo+(next-end)%(end-lbo);
+            }else{
+                vs(a,va,NV_PAVS_VOICE_PAR_OFFSET,0xffffffu,ebo);
+                if(voice_off(a,h))xr_telemetry_note("telemetry=apu_buffer_done handle=%04x format=%08x ebo=%u playback=timing",h,fmt,ebo);
+                return;
+            }
+        }
+        vs(a,va,NV_PAVS_VOICE_PAR_OFFSET,0xffffffu,(uint32_t)next);
+}
+static void buffer_clock_locked(XrApuMmio *a){
+    for(unsigned h=0;h<MCPX_HW_MAX_VOICES;h++)buffer_voice_clock_locked(a,h);
+}
 static void voice_service_locked(XrApuMmio *a){
     uint32_t *r=a->reg;
+    buffer_clock_locked(a);
     for(unsigned h=0;h<MCPX_HW_MAX_VOICES;h++)if(a->releasing[h]){
         uint32_t va;if(!voice_addr(a,h,&va)){a->releasing[h]=false;continue;}
         uint64_t dt=a->clock.vp_frames-a->release_frame[h];if(!dt)continue;
@@ -252,7 +301,9 @@ static bool voice_on(XrApuMmio *a,uint32_t arg){
         vs(a,va,NV_PAVS_VOICE_CUR_ECNT,0xffff0000u,t<<16);
     }
     a->streams[h]=(PcmStream){.live=true};a->idle_pending[h]=false;a->releasing[h]=false;
-    xr_telemetry_note("telemetry=apu_voice_on handle=%04x list=%u format=%08x renderer=unmodeled",h,list,vg(a,va,NV_PAVS_VOICE_CFG_FMT));
+    clock_locked(a);a->sample_frame[h]=a->clock.vp_frames;a->sample_fraction[h]=0;
+    uint32_t fmt=vg(a,va,NV_PAVS_VOICE_CFG_FMT);
+    xr_telemetry_note("telemetry=apu_voice_on handle=%04x list=%u format=%08x renderer=%s ebo=%u",h,list,fmt,timed_format(fmt)?"buffer_timing":"unmodeled",vg(a,va,NV_PAVS_VOICE_PAR_NEXT)&0xffffffu);
     return true;
 }
 /* Port upstream VP configuration and command state, not playback. */
@@ -298,6 +349,7 @@ static bool vp_write(XrApuMmio *a,uint32_t m,uint32_t v){
         if(!voice_release(a,v&NV1BA0_PIO_VOICE_RELEASE_HANDLE))return false;
         vp[m/4]=v;return true;
     case NV1BA0_PIO_VOICE_PAUSE:{
+        clock_locked(a);buffer_voice_clock_locked(a,v&NV1BA0_PIO_VOICE_PAUSE_HANDLE);
         uint32_t va;
         if(!voice_addr(a,v&NV1BA0_PIO_VOICE_PAUSE_HANDLE,&va))return false;
         vs(a,va,NV_PAVS_VOICE_PAR_STATE,NV_PAVS_VOICE_PAR_STATE_PAUSED,
@@ -306,6 +358,7 @@ static bool vp_write(XrApuMmio *a,uint32_t m,uint32_t v){
     }
     case NV1BA0_PIO_SET_ANTECEDENT_VOICE:r[NV_PAPU_FEAV/4]=v;return true;
     case NV1BA0_PIO_VOICE_LOCK:
+        clock_locked(a);buffer_voice_clock_locked(a,r[NV_PAPU_FECV/4]);
         if(r[NV_PAPU_FECV/4]>=MCPX_HW_MAX_VOICES)return false;
         a->voice_lock[r[NV_PAPU_FECV/4]]=(v&1)!=0;return true;
     case NV1BA0_PIO_SET_VOICE_SSL_A:case NV1BA0_PIO_SET_VOICE_SSL_B:
@@ -325,10 +378,16 @@ static bool vp_write(XrApuMmio *a,uint32_t m,uint32_t v){
     case NV1BA0_PIO_SET_VOICE_LFO_ENV:return voice_word(a,NV_PAVS_VOICE_TAR_LFO_ENV,UINT32_MAX,v);
     case NV1BA0_PIO_SET_VOICE_TAR_FCA:return voice_word(a,NV_PAVS_VOICE_TAR_FCA,UINT32_MAX,v);
     case NV1BA0_PIO_SET_VOICE_TAR_FCB:return voice_word(a,NV_PAVS_VOICE_TAR_FCB,UINT32_MAX,v);
-    case NV1BA0_PIO_SET_VOICE_TAR_PITCH:return voice_word(a,NV_PAVS_VOICE_TAR_PITCH_LINK,0xffff0000u,v);
+    case NV1BA0_PIO_SET_VOICE_TAR_PITCH:
+        clock_locked(a);buffer_voice_clock_locked(a,r[NV_PAPU_FECV/4]);
+        return voice_word(a,NV_PAVS_VOICE_TAR_PITCH_LINK,0xffff0000u,v);
     case NV1BA0_PIO_SET_VOICE_CFG_BUF_BASE:return voice_word(a,NV_PAVS_VOICE_CUR_PSL_START,0x00ffffff,v);
     case NV1BA0_PIO_SET_VOICE_CFG_BUF_LBO:return voice_word(a,NV_PAVS_VOICE_CUR_PSH_SAMPLE,0x00ffffff,v);
-    case NV1BA0_PIO_SET_VOICE_BUF_CBO:return voice_word(a,NV_PAVS_VOICE_PAR_OFFSET,0x00ffffff,v);
+    case NV1BA0_PIO_SET_VOICE_BUF_CBO:
+        if(r[NV_PAPU_FECV/4]>=MCPX_HW_MAX_VOICES)return false;
+        clock_locked(a);a->sample_frame[r[NV_PAPU_FECV/4]]=a->clock.vp_frames;
+        a->sample_fraction[r[NV_PAPU_FECV/4]]=0;
+        return voice_word(a,NV_PAVS_VOICE_PAR_OFFSET,0x00ffffff,v);
     case NV1BA0_PIO_SET_VOICE_CFG_BUF_EBO:return voice_word(a,NV_PAVS_VOICE_PAR_NEXT,0x00ffffff,v);
     default:
         /* Upstream ignores undefined FE methods. Preserve diagnostic

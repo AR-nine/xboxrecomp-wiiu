@@ -248,6 +248,41 @@ int main(void){WHBProcInit();unsigned checks=0,fail=0;
             CHECK(xr_guest_load(&m,0x7154,4,&v)&&!(v&0x200000));
             CHECK(xr_guest_load(&m,0x98ae,2,&v)&&v==0x0101);
             CHECK(!xr_guest_store(&m,XR_APU_BASE+0x2012c,4,0xffff));
+            /* Static S16 (observed format) and Xbox ADPCM (container=2)
+             * share sample-index timing, including pause/loop and notifier. */
+            for(unsigned type=0;type<2;type++){
+                uint32_t h=3+type,va=0x7000+128*h,notify=0x9800+16*(2+4*h)+14;
+                uint32_t fmt=type?0x9000e0c3u:0x5000e0c3u;
+                CHECK(xr_guest_store(&m,XR_APU_BASE+0x1000,4,0x71)&&xr_guest_store(&m,XR_APU_BASE+0x1100,4,0));
+                CHECK(xr_guest_store(&m,XR_APU_BASE+0x2054,4,0xffff));
+                CHECK(xr_guest_store(&m,va+4,4,fmt)&&xr_guest_store(&m,va+0x5c,4,9599)&&xr_guest_store(&m,va+0x7c,4,0));
+                CHECK(xr_guest_store(&m,notify,2,0x8000));
+                CHECK(xr_guest_store(&m,XR_APU_BASE+0x20120,4,0x10000)&&xr_guest_store(&m,XR_APU_BASE+0x20124,4,0x22000000|h));
+                CHECK(xr_guest_load(&m,va+0x54,4,&v)&&(v&0x200000));
+                xr_sleep_ns(10000000);xr_apu_tick(apu);
+                CHECK(xr_guest_load(&m,va+0x58,4,&v)&&(v&0xffffff)>0&&(v&0xffffff)<9599);
+                CHECK(xr_guest_store(&m,XR_APU_BASE+0x20140,4,0x40000|h));
+                CHECK(xr_guest_load(&m,va+0x58,4,&v));uint32_t paused=(uint32_t)v;
+                xr_sleep_ns(10000000);xr_apu_tick(apu);
+                CHECK(xr_guest_load(&m,va+0x58,4,&v)&&v==paused);
+                CHECK(xr_guest_store(&m,XR_APU_BASE+0x20140,4,h));
+                xr_sleep_ns(220000000);xr_apu_tick(apu);
+                CHECK(xr_guest_load(&m,va+0x58,4,&v)&&(v&0xffffff)==9599);
+                CHECK(xr_guest_load(&m,va+0x54,4,&v)&&!(v&0x200000));
+                CHECK(xr_guest_load(&m,notify,2,&v)&&v==0x0101&&xr_apu_irq_pending(&m));
+                CHECK(xr_guest_load(&m,XR_APU_BASE+0x1300,4,&v)&&v==0x8000);
+                CHECK(xr_guest_load(&m,XR_APU_BASE+0x1304,4,&v)&&v==h);
+            }
+            /* Looping ADPCM must never emit a premature completion. */
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x1000,4,0x71)&&xr_guest_store(&m,XR_APU_BASE+0x1100,4,0));
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x2054,4,0xffff));
+            CHECK(xr_guest_store(&m,0x7284,4,0x9200e0c3)&&xr_guest_store(&m,0x72dc,4,127)&&xr_guest_store(&m,0x72a4,4,64)&&xr_guest_store(&m,0x72fc,4,0));
+            CHECK(xr_guest_store(&m,0x996e,2,0x8000));
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x20120,4,0x10000)&&xr_guest_store(&m,XR_APU_BASE+0x20124,4,0x22000005));
+            xr_sleep_ns(10000000);xr_apu_tick(apu);
+            CHECK(xr_guest_load(&m,0x72d4,4,&v)&&(v&0x200000));
+            CHECK(xr_guest_load(&m,0x72d8,4,&v)&&(v&0xffffff)>=64&&(v&0xffffff)<=127);
+            CHECK(xr_guest_load(&m,0x996e,2,&v)&&v==0x8000);
             xr_apu_mmio_destroy(apu);CHECK(!xr_guest_load(&m,XR_APU_BASE+0x1100,1,&v));
         }
         XrAc97 *ac=xr_ac97_create(&m,pcm_submit);CHECK(ac!=NULL);

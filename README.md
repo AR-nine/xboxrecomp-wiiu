@@ -827,3 +827,24 @@ standard directory info, save metadata allocation/EOF, 1000-release CS
 threshold, reset on Present/blocking wait, and nested lock safety.
 
 Normal game smoke run 75 (isolated Cemu, 15 s): final heartbeat 11224 ms, presented=164, NV2A accepted=93802 rejected=0, PB accepted=334 rejected=0, unimpl=0, VFS calls=54, last D:/ovid/englis30.xmv. Runtime progress: texture uploads=205, hits=0, refreshes=0, CS yields=0. This run did not reach profile or menu; those require live verification.
+
+### MCPX static voice completion clock
+
+Static non-multipass PCM and Xbox ADPCM voice buffers now advance their CBO
+sample index on the 1500 Hz VP clock (32 samples per period at 48 kHz),
+including signed pitch, fractional carry, pause, voice lock, guest cursor
+changes and LBO wrapping. The observed 0x5000e0c3 word is S16/B16 PCM;
+ADPCM uses container 2 (e.g. 0x9000e0c3). Both use inclusive EBO in sample
+units. On natural one-shot completion, the existing voice-off path clears
+ACTIVE_VOICE, updates the notifier, and queues the SE2FE_IDLE_VOICE trap
+and interrupt. New telemetry distinguishes `renderer=buffer_timing` and
+`apu_buffer_done` from actual stream PCM submission. This is a timing-only
+model for static buffers, not ADPCM decoding, DSP mixing or audible static
+voice output; the existing sink-backed SSL PCM path is unchanged.
+
+Cemu 2.6 regression 77: 8101/8101 checks, 11/11 suites, zero unexpected Cemu
+errors. Tests independently cover static S16 and ADPCM cursor progression,
+pause/resume, final EBO, notifier, IRQ/idle trap, and non-completion of a
+looping ADPCM voice. The primary user's subsequent successful save is
+confirmed by the presence of nonempty Profile 1 (59904 bytes) and SaveMeta.xbx
+(54 bytes); the original files were not modified for this test.
