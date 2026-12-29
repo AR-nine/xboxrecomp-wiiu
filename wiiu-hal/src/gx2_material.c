@@ -81,7 +81,7 @@ bool hal_gx2_offscreen_texture(HalGX2Offscreen *target,HalGX2Texture *view,bool 
     memset(view,0,sizeof *view);
     view->texture.surface=target->color.surface;
     view->texture.viewNumMips=1;view->texture.viewNumSlices=1;
-    view->texture.compMap=GX2_COMP_MAP(0,1,2,3);GX2InitTextureRegs(&view->texture);
+    view->texture.compMap=target->color.surface.format==GX2_SURFACE_FORMAT_UNORM_R5_G6_B5?GX2_COMP_MAP(0,1,2,5):GX2_COMP_MAP(0,1,2,3);GX2InitTextureRegs(&view->texture);
     GX2InitSampler(&view->sampler,GX2_TEX_CLAMP_MODE_CLAMP,filtered?GX2_TEX_XY_FILTER_MODE_LINEAR:GX2_TEX_XY_FILTER_MODE_POINT);
     view->valid=true;view->borrowed=true;return true;
 }

@@ -87,9 +87,15 @@ static bool snapshot_matches(const Cmd *old,const Texture *t,size_t bytes,size_t
         off+=n;
     }return true;
 }
-/* Same-frame render-to-texture, only for a fully cleared pitched RGBA32
+/* Same-frame render-to-texture, only for a fully cleared pitched RGBA32/RGB565
  * target with exact aliasing and unchanged guest bytes. CPU writes, partial
  * overlaps, swizzled layouts and cross-frame dependencies are not inferred. */
+static unsigned target_bpp(uint32_t fmt){
+    switch(fmt&0xff0fu){case 0x103:return 2;case 0x108:return 4;default:return 0;}
+}
+static GX2SurfaceFormat target_gx2_format(uint32_t fmt){
+    return target_bpp(fmt)==2?GX2_SURFACE_FORMAT_UNORM_R5_G6_B5:GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8;
+}
 static Cmd *target_owner(uint32_t surface,uint32_t pitch,uint32_t format,uint32_t zeta){
     Cmd *out=NULL;for(Cmd *p=a.build.head;p;p=p->next){
         if(p->surface!=surface)continue;
@@ -109,10 +115,13 @@ static void capture_target(Cmd *c,const struct nv2a_pb_gpu *g,const struct nv2a_
  * RAM snapshot would lose pending GPU writes; do not silently substitute it. */
 static bool texture_target(const Cmd *c,const Texture *t,Cmd **out){
     *out=NULL;
-    if(t->color!=0x12||!t->width||!t->height)return true;
+    if(!t->width||!t->height)return true;
     Cmd *p=NULL;
-    for(Cmd *q=a.build.head;q;q=q->next)if(q->surface==t->offset&&q->rt_owner==q&&q->rt_initial&&q->target_w==t->width&&q->target_h==t->height&&q->target_pitch==t->pitch)p=q;
+    for(Cmd *q=a.build.head;q;q=q->next)if(q->surface==t->offset&&q->rt_owner==q&&q->rt_initial)p=q;
     if(!p)return true;
+    unsigned bpp=target_bpp(p->target_format);
+    if(p->target_w!=t->width||p->target_h!=t->height||p->target_pitch!=t->pitch||
+       (bpp==2?t->color!=0x11:t->color!=0x12))return false;
     uint64_t bytes=(uint64_t)t->pitch*t->height,end=(uint64_t)t->offset+bytes;
     if((uint64_t)c->surface<end&&(uint64_t)t->offset<(uint64_t)c->surface+(uint64_t)c->target_pitch*c->target_h)return false;
     for(Cmd *q=p->next;q;q=q->next){
@@ -292,12 +301,14 @@ static void queue_clear(bool depth,uint32_t mask){
     const struct nv2a_pb_gpu *g=nv2a_pb_gpu_state();const struct nv2a_pb_vsh *v=nv2a_pb_vsh_state();
     Cmd *c=calloc(1,sizeof *c);if(!c){reject(REJECT_ALLOC,0);return;}
     c->surface=g->color_offset;capture_target(c,g,v);
-    /* A smaller full, tightly pitched RGBA32 clear establishes a target.
+    /* A smaller full, tightly pitched RGBA32/RGB565 clear establishes a target.
      * The snapshot guards CPU modification before a later texture bind. */
     size_t marker_bytes=0;
-    if(!depth&&mask==0xf0&&!c->rt_owner&&(g->format&0xff0fu)==0x108u&&
+    unsigned bpp=target_bpp(g->format);
+    bool full_color=mask==0xf0||(bpp==2&&mask==0x70);
+    if(!depth&&full_color&&!c->rt_owner&&bpp&&
        !g->clip_x&&!g->clip_y&&g->clip_w&&g->clip_h&&g->clip_w<=a.cfg.width&&g->clip_h<=a.cfg.height&&
-       (g->clip_w<a.cfg.width||g->clip_h<a.cfg.height)&&g->pitch==g->clip_w*4u){
+       (g->clip_w<a.cfg.width||g->clip_h<a.cfg.height)&&g->pitch==g->clip_w*bpp){
         uint32_t box[4];
         if(nv2a_clear_box(g,g->clip_w,g->clip_h,box)&&!box[0]&&!box[1]&&box[2]==g->clip_w&&box[3]==g->clip_h){
             marker_bytes=(size_t)g->pitch*g->clip_h;
@@ -310,8 +321,8 @@ static void queue_clear(bool depth,uint32_t mask){
         }
     }
     uint32_t box[4];if(!nv2a_clear_box(g,c->target_w,c->target_h,box)){free_cmd(c);return;}
-    color(g->clear_color,c->rgba);c->depth=nv2a_zclear_depth(g->format,v->zclear);
-    if(!box[0]&&!box[1]&&box[2]==c->target_w&&box[3]==c->target_h&&(depth||mask==0xf0)){
+    if(bpp==2){uint32_t raw=g->clear_color;c->rgba[0]=((raw>>11)&31)/31.f;c->rgba[1]=((raw>>5)&63)/63.f;c->rgba[2]=(raw&31)/31.f;c->rgba[3]=1.f;}else color(g->clear_color,c->rgba);c->depth=nv2a_zclear_depth(g->format,v->zclear);
+    if(!box[0]&&!box[1]&&box[2]==c->target_w&&box[3]==c->target_h&&(depth||full_color)){
         c->kind=depth?DEPTH:COLOR;append(c,marker_bytes);return;
     }
     /* GX2 native clear is whole-surface. Partial clear uses a rectangle
@@ -435,7 +446,7 @@ static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIM
             unsigned i;for(i=0;i<RT_SLOTS&&rt[i].owner!=c->rt_owner&&rt[i].owner;i++){}
             if(i==RT_SLOTS){p->errors++;continue;}
             if(!rt[i].owner){
-                if(c!=c->rt_owner||!hal_gx2_offscreen_create(&rt[i].target,c->target_w,c->target_h)){p->errors++;continue;}
+                if(c!=c->rt_owner||!hal_gx2_offscreen_create(&rt[i].target,c->target_w,c->target_h,target_gx2_format(c->target_format))){p->errors++;continue;}
                 rt[i].owner=c->rt_owner;
             }
             dest=&rt[i].target;

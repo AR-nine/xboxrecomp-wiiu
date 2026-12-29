@@ -1065,3 +1065,14 @@ Stage 1: color/alpha ICW 0x11ccca31/0x11dcda31, both OCW 0x00000c00,
 C0 0xa8003f7f, C1 0. Final constants C0 0xbf003f7f, C1 0.
 No successful four-stage submission or actual W-buffer depth-order verification
 was claimed. No car-model load was observed in either of these game runs.
+
+### Pitched RGB565 render-to-texture
+
+The same-frame RTT pool now also accepts NV097 pitched R5G6B5 (color field 3),
+with two bytes per pixel, RGB-only or RGBA clears and a native GX2 R5_G6_B5
+color buffer. A matching linear texture format 0x11 borrows that surface with
+opaque alpha. The exact offset, dimensions, pitch, guest byte snapshot and
+format must match; known mismatches are rejected. The 320x240 RGB565 clear,
+draw and sample contract uses pitch 640 (0x280); it checks submission and pass
+counts, not framebuffer pixels. Cemu 2.6 regression 94: 8157/8157 checks,
+11/11 suites, no unexpected Cemu errors. Multi-stage combiners are still gated.

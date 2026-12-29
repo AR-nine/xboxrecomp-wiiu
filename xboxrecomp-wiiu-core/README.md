@@ -1651,3 +1651,14 @@ snapshot. MSAA targets remain unsupported. Draw rejection diagnostics include
 color/zeta addresses, surface format/pitch, and every active combiner stage's
 ICW/OCW/factors plus final constants. This is information needed for a real
 four-stage shader; it does not implement that shader.
+
+### Pitched RGB565 render-to-texture
+
+The same-frame RTT pool now also accepts NV097 pitched R5G6B5 (color field 3),
+with two bytes per pixel, RGB-only or RGBA clears and a native GX2 R5_G6_B5
+color buffer. A matching linear texture format 0x11 borrows that surface with
+opaque alpha. The exact offset, dimensions, pitch, guest byte snapshot and
+format must match; known mismatches are rejected. The 320x240 RGB565 clear,
+draw and sample contract uses pitch 640 (0x280); it checks submission and pass
+counts, not framebuffer pixels. Cemu 2.6 regression 94: 8157/8157 checks,
+11/11 suites, no unexpected Cemu errors. Multi-stage combiners are still gated.

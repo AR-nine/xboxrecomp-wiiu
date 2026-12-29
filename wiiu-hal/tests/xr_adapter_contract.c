@@ -89,14 +89,14 @@ int main(void){
          * frame. Use synthetic guest ranges, not title resources. */
         const Texture saved_tex=g.tex;const struct nv2a_pb_vsh saved_v=v;
         const uint32_t saved_format=g.format,saved_pitch=g.pitch;
-        for(unsigned pass=0;pass<2;pass++){
-            unsigned w=pass?320:128,h=pass?240:128,base=pass?0x240000:0x200000;
+        for(unsigned pass=0;pass<3;pass++){
+            unsigned w=pass?320:128,h=pass?240:128,base=pass==2?0x280000:pass?0x240000:0x200000,bpp=pass==2?2:4;
             HalXrNvStats old=hal_xr_nv2a_stats();
-            g.color_offset=base;g.pitch=w*4;g.format=0x128;g.clip_w=w;g.clip_h=h;
-            g.clear_color=pass?0xff00ff00:0xffff0000;g.tex.valid=0;v.rc_set=0;
-            hooks->on_clear(0xf0);hooks->on_zclear(1);hooks->on_draw(&d);
-            g.color_offset=16;g.pitch=2560;g.clip_w=640;g.clip_h=480;
-            g.tex=(Texture){.offset=base,.width=w,.height=h,.pitch=w*4,.color=0x12,.addr_u=3,.addr_v=3,.valid=1};
+            g.color_offset=base;g.pitch=w*bpp;g.format=pass==2?0x113:0x128;g.clip_w=w;g.clip_h=h;
+            g.clear_color=pass==2?0xf800:pass?0xff00ff00:0xffff0000;g.tex.valid=0;v.rc_set=0;
+            hooks->on_clear(pass==2?0x70:0xf0);hooks->on_zclear(1);hooks->on_draw(&d);
+            g.color_offset=16;g.format=0x128;g.pitch=2560;g.clip_w=640;g.clip_h=480;
+            g.tex=(Texture){.offset=base,.width=w,.height=h,.pitch=w*bpp,.color=pass==2?0x11:0x12,.addr_u=3,.addr_v=3,.valid=1};
             hooks->on_draw(&d);hooks->on_flip(16,2560);
             CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
             s=hal_xr_nv2a_stats();

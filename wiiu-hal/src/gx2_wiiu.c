@@ -59,11 +59,12 @@ bool hal_gx2_target_size(unsigned *w,unsigned *h){
     if(!hal_gx2_owner()||!in_frame||!target_w||!target_h||!w||!h)return false;
     *w=target_w;*h=target_h;return true;
 }
-bool hal_gx2_offscreen_create(HalGX2Offscreen *t,unsigned w,unsigned h){
-    if(!hal_gx2_owner()||!t||t->valid||!w||!h||w>4096||h>4096)return false;
+bool hal_gx2_offscreen_create(HalGX2Offscreen *t,unsigned w,unsigned h,GX2SurfaceFormat format){
+    if(!hal_gx2_owner()||!t||t->valid||!w||!h||w>4096||h>4096||
+       (format!=GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8&&format!=GX2_SURFACE_FORMAT_UNORM_R5_G6_B5))return false;
     memset(t,0,sizeof *t);
     t->color.surface=(GX2Surface){.dim=GX2_SURFACE_DIM_TEXTURE_2D,.width=w,.height=h,.depth=1,.mipLevels=1,
-        .format=GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8,.aa=GX2_AA_MODE1X,.tileMode=GX2_TILE_MODE_DEFAULT};
+        .format=format,.aa=GX2_AA_MODE1X,.tileMode=GX2_TILE_MODE_DEFAULT};
     if(!GX2RCreateSurface(&t->color.surface,GX2R_RESOURCE_BIND_COLOR_BUFFER|GX2R_RESOURCE_BIND_TEXTURE|
         GX2R_RESOURCE_USAGE_GPU_WRITE|GX2R_RESOURCE_USAGE_GPU_READ|GX2R_RESOURCE_USAGE_FORCE_MEM2))return false;
     t->color.viewNumSlices=1;GX2InitColorBufferRegs(&t->color);
