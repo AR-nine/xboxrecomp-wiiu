@@ -969,3 +969,14 @@ The adapter contract checks two snapshot hits across four draws including an
 interior-byte update, with two separate GPU uploads. Cemu regression 88:
 8129/8129 checks, 11/11 suites, zero unexpected errors. Multi-texture combiner
 execution remains unsupported; this change does not claim to implement it.
+
+Game iteration 88 confirmed 2,616 immutable snapshot reuses, 7,596 guest draws
+presented, 431 frames, no HAL rejections, dropped frames or renderer errors.
+The same four-stage frontend draw still stops at END (0x17FC), with 1,938,244
+accepted methods, 894 completed push buffers, and no unknown methods or guest
+memory faults. The automated path did not reach CAR1.bgv; the 0x83 clear is
+contract-tested, not yet verified on that live car-selection path. Supporting
+the quad requires multiple UVs/textures and register-combiner evaluation, as
+well as checking offscreen render-target dependencies; it must not be silently
+reduced to a single texture. The user's original car-selection log and the two
+isolated game-run reports are kept outside the repository.
