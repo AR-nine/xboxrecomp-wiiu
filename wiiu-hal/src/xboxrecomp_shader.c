@@ -17,6 +17,7 @@
 #include "kelvin_mist_gsh.h"
 #include "kelvin_haze_gsh.h"
 #include "kelvin_veil_gsh.h"
+#include "kelvin_sunlit_gsh.h"
 #include <stddef.h>
 #include <string.h>
 #include <gx2/event.h>
@@ -57,7 +58,7 @@ bool hal_xr_four_shader_load(WHBGfxShaderGroup *s,unsigned variant){
         kelvin_resolve_gsh,
         kelvin_reflection_gsh,
         kelvin_diffuse_gsh,
-        kelvin_gloss_gsh,kelvin_factor_gsh,kelvin_mist_gsh,kelvin_haze_gsh,kelvin_veil_gsh};
+        kelvin_gloss_gsh,kelvin_factor_gsh,kelvin_mist_gsh,kelvin_haze_gsh,kelvin_veil_gsh,kelvin_sunlit_gsh};
     if(!variant||variant>sizeof shaders/sizeof *shaders||
        !WHBGfxLoadGFDShaderGroup(s,0,shaders[variant-1]))return false;
     hal_gx2_fix_vertex_semantics(s->vertexShader);

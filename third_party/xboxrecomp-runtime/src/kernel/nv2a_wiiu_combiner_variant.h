@@ -2,8 +2,8 @@
 #define NV2A_WIIU_COMBINER_VARIANT_H
 #include "nv2a_pb_state.h"
 /* Same order as the baked shaders. Factors are supplied at draw time.
- * Only enabled stages participate in the key. Fog is disabled by the backend. */
-#define NV2A_GSH_COUNT 17
+ * Only enabled stages participate in the key. Fog-capable shaders interpolate oFog. */
+#define NV2A_GSH_COUNT 18
 #define NV2A_GSH_MIST 15
 #define NV2A_GSH_FACTOR 14
 static const struct {
@@ -92,6 +92,7 @@ static const struct {
     {1,0x11101,0x130c0300,0x1180,{0xc8c40000},{0},{0x100c0},{0}},
     {1,0x11101,0x130c0300,0x1c80,{0xc8c10000},{0xd2301010},{0xc0},{0xc0}},
     {1,0x11101,0x130c0300,0x1c80,{0xc8c10000},{0xd8d21010},{0xc0},{0xc0}},
+    {0x1,0x11102,0x130c0300,0x1c80,{0xc8c40000,0xdcc120cc},{0xd8d41010,0x0},{0x100c0,0xc00},{0xc0,0x0}},
 };
 /* T0 and constant are UNORM, so signed/unsigned identity coincide.
  * Only AB is written. C and D have no observable result. */

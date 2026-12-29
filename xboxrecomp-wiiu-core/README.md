@@ -1847,3 +1847,6 @@ The haze program applies per-draw C0.rgb to texture zero before fog interpolatio
 
 ### Fog with separate texture alpha modulation
 The veil shader preserves texture coverage by multiplying T0.a by C1.a independently of the fogged T0.rgb × C0.rgb color. The connected contract switches from constant alpha to texture alpha in one frame.
+
+### Fogged two-stage diffuse highlights
+The sunlit GX2 program doubles texture × vertex RGB, multiplies texture and vertex alpha, and adds the second stage constant scaled by that coverage before fog. The connected contract submits the two-stage command sequence with independent stage constants.
