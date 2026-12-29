@@ -1856,3 +1856,6 @@ A fog enable bit alone no longer blocks baked programs that do not consume FOG. 
 
 ### Signed G8B8 bump environment maps
 The 0xc1 program samples signed Morton G8B8 mip levels, applies the stage-one bump matrix to the filtered offsets and samples the second texture at the displaced coordinate. Connected coverage includes three mip levels and a nonidentity matrix. Draw failures now identify additional active sampler descriptors.
+
+### Dual-sampler crossfade and queue pressure
+Two independent UV sets feed a SPARE1 alpha-weighted crossfade. The contract binds a swizzled color texture and BC3. If the flip queue reaches its memory or slot limit, the guest producer releases the queue mutex and retries for up to 50 ms. The presenter never waits for itself.

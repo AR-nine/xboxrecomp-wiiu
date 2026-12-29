@@ -7,6 +7,8 @@ extern int nv2a_pb_dither_enabled(void);
 #include "nv2a_backend_common.h"
 #include "nv2a_wiiu_vertex.h"
 #include <coreinit/mutex.h>
+#include <coreinit/thread.h>
+#include <coreinit/time.h>
 #include <gx2/event.h>
 #include <stdlib.h>
 #include <string.h>
@@ -554,6 +556,18 @@ static void on_clear(uint32_t p){if(p&0xf0)queue_clear(false,p&0xf0);}
 static void on_zclear(uint32_t p){if(p&2){reject(REJECT_CLEAR,p);return;}if(p&1)queue_clear(true,0);}
 static void on_flip(uint32_t surface,uint32_t pitch){
     (void)pitch;OSLockMutex(&a.lock);
+    /* The presenter can reclaim pending bytes while the producer sleeps.
+     * Bound the wait if scanout stalls, and never wait on the GX2 owner. */
+    if(!a.build.bad&&a.build.head&&!hal_gx2_owner()&&
+       (a.pending_count==MAX_PENDING||a.build.bytes>QUEUE_BUDGET-a.pending_bytes)){
+        const OSTime start=OSGetSystemTime();
+        do{
+            OSUnlockMutex(&a.lock);
+            OSSleepTicks(OSMillisecondsToTicks(1));
+            OSLockMutex(&a.lock);
+        }while((a.pending_count==MAX_PENDING||a.build.bytes>QUEUE_BUDGET-a.pending_bytes)&&
+               OSGetSystemTime()-start<(OSTime)OSMillisecondsToTicks(50));
+    }
     if(a.build.bad||a.pending_count==MAX_PENDING||a.build.bytes>QUEUE_BUDGET-a.pending_bytes){
         a.stats.dropped++;if(!a.build.bad)a.stats.queue_overflow++;free_frame(&a.build);
     }else if(a.build.head){

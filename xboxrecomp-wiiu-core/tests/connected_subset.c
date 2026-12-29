@@ -353,10 +353,19 @@ static void render_test(void){
         cmd(0xa60,0x0);cmd(0xa80,0x0);
         cmd(0x17fc,6);cmd(0x1810,0x02000000);cmd(0x17fc,0);
         cmd(0x1b68,0);cmd(0x1b74,0);cmd(0x1b14,0x02042000);
+        /* Two 2D samplers with independent UVs and a SPARE1 crossfade. */
+        cmd(0x2a4,0);cmd(0x1e70,0x21);cmd(0x1b04,0x05610629);
+        cmd(0x1b40,0x01016180);cmd(0x1b44,0x07a10f29);cmd(0x1b48,0x10301);
+        cmd(0x1e60,0x11102);cmd(0x288,0xc00);cmd(0x28c,0x80);
+        cmd(0xac0,0xc1c90000);cmd(0x260,0xd1d91010);cmd(0x1e40,0xd0);cmd(0xaa0,0xd0);
+        cmd(0xa60,0xff7f7f7f);cmd(0xa80,0x0);
+        cmd(0xac4,0xcdddc83d);cmd(0x264,0xddddd83d);cmd(0x1e44,0xc00);cmd(0xaa4,0xc00);
+        cmd(0xa64,0x0);cmd(0xa84,0x0);
+        cmd(0x17fc,6);cmd(0x1810,0x02000000);cmd(0x17fc,0);
         cmd(0x2a4,0);cmd(0x12c,0);cmd(0x130,0);cmd(0x30c,0);cmd(0x1b4c,0);CHECK(run());
         CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
         s=hal_xr_nv2a_stats();CHECK(!s.rejected&&!s.dropped&&!s.render_errors);
-        CHECK(s.draws_presented==pre.draws_presented+12&&s.frames==pre.frames+1);
+        CHECK(s.draws_presented==pre.draws_presented+13&&s.frames==pre.frames+1);
         CHECK(s.texture_snapshot_hits>pre.texture_snapshot_hits);
         CHECK(s.offscreen_samples==pre.offscreen_samples+11&&s.offscreen_passes==pre.offscreen_passes+1);
         /* Full Kelvin packet path: 52 inline dwords, ordered quad, packed
@@ -576,7 +585,7 @@ static void render_test(void){
         xr_telemetry_end();bool logged=false;
         if(report&&log_start>=0&&fseek(report,log_start,SEEK_SET)==0){char line[1024];while(fgets(line,sizeof line,report))if(strstr(line,"telemetry=nv2a_draw_rejected phase=end")&&strstr(line,"pos_type=")&&strstr(line,"tex_format="))logged=true;fseek(report,0,SEEK_END);}
         CHECK(logged);
-        CHECK(hal_xr_nv2a_stats().frames==35&&hal_xr_nv2a_stats().draws_presented==66);
+        CHECK(hal_xr_nv2a_stats().frames==35&&hal_xr_nv2a_stats().draws_presented==67);
         s=hal_xr_nv2a_stats();CHECK(s.probe_attempts>0&&s.probe_attempts<=4);if(report)fprintf(report,"probe_readable=%u probe_samples=%u probe_changed=%u probe_nonblack=%u probe_nonuniform=%u probe_hash=%08x\n",s.probe_ok,s.probe.samples,s.probe.changed,s.probe.nonblack,s.probe.nonuniform,s.probe.hash);
         /* Synthetic YUY2: two rows, padded stride; base and offset distinct.
          * 0x8900 is BASE0, 0x8700 is the hardware buffer doorbell. */
