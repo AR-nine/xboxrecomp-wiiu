@@ -76,12 +76,21 @@ bool hal_gx2_texture_create(HalGX2Texture *out,const HalTexImage *src,bool filte
     if(!src)return false;
     HalTexMipLevel level={*src,false};return hal_gx2_texture_create_mips(out,&level,1,filter);
 }
+bool hal_gx2_offscreen_texture(HalGX2Offscreen *target,HalGX2Texture *view,bool filtered){
+    if(!view||view->valid||!hal_gx2_offscreen_sample(target))return false;
+    memset(view,0,sizeof *view);
+    view->texture.surface=target->color.surface;
+    view->texture.viewNumMips=1;view->texture.viewNumSlices=1;
+    view->texture.compMap=GX2_COMP_MAP(0,1,2,3);GX2InitTextureRegs(&view->texture);
+    GX2InitSampler(&view->sampler,GX2_TEX_CLAMP_MODE_CLAMP,filtered?GX2_TEX_XY_FILTER_MODE_LINEAR:GX2_TEX_XY_FILTER_MODE_POINT);
+    view->valid=true;view->borrowed=true;return true;
+}
 void hal_gx2_texture_bind(const HalGX2Texture *t,unsigned unit){
     if(hal_gx2_owner()&&t&&t->valid){GX2SetPixelTexture(&t->texture,unit);GX2SetPixelSampler(&t->sampler,unit);}
 }
 void hal_gx2_texture_destroy(HalGX2Texture *t){
     if(!hal_gx2_owner())return;
-    if(t&&t->valid){if(!hal_gx2_sync())return;GX2RDestroySurfaceEx(&t->texture.surface,GX2R_RESOURCE_BIND_NONE);}
+    if(t&&t->valid&&!t->borrowed){if(!hal_gx2_sync())return;GX2RDestroySurfaceEx(&t->texture.surface,GX2R_RESOURCE_BIND_NONE);}
     if(t)memset(t,0,sizeof *t);
 }
 void hal_gx2_blend(bool enabled){

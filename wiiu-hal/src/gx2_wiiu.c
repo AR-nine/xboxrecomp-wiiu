@@ -6,6 +6,7 @@
 #include <gx2/event.h>
 #include <gx2/mem.h>
 #include <gx2/state.h>
+#include <gx2/registers.h>
 #include <stdatomic.h>
 #include <gx2r/surface.h>
 #include <string.h>
@@ -17,7 +18,9 @@ static _Atomic(OSThread *) owner;
 static atomic_uint rejected;
 static bool in_frame, fault; static unsigned fault_code;
 static unsigned frames,target_w,target_h;
-static GX2ColorBuffer *target_color;
+static GX2ColorBuffer *target_color,*view_color;
+static GX2DepthBuffer *target_depth,*view_depth;
+static GX2ContextState *view_context;
 bool hal_gx2_probe(HalGX2Probe *p){
     if(!p||!hal_gx2_owner()||!in_frame||!target_color)return false;
     memset(p,0,sizeof *p);
@@ -55,6 +58,54 @@ bool hal_gx2_probe(HalGX2Probe *p){
 bool hal_gx2_target_size(unsigned *w,unsigned *h){
     if(!hal_gx2_owner()||!in_frame||!target_w||!target_h||!w||!h)return false;
     *w=target_w;*h=target_h;return true;
+}
+bool hal_gx2_offscreen_create(HalGX2Offscreen *t,unsigned w,unsigned h){
+    if(!hal_gx2_owner()||!t||t->valid||!w||!h||w>4096||h>4096)return false;
+    memset(t,0,sizeof *t);
+    t->color.surface=(GX2Surface){.dim=GX2_SURFACE_DIM_TEXTURE_2D,.width=w,.height=h,.depth=1,.mipLevels=1,
+        .format=GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8,.aa=GX2_AA_MODE1X,.tileMode=GX2_TILE_MODE_DEFAULT};
+    if(!GX2RCreateSurface(&t->color.surface,GX2R_RESOURCE_BIND_COLOR_BUFFER|GX2R_RESOURCE_BIND_TEXTURE|
+        GX2R_RESOURCE_USAGE_GPU_WRITE|GX2R_RESOURCE_USAGE_GPU_READ|GX2R_RESOURCE_USAGE_FORCE_MEM2))return false;
+    t->color.viewNumSlices=1;GX2InitColorBufferRegs(&t->color);
+    t->depth.surface=(GX2Surface){.dim=GX2_SURFACE_DIM_TEXTURE_2D,.width=w,.height=h,.depth=1,.mipLevels=1,
+        .format=GX2_SURFACE_FORMAT_FLOAT_R32,.aa=GX2_AA_MODE1X,.tileMode=GX2_TILE_MODE_DEFAULT};
+    if(!GX2RCreateSurface(&t->depth.surface,GX2R_RESOURCE_BIND_DEPTH_BUFFER|GX2R_RESOURCE_USAGE_GPU_WRITE|
+        GX2R_RESOURCE_USAGE_GPU_READ|GX2R_RESOURCE_USAGE_FORCE_MEM2)){
+        GX2RDestroySurfaceEx(&t->color.surface,0);memset(t,0,sizeof *t);return false;
+    }
+    t->depth.viewNumSlices=1;t->depth.depthClear=1.f;GX2InitDepthBufferRegs(&t->depth);
+    GX2InitDepthBufferHiZEnable(&t->depth,FALSE);
+    t->valid=true;return true;
+}
+static void bind_target(GX2ColorBuffer *c,GX2DepthBuffer *d){
+    GX2SetColorBuffer(c,GX2_RENDER_TARGET_0);GX2SetDepthBuffer(d);
+    target_color=c;target_depth=d;target_w=c->surface.width;target_h=c->surface.height;
+    GX2SetViewport(0,0,target_w,target_h,0,1);GX2SetScissor(0,0,target_w,target_h);
+}
+bool hal_gx2_offscreen_bind(HalGX2Offscreen *t){
+    if(!hal_gx2_healthy()||!in_frame||!t||!t->valid)return false;
+    bind_target(&t->color,&t->depth);return true;
+}
+bool hal_gx2_offscreen_restore(void){
+    if(!hal_gx2_healthy()||!in_frame||!view_color||!view_depth)return false;
+    GX2SetContextState(view_context);bind_target(view_color,view_depth);return true;
+}
+bool hal_gx2_offscreen_sample(HalGX2Offscreen *t){
+    if(!hal_gx2_healthy()||!in_frame||!t||!t->valid||target_color==&t->color)return false;
+    /* Complete writes before the same allocation is used as a texture. */
+    GX2Invalidate(GX2_INVALIDATE_MODE_COLOR_BUFFER|GX2_INVALIDATE_MODE_TEXTURE,t->color.surface.image,t->color.surface.imageSize);
+    return hal_gx2_sync();
+}
+void hal_gx2_offscreen_destroy(HalGX2Offscreen *t){
+    if(!t||!t->valid||!hal_gx2_owner()||target_color==&t->color||!hal_gx2_sync())return;
+    GX2RDestroySurfaceEx(&t->depth.surface,0);GX2RDestroySurfaceEx(&t->color.surface,0);memset(t,0,sizeof *t);
+}
+void hal_gx2_clear_active(bool color,bool depth,const float c[4],float z){
+    if(!hal_gx2_healthy()||!in_frame||!target_color||!target_depth)return;
+    GX2ColorBuffer *saved_color=target_color;GX2DepthBuffer *saved_depth=target_depth;
+    if(color&&c)GX2ClearColor(saved_color,c[0],c[1],c[2],c[3]);
+    if(depth)GX2ClearDepthStencilEx(saved_depth,z,0,GX2_CLEAR_FLAGS_DEPTH);
+    if(color||depth){GX2SetContextState(view_context);bind_target(saved_color,saved_depth);}
 }
 typedef struct { GX2ContextState *state; uint32_t size, hash; } ContextSeal;
 static ContextSeal tv,drc;
@@ -131,7 +182,8 @@ bool hal_gx2_frame(HalFramePlan plan,HalDrawView draw,HalDrawOverlay overlay,voi
     clear_target(WHBGfxGetTVColourBuffer(),WHBGfxGetTVDepthBuffer());
     if(!hal_gx2_healthy())goto failed;
     GX2SetContextState(tv.state);
-    target_color=WHBGfxGetTVColourBuffer();target_w=WHBGfxGetTVColourBuffer()->surface.width;target_h=WHBGfxGetTVColourBuffer()->surface.height;
+    view_color=WHBGfxGetTVColourBuffer();view_depth=WHBGfxGetTVDepthBuffer();view_context=tv.state;
+    target_color=view_color;target_depth=view_depth;target_w=view_color->surface.width;target_h=view_color->surface.height;
     if(draw)draw(plan.tv_view,ctx);
     WHBGfxFinishRenderTV();
     if(!hal_gx2_healthy())goto failed;
@@ -139,16 +191,17 @@ bool hal_gx2_frame(HalFramePlan plan,HalDrawView draw,HalDrawOverlay overlay,voi
     clear_target(WHBGfxGetDRCColourBuffer(),WHBGfxGetDRCDepthBuffer());
     if(!hal_gx2_healthy())goto failed;
     GX2SetContextState(drc.state);
-    target_color=WHBGfxGetDRCColourBuffer();target_w=WHBGfxGetDRCColourBuffer()->surface.width;target_h=WHBGfxGetDRCColourBuffer()->surface.height;
+    view_color=WHBGfxGetDRCColourBuffer();view_depth=WHBGfxGetDRCDepthBuffer();view_context=drc.state;
+    target_color=view_color;target_depth=view_depth;target_w=view_color->surface.width;target_h=view_color->surface.height;
     if(draw)draw(plan.drc_view,ctx);
     if(plan.drc_view==HAL_VIEW_AUXILIARY&&plan.overlay&&overlay)overlay(ctx);
     if(!hal_gx2_healthy())goto failed;
     WHBGfxFinishRenderDRC();
     WHBGfxFinishRender(); /* swap, flush and fence in WHB */
     bool ok=hal_gx2_sync();
-    in_frame=false;target_color=NULL;
+    in_frame=false;target_color=view_color=NULL;target_depth=view_depth=NULL;view_context=NULL;
     if(ok)frames++;else {fault_code=3;fault=true;}
     return ok;
 failed:
-    in_frame=false;target_color=NULL;return false;
+    in_frame=false;target_color=view_color=NULL;target_depth=view_depth=NULL;view_context=NULL;return false;
 }

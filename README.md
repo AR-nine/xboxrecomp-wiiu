@@ -1009,3 +1009,32 @@ The automated path loaded _femain.rws and _FEMain.xmv but did not reach the car
 selection mesh. The first rejected draw was again the four-stage 320x240 quad
 (shader 0x8421, RC_CTL 0x11102, final 0x110c0b00 / 0x1c80). No fake single-stage
 substitution or ignoring render-to-texture dependencies was introduced.
+
+### Same-frame pitched render-to-texture (first supported path)
+
+GX2 owner-thread offscreen color/depth allocation, binding, clearing, restore,
+and fenced borrowed texture views are now supported. The adapter recognizes a
+fully cleared smaller pitched RGBA32 target with exact guest address, dimensions
+and pitch; it retains an initial guest-byte snapshot and only samples the GX2
+output from a later matching linear A8R8G8B8 texture if those bytes are unchanged.
+Resources are scoped to the queued frame and bounded to eight targets. Partial
+aliasing, swizzled render targets, arbitrary load/preserve operations, CPU
+readback/writeback and cross-frame target dependencies remain unsupported.
+
+The upstream NV097 register definitions identify CONTROL0 bit 16 (0x10000) as
+Z_PERSPECTIVE_ENABLE, bit 12 as Z_FORMAT. The observed 0x00100001 does not set
+bit 16; it remains on the ordinary Z path. No unverified W formula is inserted.
+Cemu regression 92: 8153/8153 checks, 11/11 suites, zero unexpected Cemu errors.
+The connected test enables depth with CONTROL0=0x00100001; adapter tests execute
+128x128 and 320x240 clear/draw/sample passes on real GX2 resources. These tests
+verify submission and pass counters, not a pixel-exact readback or W depth order.
+
+### Acknowledgments & Upstream Foundations
+
+- **xboxrecomp**: upstream recompiler, kernel and NV2A runtime interfaces,
+  portable vertex/combiner helpers and register model foundations.
+- **devkitPro / wut**: Wii U toolchain, CafeOS headers, GX2 and WHB APIs.
+- **xemu**: open Xbox hardware-emulation research and NV2A register references
+  reflected in the upstream sources.
+- **Cemu**: Wii U emulator used for contract and integration regression runs.
+  Results are specific to the tested emulator build and are not hardware certification.

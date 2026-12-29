@@ -2,6 +2,7 @@
 #define HAL_GX2_WIIU_H
 #include "hal/display_state.h"
 #include <stdint.h>
+#include <gx2/surface.h>
 typedef void (*HalDrawView)(HalView view, void *context);
 typedef void (*HalDrawOverlay)(void *context);
 
@@ -18,6 +19,14 @@ typedef struct {uint32_t width,height,samples,changed,nonblack,nonuniform,hash;}
 /* Owner thread, active view, diagnostic only. Sample a linear GPU copy. */
 bool hal_gx2_probe(HalGX2Probe *probe);
 bool hal_gx2_target_size(unsigned *w,unsigned *h);
+/* Owner-thread offscreen resources. Bind only during an active view. */
+typedef struct {GX2ColorBuffer color;GX2DepthBuffer depth;bool valid;} HalGX2Offscreen;
+bool hal_gx2_offscreen_create(HalGX2Offscreen *target,unsigned width,unsigned height);
+bool hal_gx2_offscreen_bind(HalGX2Offscreen *target);
+bool hal_gx2_offscreen_restore(void);
+bool hal_gx2_offscreen_sample(HalGX2Offscreen *target);
+void hal_gx2_offscreen_destroy(HalGX2Offscreen *target);
+void hal_gx2_clear_active(bool color,bool depth,const float rgba[4],float z);
 /* Renders each physical display separately. Callback may issue GX2 draws
  * within the active WHB context. Overlay is called only in single mode. */
 bool hal_gx2_frame(HalFramePlan plan,HalDrawView draw,HalDrawOverlay overlay,

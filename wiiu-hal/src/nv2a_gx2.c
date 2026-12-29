@@ -163,12 +163,7 @@ bool hal_nv2a_draw(const HalNvMesh *m,const WHBGfxShaderGroup *shader,const HalN
     return true;
 }
 void hal_nv2a_clear(HalView view,bool color,bool depth,const float c[4],float d){
-    if(!hal_gx2_healthy())return;
-    bool tv=view==HAL_VIEW_PRIMARY;
-    if(color&&c)GX2ClearColor(tv?WHBGfxGetTVColourBuffer():WHBGfxGetDRCColourBuffer(),c[0],c[1],c[2],c[3]);
-    if(depth){GX2DepthBuffer *b=tv?WHBGfxGetTVDepthBuffer():WHBGfxGetDRCDepthBuffer();
-        if(b)GX2ClearDepthStencilEx(b,d,0,GX2_CLEAR_FLAGS_DEPTH);}
-    if((color||depth)&&hal_gx2_healthy())GX2SetContextState(tv?WHBGfxGetTVContextState():WHBGfxGetDRCContextState());
+    (void)view;hal_gx2_clear_active(color,depth,c,d);
 }
 bool hal_nv2a_frame(HalFramePlan plan,HalDrawView draw,HalDrawOverlay overlay,void *ctx){
     return hal_gx2_frame(plan,draw,overlay,ctx);

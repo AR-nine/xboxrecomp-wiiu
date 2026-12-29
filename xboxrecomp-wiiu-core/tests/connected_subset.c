@@ -49,7 +49,7 @@ static void render_test(void){
         cmd(0x17fc,5);cmd(0x1810,0x02000000);cmd(0x17fc,0);cmd(0x12c,0);cmd(0x130,0);
         CHECK(run());uint32_t clear_method=0;CHECK(xr_pb_method_state(0,0x1d94,&clear_method)&&clear_method==0x83);uint8_t stencil_value=0;CHECK(xr_pb_stencil_sample(0x200000,2560,0x128,0,0,&stencil_value)&&stencil_value==0x5a);CHECK(xr_pb_stencil_sample(0x200000,2560,0x128,639,479,&stencil_value)&&stencil_value==0x5a);CHECK(!xr_pb_stencil_sample(0x200000,2560,0x128,640,479,&stencil_value));HalXrNvStats s=hal_xr_nv2a_stats();CHECK(s.accepted==1&&s.frames==1&&s.rejected==0);
         HalDisplayState state=hal_display_init();CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));CHECK(hal_xr_nv2a_stats().render_errors==0);
-        pos=0x4000;cmd(0x1b0c,0);cmd(0x1784,0);cmd(0x30c,1);cmd(0x35c,1);cmd(0x354,0x207);
+        pos=0x4000;cmd(0x1b0c,0);cmd(0x1784,0);cmd(0x30c,1);cmd(0x35c,1);cmd(0x354,0x207);cmd(0x290,0x00100001);
         /* Complete nonidentity composite, screen-space translation. */
         for(unsigned i=0;i<16;i++)cmd(0x680+4*i,word(i%5==0?1.f:i==3?20.f:0.f));
         cmd(0x1d90,0xff222244);cmd(0x1d94,0xf0);cmd(0x17fc,5);push(0x40000000u|(15u<<18)|0x1818);
@@ -196,14 +196,14 @@ static void render_test(void){
         }
         /* Writable depth with Z/stencil occlusion optimization: untextured
          * FLOAT3 + packed BYTE4 color + FLOAT2 UV, implicit strip indices. */
-        pos=0x4000;cmd(0x181c,word(1.f));cmd(0x1820,word(2.f));cmd(0x1824,word(3.f));cmd(0x1d84,3);cmd(0x308,1);cmd(0x39c,0x405);cmd(0x3a0,0x900);cmd(0x30c,1);cmd(0x35c,1);cmd(0x354,0x207);
+        pos=0x4000;cmd(0x181c,word(1.f));cmd(0x1820,word(2.f));cmd(0x1824,word(3.f));cmd(0x1d84,3);cmd(0x308,1);cmd(0x39c,0x405);cmd(0x3a0,0x900);cmd(0x30c,1);cmd(0x35c,1);cmd(0x354,0x207);cmd(0x290,0x00100001);
         cmd(0x1b0c,0);cmd(0x1e70,0);cmd(0xac0,0x04200000);cmd(0x260,0x14200000);cmd(0x300,0);cmd(0x1760,0x32);cmd(0x1768,0);cmd(0x176c,0x44);cmd(0x1784,0x22);
         cmd(0x17fc,6);push(0x40000000u|(24u<<18)|0x1818);
         for(unsigned j=0;j<4;j++){push(word(j&1?500.f:100.f));push(word(j<2?80.f:400.f));push(word(0.f));push(0xffffffff);push(word(0.f));push(word(0.f));}
         cmd(0x17fc,0);cmd(0x12c,0);cmd(0x130,0);
-        CHECK(run());s=hal_xr_nv2a_stats();CHECK(s.accepted==28&&s.frames==28&&!s.rejected);
+        CHECK(run());CHECK(nv2a_pb_vsh_state()->control0==0x00100001);s=hal_xr_nv2a_stats();CHECK(s.accepted==28&&s.frames==28&&!s.rejected);
         CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));CHECK(hal_xr_nv2a_stats().render_errors==0);
-        pos=0x4000;cmd(0x35c,0);cmd(0x308,0);cmd(0x320,1);cmd(0x324,1);cmd(0x17fc,2);push(0x40000000u|(12u<<18)|0x1818);
+        pos=0x4000;cmd(0x290,0);cmd(0x35c,0);cmd(0x308,0);cmd(0x320,1);cmd(0x324,1);cmd(0x17fc,2);push(0x40000000u|(12u<<18)|0x1818);
         for(unsigned j=0;j<2;j++){push(word(j?500.f:100.f));push(word(j?400.f:80.f));push(word(0.f));push(0xffffffff);push(word(0.f));push(word(0.f));}
         cmd(0x17fc,0);cmd(0x12c,0);cmd(0x130,0);
         CHECK(run());s=hal_xr_nv2a_stats();CHECK(s.accepted==29&&s.frames==29&&!s.rejected);

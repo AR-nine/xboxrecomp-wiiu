@@ -5,10 +5,13 @@
 #include <gx2/shaders.h>
 #include "hal/texture_bytes.h"
 #include "hal/scene3d.h"
-typedef struct { GX2Texture texture; GX2Sampler sampler; bool valid; } HalGX2Texture;
+#include "hal/gx2_wiiu.h"
+typedef struct { GX2Texture texture; GX2Sampler sampler; bool valid,borrowed; } HalGX2Texture;
 typedef struct { HalTexImage image; bool morton; } HalTexMipLevel;
 bool hal_gx2_texture_create_mips(HalGX2Texture *out,const HalTexMipLevel *levels,unsigned count,bool linear_filter);
 bool hal_gx2_texture_create(HalGX2Texture *out,const HalTexImage *src,bool linear_filter);
+/* A borrowed texture view; destroy the offscreen, not this view. */
+bool hal_gx2_offscreen_texture(HalGX2Offscreen *target,HalGX2Texture *view,bool filtered);
 void hal_gx2_texture_bind(const HalGX2Texture *texture,unsigned unit);
 void hal_gx2_texture_destroy(HalGX2Texture *texture);
 void hal_gx2_blend(bool enabled);
