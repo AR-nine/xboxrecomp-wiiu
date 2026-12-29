@@ -1403,3 +1403,25 @@ render targets bypass this cache. The current draw pins its inputs.
 Texture and sampler descriptors are tracked independently per slot and
 invalidated on GX2 context restore. The adapter contract exercises eight
 queued frames, a subsequent interior update and ten RGB probes.
+
+### Vertex throughput
+
+The packet executor validates each active array span once and retains the
+checked sparse-read fallback. A draw-local index map avoids rerunning a
+read-only vertex program for repeated indices. Smooth draws use compact
+indices. Flat draws preserve the original provoking vertex. Kelvin methods
+update CPU state until draw submission. Successful method telemetry uses
+a batched count after the initial distinct-method sample.
+
+The presenter packs aligned vertex and index slices into one reusable MEM2
+buffer with one invalidation per frame and a completion fence before reuse.
+Frames above 24 MiB of packed geometry use the bounded mesh upload path.
+The FIFO holds at most 96 frames or 128 MiB of command payload.
+Producer lookup uses address buckets for surface history and texture
+snapshots, including secondary stages.
+
+Cemu 2.6 passed 8,332 checks in 11 suites. In one local 3D workload, the
+first approximately 30 seconds of steady rendering improved from 1.14
+to 2.50 presentations/s. The longer sample averaged 2.42 presentations/s
+over 263 frames, with 0 dropped frames. Input timing and scene complexity
+vary between runs. These measurements do not establish pixel accuracy.

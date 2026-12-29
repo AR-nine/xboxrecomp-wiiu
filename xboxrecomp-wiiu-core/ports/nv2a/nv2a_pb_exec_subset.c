@@ -440,14 +440,26 @@ static bool texture_span(unsigned levels){uint32_t w=g.tex.width,h=g.tex.height;
     }
     return bytes<=XR_RAM_BYTES&&xr_memory_access(mem,g.tex.offset,(size_t)bytes,XR_ACCESS_READ)&&xr_ram_span(mem,g.tex.offset,(size_t)bytes)!=NULL;
 }
-static bool program_input(const VertexAttr *a,unsigned idx,bool inl,float o[4]){
+/* One checked span per enabled stream. Sparse buffers with inaccessible
+ * gaps use the original individual reads, never a relaxed permission. */
+static const uint8_t *streams[16];
+static unsigned stream_first;
+static bool program_input(const VertexAttr *a,unsigned idx,bool inl,const uint8_t *base,float o[4]){
     unsigned n=attr_bytes(*a);
     uint64_t off=(uint64_t)a->offset+(uint64_t)idx*a->stride;
     uint32_t w[4]={0};
     o[0]=o[1]=o[2]=0;o[3]=1;
     if(!n||off>UINT32_MAX)return false;
     if(inl){if(off+n>4ull*g.inline_count||(off&3))return false;memcpy(w,g.inline_buf+off/4,(n+3)&~3u);}
-    else if(!read_words((uint32_t)off,n,w))return false;
+    else if(base){
+        const uint8_t *src=base+(idx-stream_first)*a->stride;
+        unsigned k=0;
+        for(;k+4<=n;k+=4){
+            uint32_t bits;memcpy(&bits,src+k,4);
+            w[k/4]=__builtin_bswap32(bits);
+        }
+        for(;k<n;k++)w[k/4]|=(uint32_t)src[k]<<((k&3)*8);
+    }else if(!read_words((uint32_t)off,n,w))return false;
     if(a->type==6){nv2a_cmp_decode(w[0],o);return true;}
     if(a->type==0){o[0]=((w[0]>>16)&255)/255.f;o[1]=((w[0]>>8)&255)/255.f;o[2]=(w[0]&255)/255.f;o[3]=(w[0]>>24)/255.f;}
     else for(unsigned k=0;k<a->size;k++){
@@ -470,11 +482,30 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
     if(!final||!reserve_program(&program_vertices,&program_capacity,d->idx_count)){xr_telemetry_note("telemetry=nv2a_vsh_failure reason=program_bounds final=%u count=%u",final,d->idx_count);return false;}
     const bool interpolate_fog=v.fog_enable&&(v.rc_fcw0==0x130c0300||v.rc_fcw0==0x13000300);
     float c[NV2A_VSH_CONSTANTS][4];memcpy(c,v.c,sizeof c);
+    /* Constant writes are disabled. Memoize pure shader invocations only
+     * within this draw. Preserve per-corner results for flat shading. */
+    static uint16_t previous[65536],remap[65536];
+    unsigned unique=0,enabled[16],count=0;
+    const bool compact=!flat;
+    float input[16][4];
+    memcpy(input,v.inl,sizeof input);
+    for(unsigned k=0;k<16;k++)if(d->attr[k].size)enabled[count++]=k;
     for(unsigned i=0;i<d->idx_count;i++){
-        float input[16][4];Nv2aVshOut out;
-        for(unsigned k=0;k<16;k++){
-            memcpy(input[k],v.inl[k],sizeof input[k]);
-            if(d->attr[k].size&&!program_input(&d->attr[k],d->idx[i],d->inline_data,input[k])){xr_telemetry_note("telemetry=nv2a_vsh_failure reason=input vertex=%u attr=%u",i,k);return false;}
+        unsigned index=d->idx[i],prior=previous[index];
+        if(prior<i&&d->idx[prior]==index){
+            remap[i]=remap[prior];
+            if(!compact)memcpy(program_vertices+20*i,program_vertices+20*prior,80);
+            continue;
+        }
+        previous[index]=i;
+        remap[i]=compact?unique++:i;
+        Nv2aVshOut out;
+        for(unsigned slot=0;slot<count;slot++){
+            unsigned k=enabled[slot];
+            if(!program_input(&d->attr[k],index,d->inline_data,streams[k],input[k])){
+                xr_telemetry_note("telemetry=nv2a_vsh_failure reason=input vertex=%u attr=%u",i,k);
+                return false;
+            }
         }
         nv2a_vsh_run(v.prog,v.start,c,0,input,&out);
         float *p=out.o[NV2A_VSH_O_POS],*col=out.o[NV2A_VSH_O_D0],*uv=out.o[NV2A_VSH_O_T0];
@@ -496,7 +527,7 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
         if(v.shader_prog==4){data[10]=uv[2];data[11]=uv[3];}
         /* Cube mode uses T1.xyz. Transport Z in the unused T2.x lane. */
         if(v.shader_prog==0x61)data[12]=out.o[NV2A_VSH_O_T0+1][2];
-        for(unsigned k=0;k<20;k++){if(!isfinite(data[k])){xr_telemetry_note("telemetry=nv2a_vsh_failure reason=nonfinite vertex=%u component=%u",i,k);return false;}program_vertices[i*20+k]=as_word(data[k]);}
+        for(unsigned k=0;k<20;k++){if(!isfinite(data[k])){xr_telemetry_note("telemetry=nv2a_vsh_failure reason=nonfinite vertex=%u component=%u",i,k);return false;}program_vertices[remap[i]*20+k]=as_word(data[k]);}
     }
     /* Sample post-program positions before triangulation. oPos.xyz is in
      * surface units, and only the reciprocal of W is stored in the stream. */
@@ -507,7 +538,7 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
         unsigned visible=0,positive=0,zok=0;
         float limit=nv2a_zmax(g.format);
         for(unsigned i=0;i<d->idx_count;i++){
-            const uint32_t *q=program_vertices+20*i;
+            const uint32_t *q=program_vertices+20*(compact?remap[i]:i);
             float x=as_float(q[0]),y=as_float(q[1]),z=as_float(q[2])/limit;
             zlo=fminf(zlo,z);zhi=fmaxf(zhi,z);
             if(as_float(q[3])>0)positive++;
@@ -549,8 +580,9 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
     attrs[0]=(VertexAttr){0,2,4,80};attrs[3]=(VertexAttr){16,2,4,80};
     attrs[4]=(VertexAttr){64,2,4,80};
     for(unsigned t=0;t<4;t++)attrs[9+t]=(VertexAttr){32+8*t,2,2,80};
-    for(unsigned i=0;i<d->idx_count;i++)g.idx[i]=(uint16_t)i;
-    d->inline_data=1;d->inline_buf=flat?flat_vertices:program_vertices;d->inline_bytes=d->idx_count*80;
+    if(compact)memcpy(g.idx,remap,d->idx_count*sizeof *remap);
+    else for(unsigned i=0;i<d->idx_count;i++)g.idx[i]=(uint16_t)i;
+    d->inline_data=1;d->inline_buf=flat?flat_vertices:program_vertices;d->inline_bytes=(compact?unique:d->idx_count)*80;
     return true;
 }
 /* 8009 is GL_BLEND_EQUATION (a query token), not an equation. */
@@ -630,7 +662,20 @@ static bool emit(const Subchannel *s){
             stride=new_stride;g.inline_count=source_vertices*(stride/4);}
         for(unsigned i=0;i<source_vertices;i++)if(!transform(batch_buf+i*(stride/4),4))return false;
     }
-    if(!inl){for(unsigned j=0;j<16;j++)if(attrs[j].size){unsigned bytes=attr_bytes(attrs[j]);if(!bytes)return false;
+    if(!inl){
+        unsigned low=65535,high=0;
+        for(unsigned i=0;i<g.idx_count;i++){
+            if(g.idx[i]<low)low=g.idx[i];
+            if(g.idx[i]>high)high=g.idx[i];
+        }
+        stream_first=low;
+        for(unsigned j=0;j<16;j++)if(attrs[j].size){
+            unsigned bytes=attr_bytes(attrs[j]);if(!bytes)return false;
+            uint64_t begin=(uint64_t)attrs[j].offset+(uint64_t)low*attrs[j].stride;
+            uint64_t end=(uint64_t)attrs[j].offset+(uint64_t)high*attrs[j].stride+bytes;
+            if(end>UINT32_MAX||!addr(begin)||!addr(end-1))return false;
+            streams[j]=xr_ram_span(mem,begin,end-begin);
+            if(streams[j])continue;
         for(unsigned i=0;i<g.idx_count;i++){uint64_t p=(uint64_t)attrs[j].offset+(uint64_t)g.idx[i]*attrs[j].stride;if(p>UINT32_MAX||!addr((uint32_t)p)||!xr_ram_span(mem,(uint32_t)p,bytes))return false;}}}
     g.tex.valid=texture_enabled&&texture_offset_set&&g.tex.width&&g.tex.height;
     if(texture_enabled&&((g.tex.color==0x28)!=(v.shader_prog==0xc1)))return false;

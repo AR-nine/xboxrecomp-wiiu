@@ -19,6 +19,8 @@ typedef struct {
     uint64_t vfs_seen[2][256];unsigned vfs_seen_count[2];
 } Telemetry;
 static Telemetry s;
+static atomic_bool nv_quiet;
+static _Atomic uint32_t nv_pending;
 /* No timer or lock per guest instruction. Split a DMA walk at each flip,
  * including multiple flips within one walk. Keep the first partial frame
  * out of the averages. */
@@ -124,6 +126,7 @@ void xr_profile_leave(XrProfileScope *scope){
 bool xr_telemetry_active(void){return atomic_load_explicit(&enabled,memory_order_acquire);}
 bool xr_telemetry_begin(FILE *log){
     if(!log||xr_telemetry_active())return false;
+    atomic_store(&nv_quiet,false);atomic_store(&nv_pending,0);
     memset(&producer,0,sizeof producer);interval=(XrFrameProfile){0};audio_ticks=0;
     memset(&s,0,sizeof s);for(unsigned i=0;i<PROFILE_SLOTS;i++){atomic_store(&profile[i].va,0);atomic_store(&profile[i].calls,0);profile[i].samples=0;profile[i].ns=0;}for(unsigned i=0;i<THREAD_TRACE_SLOTS;i++){atomic_store(&thread_trace[i].thread,0);atomic_store(&thread_trace[i].va,0);atomic_store(&thread_trace[i].esp,0);atomic_store(&thread_trace[i].calls,0);}atomic_store_explicit(&full_trace,false,memory_order_relaxed);atomic_store_explicit(&icall_quiet,false,memory_order_relaxed);atomic_store_explicit(&last_guest_va,0,memory_order_relaxed);OSInitMutex(&lock);s.log=log;s.start=xr_monotonic_ns();s.last_beat=s.start;
     atomic_store_explicit(&enabled,true,memory_order_release);return true;
@@ -280,6 +283,10 @@ void xr_telemetry_file_info(unsigned ordinal,uint32_t klass,uint32_t status,uint
 }
 void xr_telemetry_nv_method(uint32_t sub,uint32_t klass,uint32_t method,uint32_t data,bool ok,bool unknown){
     if(!xr_telemetry_active())return;
+    if(ok&&atomic_load_explicit(&nv_quiet,memory_order_relaxed)){
+        atomic_fetch_add_explicit(&nv_pending,1,memory_order_relaxed);
+        return;
+    }
     OSLockMutex(&lock);
     bool first_rejected=!ok&&!s.has_rejected;
     if(ok)s.nv_ok++;else{
@@ -288,6 +295,7 @@ void xr_telemetry_nv_method(uint32_t sub,uint32_t klass,uint32_t method,uint32_t
         if(unknown&&!s.has_unknown){s.has_unknown=true;s.first_unknown=method;line("telemetry=nv2a_first_unsupported sub=%u method=%04" PRIx32 " data=%08" PRIx32 " class=%04" PRIx32,sub,method,data,klass);}
     }
     if(first_rejected||first(ok?NV_OK:NV_FAIL,((uint64_t)klass<<32)|((uint64_t)sub<<16)|method))line("telemetry=nv2a_method accepted=%u sub=%u method=%04" PRIx32 " data=%08" PRIx32 " unknown=%u class=%04" PRIx32,(unsigned)ok,sub,method,data,(unsigned)unknown,klass);
+    if(s.seen[NV_OK].count==LIMIT)atomic_store_explicit(&nv_quiet,true,memory_order_relaxed);
     OSUnlockMutex(&lock);
 }
 void xr_telemetry_nv_walk(unsigned result,uint32_t words){
@@ -328,6 +336,7 @@ void xr_telemetry_heartbeat(uint64_t pcm,unsigned frames,unsigned presented,bool
     uint64_t now=xr_monotonic_ns();if(!final&&now-s.last_beat<UINT64_C(1000000000))return;
     XrIcallTrace trace;xr_recomp_trace_snapshot(&trace);
     OSLockMutex(&lock);s.last_beat=now;
+    s.nv_ok+=atomic_exchange_explicit(&nv_pending,0,memory_order_relaxed);
     uint32_t last=trace.count?trace.targets[(trace.index-1)&(ICALL_TRACE_SIZE-1)]:0;
     fprintf(s.log,"telemetry=%s elapsed_ms=%" PRIu64 " guest_done=%u frames=%u presented=%u g_icall_count=%" PRIu64 " icall_last=%08" PRIx32 " guest_last_va=%08" PRIx32
         " kernel_calls=%" PRIu64 " kernel_returns=%" PRIu64 " kernel_last=%u kernel_return_ordinal=%u kernel_dispatched=%u kernel_eax=%08" PRIx32
