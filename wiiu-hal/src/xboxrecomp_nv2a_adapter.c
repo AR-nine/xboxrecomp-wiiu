@@ -13,7 +13,7 @@ extern int nv2a_pb_dither_enabled(void);
 /* All pushbuffer data is copied on the ack thread. Only the presenter calls GX2. */
 enum { BUDGET=16*1024*1024, MAX_COMMANDS=1024, MAX_PENDING=64, QUEUE_BUDGET=64*1024*1024 };
 typedef enum { COLOR, DEPTH, DRAW } Kind;
-typedef struct Cmd {struct Cmd *next;Kind kind;uint32_t surface,target_w,target_h,target_pitch,target_format,target_zeta;struct Cmd *rt_owner,*rt_source,*extra[3];unsigned four;float factors[19][4];uint8_t *rt_initial;bool rt_needed;float rgba[4],depth;HalNvDrawState state;uint8_t *vertices,*indices,*tex;uint32_t vc,ic,texture_offset,texture_guest_format,texture_fail;HalTexMipLevel mip;unsigned mip_count;size_t texture_bytes;uint32_t mip_filter,mip_control;bool filtered,guest_draw,yuv,shared_tex,force_alpha;GX2TexClampMode clamp_u,clamp_v;} Cmd;
+typedef struct Cmd {struct Cmd *next;Kind kind;uint32_t surface,target_w,target_h,target_pitch,target_format,target_zeta;struct Cmd *rt_owner,*rt_source,*extra[3];unsigned four;float factors[19][4];uint8_t *rt_initial;bool rt_needed,rt_seed;float rgba[4],depth;HalNvDrawState state;uint8_t *vertices,*indices,*tex;uint32_t vc,ic,texture_offset,texture_guest_format,texture_fail;HalTexMipLevel mip;unsigned mip_count;size_t texture_bytes;uint32_t mip_filter,mip_control;bool filtered,guest_draw,yuv,shared_tex,force_alpha;GX2TexClampMode clamp_u,clamp_v;} Cmd;
 typedef struct {Cmd *head,*tail;size_t bytes;unsigned count;bool bad,video;uint32_t surface;} Frame;
 static struct {OSMutex lock;bool registered;HalXrNvConfig cfg;Frame pending[MAX_PENDING],build;unsigned pending_head,pending_count,video_frames;size_t pending_bytes;HalXrNvStats stats;WHBGfxShaderGroup four_shader[2];bool four_loaded[2];const struct nv2a_pb_backend *previous;} a;
 static void free_cmd(Cmd *c){if(c){for(unsigned i=0;i<3;i++)free_cmd(c->extra[i]);free(c->vertices);free(c->indices);free(c->rt_initial);if(!c->shared_tex)free(c->tex);free(c);}}
@@ -292,10 +292,14 @@ static void on_draw(const struct nv2a_pb_draw *d){
     unsigned stride=four?80:40;size_t bytes=(size_t)c->vc*stride+(size_t)c->ic*2;
     if(four&&!c->rt_owner&&(g->clip_w<a.cfg.width||g->clip_h<a.cfg.height)){
         unsigned bpp=target_bpp(g->format);
-        if(!bpp||g->clip_x||g->clip_y||g->pitch!=g->clip_w*bpp||g->blend_enable||v->depth_enable||
-           v->atest_enable||v->cull_enable||(g->color_keep&0xffffff)||!full_quad_target(d,g->clip_w,g->clip_h)){
+        if(!bpp||g->clip_x||g->clip_y||g->pitch!=g->clip_w*bpp||v->depth_enable){
             free_cmd(c);reject(REJECT_DRAW_STATE,0x5254);return;
         }
+        /* Preserve guest color contents for partial draws, blending,
+         * alpha test, culling, and channel masks. Depth-dependent draws
+         * require a previously initialized target. */
+        c->rt_seed=g->blend_enable||v->atest_enable||v->cull_enable||
+          (g->color_keep&(bpp==2?0xffffffu:0xffffffffu))||!full_quad_target(d,g->clip_w,g->clip_h);
         size_t n=(size_t)g->pitch*g->clip_h;
         if(n>BUDGET-a.build.bytes||!(c->rt_initial=malloc(n))||!read_guest(c->surface,c->rt_initial,n))goto fail;
         c->rt_owner=c;c->target_w=g->clip_w;c->target_h=g->clip_h;bytes+=n;
@@ -499,6 +503,30 @@ static HalGX2Texture *draw_texture(DrawTexture *slots,unsigned *next,const Cmd *
     GX2InitSamplerClamping(&s->texture.sampler,c->clamp_u,c->clamp_v,GX2_TEX_CLAMP_MODE_CLAMP);
     s->source=c;s->fingerprint=hash;(*uploads)++;if(changed)(*refreshes)++;return &s->texture;
 }
+/* Upload guest-order color through the ordinary texture shader; no host
+ * endian assumptions about tiled RGB565 images are needed. */
+static bool seed_color(const Cmd *c,const float m[16]){
+    unsigned w=c->target_w,h=c->target_h,bpp=target_bpp(c->target_format);
+    if(!w||!h||!bpp||!c->rt_initial)return false;
+    size_t n=(size_t)w*h*4;uint8_t *rgba=malloc(n);if(!rgba)return false;
+    for(unsigned y=0;y<h;y++)for(unsigned x=0;x<w;x++){
+        const uint8_t *src=c->rt_initial+(size_t)y*c->target_pitch+x*bpp;
+        uint8_t *dst=rgba+((size_t)y*w+x)*4;
+        if(bpp==2){unsigned p=src[0]|(unsigned)src[1]<<8;dst[0]=((p>>11)*255+15)/31;dst[1]=(((p>>5)&63)*255+31)/63;dst[2]=((p&31)*255+15)/31;dst[3]=255;}
+        else{dst[0]=src[2];dst[1]=src[1];dst[2]=src[0];dst[3]=src[3];}
+    }
+    HalGX2Texture tex={0};HalTexImage image={HAL_TEX_RGBA8,w,h,rgba,n,w*4};
+    bool ok=hal_gx2_texture_create(&tex,&image,false);free(rgba);
+    HalNvMesh mesh={0};uint8_t vertices[160];const uint8_t indices[]={0,0,1,0,2,0,0,0,2,0,3,0};
+    for(unsigned i=0;i<4;i++){
+        float x=i==1||i==2?1.f:0.f,y=i>=2?1.f:0.f;
+        float v[10]={2*x-1,1-2*y,0,1,x,y,1,1,1,1};for(unsigned j=0;j<10;j++)putf(vertices+40*i+4*j,v[j]);
+    }
+    if(ok)ok=hal_nv2a_mesh_upload(&mesh,vertices,sizeof vertices,4,indices,sizeof indices,6,2);
+    HalNvDrawState state={.texture=&tex,.primitive=HAL_NV_TRIANGLES,.guest_clip=true,.clip_w=w,.clip_h=h,.source_w=w,.source_h=h};
+    if(ok)ok=hal_nv2a_draw(&mesh,a.cfg.shader,&state,m);
+    hal_nv2a_mesh_destroy(&mesh);hal_gx2_texture_destroy(&tex);return ok;
+}
 static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIMARY){if(p->extra)p->extra(view,p->context);return;}float m[16];hal_mvp_identity(m);static const uint8_t white[4]={255,255,255,255};HalGX2Texture white_tex={0};HalTexImage image={HAL_TEX_RGBA8,1,1,white,4,0};if(!hal_gx2_texture_create(&white_tex,&image,false)){p->errors++;return;}
     DrawTexture slots[DRAW_TEXTURE_SLOTS]={0};unsigned next=0,hits=0,uploads=0,refreshes=0;
     enum { RT_SLOTS=8 };struct {Cmd *owner;HalGX2Offscreen target;} rt[RT_SLOTS]={0};
@@ -519,6 +547,7 @@ static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIM
             if(!(dest?hal_gx2_offscreen_bind(dest):hal_gx2_offscreen_restore())){p->errors++;continue;}
             active=dest;
         }
+        if(dest&&c->rt_owner==c&&c->rt_seed&&!seed_color(c,m)){p->errors++;continue;}
         if(c->kind!=DRAW){hal_nv2a_clear(view,c->kind==COLOR,c->kind==DEPTH,c->rgba,c->depth);if(dest)p->offscreen_passes++;continue;}
         HalNvMesh mesh={0};bool ok=c->four?hal_nv2a_mesh_upload_extended(&mesh,c->vertices,(size_t)c->vc*80,c->vc,c->indices,(size_t)c->ic*2,c->ic,2):hal_nv2a_mesh_upload(&mesh,c->vertices,(size_t)c->vc*40,c->vc,c->indices,(size_t)c->ic*2,c->ic,2);
         HalGX2Offscreen snapshot={0};HalGX2Texture borrowed={0};DrawTexture separate[DRAW_TEXTURE_SLOTS]={0};unsigned local_next=0;

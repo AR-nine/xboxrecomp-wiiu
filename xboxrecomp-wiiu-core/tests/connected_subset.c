@@ -244,7 +244,7 @@ static void render_test(void){
             cmd(0x1d98,639u<<16);cmd(0x1d9c,479u<<16);cmd(0x1d90,0xff234567);cmd(0x1d94,0xf0);
             cmd(0x200,320u<<16);cmd(0x204,240u<<16);cmd(0x208,0x113);
             cmd(0x20c,0x0a000280);cmd(0x210,0x600000);cmd(0x214,0);
-            cmd(0x1d98,319u<<16);cmd(0x1d9c,239u<<16);cmd(0x1d90,0xf800); /* full overwrite, no clear */
+            cmd(0x1d98,319u<<16);cmd(0x1d9c,239u<<16);cmd(0x1d90,0xf800); /* partial overwrite, no clear */
             cmd(0x304,0);cmd(0x308,0);cmd(0x30c,0);cmd(0x310,1);cmd(0x358,0x01010101);
             for(unsigned i=0;i<16;i++)cmd(0x1760+4*i,0);
             cmd(0x1760,0x42);cmd(0x176c,0x40);
@@ -266,7 +266,7 @@ static void render_test(void){
             cmd(0x1e68,0x7f800000);cmd(0x17fc,8);
             push(0x40000000u|(52u<<18)|0x1818);
             for(unsigned i=0;i<4;i++){
-                push(word(i==1||i==2?320.f:0.f));push(word(i>=2?240.f:0.f));
+                push(word(i==1||i==2?300.f:20.f));push(word(i>=2?220.f:20.f));
                 push(word(0));push(word(1));push(0xffffffff);
                 for(unsigned t=0;t<4;t++){push(word(i==1||i==2?(t?2.f-.25f*t:640.f):0.f));push(word(i>=2?(t?2.f:480.f):0.f));}
             }

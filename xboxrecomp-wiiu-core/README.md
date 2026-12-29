@@ -1711,3 +1711,24 @@ packed pitch 0x0a000280, full-overwrite RGB565, a view snapshot, and a
 BC3 composite. The adapter contract also checks the CPU reference formula.
 Regression 96 (Cemu 2.6): 8187/8187 checks, 11/11 suites, zero unexpected
 Cemu errors. Actual GPU pass counts are checked; pixel-exact readback is not.
+
+
+Game run 96 (217.955 s): 470 presented frames, 9909 presented draws,
+3,241,636 accepted NV2A methods, 1058 accepted PBs, zero NV2A/PB rejects,
+zero unimplemented instructions. However GX2 rejected/dropped 34 frames
+(detail 0x5254); four_submitted/four_presented and RTT counters were still
+zero in the live run. The PFIFO passing did not establish visual correctness.
+Last observed file: D:\tracks\US\C3_V1\E_djrace.xwb (success).
+
+### Partial color-target initialization
+
+For the smaller linear tightly pitched four-stage target, retain the full
+opaque overwrite fast path. When a draw is partial or uses blending, channel
+masks, alpha test or culling, seed the new render target from the captured
+color bytes using an ordinary textured GX2 draw, then execute the real draw.
+The RGB565 seed expands exact packed channels to RGBA8 before rasterization;
+BGRA8 is rearranged to RGBA8. No depth initialization or cross-frame GPU
+persistence is inferred. The connected test now draws a partial quad into
+RGB565 and samples it in the subsequent four-stage pass.
+Regression 97 (Cemu 2.6): 8187/8187 checks, 11/11 suites, zero unexpected
+Cemu errors; the partial-overwrite connected test passes.
