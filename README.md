@@ -1272,3 +1272,6 @@ The 0xc1 program samples signed Morton G8B8 mip levels, applies the stage-one bu
 
 ### Dual-sampler crossfade and queue pressure
 Two independent UV sets feed a SPARE1 alpha-weighted crossfade. The contract binds a swizzled color texture and BC3. If the flip queue reaches its memory or slot limit, the guest producer releases the queue mutex and retries for up to 50 ms. The presenter never waits for itself.
+
+### Persistent bump state
+Projective 2D and cube stages ignore the stored bump matrix and luminance parameters. The contract changes from bump to dual 2D sampling without clearing the matrix first, including nonzero methods 0x1b68 and 0x1b70.

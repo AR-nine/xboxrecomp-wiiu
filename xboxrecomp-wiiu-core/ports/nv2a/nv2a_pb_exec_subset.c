@@ -322,7 +322,10 @@ static bool render_state_supported(const Subchannel *s){
                 unsigned reg=(m-0x1b00)%0x40;
                 /* Independent project2D: offset/format/address/control/filter/rect and
                  * unused border color with wrap/mirror/clamp-edge. */
-                if(stage==1&&v.shader_prog==0xc1&&reg>=0x28)continue;
+                /* Bump state persists across shader switches. Only bump
+                 * sampling consumes it. Projective and cube stages ignore it. */
+                unsigned mode=(v.shader_prog>>(stage*5))&31u;
+                if(reg>=0x28&&(mode==1||mode==3||(stage==1&&v.shader_prog==0xc1)))continue;
                 if(reg==0||reg==4||reg==8||reg==0xc||reg==0x10||reg==0x14||reg==0x1c||reg==0x24)continue;
             }
             if(!(s->value[(0x1b0c+stage*0x40)/4]&(1u<<30))&&
