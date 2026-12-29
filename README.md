@@ -1221,3 +1221,7 @@ The connected sequence includes four taps of the 320x240 image into a 160x120 RG
 ### Three-tap RGB565 filter
 
 Texture unit counts follow the matched contiguous project2D program. The connected test filters a 160x120 RGB565 target through three UV sets and constant-alpha destination blending. The disabled texture program uses zero-initialized texture registers without reading stale memory. Baked double modulation bypasses the vertex-color fallback.
+
+### Two-source resolve
+
+The final immediate quad samples the native 640x480 attachment via a feedback snapshot and the filtered 160x120 RGB565 image with separate UVs. The connected test now expects two additional display draws across both pages. It verifies queue acceptance, sampled target counts and successful GX2 submission. Pixel readback is unavailable on this Cemu configuration. The texture-only R0 pass uses the existing texture shader.

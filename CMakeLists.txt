@@ -26,7 +26,7 @@ set(gsh_h "${CMAKE_CURRENT_BINARY_DIR}/bridge_gsh.h")
 add_custom_command(OUTPUT "${gsh_h}"
     COMMAND "${CMAKE_COMMAND}" "-DINPUT=${gsh}" "-DOUTPUT=${gsh_h}" -DSYMBOL=bridge_gsh -P "${HAL_DIR}/cmake/embed_gsh.cmake"
     DEPENDS "${gsh}" "${HAL_DIR}/cmake/embed_gsh.cmake" VERBATIM)
-set(kelvin_variants four composite dual threshold tint reduce spec filter untextured)
+set(kelvin_variants four composite dual threshold tint reduce spec filter untextured resolve)
 set(kelvin_headers)
 foreach(variant IN LISTS kelvin_variants)
     set(symbol "kelvin_${variant}_gsh")

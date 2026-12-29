@@ -9,6 +9,7 @@
 #include "kelvin_spec_gsh.h"
 #include "kelvin_filter_gsh.h"
 #include "kelvin_untextured_gsh.h"
+#include "kelvin_resolve_gsh.h"
 #include <stddef.h>
 #include <string.h>
 #include <gx2/event.h>
@@ -45,7 +46,8 @@ bool hal_xr_four_shader_load(WHBGfxShaderGroup *s,unsigned variant){
         kelvin_reduce_gsh,
         kelvin_spec_gsh,
         kelvin_filter_gsh,
-        kelvin_untextured_gsh};
+        kelvin_untextured_gsh,
+        kelvin_resolve_gsh};
     if(!variant||variant>sizeof shaders/sizeof *shaders||
        !WHBGfxLoadGFDShaderGroup(s,0,shaders[variant-1]))return false;
     hal_gx2_fix_vertex_semantics(s->vertexShader);

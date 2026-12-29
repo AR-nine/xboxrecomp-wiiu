@@ -57,6 +57,10 @@ static bool pair(uint32_t w,unsigned x,unsigned y){unsigned p=NV2A_RC_IN(w,0),q=
 static bool final_source(uint32_t w,unsigned x){return w==x||pair(w,x,0x20);}
 static Rc classify(const struct nv2a_pb_vsh *v,bool tex){
     if(!v->rc_set)return tex?RC_MODULATE:RC_COLOR;
+    /* R0 = T0 * 1, final C = R0, G = R0.a. AB is the only live product. */
+    if(v->rc_ctl==0x11101&&v->rc_fcw0==0xc00&&v->rc_fcw1==0x1c80&&
+       v->rc_cicw[0]==0xc8200000&&v->rc_aicw[0]==0xd8301010&&
+       v->rc_cocw[0]==0xc0&&v->rc_aocw[0]==0xc0)return RC_TEXTURE;
     unsigned stages=NV2A_RC_CTL_STAGES(v->rc_ctl);
     if(v->rc_fcw1&0xffff007fu)return RC_UNKNOWN; /* E/F and flags unused */
     unsigned g=(v->rc_fcw1>>8)&255;
