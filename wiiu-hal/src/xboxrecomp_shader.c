@@ -1,5 +1,6 @@
 #include "hal/xboxrecomp_adapter.h"
 #include "bridge_gsh.h"
+#include "xr_matrix_shaders.h"
 #include "kelvin_four_gsh.h"
 #include "kelvin_composite_gsh.h"
 #include "kelvin_dual_gsh.h"
@@ -34,10 +35,10 @@ static bool publish(void *p,uint32_t n){
     if(!p||!n||((uintptr_t)p&(GX2_SHADER_PROGRAM_ALIGNMENT-1)))return false;
     GX2Invalidate(GX2_INVALIDATE_MODE_CPU_SHADER,p,n);return true;
 }
-bool hal_xr_shader_load(WHBGfxShaderGroup *s){
+static bool load_basic(WHBGfxShaderGroup *s,const uint8_t *data){
     if(!hal_gx2_owner()||!s)return false;
     memset(s,0,sizeof *s);
-    if(!WHBGfxLoadGFDShaderGroup(s,0,bridge_gsh))return false;
+    if(!WHBGfxLoadGFDShaderGroup(s,0,data))return false;
     hal_gx2_fix_vertex_semantics(s->vertexShader);bool clip=hal_gx2_clip_shader(s->vertexShader);
     if(s->vertexShader->mode!=s->pixelShader->mode||
        !WHBGfxInitShaderAttribute(s,"aPosition",0,offsetof(HalNvVertex,pos),GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32)||
@@ -51,7 +52,8 @@ bool hal_xr_shader_load(WHBGfxShaderGroup *s){
 }
 void hal_xr_shader_free(WHBGfxShaderGroup *s){if(s&&hal_gx2_owner()&&hal_gx2_sync()){WHBGfxFreeShaderGroup(s);memset(s,0,sizeof *s);}}
 
-bool hal_xr_four_shader_load(WHBGfxShaderGroup *s,unsigned variant){
+bool hal_xr_shader_load(WHBGfxShaderGroup *s){return load_basic(s,bridge_gsh);}
+static bool load_extended(WHBGfxShaderGroup *s,unsigned variant){
     if(!hal_gx2_owner()||!s)return false;
     memset(s,0,sizeof *s);
     static const uint8_t *const shaders[]={kelvin_four_gsh,
@@ -67,8 +69,8 @@ bool hal_xr_four_shader_load(WHBGfxShaderGroup *s,unsigned variant){
         kelvin_reflection_gsh,
         kelvin_diffuse_gsh,
         kelvin_gloss_gsh,kelvin_factor_gsh,kelvin_mist_gsh,kelvin_haze_gsh,kelvin_veil_gsh,kelvin_sunlit_gsh,kelvin_opaque_rgb_gsh,kelvin_bump_gsh,kelvin_crossfade_gsh,kelvin_streak_gsh,kelvin_lacquer_gsh,kelvin_flare_gsh,kelvin_modulate2_gsh,kelvin_bright2_gsh};
-    if(!variant||variant>sizeof shaders/sizeof *shaders||
-       !WHBGfxLoadGFDShaderGroup(s,0,shaders[variant-1]))return false;
+    if(variant>sizeof shaders/sizeof *shaders||
+       !WHBGfxLoadGFDShaderGroup(s,0,variant?shaders[variant-1]:kelvin_matrix_matrix_data))return false;
     hal_gx2_fix_vertex_semantics(s->vertexShader);
     if(s->vertexShader->mode!=s->pixelShader->mode||
        !WHBGfxInitShaderAttribute(s,"aPosition",0,offsetof(HalNvVertex,pos),GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32)||
@@ -85,4 +87,11 @@ bool hal_xr_four_shader_load(WHBGfxShaderGroup *s,unsigned variant){
         WHBGfxFreeShaderGroup(s);memset(s,0,sizeof *s);return false;
     }
     return true;
+}
+
+bool hal_xr_four_shader_load(WHBGfxShaderGroup *s,unsigned variant){
+    return variant&&load_extended(s,variant);
+}
+bool hal_xr_matrix_load(WHBGfxShaderGroup *s,bool extended){
+    return extended?load_extended(s,0):load_basic(s,scene_matrix_data);
 }

@@ -473,10 +473,17 @@ static bool program_input(const VertexAttr *a,unsigned idx,bool inl,const uint8_
 }
 /* Execute the actual uploaded vertex program, converting its output to the
  * screen-space ABI consumed by GX2. Do not infer a shader from its inputs. */
-static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,bool first){
+/* Optional backend extension. Other sinks still receive screen coordinates. */
+extern bool hal_xr_matrix_ready(const struct nv2a_pb_backend *) __attribute__((weak));
+extern void hal_xr_matrix_draw(const struct nv2a_pb_draw *,const float [4][4],
+                               const float *,const float *) __attribute__((weak));
+static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,bool first,
+                          XrMatrixPlan *matrix,bool *accelerated){
     const XrVshProgram *plan=xr_vsh_prepare(v.prog,v.start);
     bool final=plan!=NULL;
     if(!final||!reserve_program(&program_vertices,&program_capacity,d->idx_count)){xr_telemetry_note("telemetry=nv2a_vsh_failure reason=program_bounds final=%u count=%u",final,d->idx_count);return false;}
+    *accelerated=hal_xr_matrix_ready&&hal_xr_matrix_draw&&hal_xr_matrix_ready(backend)&&
+                 v.shader_prog<=1&&xr_vsh_lower(plan,v.c,matrix);
     const bool interpolate_fog=v.fog_enable&&(v.rc_fcw0==0x130c0300||v.rc_fcw0==0x13000300);
 
     /* Constant writes are disabled. Memoize pure shader invocations only
@@ -504,12 +511,30 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
                 return false;
             }
         }
-        xr_vsh_eval(plan,v.c,input,&out);
+        if(*accelerated){
+            /* Preserve the original homogeneous input until GX2 fetch.
+             * Fog uses pre-viewport Z, independent of the raster position. */
+            float *data=out.o[0];
+            memcpy(data,input[0],16);
+            float *dst=out.o[3];
+            if(matrix->color)memcpy(dst,input[3],16);
+            else {dst[0]=dst[1]=dst[2]=0;dst[3]=1;}
+            memset(out.o[4],0,16);out.o[4][3]=1;
+            memset(out.o[9],0,64);
+            if(matrix->uv)for(unsigned j=0;j<2;j++)out.o[9][j]=input[9][j]+matrix->uv_add[j];
+            out.o[5][0]=0;
+            if(interpolate_fog&&matrix->fog){
+                const float *z=matrix->rows[2];
+                float d0=data[0]*z[0]+data[1]*z[1]+data[2]*z[2]+data[3]*z[3];
+                out.o[5][0]=d0<matrix->fog_max?d0:matrix->fog_max;
+            }
+            out.ok=1;
+        }else xr_vsh_eval(plan,v.c,input,&out);
         float *p=out.o[NV2A_VSH_O_POS],*col=out.o[NV2A_VSH_O_D0],*uv=out.o[NV2A_VSH_O_T0];
         /* Keep signed reciprocal W for GX2 homogeneous clipping. One vertex
          * behind the eye must not invalidate the entire primitive stream. */
         if(!out.ok||!isfinite(p[3])){xr_telemetry_note("telemetry=nv2a_vsh_failure reason=position vertex=%u ok=%u w=%08x",i,out.ok,as_word(p[3]));return false;}
-        float data[20]={p[0],p[1],p[2],p[3]?1.f/p[3]:1.f,
+        float data[20]={p[0],p[1],p[2],*accelerated?p[3]:(p[3]?1.f/p[3]:1.f),
             fminf(1.f,fmaxf(0.f,col[0])),fminf(1.f,fmaxf(0.f,col[1])),
             fminf(1.f,fmaxf(0.f,col[2])),fminf(1.f,fmaxf(0.f,col[3])),uv[0],uv[1]};
         for(unsigned t=1;t<4;t++){data[8+t*2]=out.o[NV2A_VSH_O_T0+t][0];data[9+t*2]=out.o[NV2A_VSH_O_T0+t][1];}
@@ -530,7 +555,7 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
      * surface units, and only the reciprocal of W is stored in the stream. */
     unsigned bucket=(g.clip_w==640?8:0)|(g.attr[2].type==6&&g.attr[2].size?4:0)|
                     (d->idx_count>=256?2:0)|(v.fog_enable?1:0);
-    if(v.depth_enable&&depth_probes[bucket]<16&&(d->idx_count>=32||g.attr[0].size==4)){
+    if(!*accelerated&&v.depth_enable&&depth_probes[bucket]<16&&(d->idx_count>=32||g.attr[0].size==4)){
         float zlo=INFINITY,zhi=-INFINITY;
         unsigned visible=0,positive=0,zok=0;
         float limit=nv2a_zmax(g.format);
@@ -678,7 +703,8 @@ static bool emit(const Subchannel *s){
     if(texture_enabled&&((g.tex.color==0x28)!=(v.shader_prog==0xc1)))return false;
     if(texture_enabled&&(!texture_format_supported||!texture_address_supported(g.tex.addr_u)||!texture_address_supported(g.tex.addr_v)||!g.tex.valid||!texture_span((s->value[0x1b04/4]>>16)&15)))return false;
     struct nv2a_pb_draw d={.prim=g.prim,.attr=attrs,.idx=g.idx,.idx_count=g.idx_count,.inline_data=inl,.inline_buf=batch_buf,.inline_bytes=g.inline_count*4};
-    if(program&&!program_batch(&d,attrs,s->value[0x37c/4]==0x1d00,s->value[0x9fc/4]==1)){
+    XrMatrixPlan matrix;bool accelerated=false;
+    if(program&&!program_batch(&d,attrs,s->value[0x37c/4]==0x1d00,s->value[0x9fc/4]==1,&matrix,&accelerated)){
         xr_telemetry_note("telemetry=nv2a_program_rejected start=%u dwords=%u vertices=%u",v.start,v.prog_dwords,d.idx_count);return false;
     }
     if(d.prim==8){
@@ -704,7 +730,9 @@ static bool emit(const Subchannel *s){
         }
     }
     if(g.tex.valid&&!texture_seen[g.tex.color]){texture_seen[g.tex.color]=true;xr_telemetry_note("telemetry=nv2a_texture_draw format=%02x width=%u height=%u pitch=%u offset=%08x filter=%08x",g.tex.color,g.tex.width,g.tex.height,g.tex.pitch,g.tex.offset,g.tex.filter);}
-    backend->on_draw(&d);g.draws++;return true;
+    if(accelerated)hal_xr_matrix_draw(&d,matrix.rows,matrix.scale,matrix.offset);
+    else backend->on_draw(&d);
+    g.draws++;return true;
 }
 static bool add_index(uint32_t i){if(!g.prim||i>65535||g.idx_count>=NV_MAX_INDICES)return false;g.idx[g.idx_count++]=(uint16_t)i;return true;}
 /* SET_VERTEX_DATA* current values; byte order and signed short conversion

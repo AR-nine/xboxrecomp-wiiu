@@ -1425,3 +1425,29 @@ first approximately 30 seconds of steady rendering improved from 1.14
 to 2.50 presentations/s. The longer sample averaged 2.42 presentations/s
 over 263 frames, with 0 dropped frames. Input timing and scene complexity
 vary between runs. These measurements do not establish pixel accuracy.
+
+### Kelvin vertex programs
+
+The core caches 32 decoded programs under PFIFO serialization. A lookup
+compares the start slot and every instruction through FINAL. Constants
+remain live across draws. The decoded CPU evaluator shares the reference
+ALU implementation and preserves parallel MAC/ILU reads, R12/oPos,
+relative addressing and write masks. It is for read-only draw programs.
+The runtime contract compares all 112 MAC/ILU combinations at two sets
+of constants and checks invalidation when FINAL is removed.
+
+For compatible four-DP4 position programs with a viewport MUL/RCC and
+MAD, the presenter folds viewport scale, offset and render-target size
+into a per-draw homogeneous matrix. GX2 performs position transformation.
+Color, UV offsets and any needed pre-viewport fog remain on the CPU.
+Programs with unsupported dependencies, lighting or texture generation
+use the CPU evaluator. The matrix path uses hardware perspective division,
+so exceptional W values and rounding can differ from software RCC.
+The cumulative matrix_draws and matrix_vertices fields in runtime_progress
+count successful matrix submissions in presented frames.
+
+The basic pair comes from scene.gsh. The seven-attribute matrix pair uses
+kelvin_matrix.vert and kelvin_diffuse.frag compiled with CafeGLSL v0.2.0.
+The draw selects the existing pixel shader for the active combiner.
+Run wiiu-hal/shaders/embed_matrix.py after changing either GSH binary.
+Cemu 2.6 passed 8,674 checks in 11 suites including a matrix draw.

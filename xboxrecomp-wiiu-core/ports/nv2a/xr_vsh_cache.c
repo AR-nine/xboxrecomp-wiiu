@@ -88,3 +88,54 @@ void xr_vsh_eval(const XrVshProgram *p,float c[][4],const float v[][4],Nv2aVshOu
     }
     memcpy(out->o,r+12,sizeof out->o);out->steps=p->length;out->ok=1;
 }
+
+static bool source(const Operand *a,unsigned bank,unsigned reg,unsigned swizzle){
+    if(a->bank!=bank||a->reg!=reg||a->neg)return false;
+    for(unsigned i=0;i<4;i++)if(a->lane[i]!=((swizzle>>(6-i*2))&3))return false;
+    return true;
+}
+/* Strict dataflow recognizer. Four independent DP4 lanes, optional
+ * MIN fog and pass-through varyings, then viewport MUL+RCC and MAD.
+ * Reject aliases, extra writes and dependencies outside this subset. */
+bool xr_vsh_lower(const XrVshProgram *p,const float c[][4],XrMatrixPlan *o){
+    if(!p||p->length<6||p->length>9)return false;
+    unsigned lanes=0;
+    memset(o,0,sizeof *o);
+    for(unsigned i=0;i<p->length;i++){
+        const Op *op=&p->ops[i];const Operand *a=op->src,*b=a+1,*d=a+2;
+        if(op->relative||op->mm||op->unit||!op->om)return false;
+        if(i+2==p->length){
+            if(lanes!=15||op->mac!=MAC_MUL||op->ilu!=ILU_RCC||op->im!=8||
+               op->output||op->om!=14||!source(a,1,12,0x1b)||
+               !source(b,3,b->reg,0x1b)||b->reg>=192||!source(d,1,12,255))return false;
+            memcpy(o->scale,c[b->reg],16);
+            continue;
+        }
+        if(op->ilu||op->im)return false;
+        if(i+1==p->length){
+            if(op->mac!=MAC_MAD||op->output||op->om!=14||
+               !source(a,1,12,0x1b)||!source(b,1,1,0)||
+               !source(d,3,d->reg,0x1b)||d->reg>=192)return false;
+            memcpy(o->offset,c[d->reg],16);
+        }else if(op->mac==MAC_DP4&&!op->output&&!(op->om&(op->om-1))&&
+                 !(lanes&op->om)&&source(a,2,0,0x1b)&&source(b,3,b->reg,0x1b)&&b->reg<192){
+            lanes|=op->om;
+            memcpy(o->rows[3-__builtin_ctz(op->om)],c[b->reg],16);
+        }else if(op->mac==MAC_MIN&&op->output==5&&op->om==15&&(lanes&2)&&
+                 !o->fog&&source(a,1,12,0xaa)&&source(b,3,b->reg,0xaa)&&b->reg<192){
+            o->fog=true;o->fog_max=c[b->reg][2];
+        }else if(op->mac==MAC_MOV&&op->output==3&&op->om==15&&!o->color&&source(a,2,3,0x1b)){
+            o->color=true;
+        }else if(op->output==9&&!o->uv&&op->mac==MAC_MOV&&op->om==15&&source(a,2,9,0x1b)){
+            o->uv=true;
+        }else if(op->output==9&&!o->uv&&op->mac==MAC_ADD&&op->om==12&&
+                 source(a,2,9,0x15)&&source(d,3,d->reg,0x15)&&d->reg<192){
+            o->uv=true;memcpy(o->uv_add,c[d->reg],8);
+        }else return false;
+    }
+    for(unsigned i=0;i<4;i++){
+        for(unsigned j=0;j<4;j++)if(!isfinite(o->rows[i][j]))return false;
+        if(!isfinite(o->scale[i])||!isfinite(o->offset[i]))return false;
+    }
+    return true;
+}
