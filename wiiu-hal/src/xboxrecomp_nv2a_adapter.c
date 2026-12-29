@@ -14,7 +14,7 @@ extern int nv2a_pb_dither_enabled(void);
 #include <string.h>
 #include <math.h>
 /* All pushbuffer data is copied on the ack thread. Only the presenter calls GX2. */
-enum { BUDGET=48*1024*1024, MAX_COMMANDS=1024, MAX_PENDING=64, QUEUE_BUDGET=64*1024*1024 };
+enum { BUDGET=48*1024*1024, MAX_COMMANDS=4096, MAX_PENDING=64, QUEUE_BUDGET=64*1024*1024 };
 typedef enum { COLOR, DEPTH, DRAW } Kind;
 typedef struct Cmd {struct Cmd *next;Kind kind;uint32_t surface,target_w,target_h,target_pitch,target_format,target_zeta;struct Cmd *rt_owner,*rt_source,*extra[6];unsigned four;float factors[19][4];uint8_t *rt_initial;bool rt_needed,rt_seed;float rgba[4],depth;HalNvDrawState state;uint8_t *vertices,*indices,*tex;uint32_t vc,ic,texture_offset,texture_guest_format,texture_fail;HalTexMipLevel mip;unsigned mip_count;size_t texture_bytes;uint32_t mip_filter,mip_control;bool filtered,guest_draw,yuv,shared_tex,force_alpha;GX2TexBorderType border;GX2TexClampMode clamp_u,clamp_v;} Cmd;
 typedef struct {Cmd *head,*tail;size_t bytes;unsigned count;bool bad,video;uint32_t surface;} Frame;
@@ -28,7 +28,14 @@ static void reject(unsigned reason,uint32_t detail){
     a.stats.last_reject=reason;a.stats.reject_detail=detail;a.stats.rejected++;
     OSUnlockMutex(&a.lock);
 }
-static bool append(Cmd *c,size_t bytes){if(a.build.bad||a.build.count==MAX_COMMANDS||bytes>BUDGET-a.build.bytes){free_cmd(c);reject(REJECT_BUDGET,0);return false;}if(a.build.tail)a.build.tail->next=c;else a.build.head=c;a.build.tail=c;a.build.count++;a.build.bytes+=bytes;return true;}
+static bool append(Cmd *c,size_t bytes){
+    if(a.build.bad){free_cmd(c);return false;}
+    if(a.build.count>=MAX_COMMANDS||bytes>BUDGET-a.build.bytes){
+        free_cmd(c);
+        reject(REJECT_BUDGET,a.build.count>=MAX_COMMANDS ? 0x80000000u|a.build.count : (uint32_t)(a.build.bytes+bytes));
+        return false;
+    }
+    if(a.build.tail)a.build.tail->next=c;else a.build.head=c;a.build.tail=c;a.build.count++;a.build.bytes+=bytes;return true;}
 static uint32_t le32(const uint8_t *b){return (uint32_t)b[0]|(uint32_t)b[1]<<8|(uint32_t)b[2]<<16|(uint32_t)b[3]<<24;}
 static void put32(uint8_t *b,uint32_t v){for(unsigned i=0;i<4;i++)b[i]=(uint8_t)(v>>(8*i));}
 static void putf(uint8_t *b,float f){uint32_t v;memcpy(&v,&f,4);put32(b,v);}
@@ -740,6 +747,14 @@ static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIM
     for(Cmd *c=p->frame.head;c;c=c->next){
         HalGX2Offscreen *dest=NULL;
         bool display=c->surface==p->frame.surface;
+        /* Trace a bounded sample at the point of surface selection. */
+        extern void xr_telemetry_note(const char *,...) __attribute__((weak));
+        static unsigned mesh_samples;
+        if(xr_telemetry_note && mesh_samples<48 && c->guest_draw && c->ic>=256 && c->state.depth_test && c->target_w==640){
+            ++mesh_samples;
+            xr_telemetry_note("telemetry=gx2_mesh surface=%08x scan=%08x display=%u sampled=%u indices=%u",
+                c->surface,p->frame.surface,(unsigned)display,(unsigned)(c->rt_owner&&c->rt_owner->rt_needed),c->ic);
+        }
         if(!display||(c->rt_owner&&c->rt_owner->rt_needed)){
             if(!c->rt_owner||!c->rt_owner->rt_needed)continue;
             unsigned i;for(i=0;i<RT_SLOTS&&rt[i].owner!=c->rt_owner&&rt[i].owner;i++){}

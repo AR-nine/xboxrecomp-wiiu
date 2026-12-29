@@ -409,14 +409,18 @@ static void render_test(void){
         cmd(0xaf0,word(320.f));cmd(0xaf4,word(-240.f));cmd(0x9fc,1);
         for(unsigned i=0;i<16;i++)cmd(0x680+4*i,word(i%5==0?1.f:i==3?10.f:0.f));
         cmd(0x1760,0x32);cmd(0x1768,0);cmd(0x176c,0x40);cmd(0x1784,0x22);
+        /* Indexed FLOAT3, primary and UV: fixed function expands 24 words to 28. */
         cmd(0x1b04,0x07710c29);cmd(0x304,1);cmd(0x348,1);
+        cmd(0x308,1);cmd(0x39c,0x405);cmd(0x30c,1);cmd(0x35c,0);cmd(0x290,0x100001);
+        cmd(0x344,0x302);cmd(0x1b08,0x10101);cmd(0x1b0c,0x4003ffc0);cmd(0x1b14,0x02042000);
         cmd(0x17fc,8);push(0x40000000u|(24u<<18)|0x1818);
         for(unsigned i=0;i<4;i++){
             float u=i==1||i==2,vv=i>=2;
             push(word(50+100*u));push(word(50+100*vv));push(word(1));
             push(0x80ffffff);push(word(u));push(word(vv));
         }
-        cmd(0x17fc,0);
+        cmd(0x1800,0x00010000);cmd(0x1800,0x00030002);
+        cmd(0x17fc,0);cmd(0x308,0);
         /* W = x - 100 crosses the eye plane for the left two vertices. */
         cmd(0x6b0,word(1.f));cmd(0x6bc,word(-100.f));
         cmd(0x17fc,8);push(0x40000000u|(24u<<18)|0x1818);
@@ -456,10 +460,16 @@ static void render_test(void){
         }
         cmd(0x308,0);cmd(0x304,0);cmd(0x1788,0);cmd(0x1ea0,48);
         cmd(0x1760,0x1832);cmd(0x1768,0x1816);cmd(0x176c,0);cmd(0x1784,0x1822);
+        /* bright2 */
+        cmd(0x1e70,0x1);cmd(0x1e60,0x11101);cmd(0x288,0xc00);cmd(0x28c,0x80);
+        cmd(0xac0,0xc8200000);cmd(0x260,0x0);cmd(0x1e40,0x100c0);cmd(0xaa0,0x0);
+        cmd(0xa60,0x0);cmd(0xa80,0x0);
+        cmd(0x1b00,0x01016180);cmd(0x1b04,0x06670f29);cmd(0x1b08,0x10303);cmd(0x1b0c,0x4003ffc0);
+        cmd(0x17fc,6);cmd(0x1810,0x02000000);cmd(0x17fc,0);
         cmd(0x2a4,0);cmd(0x12c,0);cmd(0x130,0);cmd(0x30c,0);cmd(0x1b4c,0);CHECK(run());
         CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
         s=hal_xr_nv2a_stats();CHECK(!s.rejected&&!s.dropped&&!s.render_errors);
-        CHECK(s.draws_presented==pre.draws_presented+21&&s.frames==pre.frames+1);
+        CHECK(s.draws_presented==pre.draws_presented+22&&s.frames==pre.frames+1);
         CHECK(s.texture_snapshot_hits>=pre.texture_snapshot_hits+2);
         CHECK(s.offscreen_samples==pre.offscreen_samples+11&&s.offscreen_passes==pre.offscreen_passes+1);
         /* Full Kelvin packet path: 52 inline dwords, ordered quad, packed
@@ -679,7 +689,7 @@ static void render_test(void){
         xr_telemetry_end();bool logged=false;
         if(report&&log_start>=0&&fseek(report,log_start,SEEK_SET)==0){char line[1024];while(fgets(line,sizeof line,report))if(strstr(line,"telemetry=nv2a_draw_rejected phase=end")&&strstr(line,"pos_type=")&&strstr(line,"tex_format="))logged=true;fseek(report,0,SEEK_END);}
         CHECK(logged);
-        CHECK(hal_xr_nv2a_stats().frames==35&&hal_xr_nv2a_stats().draws_presented==75);
+        CHECK(hal_xr_nv2a_stats().frames==35&&hal_xr_nv2a_stats().draws_presented==76);
         s=hal_xr_nv2a_stats();CHECK(s.probe_attempts>0&&s.probe_attempts<=4);if(report)fprintf(report,"probe_readable=%u probe_samples=%u probe_changed=%u probe_nonblack=%u probe_nonuniform=%u probe_hash=%08x\n",s.probe_ok,s.probe.samples,s.probe.changed,s.probe.nonblack,s.probe.nonuniform,s.probe.hash);
         /* Synthetic YUY2: two rows, padded stride; base and offset distinct.
          * 0x8900 is BASE0, 0x8700 is the hardware buffer doorbell. */

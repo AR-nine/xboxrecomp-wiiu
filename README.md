@@ -1293,3 +1293,6 @@ The modulate2 variant applies SHIFTLEFT_1 to RGB only. Connected coverage submit
 
 ### Eye-plane clipping for fixed-function batches
 The composite transform preserves signed reciprocal W and guards division close to zero. GX2 clips the resulting homogeneous triangles. A connected quad crosses the eye plane. Depth probes use separate quotas by target, normal format, vertex count and fog state.
+
+### Indexed fixed-function flares and bright pass
+The connected test exercises four explicit quad indices with FLOAT3, diffuse and UV (24 input words, 28 after projection), DXT1, backface culling and additive blending. The bright2 shader doubles texture RGB with a zero final alpha. Frame lists allow 4096 commands within the existing 48 MiB limit. Budget detail uses bit 31 for command count, otherwise requested bytes. `gx2_mesh` samples target routing for large depth-tested draws.
