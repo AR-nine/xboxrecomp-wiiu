@@ -91,8 +91,11 @@ static bool snapshot_matches(const Cmd *old,const Texture *t,size_t bytes,size_t
  * target with exact aliasing and unchanged guest bytes. CPU writes, partial
  * overlaps, swizzled layouts and cross-frame dependencies are not inferred. */
 static Cmd *target_owner(uint32_t surface,uint32_t pitch,uint32_t format,uint32_t zeta){
-    Cmd *out=NULL;for(Cmd *p=a.build.head;p;p=p->next)
-        if(p->surface==surface&&p->rt_owner==p&&p->target_pitch==pitch&&p->target_format==format&&p->target_zeta==zeta)out=p;
+    Cmd *out=NULL;for(Cmd *p=a.build.head;p;p=p->next){
+        if(p->surface!=surface)continue;
+        if(p->rt_owner==p&&p->target_pitch==pitch&&p->target_format==format&&p->target_zeta==zeta)out=p;
+        else if(p->rt_owner!=out)out=NULL;
+    }
     return out;
 }
 static void capture_target(Cmd *c,const struct nv2a_pb_gpu *g,const struct nv2a_pb_vsh *v){
@@ -102,18 +105,27 @@ static void capture_target(Cmd *c,const struct nv2a_pb_gpu *g,const struct nv2a_
         c->rt_owner=p;c->target_w=p->target_w;c->target_h=p->target_h;
     }
 }
-static Cmd *texture_target(const Cmd *c,const Texture *t){
-    if(t->color!=0x12||t->offset==c->surface||!t->width||!t->height)return NULL;
+/* Return false on a known mixed GPU/CPU or overlapping alias hazard. A raw
+ * RAM snapshot would lose pending GPU writes; do not silently substitute it. */
+static bool texture_target(const Cmd *c,const Texture *t,Cmd **out){
+    *out=NULL;
+    if(t->color!=0x12||!t->width||!t->height)return true;
     Cmd *p=NULL;
     for(Cmd *q=a.build.head;q;q=q->next)if(q->surface==t->offset&&q->rt_owner==q&&q->rt_initial&&q->target_w==t->width&&q->target_h==t->height&&q->target_pitch==t->pitch)p=q;
-    if(!p)return NULL;
-    size_t bytes=(size_t)t->pitch*t->height;
+    if(!p)return true;
+    uint64_t bytes=(uint64_t)t->pitch*t->height,end=(uint64_t)t->offset+bytes;
+    if((uint64_t)c->surface<end&&(uint64_t)t->offset<(uint64_t)c->surface+(uint64_t)c->target_pitch*c->target_h)return false;
+    for(Cmd *q=p->next;q;q=q->next){
+        if(q->rt_owner==p)continue;
+        uint64_t qend=(uint64_t)q->surface+(uint64_t)q->target_pitch*q->target_h;
+        if(q->surface==p->surface||((uint64_t)q->surface<end&&(uint64_t)t->offset<qend))return false;
+    }
     uint8_t tmp[4096];
     for(size_t off=0;off<bytes;){size_t n=bytes-off;if(n>sizeof tmp)n=sizeof tmp;
-        if(!read_guest(t->offset+(uint32_t)off,tmp,n)||memcmp(tmp,p->rt_initial+off,n))return NULL;
+        if(!read_guest(t->offset+(uint32_t)off,tmp,n)||memcmp(tmp,p->rt_initial+off,n))return false;
         off+=n;
     }
-    return p;
+    *out=p;return true;
 }
 static bool texture(Cmd *c,const Texture *t,bool opaque){
     c->texture_offset=t->offset;c->texture_guest_format=t->color;c->texture_fail=1;
@@ -124,7 +136,7 @@ static bool texture(Cmd *c,const Texture *t,bool opaque){
     const uint32_t *regs=nv2a_pb_tex_regs();
     unsigned levels=(regs[1]>>16)&15;
     if(levels<=1){
-        Cmd *p=texture_target(c,t);
+        Cmd *p=NULL;if(!texture_target(c,t,&p)){c->texture_fail=5;return false;}
         if(p){c->rt_source=p;p->rt_needed=true;c->filtered=nv2a_tex_filter_linear(t->filter,0);return true;}
     }
     if(levels>1){
@@ -283,7 +295,7 @@ static void queue_clear(bool depth,uint32_t mask){
     /* A smaller full, tightly pitched RGBA32 clear establishes a target.
      * The snapshot guards CPU modification before a later texture bind. */
     size_t marker_bytes=0;
-    if(!depth&&mask==0xf0&&!c->rt_owner&&(g->format&0xf0fu)==0x108u&&
+    if(!depth&&mask==0xf0&&!c->rt_owner&&(g->format&0xff0fu)==0x108u&&
        !g->clip_x&&!g->clip_y&&g->clip_w&&g->clip_h&&g->clip_w<=a.cfg.width&&g->clip_h<=a.cfg.height&&
        (g->clip_w<a.cfg.width||g->clip_h<a.cfg.height)&&g->pitch==g->clip_w*4u){
         uint32_t box[4];

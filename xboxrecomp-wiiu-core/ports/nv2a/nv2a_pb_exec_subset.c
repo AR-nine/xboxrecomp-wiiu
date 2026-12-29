@@ -472,6 +472,11 @@ static void log_draw_rejected(const Subchannel *s,const char *phase,uint32_t pri
                 phase,prim,g.prim,g.idx_count,g.inline_count,g.clip_x,g.clip_y,g.clip_w,g.clip_h,v.mode,v.stencil_enable,v.cull_enable,v.fog_enable,g.color_keep,g.blend_enable,g.blend_sfactor,g.blend_dfactor,g.blend_equation,matrix_mask,g.attr[0].type,g.attr[0].size,texture_enabled,g.tex.color);
             xr_telemetry_note("telemetry=nv2a_draw_state depth=%u depth_write=%u zmin=%08x zmax=%08x control0=%08x shader=%08x texture_fmt=%08x texture_ctrl=%08x texture_address=%08x texture_filter=%08x texture_size=%ux%u rc_ctl=%08x rc_final0=%08x rc_final1=%08x",
                 v.depth_enable,v.depth_mask,v.clip_min,v.clip_max,v.control0,v.shader_prog,s->value[0x1b04/4],s->value[0x1b0c/4],s->value[0x1b08/4],g.tex.filter,g.tex.width,g.tex.height,v.rc_ctl,v.rc_fcw0,v.rc_fcw1);
+            xr_telemetry_note("telemetry=nv2a_draw_surface color=%08x zeta=%08x format=%08x pitch=%08x",g.color_offset,v.zeta_offset,g.format,s->value[0x20c/4]);
+            unsigned stages=v.rc_ctl&255;if(stages>8)stages=8;
+            for(unsigned i=0;i<stages;i++)
+                xr_telemetry_note("telemetry=nv2a_rc_stage index=%u cicw=%08x aicw=%08x cocw=%08x aocw=%08x c0=%08x c1=%08x",i,v.rc_cicw[i],v.rc_aicw[i],v.rc_cocw[i],v.rc_aocw[i],v.rc_f0[i],v.rc_f1[i]);
+            xr_telemetry_note("telemetry=nv2a_rc_final_constants c0=%08x c1=%08x",v.rc_sf[0],v.rc_sf[1]);
             for(unsigned i=0;i<16;i++)if(g.attr[i].size)xr_telemetry_note("telemetry=nv2a_draw_attr index=%u type=%u size=%u stride=%u offset=%08x",i,g.attr[i].type,g.attr[i].size,g.attr[i].stride,g.attr[i].offset);
 }
 extern void xr_nt_cs_progress(void);
@@ -482,7 +487,7 @@ static bool emit(const Subchannel *s){
        (g.blend_enable&&g.blend_equation&&!blend_equation_supported(g.blend_equation)))return false;
     if(g.attr[0].type!=2||g.attr[0].size<2||g.attr[0].size>4)return false;
     if(v.depth_enable&&(v.control0&0x10000u)){
-        xr_telemetry_note("telemetry=nv2a_draw_constraint reason=w_buffer control0=%08x",v.control0);return false;
+        xr_telemetry_note("telemetry=nv2a_draw_constraint reason=z_perspective control0=%08x",v.control0);return false;
     }
     if(v.clip_set&&(as_float(v.clip_min)!=0.f||as_float(v.clip_max)<nv2a_zmax(g.format))){
         xr_telemetry_note("telemetry=nv2a_draw_constraint reason=depth_range min=%08x max=%08x",v.clip_min,v.clip_max);return false;

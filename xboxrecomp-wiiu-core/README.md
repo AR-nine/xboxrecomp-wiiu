@@ -1637,3 +1637,17 @@ verify submission and pass counters, not a pixel-exact readback or W depth order
   reflected in the upstream sources.
 - **Cemu**: Wii U emulator used for contract and integration regression runs.
   Results are specific to the tested emulator build and are not hardware certification.
+
+Game run 92 (144.020 s): 442 frames, 8232 guest draws presented, 2,133,062
+accepted methods, 914 completed PBs, one rejected END, no unknown methods,
+no unimplemented instructions, no dropped frames or GX2 errors. The same
+four-texture pass still stops at END; the game did not exercise the new
+single-texture RTT path (offscreen passes/samples both 0).
+
+Regression 93: 8154/8154 checks, 11/11 suites, no unexpected Cemu errors.
+Known same-frame RTT CPU/GPU byte conflicts and overlapping writes now fail
+explicitly (texture failure reason 5), instead of falling back to a stale RAM
+snapshot. MSAA targets remain unsupported. Draw rejection diagnostics include
+color/zeta addresses, surface format/pitch, and every active combiner stage's
+ICW/OCW/factors plus final constants. This is information needed for a real
+four-stage shader; it does not implement that shader.

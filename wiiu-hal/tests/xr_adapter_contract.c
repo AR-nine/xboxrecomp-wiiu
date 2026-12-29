@@ -23,7 +23,7 @@ const struct nv2a_pb_backend *nv2a_pb_get_backend(void){return hooks;}
 void nv2a_pb_set_backend(const struct nv2a_pb_backend *b){hooks=b;}
 void xbox_SoundtrackInfo(char *dir,size_t cap,int *st,int *songs){if(dir&&cap)dir[0]=0;if(st)*st=0;if(songs)*songs=0;}
 int xbox_SoundtrackActive(void){return 0;}
-static uint8_t guest[1024*1024];
+static uint8_t guest[4*1024*1024];
 static bool read_guest(void *unused,uint32_t p,void *dst,size_t n){(void)unused;if(p>sizeof guest||n>sizeof guest-p)return false;memcpy(dst,guest+p,n);return true;}
 static void putf(unsigned off,float f){uint32_t u;memcpy(&u,&f,4);for(unsigned j=0;j<4;j++)guest[off+j]=(uint8_t)(u>>(8*j));}
 static int called;
@@ -90,7 +90,7 @@ int main(void){
         const Texture saved_tex=g.tex;const struct nv2a_pb_vsh saved_v=v;
         const uint32_t saved_format=g.format,saved_pitch=g.pitch;
         for(unsigned pass=0;pass<2;pass++){
-            unsigned w=pass?320:128,h=pass?240:128,base=pass?0x30000:0x10000;
+            unsigned w=pass?320:128,h=pass?240:128,base=pass?0x240000:0x200000;
             HalXrNvStats old=hal_xr_nv2a_stats();
             g.color_offset=base;g.pitch=w*4;g.format=0x128;g.clip_w=w;g.clip_h=h;
             g.clear_color=pass?0xff00ff00:0xffff0000;g.tex.valid=0;v.rc_set=0;
@@ -121,7 +121,16 @@ int main(void){
         stress_ms=OSTicksToMilliseconds(OSGetTime()-start);
         CHECK(stress_ms>=6000);CHECK(stress_frames>=100);CHECK(hal_gx2_frames()-start_frames==stress_frames);
         s=hal_xr_nv2a_stats();CHECK(!s.rejected&&!s.render_errors&&!s.dropped);
-        d.program=1;hooks->on_draw(&d);hooks->on_flip(16,2560);s=hal_xr_nv2a_stats();CHECK(s.rejected==1&&s.dropped==1);
+        /* A CPU byte write into a GPU-produced surface is a mixed hazard:
+         * strict failure, not a stale RAM snapshot or fake GPU output. */
+        g.color_offset=0x200000;g.pitch=512;g.format=0x128;g.clip_w=g.clip_h=128;
+        g.tex.valid=0;v.rc_set=0;hooks->on_clear(0xf0);
+        guest[0x200011]^=0x80;
+        g.color_offset=16;g.pitch=2560;g.clip_w=640;g.clip_h=480;
+        g.tex=(Texture){.offset=0x200000,.width=128,.height=128,.pitch=512,.color=0x12,.addr_u=3,.addr_v=3,.valid=1};
+        hooks->on_draw(&d);hooks->on_flip(16,2560);
+        s=hal_xr_nv2a_stats();CHECK(s.rejected==1&&s.dropped==1&&s.texture_fail_reason==5);
+        d.program=1;hooks->on_draw(&d);hooks->on_flip(16,2560);s=hal_xr_nv2a_stats();CHECK(s.rejected==2&&s.dropped==2);
         hal_xr_nv2a_unregister();CHECK(!hooks);hal_xr_shader_free(&shader);
     }
     hal_xr_audio_prepare();CHECK(xa2_channels()==2);CHECK(xa2_init());
