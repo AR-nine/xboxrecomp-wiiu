@@ -890,3 +890,16 @@ filtering. Multi-level mip chains and other unsupported modes remain outside
 the subset. The connected test now exercises this filter on a one-level
 texture and submits a two-vertex line list to GX2. Cemu regression 82:
 8119/8119 checks, 11/11 suites, zero unexpected emulator errors.
+
+### Line smoothing state on the single-sample backend
+
+Game iteration 82 reached 471 presented frames and 961 completed push buffers
+before END of a line list rejected LINE_SMOOTH_ENABLE and POLY_SMOOTH_ENABLE.
+Polygon smoothing does not affect line lists; line smoothing does not affect
+polygon primitives. Keep these settings and draw real lines when line smoothing
+is enabled, with a once-per-runtime `nv2a_line_smooth_fallback` diagnostic.
+The current GX2 single-sample rasterizer does not reproduce fractional edge
+coverage, and smoothing of polygons themselves is still deferred. The connected
+contract submits a line list with both selectors enabled, checks presentation,
+and restores the selectors before testing unsupported state. Cemu regression
+83: 8119/8119, 11/11 suites, zero unexpected errors.

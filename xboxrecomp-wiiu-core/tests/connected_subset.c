@@ -203,12 +203,12 @@ static void render_test(void){
         cmd(0x17fc,0);cmd(0x12c,0);cmd(0x130,0);
         CHECK(run());s=hal_xr_nv2a_stats();CHECK(s.accepted==28&&s.frames==28&&!s.rejected);
         CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));CHECK(hal_xr_nv2a_stats().render_errors==0);
-        pos=0x4000;cmd(0x35c,0);cmd(0x17fc,2);push(0x40000000u|(12u<<18)|0x1818);
+        pos=0x4000;cmd(0x35c,0);cmd(0x320,1);cmd(0x324,1);cmd(0x17fc,2);push(0x40000000u|(12u<<18)|0x1818);
         for(unsigned j=0;j<2;j++){push(word(j?500.f:100.f));push(word(j?400.f:80.f));push(word(0.f));push(0xffffffff);push(word(0.f));push(word(0.f));}
         cmd(0x17fc,0);cmd(0x12c,0);cmd(0x130,0);
         CHECK(run());s=hal_xr_nv2a_stats();CHECK(s.accepted==29&&s.frames==29&&!s.rejected);
         CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));CHECK(hal_xr_nv2a_stats().render_errors==0);
-        pos=0x4000;cmd(0x1d84,0);cmd(0x1760,0x1042);cmd(0x1768,0);cmd(0x300,0);CHECK(run());
+        pos=0x4000;cmd(0x320,0);cmd(0x324,0);cmd(0x1d84,0);cmd(0x1760,0x1042);cmd(0x1768,0);cmd(0x300,0);CHECK(run());
         pos=0x4000;cmd(0x37c,0x1d01);cmd(0x1e94,6);cmd(0x1ea0,135);CHECK(run()&&!xr_pb_faulted());
         long log_start=report?ftell(report):-1;CHECK(report&&xr_telemetry_begin(report));
         pos=0x4000;cmd(0x17fc,5);cmd(0x1810,0x02000000);cmd(0x17fc,0);CHECK(!run()&&xr_pb_faulted());
