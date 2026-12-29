@@ -938,3 +938,16 @@ budget on LIMIT; malformed commands and sink failures remain fatal. A contract
 submits 65,536 count-zero headers followed by a real method and checks GET and
 method state. The existing cyclic-walk limit test remains. Cemu regression
 86: 8127/8127, 11/11 suites, zero unexpected errors.
+
+### Independent Kelvin clear lanes
+
+The car-selection bring-up reports NV097 method 0x1D94 value 0x83. Upstream
+register definitions identify this as CLEAR_SURFACE (Z, stencil and alpha),
+not LIGHT_CONTROL (0x0294); 0x1D9C is the vertical clear rectangle, not eye
+vector. Allow any subset of the defined R/G/B/A clear bits with Z/stencil;
+reserved bits remain invalid. Existing GX2 partial-clear draws use the exact
+channel write mask and depth is cleared separately, while the logical stencil
+plane tracks stencil clears. The connected synthetic 3D mesh contract exercises
+0x83 before the indexed draw, verifies the method and stencil sample, and
+presents in Cemu. Stencil rasterization/readback is still not implemented.
+Cemu regression 87: 8128/8128, 11/11 suites, zero unexpected errors.

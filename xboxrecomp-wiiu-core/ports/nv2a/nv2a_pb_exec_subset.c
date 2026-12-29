@@ -641,7 +641,8 @@ static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
     case 0x1d84:if(p&~3u)return false;s->deferred[m/4]=p!=0;return true;
     case 0x1d8c:v.zclear=p;return true;case 0x1d90:g.clear_color=p;return true;
     case 0x1d98:g.clear_rect_h=p;g.clear_rect_set=1;return true;case 0x1d9c:g.clear_rect_v=p;g.clear_rect_set=1;return true;
-    case 0x1d94:if(!backend||!surface_context_supported(s)||(p&~0xf3u)||((p&0xf0)&&((p&0xf0)!=0xf0)))return false;
+    /* CLEAR_SURFACE color lanes are independent. GX2 implements partial clears with a masked rectangle. */
+    case 0x1d94:if(!backend||!surface_context_supported(s)||(p&~0xf3u))return false;
         if((p&2)&&!stencil_clear(s)){xr_telemetry_note("telemetry=nv2a_stencil_clear_rejected format=%08x pitch=%08x offset=%08x clip=%ux%u",g.format,s->value[0x20c/4],v.zeta_offset,g.clip_w,g.clip_h);return false;}
         if(backend->on_zclear)backend->on_zclear(p&~2u);
         if(backend->on_clear)backend->on_clear(p);
