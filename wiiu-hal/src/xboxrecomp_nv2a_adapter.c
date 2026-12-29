@@ -93,7 +93,7 @@ static bool snapshot_matches(const Cmd *old,const Texture *t,size_t bytes,size_t
  * target with exact aliasing and unchanged guest bytes. CPU writes, partial
  * overlaps, swizzled layouts and cross-frame dependencies are not inferred. */
 static unsigned target_bpp(uint32_t fmt){
-    switch(fmt&0xff0fu){case 0x103:return 2;case 0x108:return 4;default:return 0;}
+    switch(fmt&0xff0fu){case 0x103:return 2;case 0x108:case 0x208:return 4;default:return 0;}
 }
 static GX2SurfaceFormat target_gx2_format(uint32_t fmt){
     return target_bpp(fmt)==2?GX2_SURFACE_FORMAT_UNORM_R5_G6_B5:GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8;
@@ -108,17 +108,31 @@ static Cmd *target_owner(uint32_t surface,uint32_t pitch,uint32_t format){
 }
 static void capture_target(Cmd *c,const struct nv2a_pb_gpu *g,const struct nv2a_pb_vsh *v){
     c->target_w=a.cfg.width;c->target_h=a.cfg.height;c->target_pitch=g->pitch;c->target_format=g->format;c->target_zeta=v->zeta_offset;
+    /* Configured viewport is an upper bound, not the guest pitch.
+     * Recognize a tightly pitched SD display even on a larger host view.
+     * A centered 448-line safe area still addresses the 480-line image. */
+    if((g->format&0xff0f)==0x108&&g->pitch==640u*4&&
+       a.cfg.width>=640&&a.cfg.height>=480&&
+       g->clip_x+g->clip_w<=640&&g->clip_y+g->clip_h<=480&&
+       (g->clip_h==448||g->clip_h==480)){
+        c->target_w=640;c->target_h=480;
+    }
+    if((g->format&0xff0f)==0x208){
+        c->target_w=1u<<((g->format>>16)&15);
+        c->target_h=1u<<((g->format>>24)&15);
+    }
     Cmd *p=target_owner(c->surface,g->pitch,g->format);
-    if(p&&g->clip_x+g->clip_w<=p->target_w&&g->clip_y+g->clip_h<=p->target_h){
+    if(p&&(!((g->format&0xff0f)==0x208)||p->target_format==g->format)&&g->clip_x+g->clip_w<=p->target_w&&g->clip_y+g->clip_h<=p->target_h){
         c->rt_owner=p;c->target_w=p->target_w;c->target_h=p->target_h;
     }
 }
 /* A color attachment survives changes in clip and the depth attachment.
  * Record its first write, including a draw or partial clear. Allocate GX2
  * storage lazily only if a later command samples the attachment. */
+static bool morton_target(const Cmd *c){return (c->target_format&0xff0f)==0x208;}
 static size_t mark_primary(Cmd *c){
-    if(c->rt_owner||target_bpp(c->target_format)!=4||c->target_pitch!=a.cfg.width*4u)return 0;
-    size_t n=(size_t)c->target_pitch*a.cfg.height;
+    if(c->rt_owner||target_bpp(c->target_format)!=4||c->target_pitch!=c->target_w*4u||c->target_h>4096||c->target_w>4096)return 0;
+    size_t n=(size_t)c->target_pitch*c->target_h;
     if(n>BUDGET-a.build.bytes||!(c->rt_initial=malloc(n)))return 0;
     if(!read_guest(c->surface,c->rt_initial,n)){free(c->rt_initial);c->rt_initial=NULL;return 0;}
     c->rt_seed=true;c->rt_owner=c;return n;
@@ -144,9 +158,10 @@ static bool texture_target(const Cmd *c,const Texture *t,Cmd **out){
         return true;
     }
     unsigned bpp=target_bpp(p->target_format);
-    if(p->target_w!=t->width||p->target_h!=t->height||p->target_pitch!=t->pitch||
-       (bpp==2?t->color!=0x11:t->color!=0x12))return alias_failure(2,p,t->pitch);
-    uint64_t bytes=(uint64_t)t->pitch*t->height,end=(uint64_t)t->offset+bytes;
+    uint32_t pitch=morton_target(p)?p->target_pitch:t->pitch;
+    if(p->target_w!=t->width||p->target_h!=t->height||p->target_pitch!=pitch||
+       (morton_target(p)?t->color!=0x06:bpp==2?t->color!=0x11:t->color!=0x12))return alias_failure(2,p,t->pitch);
+    uint64_t bytes=(uint64_t)pitch*t->height,end=(uint64_t)t->offset+bytes;
     if(c->rt_owner!=p&&(uint64_t)c->surface<end&&(uint64_t)t->offset<(uint64_t)c->surface+(uint64_t)c->target_pitch*c->target_h)return alias_failure(3,c,t->offset);
     for(Cmd *q=p->next;q;q=q->next){
         if(q->rt_owner==p)continue;
@@ -301,7 +316,15 @@ static void on_draw(const struct nv2a_pb_draw *d){
        (d->prim!=NV_PRIM_LINES&&d->prim!=NV_PRIM_TRIANGLES&&d->prim!=NV_PRIM_TRIANGLE_STRIP)||v->stencil_enable||v->fog_enable||v->poly_offset||
        (g->blend_enable&&!hal_nv2a_blend_decode(g->blend_sfactor,g->blend_dfactor,g->blend_equation,g->blend_color,&blend))){reject(REJECT_DRAW_STATE,0);return;}
     unsigned four=nv2a_wiiu_four_variant(v);if(four&&!a.four_loaded[four-1])four=0;
-    Rc rc=four?RC_MODULATE:classify(v,g->tex.valid);if(rc==RC_UNKNOWN||(rc!=RC_COLOR&&(!g->tex.valid||!d->attr[9].size))){OSLockMutex(&a.lock);a.stats.rc_words[0]=v->rc_fcw0;a.stats.rc_words[1]=v->rc_fcw1;a.stats.rc_words[2]=v->rc_cicw[0];a.stats.rc_words[3]=v->rc_aicw[0];a.stats.rc_words[4]=v->rc_cocw[0];a.stats.rc_words[5]=v->rc_aocw[0];OSUnlockMutex(&a.lock);reject(REJECT_COMBINER,v->rc_ctl);return;}
+    /* With fog disabled FOG.a is one. The RGB stage computes saturate(
+     * 2 * T0 * primary). The modulate shader can fold the factor into
+     * the interpolated color when alpha is completely unobservable. */
+    bool twice=v->rc_set&&v->rc_ctl==0x11101&&v->rc_cicw[0]==0xc8c40000&&
+        v->rc_cocw[0]==0x100c0&&!v->rc_aicw[0]&&!v->rc_aocw[0]&&
+        v->rc_fcw0==0x130c0300&&v->rc_fcw1==0x1180&&!v->fog_enable&&
+        !g->blend_enable&&!v->atest_enable&&(g->color_keep&0xff000000u)==0xff000000u&&
+        g->tex.valid&&d->attr[3].size;
+    Rc rc=(four||twice)?RC_MODULATE:classify(v,g->tex.valid);if(rc==RC_UNKNOWN||(rc!=RC_COLOR&&(!g->tex.valid||!d->attr[9].size))){OSLockMutex(&a.lock);a.stats.rc_words[0]=v->rc_fcw0;a.stats.rc_words[1]=v->rc_fcw1;a.stats.rc_words[2]=v->rc_cicw[0];a.stats.rc_words[3]=v->rc_aicw[0];a.stats.rc_words[4]=v->rc_cocw[0];a.stats.rc_words[5]=v->rc_aocw[0];OSUnlockMutex(&a.lock);reject(REJECT_COMBINER,v->rc_ctl);return;}
     if(!four&&v->shader_set&&(v->shader_prog&~31u)){reject(REJECT_SHADER,v->shader_prog);return;}
     if(!four&&rc!=RC_COLOR&&v->shader_set&&(v->shader_prog&31u)!=1){reject(REJECT_SHADER,v->shader_prog);return;}
     if(!g->clip_w||!g->clip_h||g->clip_x>a.cfg.width||g->clip_w>a.cfg.width-g->clip_x||g->clip_y>a.cfg.height||g->clip_h>a.cfg.height-g->clip_y){reject(REJECT_CLIP,g->clip_h);return;}
@@ -328,7 +351,7 @@ static void on_draw(const struct nv2a_pb_draw *d){
         c->rt_owner=c;c->target_w=g->clip_w;c->target_h=g->clip_h;bytes+=n;
     }
     bytes+=mark_primary(c);
-    if(four&&c->rt_owner&&c->target_w<a.cfg.width)c->rt_owner->rt_needed=true;
+    if((four||morton_target(c))&&c->rt_owner&&c->target_w<a.cfg.width)c->rt_owner->rt_needed=true;
     if(bytes>BUDGET-a.build.bytes)goto fail;
     c->vertices=malloc((size_t)c->vc*stride);c->indices=malloc((size_t)c->ic*2);if(!c->vertices||!c->indices)goto fail;
     /* Decode only indexed vertices, including sparse buffers. Position 0 is
@@ -338,7 +361,8 @@ static void on_draw(const struct nv2a_pb_draw *d){
     for(unsigned i=0;i<c->ic;i++){unsigned j=d->idx[i]-lo;c->indices[2*i]=(uint8_t)j;c->indices[2*i+1]=(uint8_t)(j>>8);if(seen[j])continue;seen[j]=1;
         float p[4],uv[4],col[4]={1,1,1,1};if(!attr(d,0,j+lo,p)||!attr(d,9,j+lo,uv)||(d->attr[3].size&&!attr(d,3,j+lo,col))){free(seen);goto fail;}
         if(rc==RC_TEXTURE)for(unsigned k=0;k<4;k++)col[k]=1;
-        float w=1;if(d->attr[0].size==4){if(p[3]<=0||!isfinite(1/p[3])){free(seen);goto fail;}w=1/p[3];}
+        if(twice)for(unsigned k=0;k<3;k++)col[k]*=2.f;
+        float w=1;if(d->attr[0].size==4){if(p[3]==0||!isfinite(1/p[3])){free(seen);goto fail;}w=1/p[3];}
         float zmax=nv2a_zmax(g->format);
         /* The executor stores screen-space Z in depth units. */
         float z=p[2]/zmax;
@@ -400,7 +424,8 @@ static void queue_clear(bool depth,uint32_t mask){
     bool full_color=mask==0xf0||(bpp==2&&mask==0x70);
     /* A full-width scissored clear does not shrink the display allocation. */
     if(!depth&&full_color&&!c->rt_owner&&bpp&&
-       !(bpp==4&&g->pitch==a.cfg.width*4u&&g->clip_h<a.cfg.height)&&
+       (!morton_target(c)||(g->clip_w==c->target_w&&g->clip_h==c->target_h))&&
+       !(bpp==4&&g->pitch==c->target_w*4u&&g->clip_h<c->target_h)&&
        !g->clip_x&&!g->clip_y&&g->clip_w&&g->clip_h&&g->clip_w<=a.cfg.width&&g->clip_h<=a.cfg.height&&
        g->pitch==g->clip_w*bpp){
         uint32_t box[4];
@@ -547,7 +572,10 @@ static bool seed_color(const Cmd *c,const float m[16]){
     unsigned w=c->target_w,h=c->target_h,bpp=target_bpp(c->target_format);
     if(!w||!h||!bpp||!c->rt_initial)return false;
     size_t n=(size_t)w*h*4;uint8_t *rgba=malloc(n);if(!rgba)return false;
-    for(unsigned y=0;y<h;y++)for(unsigned x=0;x<w;x++){
+    if(morton_target(c)){
+        HalTexImage source={HAL_TEX_BGRA8,w,h,c->rt_initial,n,0};
+        if(!hal_tex_copy_morton(&source,rgba,n,w*4)){free(rgba);return false;}
+    }else for(unsigned y=0;y<h;y++)for(unsigned x=0;x<w;x++){
         const uint8_t *src=c->rt_initial+(size_t)y*c->target_pitch+x*bpp;
         uint8_t *dst=rgba+((size_t)y*w+x)*4;
         if(bpp==2){unsigned p=src[0]|(unsigned)src[1]<<8;dst[0]=((p>>11)*255+15)/31;dst[1]=(((p>>5)&63)*255+31)/63;dst[2]=((p&31)*255+15)/31;dst[3]=255;}

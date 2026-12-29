@@ -444,7 +444,9 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
         }
         nv2a_vsh_run(v.prog,v.start,c,0,input,&out);
         float *p=out.o[NV2A_VSH_O_POS],*col=out.o[NV2A_VSH_O_D0],*uv=out.o[NV2A_VSH_O_T0];
-        if(!out.ok||!isfinite(p[3])||p[3]<0){xr_telemetry_note("telemetry=nv2a_vsh_failure reason=position vertex=%u ok=%u w=%08x",i,out.ok,as_word(p[3]));return false;}
+        /* Keep signed reciprocal W for GX2 homogeneous clipping. One vertex
+         * behind the eye must not invalidate the entire primitive stream. */
+        if(!out.ok||!isfinite(p[3])){xr_telemetry_note("telemetry=nv2a_vsh_failure reason=position vertex=%u ok=%u w=%08x",i,out.ok,as_word(p[3]));return false;}
         float data[20]={p[0],p[1],p[2],p[3]?1.f/p[3]:1.f,
             fminf(1.f,fmaxf(0.f,col[0])),fminf(1.f,fmaxf(0.f,col[1])),
             fminf(1.f,fmaxf(0.f,col[2])),fminf(1.f,fmaxf(0.f,col[3])),uv[0],uv[1]};

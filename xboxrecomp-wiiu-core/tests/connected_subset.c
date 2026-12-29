@@ -36,7 +36,7 @@ static void render_test(void){
     NV2AState *gpu=xr_nv2a_create(&mem);CHECK(gpu!=NULL);if(!gpu)return;
     bool gx=hal_gx2_init();CHECK(gx);WHBGfxShaderGroup shader={0};bool loaded=gx&&hal_xr_shader_load(&shader);CHECK(loaded);
     bool exec=xr_pb_init(&mem,gpu);CHECK(exec);bool reg=false;
-    if(loaded&&exec){HalXrNvConfig cfg={.context=&mem,.read=xr_memory_read,.width=640,.height=480,.probe_frames=true,.shader=&shader};reg=hal_xr_nv2a_register(&cfg);CHECK(reg);}
+    if(loaded&&exec){HalXrNvConfig cfg={.context=&mem,.read=xr_memory_read,.width=1280,.height=720,.probe_frames=true,.shader=&shader};reg=hal_xr_nv2a_register(&cfg);CHECK(reg);}
     if(reg){
         const float verts[3][4]={{60,60,0,1},{540,80,0,1},{160,400,0,1}};
         for(unsigned i=0;i<3;i++)for(unsigned j=0;j<4;j++)CHECK(xr_guest_store(&mem,0x8000+16*i+4*j,4,word(verts[i][j])));
@@ -246,6 +246,27 @@ static void render_test(void){
                 cmd(0x204,448u<<16);cmd(0x1d9c,447u<<16);cmd(0x1d94,0xf0);
                 cmd(0x204,480u<<16);cmd(0x1d9c,479u<<16);
             }
+            if(page){
+                /* Signed W crosses the eye plane in a swizzled mesh pass. */
+                cmd(0x200,128u<<16);cmd(0x204,128u<<16);cmd(0x208,0x07070228);
+                cmd(0x20c,0x02000200);cmd(0x210,0x02dd6000);cmd(0x214,0x02e36000);
+                cmd(0x1d98,127u<<16);cmd(0x1d9c,127u<<16);cmd(0x1d94,0xf1);
+                cmd(0x1ea0,0);cmd(0x304,0);cmd(0x30c,1);cmd(0x35c,1);cmd(0x358,0x10101);
+                cmd(0x1e70,1);cmd(0x1e60,0x11101);cmd(0xac0,0xc8c40000);cmd(0x260,0);
+                cmd(0x1e40,0x100c0);cmd(0xaa0,0);cmd(0x288,0x130c0300);cmd(0x28c,0x1180);
+                for(unsigned i=0;i<16;i++)cmd(0x1760+4*i,0);
+                for(unsigned t=1;t<4;t++)cmd(0x1b0c+64*t,0);
+                cmd(0x1b00,0x8e00);cmd(0x1b04,0x03340c20);cmd(0x1b08,0x101);cmd(0x1b0c,0x4003ffc0);cmd(0x1b14,0x02060000);
+                cmd(0x1760,0x42);cmd(0x176c,0x40);cmd(0x1784,0x22);
+                cmd(0x17fc,6);push(0x40000000u|(28u<<18)|0x1818);
+                for(unsigned i=0;i<4;i++){
+                    push(word(i&1?112.f:16.f));push(word(i>=2?112.f:16.f));push(word(1.f));
+                    push(word(i?1.f:-1.f));push(0xff808080);push(word(.5f));push(word(.5f));
+                }
+                cmd(0x17fc,0);cmd(0x30c,0);cmd(0x35c,0);
+                cmd(0x200,640u<<16);cmd(0x204,480u<<16);cmd(0x208,0x128);
+                cmd(0x20c,0x0a000a00);cmd(0x210,fb);cmd(0x214,0x200000);
+            }
             /* A FLOAT3 scene before downsampling. Page 1 starts without a clear. */
             cmd(0x1e94,6);cmd(0x1ea0,0);cmd(0x310,0);
             cmd(0x1e70,1);cmd(0x1e60,0x10101);cmd(0xac0,0x08200000);cmd(0x260,0x18200000);
@@ -302,9 +323,9 @@ static void render_test(void){
                 for(unsigned t=0;t<4;t++){push(word(i==1||i==2?(t==3?(page?640.f:1.f):320.f):0.f));push(word(i>=2?(t==3?(page?480.f:1.f):240.f):0.f));}
             }
             cmd(0x17fc,0);cmd(0x12c,0);cmd(0x130,0);
-            CHECK(run());s=hal_xr_nv2a_stats();CHECK(s.accepted==old.accepted+3&&s.frames==old.frames+1&&!s.rejected);
+            CHECK(run());s=hal_xr_nv2a_stats();CHECK(s.accepted==old.accepted+3+page&&s.frames==old.frames+1&&!s.rejected);
             CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
-            s=hal_xr_nv2a_stats();CHECK(s.offscreen_passes==old.offscreen_passes+1&&s.offscreen_samples==old.offscreen_samples+4+page);
+            s=hal_xr_nv2a_stats();CHECK(s.offscreen_passes==old.offscreen_passes+1+3*page&&s.offscreen_samples==old.offscreen_samples+4+page);
             CHECK(s.draws_presented==old.draws_presented+2&&!s.render_errors);
             CHECK(!s.texture_fail_reason&&!s.dropped);CHECK(!s.alias_reason);
             CHECK(s.four_submitted==old.four_submitted+2&&s.four_presented==old.four_presented+2);

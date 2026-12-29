@@ -1193,3 +1193,7 @@ Cemu regression 99 passed 8215/8215 checks across 11 suites.
 gx2_alias_failure distinguishes missing owner (1), incompatible dimensions
 or layout (2), overlapping destination (3), intervening writer (4),
 guest read failure (5), and changed guest bytes (6).
+
+### Guest frame size and mesh clipping
+
+A tightly pitched 640x480 guest display keeps its native dimensions with a 1280x720 host viewport, including 448-line clears. Swizzled 32-bit targets use the encoded dimensions. Preserve signed clip W for hardware clipping and fold the opaque, fog-disabled RGB double-modulate case into vertex color. The connected contract exercises the host/guest size mismatch and a signed-W mesh in a 128x128 target.
