@@ -78,16 +78,17 @@ bool hal_gx2_offscreen_create(HalGX2Offscreen *t,unsigned w,unsigned h,GX2Surfac
     GX2InitDepthBufferHiZEnable(&t->depth,FALSE);
     t->valid=true;return true;
 }
-bool hal_gx2_view_snapshot(HalGX2Offscreen *t){
-    if(!hal_gx2_healthy()||!in_frame||!view_color||
-       view_color->surface.format!=GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8)return false;
-    const GX2Surface *src=&view_color->surface;
+static bool copy_color(HalGX2Offscreen *t,const GX2ColorBuffer *color){
+    if(!hal_gx2_healthy()||!in_frame||!color||!t||color==&t->color)return false;
+    const GX2Surface *src=&color->surface;
     if(!hal_gx2_offscreen_create(t,src->width,src->height,src->format))return false;
-    GX2Invalidate(GX2_INVALIDATE_MODE_COLOR_BUFFER,src->image,src->imageSize);
+    GX2Invalidate(GX2_INVALIDATE_MODE_COLOR_BUFFER|GX2_INVALIDATE_MODE_TEXTURE,src->image,src->imageSize);
     if(!hal_gx2_sync())return false;
     GX2CopySurface(src,0,0,&t->color.surface,0,0);
     return hal_gx2_sync();
 }
+bool hal_gx2_view_snapshot(HalGX2Offscreen *t){return copy_color(t,view_color);}
+bool hal_gx2_active_snapshot(HalGX2Offscreen *t){return copy_color(t,target_color);}
 static void bind_target(GX2ColorBuffer *c,GX2DepthBuffer *d){
     GX2SetColorBuffer(c,GX2_RENDER_TARGET_0);GX2SetDepthBuffer(d);
     target_color=c;target_depth=d;target_w=c->surface.width;target_h=c->surface.height;

@@ -1160,3 +1160,23 @@ observed during this automated run. The last VFS call succeeded on
 D:\tracks\US\C3_V1\E_djrace.xwb, 179 VFS calls and 41 unique D: paths.
 No unexpected Cemu GPU or access-violation errors; framebuffer readback
 was unavailable (readable=0). Do not interpret this as visual certification.
+
+### Native primary color attachments and feedback
+
+A pitched BGRA8 surface matching the configured display dimensions can now
+start with geometry or a partial clear. Its first writer captures the guest
+color bytes. If sampled later in the same command list, the attachment uses
+an independent native-size GX2 color buffer from the frame pool. Its texture
+view shares storage after a color/texture invalidate and completion fence.
+Switching depth offsets does not change the color key. Sampling the active
+target takes a synchronized pre-draw copy shared by all feedback samplers.
+The final display image is resolved to the host view after the composite.
+
+The connected PFIFO contract uses synthetic FLOAT3 geometry at 0x028c0000
+and 0x029ec000, a 320x240 RGB565 pass at 0x02d70000, and a four-sampler
+composite. It covers a page with no initial clear and feedback on sampler 3.
+These addresses are test inputs only. Partial overlaps and CPU changes
+to a pending target are rejected. GPU contents do not persist across frames.
+Depth is local to the pooled target, with no independent zeta alias model.
+
+Cemu 2.6 regression 98 passed 8213/8213 checks across 11 suites, including 451 connected and 56 adapter checks.

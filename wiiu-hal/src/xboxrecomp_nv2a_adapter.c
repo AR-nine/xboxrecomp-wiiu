@@ -98,20 +98,30 @@ static unsigned target_bpp(uint32_t fmt){
 static GX2SurfaceFormat target_gx2_format(uint32_t fmt){
     return target_bpp(fmt)==2?GX2_SURFACE_FORMAT_UNORM_R5_G6_B5:GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8;
 }
-static Cmd *target_owner(uint32_t surface,uint32_t pitch,uint32_t format,uint32_t zeta){
+static Cmd *target_owner(uint32_t surface,uint32_t pitch,uint32_t format){
     Cmd *out=NULL;for(Cmd *p=a.build.head;p;p=p->next){
         if(p->surface!=surface)continue;
-        if(p->rt_owner==p&&p->target_pitch==pitch&&p->target_format==format&&p->target_zeta==zeta)out=p;
+        if(p->rt_owner==p&&p->target_pitch==pitch&&(p->target_format&0xff0f)==(format&0xff0f))out=p;
         else if(p->rt_owner!=out)out=NULL;
     }
     return out;
 }
 static void capture_target(Cmd *c,const struct nv2a_pb_gpu *g,const struct nv2a_pb_vsh *v){
     c->target_w=a.cfg.width;c->target_h=a.cfg.height;c->target_pitch=g->pitch;c->target_format=g->format;c->target_zeta=v->zeta_offset;
-    Cmd *p=target_owner(c->surface,g->pitch,g->format,v->zeta_offset);
+    Cmd *p=target_owner(c->surface,g->pitch,g->format);
     if(p&&g->clip_x+g->clip_w<=p->target_w&&g->clip_y+g->clip_h<=p->target_h){
         c->rt_owner=p;c->target_w=p->target_w;c->target_h=p->target_h;
     }
+}
+/* A color attachment survives changes in clip and the depth attachment.
+ * Record its first write, including a draw or partial clear. Allocate GX2
+ * storage lazily only if a later command samples the attachment. */
+static size_t mark_primary(Cmd *c){
+    if(c->rt_owner||target_bpp(c->target_format)!=4||c->target_pitch!=a.cfg.width*4u)return 0;
+    size_t n=(size_t)c->target_pitch*a.cfg.height;
+    if(n>BUDGET-a.build.bytes||!(c->rt_initial=malloc(n)))return 0;
+    if(!read_guest(c->surface,c->rt_initial,n)){free(c->rt_initial);c->rt_initial=NULL;return 0;}
+    c->rt_seed=true;c->rt_owner=c;return n;
 }
 /* Return false on a known mixed GPU/CPU or overlapping alias hazard. A raw
  * RAM snapshot would lose pending GPU writes; do not silently substitute it. */
@@ -128,7 +138,7 @@ static bool texture_target(const Cmd *c,const Texture *t,Cmd **out){
     if(p->target_w!=t->width||p->target_h!=t->height||p->target_pitch!=t->pitch||
        (bpp==2?t->color!=0x11:t->color!=0x12))return false;
     uint64_t bytes=(uint64_t)t->pitch*t->height,end=(uint64_t)t->offset+bytes;
-    if((uint64_t)c->surface<end&&(uint64_t)t->offset<(uint64_t)c->surface+(uint64_t)c->target_pitch*c->target_h)return false;
+    if(c->rt_owner!=p&&(uint64_t)c->surface<end&&(uint64_t)t->offset<(uint64_t)c->surface+(uint64_t)c->target_pitch*c->target_h)return false;
     for(Cmd *q=p->next;q;q=q->next){
         if(q->rt_owner==p)continue;
         uint64_t qend=(uint64_t)q->surface+(uint64_t)q->target_pitch*q->target_h;
@@ -304,7 +314,8 @@ static void on_draw(const struct nv2a_pb_draw *d){
         if(n>BUDGET-a.build.bytes||!(c->rt_initial=malloc(n))||!read_guest(c->surface,c->rt_initial,n))goto fail;
         c->rt_owner=c;c->target_w=g->clip_w;c->target_h=g->clip_h;bytes+=n;
     }
-    if(four&&c->rt_owner)c->rt_owner->rt_needed=true;
+    bytes+=mark_primary(c);
+    if(four&&c->rt_owner&&c->target_w<a.cfg.width)c->rt_owner->rt_needed=true;
     if(bytes>BUDGET-a.build.bytes)goto fail;
     c->vertices=malloc((size_t)c->vc*stride);c->indices=malloc((size_t)c->ic*2);if(!c->vertices||!c->indices)goto fail;
     /* Decode only indexed vertices, including sparse buffers. Position 0 is
@@ -338,7 +349,7 @@ static void on_draw(const struct nv2a_pb_draw *d){
     if(four){
         for(unsigned t=1;t<4;t++){
             Cmd *x=calloc(1,sizeof *x);if(!x)goto fail;c->extra[t-1]=x;
-            x->four=four;x->surface=c->surface;x->target_pitch=c->target_pitch;x->target_h=c->target_h;
+            x->four=four;x->surface=c->surface;x->rt_owner=c->rt_owner;x->target_pitch=c->target_pitch;x->target_h=c->target_h;
             Cmd *same=NULL;
             for(unsigned k=0;k<t;k++)if(!memcmp(&stages[k],&stages[t],sizeof(Texture))&&
                regs[k*16+3]==regs[t*16+3]){same=k?c->extra[k-1]:c;break;}
@@ -388,6 +399,7 @@ static void queue_clear(bool depth,uint32_t mask){
             }else marker_bytes=0;
         }
     }
+    marker_bytes+=mark_primary(c);
     uint32_t box[4];if(!nv2a_clear_box(g,c->target_w,c->target_h,box)){free_cmd(c);return;}
     if(bpp==2){uint32_t raw=g->clear_color;c->rgba[0]=((raw>>11)&31)/31.f;c->rgba[1]=((raw>>5)&63)/63.f;c->rgba[2]=(raw&31)/31.f;c->rgba[3]=1.f;}else color(g->clear_color,c->rgba);c->depth=nv2a_zclear_depth(g->format,v->zclear);
     if(!box[0]&&!box[1]&&box[2]==c->target_w&&box[3]==c->target_h&&(depth||full_color)){
@@ -407,7 +419,7 @@ static void queue_clear(bool depth,uint32_t mask){
     c->state=(HalNvDrawState){.guest_clip=true,.clip_x=box[0],.clip_y=box[1],.clip_w=box[2]-box[0],.clip_h=box[3]-box[1],
         .source_w=c->target_w,.source_h=c->target_h,.color_keep=depth?0xffffffffu:~((mask&0x10?0xff0000u:0)|(mask&0x20?0xff00u:0)|(mask&0x40?0xffu:0)|(mask&0x80?0xff000000u:0)),
         .depth_test=depth,.depth_write=depth,.depth_compare=GX2_COMPARE_FUNC_ALWAYS,.alpha_compare=GX2_COMPARE_FUNC_ALWAYS,.primitive=HAL_NV_TRIANGLES};
-    append(c,172);
+    append(c,172+marker_bytes);
 }
 static void on_clear(uint32_t p){if(p&0xf0)queue_clear(false,p&0xf0);}
 static void on_zclear(uint32_t p){if(p&2){reject(REJECT_CLEAR,p);return;}if(p&1)queue_clear(true,0);}
@@ -503,6 +515,17 @@ static HalGX2Texture *draw_texture(DrawTexture *slots,unsigned *next,const Cmd *
     GX2InitSamplerClamping(&s->texture.sampler,c->clamp_u,c->clamp_v,GX2_TEX_CLAMP_MODE_CLAMP);
     s->source=c;s->fingerprint=hash;(*uploads)++;if(changed)(*refreshes)++;return &s->texture;
 }
+static bool blit_color(const HalGX2Texture *tex,unsigned w,unsigned h,const float m[16]){
+    HalNvMesh mesh={0};uint8_t vertices[160];const uint8_t indices[]={0,0,1,0,2,0,0,0,2,0,3,0};
+    for(unsigned i=0;i<4;i++){
+        float x=i==1||i==2?1.f:0.f,y=i>=2?1.f:0.f;
+        float v[10]={2*x-1,1-2*y,0,1,x,y,1,1,1,1};for(unsigned j=0;j<10;j++)putf(vertices+40*i+4*j,v[j]);
+    }
+    bool ok=hal_nv2a_mesh_upload(&mesh,vertices,sizeof vertices,4,indices,sizeof indices,6,2);
+    HalNvDrawState state={.texture=tex,.primitive=HAL_NV_TRIANGLES,.guest_clip=true,.clip_w=w,.clip_h=h,.source_w=w,.source_h=h};
+    if(ok)ok=hal_nv2a_draw(&mesh,a.cfg.shader,&state,m);
+    hal_nv2a_mesh_destroy(&mesh);return ok;
+}
 /* Upload guest-order color through the ordinary texture shader; no host
  * endian assumptions about tiled RGB565 images are needed. */
 static bool seed_color(const Cmd *c,const float m[16]){
@@ -517,23 +540,36 @@ static bool seed_color(const Cmd *c,const float m[16]){
     }
     HalGX2Texture tex={0};HalTexImage image={HAL_TEX_RGBA8,w,h,rgba,n,w*4};
     bool ok=hal_gx2_texture_create(&tex,&image,false);free(rgba);
-    HalNvMesh mesh={0};uint8_t vertices[160];const uint8_t indices[]={0,0,1,0,2,0,0,0,2,0,3,0};
-    for(unsigned i=0;i<4;i++){
-        float x=i==1||i==2?1.f:0.f,y=i>=2?1.f:0.f;
-        float v[10]={2*x-1,1-2*y,0,1,x,y,1,1,1,1};for(unsigned j=0;j<10;j++)putf(vertices+40*i+4*j,v[j]);
+    if(ok)ok=blit_color(&tex,w,h,m);
+    hal_gx2_texture_destroy(&tex);return ok;
+}
+enum { RT_SLOTS=8 };
+typedef struct {Cmd *owner;HalGX2Offscreen target;} RenderSlot;
+/* Borrow the color allocation unless this draw also writes it. In that
+ * case all reads share a single immutable pre-draw copy. */
+static bool bind_source(RenderSlot *pool,HalGX2Offscreen *active,HalGX2Offscreen *copy,
+                        const Cmd *src,HalGX2Texture *tex){
+    for(unsigned i=0;i<RT_SLOTS;i++){
+        if(pool[i].owner!=src->rt_source)continue;
+        HalGX2Offscreen *target=&pool[i].target;
+        if(target==active){
+            if(!copy->valid&&!hal_gx2_active_snapshot(copy))return false;
+            target=copy;
+        }
+        if(!hal_gx2_offscreen_texture(target,tex,src->filtered))return false;
+        GX2InitSamplerClamping(&tex->sampler,src->clamp_u,src->clamp_v,GX2_TEX_CLAMP_MODE_CLAMP);
+        return true;
     }
-    if(ok)ok=hal_nv2a_mesh_upload(&mesh,vertices,sizeof vertices,4,indices,sizeof indices,6,2);
-    HalNvDrawState state={.texture=&tex,.primitive=HAL_NV_TRIANGLES,.guest_clip=true,.clip_w=w,.clip_h=h,.source_w=w,.source_h=h};
-    if(ok)ok=hal_nv2a_draw(&mesh,a.cfg.shader,&state,m);
-    hal_nv2a_mesh_destroy(&mesh);hal_gx2_texture_destroy(&tex);return ok;
+    return false;
 }
 static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIMARY){if(p->extra)p->extra(view,p->context);return;}float m[16];hal_mvp_identity(m);static const uint8_t white[4]={255,255,255,255};HalGX2Texture white_tex={0};HalTexImage image={HAL_TEX_RGBA8,1,1,white,4,0};if(!hal_gx2_texture_create(&white_tex,&image,false)){p->errors++;return;}
     DrawTexture slots[DRAW_TEXTURE_SLOTS]={0};unsigned next=0,hits=0,uploads=0,refreshes=0;
-    enum { RT_SLOTS=8 };struct {Cmd *owner;HalGX2Offscreen target;} rt[RT_SLOTS]={0};
-    HalGX2Offscreen *active=NULL;
+    RenderSlot rt[RT_SLOTS]={0};
+    HalGX2Offscreen *active=NULL,*output=NULL;
     for(Cmd *c=p->frame.head;c;c=c->next){
         HalGX2Offscreen *dest=NULL;
-        if(c->surface!=p->frame.surface){
+        bool display=c->surface==p->frame.surface;
+        if(!display||(c->rt_owner&&c->rt_owner->rt_needed)){
             if(!c->rt_owner||!c->rt_owner->rt_needed)continue;
             unsigned i;for(i=0;i<RT_SLOTS&&rt[i].owner!=c->rt_owner&&rt[i].owner;i++){}
             if(i==RT_SLOTS){p->errors++;continue;}
@@ -543,44 +579,47 @@ static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIM
             }
             dest=&rt[i].target;
         }
+        if(display)output=dest;
         if(dest!=active){
             if(!(dest?hal_gx2_offscreen_bind(dest):hal_gx2_offscreen_restore())){p->errors++;continue;}
             active=dest;
         }
+        if(dest&&c->rt_owner==c)hal_nv2a_clear(view,false,true,c->rgba,1.f);
         if(dest&&c->rt_owner==c&&c->rt_seed&&!seed_color(c,m)){p->errors++;continue;}
-        if(c->kind!=DRAW){hal_nv2a_clear(view,c->kind==COLOR,c->kind==DEPTH,c->rgba,c->depth);if(dest)p->offscreen_passes++;continue;}
-        HalNvMesh mesh={0};bool ok=c->four?hal_nv2a_mesh_upload_extended(&mesh,c->vertices,(size_t)c->vc*80,c->vc,c->indices,(size_t)c->ic*2,c->ic,2):hal_nv2a_mesh_upload(&mesh,c->vertices,(size_t)c->vc*40,c->vc,c->indices,(size_t)c->ic*2,c->ic,2);
+        if(c->kind!=DRAW){hal_nv2a_clear(view,c->kind==COLOR,c->kind==DEPTH,c->rgba,c->depth);if(!display)p->offscreen_passes++;continue;}
         HalGX2Offscreen snapshot={0};HalGX2Texture borrowed={0};DrawTexture separate[DRAW_TEXTURE_SLOTS]={0};unsigned local_next=0;
         DrawTexture *use_slots=c->four?separate:slots;unsigned *use_next=c->four?&local_next:&next;
-        if(c->rt_source){
-            unsigned i;for(i=0;i<RT_SLOTS&&rt[i].owner!=c->rt_source;i++){}
-            if(c->rt_source->surface==p->frame.surface){if(!hal_gx2_view_snapshot(&snapshot)||!hal_gx2_offscreen_texture(&snapshot,&borrowed,c->filtered))ok=false;}
-            else if(i==RT_SLOTS||!hal_gx2_offscreen_texture(&rt[i].target,&borrowed,c->filtered))ok=false;
-            if(borrowed.valid){GX2InitSamplerClamping(&borrowed.sampler,c->clamp_u,c->clamp_v,GX2_TEX_CLAMP_MODE_CLAMP);p->offscreen_samples++;}
-            c->state.texture=&borrowed;
-        }else c->state.texture=c->tex?draw_texture(use_slots,use_next,c,&hits,&uploads,&refreshes):&white_tex;
-        if(!c->state.texture)ok=false;
         HalGX2Texture more[3]={0};
-        if(c->four){
-            for(unsigned t=0;t<3;t++){
-                Cmd *x=c->extra[t];if(!x){ok=false;break;}
-                if(x->rt_source){
-                    unsigned i;for(i=0;i<RT_SLOTS&&rt[i].owner!=x->rt_source;i++){}
-                    if(x->rt_source->surface==p->frame.surface){if((!snapshot.valid&&!hal_gx2_view_snapshot(&snapshot))||!hal_gx2_offscreen_texture(&snapshot,&more[t],x->filtered)){ok=false;break;}}
-                    else if(i==RT_SLOTS||!hal_gx2_offscreen_texture(&rt[i].target,&more[t],x->filtered)){ok=false;break;}
-                    GX2InitSamplerClamping(&more[t].sampler,x->clamp_u,x->clamp_v,GX2_TEX_CLAMP_MODE_CLAMP);
-                    c->state.extra_texture[t]=&more[t];p->offscreen_samples++;
-                }else c->state.extra_texture[t]=x->tex?draw_texture(use_slots,use_next,x,&hits,&uploads,&refreshes):NULL;
-                if(!c->state.extra_texture[t])ok=false;
-            }
-            c->state.combiner_factors=&c->factors[0][0];
+        unsigned count=c->four?4:1,t;
+        for(t=0;t<count;t++){
+            Cmd *x=t?c->extra[t-1]:c;
+            if(!x)break;
+            HalGX2Texture *tex=t?&more[t-1]:&borrowed;
+            if(x->rt_source){
+                if(!bind_source(rt,active,&snapshot,x,tex))break;
+                p->offscreen_samples++;
+            }else if(x->tex){
+                tex=draw_texture(use_slots,use_next,x,&hits,&uploads,&refreshes);
+                if(!tex)break;
+            }else if(!t&&!c->four)tex=&white_tex;
+            else break;
+            if(t)c->state.extra_texture[t-1]=tex;
+            else c->state.texture=tex;
         }
+        if(c->four)c->state.combiner_factors=&c->factors[0][0];
+        HalNvMesh mesh={0};bool uploaded=c->four?hal_nv2a_mesh_upload_extended(&mesh,c->vertices,(size_t)c->vc*80,c->vc,c->indices,(size_t)c->ic*2,c->ic,2):hal_nv2a_mesh_upload(&mesh,c->vertices,(size_t)c->vc*40,c->vc,c->indices,(size_t)c->ic*2,c->ic,2);
+        bool ok=uploaded&&t==count;
         if(ok)ok=hal_nv2a_draw(&mesh,c->four?&a.four_shader[c->four-1]:a.cfg.shader,&c->state,m);
         if(ok&&c->four)p->four++;
-        if(!ok)p->errors++;else if(dest)p->offscreen_passes++;else if(c->guest_draw){p->draws++;if(c->yuv)p->yuv_draws++;}
+        if(!ok)p->errors++;else if(!display)p->offscreen_passes++;else if(c->guest_draw){p->draws++;if(c->yuv)p->yuv_draws++;}
         hal_nv2a_mesh_destroy(&mesh);hal_gx2_offscreen_destroy(&snapshot);if(c->four)for(unsigned i=0;i<DRAW_TEXTURE_SLOTS;i++)hal_gx2_texture_destroy(&separate[i].texture);
     }
     if(active&&!hal_gx2_offscreen_restore())p->errors++;
+    if(output&&!p->errors){
+        HalGX2Texture resolved={0};
+        if(!hal_gx2_offscreen_texture(output,&resolved,true)||
+           !blit_color(&resolved,output->color.surface.width,output->color.surface.height,m))p->errors++;
+    }
     for(unsigned i=0;i<RT_SLOTS;i++)hal_gx2_offscreen_destroy(&rt[i].target);
     bool synced=hal_gx2_sync();for(unsigned i=0;i<DRAW_TEXTURE_SLOTS;i++)hal_gx2_texture_destroy(&slots[i].texture);
     OSLockMutex(&a.lock);a.stats.texture_hits+=hits;a.stats.texture_uploads+=uploads;a.stats.texture_refreshes+=refreshes;OSUnlockMutex(&a.lock);
