@@ -6,10 +6,10 @@
 typedef struct {uint8_t bank,reg,lane[4],neg,identity;} Operand;
 typedef struct {
     Operand src[3];
-    uint8_t mac,ilu,mr,ir,mm,im,output,om,unit,relative,dot,dst;
+    uint8_t mac,ilu,mr,ir,mm,im,output,om,unit,relative,dot,dst,scalar;
 } Op;
 struct XrVshProgram {
-    unsigned length,start;
+    unsigned length,start,inputs;
     uint32_t key[NV2A_VSH_SLOTS][4];
     Op ops[NV2A_VSH_SLOTS];
 };
@@ -30,7 +30,7 @@ const XrVshProgram *xr_vsh_prepare(const uint32_t words[][4],unsigned start){
     }
     if(pc==NV2A_VSH_SLOTS)return NULL;
     XrVshProgram *p=&table[next++%32];
-    p->length=pc-start+1;p->start=start;
+    p->inputs=0;p->length=pc-start+1;p->start=start;
     memcpy(p->key,code,p->length*sizeof *code);
     for(unsigned i=0;i<p->length;i++){
         const uint32_t *w=code[i];Op *op=&p->ops[i];
@@ -46,13 +46,25 @@ const XrVshProgram *xr_vsh_prepare(const uint32_t words[][4],unsigned start){
             Operand *a=&op->src[k];
             a->bank=s.mux;a->neg=s.neg;a->identity=s.swz==0x1b;
             a->reg=s.mux==NV2A_VSH_MUX_C?NV2A_VSH_CONST(w):s.mux==NV2A_VSH_MUX_V?NV2A_VSH_INPUT(w):s.reg;
+            /* Only fetch streams actually consumed by an ALU operand. */
+            if(a->bank==NV2A_VSH_MUX_V&&
+               ((k==0&&op->mac)||(k==1&&op->mac>=MAC_MUL&&op->mac!=MAC_ADD&&op->mac!=MAC_ARL)||
+                (k==2&&(op->ilu||op->mac==MAC_ADD||op->mac==MAC_MAD))))
+                p->inputs|=1u<<a->reg;
             for(unsigned j=0;j<4;j++)a->lane[j]=NV2A_VSH_SWZ(s.swz,j);
         }
         /* Common transform rows have an unmodified source, a constant
          * row and a single destination component. */
         Operand *a=op->src,*b=a+1;
         unsigned mask=op->mm|op->om;
-        op->dot=0;
+        op->dot=op->scalar=0;
+        if(!op->ilu&&!op->relative&&!op->unit&&mask&&!(mask&(mask-1))&&
+           !(op->mm&&op->om)&&((op->mac>=MAC_MOV&&op->mac<=MAC_MAD)||
+                              op->mac==MAC_MIN||op->mac==MAC_MAX)){
+            unsigned lane=3-__builtin_ctz(mask);
+            op->scalar=op->mac;
+            op->dst=4*(op->mm?op->mr:12+op->output)+lane;
+        }
         if((op->mac==MAC_DP4||op->mac==MAC_DP3)&&!op->ilu&&!op->relative&&
            !op->unit&&mask&&!(mask&(mask-1))&&!(op->mm&&op->om)&&
            a->identity&&!a->neg&&b->identity&&!b->neg&&
@@ -64,6 +76,7 @@ const XrVshProgram *xr_vsh_prepare(const uint32_t words[][4],unsigned start){
     }
     return p;
 }
+unsigned xr_vsh_inputs(const XrVshProgram *p){return p->inputs;}
 static inline __attribute__((always_inline)) vec4 fetch(const Operand *a,float r[][4],float c[][4],const float v[][4],int rel){
     const float *p=k_zero;
     if(a->bank==NV2A_VSH_MUX_R&&a->reg<=12)p=r[a->reg];
@@ -81,6 +94,15 @@ static inline __attribute__((always_inline)) vec4 fetch(const Operand *a,float r
     if(a->neg)for(unsigned k=0;k<4;k++)val.v[k]=-val.v[k];
     return val;
 }
+static inline float component(const Operand *a,unsigned lane,const float r[][4],
+                              const float c[][4],const float v[][4]){
+    unsigned k=a->lane[lane];
+    float x=0;
+    if(a->bank==NV2A_VSH_MUX_R&&a->reg<=12)x=r[a->reg][k];
+    else if(a->bank==NV2A_VSH_MUX_V)x=v[a->reg][k];
+    else if(a->bank==NV2A_VSH_MUX_C&&a->reg<NV2A_VSH_CONSTANTS)x=c[a->reg][k];
+    return a->neg?-x:x;
+}
 /* Constant writes are disabled for Kelvin drawing. Read all operands
  * before either unit commits. R12 aliases oPos. */
 void xr_vsh_eval(const XrVshProgram *p,float c[][4],const float v[][4],Nv2aVshOut *out){
@@ -95,6 +117,21 @@ void xr_vsh_eval(const XrVshProgram *p,float c[][4],const float v[][4],Nv2aVshOu
             float d=x[0]*y[0]+x[1]*y[1]+x[2]*y[2];
             if(op->dot==4)d+=x[3]*y[3];
             r[op->dst>>2][op->dst&3]=d;
+            continue;
+        }
+        if(op->scalar){
+            const Operand *s=op->src;
+            unsigned k=op->dst&3;
+            float x=component(s,k,r,c,v);
+            if(op->scalar==MAC_ADD)x+=component(s+2,k,r,c,v);
+            else if(op->scalar!=MAC_MOV){
+                float y=component(s+1,k,r,c,v);
+                if(op->scalar==MAC_MUL)x*=y;
+                else if(op->scalar==MAC_MAD)x=x*y+component(s+2,k,r,c,v);
+                else if(op->scalar==MAC_MIN)x=x<y?x:y;
+                else x=x>y?x:y;
+            }
+            r[op->dst>>2][k]=x;
             continue;
         }
         int rel=op->relative?address:0,wm=0,wi=0;
@@ -119,15 +156,48 @@ static bool source(const Operand *a,unsigned bank,unsigned reg,unsigned swizzle)
     for(unsigned i=0;i<4;i++)if(a->lane[i]!=((swizzle>>(6-i*2))&3))return false;
     return true;
 }
+/* Two planar texture coordinates from position Z and X. The output
+ * lanes of the viewport pair do not depend on the unused W swizzle. */
+static bool planar(const XrVshProgram *p,const float c[][4],XrMatrixPlan *o){
+    const Op *q=p->ops;
+    for(unsigned i=4;i<11;i++)if(q[i].relative)return false;
+    for(unsigned j=0;j<2;j++){
+        const Op *add=q+4+j,*mul=q+8+j;
+        unsigned reg=j?11:0;
+        const Operand *offset=add->src+2,*scale=mul->src+1;
+        if(add->mac!=MAC_ADD||add->ilu||add->mr!=reg||add->mm!=8||add->om||
+           !source(add->src,2,0,j?0:0xaa)||offset->reg>=192||!source(offset,3,offset->reg,0x55)||
+           mul->mac!=MAC_MUL||mul->ilu||mul->mm||mul->unit||mul->output!=10||mul->om!=(8>>j)||
+           !source(mul->src,1,reg,0)||scale->reg>=192||!source(scale,3,scale->reg,0))return false;
+        if(j&&(o->uv1_offset!=c[offset->reg][1]||o->uv1_scale!=c[scale->reg][0]))return false;
+        o->uv1_offset=c[offset->reg][1];o->uv1_scale=c[scale->reg][0];
+    }
+    const Op *m=q+6,*uv=q+7,*a=q+10;
+    if(m->mac!=MAC_MUL||m->ilu!=ILU_RCC||m->im!=8||m->mm||m->unit||m->output||m->om!=14||
+       !source(m->src,1,12,0x1a)||m->src[1].reg>=192||!source(m->src+1,3,m->src[1].reg,0x1a)||
+       !source(m->src+2,1,12,255)||uv->mac||uv->ilu!=ILU_MOV||uv->im||!uv->unit||
+       uv->output!=9||uv->om!=15||!source(uv->src+2,2,9,0x1b)||
+       a->mac!=MAC_MAD||a->ilu||a->mm||a->unit||a->output||a->om!=14||
+       !source(a->src,1,12,0x1a)||!source(a->src+1,1,1,0)||
+       a->src[2].reg>=192||!source(a->src+2,3,a->src[2].reg,0x1a))return false;
+    memcpy(o->scale,c[m->src[1].reg],16);
+    memcpy(o->offset,c[a->src[2].reg],16);
+    o->uv=o->project_uv1=true;
+    return true;
+}
 /* Strict dataflow recognizer. Four independent DP4 lanes, optional
  * MIN fog and pass-through varyings, then viewport MUL+RCC and MAD.
  * Reject aliases, extra writes and dependencies outside this subset. */
 bool xr_vsh_lower(const XrVshProgram *p,const float c[][4],XrMatrixPlan *o){
-    if(!p||p->length<6||p->length>9)return false;
+    if(!p||p->length<6||(p->length>9&&p->length!=11))return false;
     unsigned lanes=0;
     memset(o,0,sizeof *o);
     for(unsigned i=0;i<p->length;i++){
         const Op *op=&p->ops[i];const Operand *a=op->src,*b=a+1,*d=a+2;
+        if(p->length==11&&i==4){
+            if(lanes!=15||!planar(p,c,o))return false;
+            break;
+        }
         if(op->relative||op->mm||op->unit||!op->om)return false;
         if(i+2==p->length){
             if(lanes!=15||op->mac!=MAC_MUL||op->ilu!=ILU_RCC||op->im!=8||

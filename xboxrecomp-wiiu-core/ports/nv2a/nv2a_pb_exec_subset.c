@@ -484,7 +484,7 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
     bool final=plan!=NULL;
     if(!final||!reserve_program(&program_vertices,&program_capacity,d->idx_count)){xr_telemetry_note("telemetry=nv2a_vsh_failure reason=program_bounds final=%u count=%u",final,d->idx_count);return false;}
     *accelerated=hal_xr_matrix_ready&&hal_xr_matrix_draw&&hal_xr_matrix_ready(backend)&&
-                 v.shader_prog<=1&&xr_vsh_lower(plan,v.c,matrix);
+                 (v.shader_prog<=1||v.shader_prog==0x21)&&xr_vsh_lower(plan,v.c,matrix);
     const bool interpolate_fog=v.fog_enable&&(v.rc_fcw0==0x130c0300||v.rc_fcw0==0x13000300);
 
     /* Constant writes are disabled. Memoize pure shader invocations only
@@ -494,7 +494,8 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
     const bool compact=!flat;
     float input[16][4];
     memcpy(input,v.inl,sizeof input);
-    for(unsigned k=0;k<16;k++)if(d->attr[k].size)enabled[count++]=k;
+    unsigned inputs=xr_vsh_inputs(plan);
+    for(unsigned k=0;k<16;k++)if((inputs&(1u<<k))&&d->attr[k].size)enabled[count++]=k;
     for(unsigned i=0;i<d->idx_count;i++){
         unsigned index=d->idx[i],prior=previous[index];
         if(prior<i&&d->idx[prior]==index){
@@ -527,6 +528,13 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
                 float f=input[9][j]+matrix->uv_add[j];
                 if(!isfinite(f))return false;
                 dst[8+j]=as_word(f);
+            }
+            if(matrix->project_uv1){
+                for(unsigned j=0;j<2;j++){
+                    float f=(input[0][j?0:2]+matrix->uv1_offset)*matrix->uv1_scale;
+                    if(!isfinite(f))return false;
+                    dst[10+j]=as_word(f);
+                }
             }
             if(interpolate_fog){
                 float fog=0;

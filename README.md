@@ -1438,11 +1438,19 @@ of constants and checks invalidation when FINAL is removed. Single-lane
 DP3 and DP4 operations with a direct constant row bypass general operand
 assembly. The contract compares each destination lane to the interpreter.
 Matrix submissions pack position and varyings directly into the draw stream.
+The plan records which input arrays are read by either ALU. The renderer
+validates stream bounds first and decodes only the live attributes.
+Single-component operations use the selected swizzle lane. The HAL
+checks the complete dense 80-byte program output layout before skipping
+sparse vertex lookup. Generic arrays retain the attribute decoder.
 
 For compatible four-DP4 position programs with a viewport MUL/RCC and
 MAD, the presenter folds viewport scale, offset and render-target size
 into a per-draw homogeneous matrix. GX2 performs position transformation.
 Color, UV offsets and any needed pre-viewport fog remain on the CPU.
+A second supported family computes planar UV1 from position Z and X
+with a shared offset and scale. The recognizer verifies the operand
+sources, masks, temporary registers and instruction order before lowering.
 Programs with unsupported dependencies, lighting or texture generation
 use the CPU evaluator. The matrix path uses hardware perspective division,
 so exceptional W values and rounding can differ from software RCC.
@@ -1454,3 +1462,12 @@ kelvin_matrix.vert and kelvin_diffuse.frag compiled with CafeGLSL v0.2.0.
 The draw selects the existing pixel shader for the active combiner.
 Run wiiu-hal/shaders/embed_matrix.py after changing either GSH binary.
 Cemu 2.6 passed 8,674 checks in 11 suites including a matrix draw.
+
+Cemu 2.6 performance check (baseline 146, candidate 159). The first
+roughly 30 seconds of the same race audio marker measured 218,103 to
+240,040 microseconds per frame in the vertex phase and 2.496 to 2.411
+presented FPS. The candidate submitted 3,012,511 matrix vertices during
+that window. This is a performance regression despite successful offload.
+The timer also covers draw preparation and submission. Automated input
+does not guarantee identical views. The final contract run passed 8,759
+checks across 11 suites.

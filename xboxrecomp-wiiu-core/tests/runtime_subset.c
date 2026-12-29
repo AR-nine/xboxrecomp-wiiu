@@ -52,16 +52,49 @@ static void test_vsh_cache(void){
     }
     code[4][3]&=~1u;CHECK(!xr_vsh_prepare(code,3));
     /* Exercise single-lane dot rows independently of the GX2 recognizer. */
-    for(unsigned mac=5;mac<=7;mac+=2)for(unsigned row=0;row<4;row++){
+    for(unsigned mac=1;mac<=10;mac++)for(unsigned row=0;row<4;row++){
         code[3][1]=(mac<<21)|(1u<<13)|0x1b;
-        code[3][2]=(2u<<26)|(0x1bu<<17)|(3u<<11);
-        code[3][3]=(0x8000u>>row)|0x801;
+        code[3][2]=(2u<<26)|(0x1bu<<17)|(3u<<11)|(0x55u<<2);
+        code[3][3]=(2u<<28)|(0x8000u>>row)|0x801;
         const XrVshProgram *p=xr_vsh_prepare(code,3);
         CHECK(p!=NULL);
         if(!p)continue;
         nv2a_vsh_run(code,3,c,0,in,&ref);xr_vsh_eval(p,c,in,&got);
         CHECK(got.ok&&got.steps==1&&!memcmp(got.o,ref.o,sizeof got.o));
     }
+    /* Planar projection with nonzero offset and unequal X/Z. */
+    memset(code,0,sizeof code);
+    for(unsigned j=0;j<4;j++){
+        c[12+j][j]=1;
+        code[j][1]=(7u<<21)|((12+j)<<13)|0x1b;
+        code[j][2]=(2u<<26)|(0x1bu<<17)|(3u<<11);
+        code[j][3]=(0x8000u>>j)|0x800;
+    }
+    for(unsigned j=0;j<2;j++){
+        unsigned reg=j?11:0;
+        code[4+j][1]=(3u<<21)|(1u<<13)|(j?0:0xaa);
+        code[4+j][2]=(2u<<26)|(0x55u<<2);
+        code[4+j][3]=(3u<<28)|(8u<<24)|(reg<<20);
+        code[8+j][1]=(2u<<21)|(1u<<13);
+        code[8+j][2]=(reg<<28)|(1u<<26)|(3u<<11);
+        code[8+j][3]=(0x8000u>>j)|0x850;
+    }
+    code[6][1]=(2u<<21)|(3u<<25)|(1u<<13)|0x1a;
+    code[6][2]=(12u<<28)|(1u<<26)|(0x1au<<17)|(3u<<11)|(255u<<2)|3;
+    code[6][3]=(1u<<28)|(8u<<16)|0xe800;
+    code[7][1]=(1u<<25)|(9u<<9);code[7][2]=0x1bu<<2;code[7][3]=(2u<<28)|0xf84c;
+    code[10][1]=(4u<<21)|(1u<<13)|0x1a;
+    code[10][2]=(12u<<28)|(1u<<26)|(1u<<13)|(1u<<11)|(0x1au<<2);
+    code[10][3]=(3u<<28)|0xe801;
+    XrMatrixPlan matrix={0};
+    const XrVshProgram *plan=xr_vsh_prepare(code,0);
+    CHECK(xr_vsh_lower(plan,c,&matrix)&&matrix.project_uv1);
+    CHECK(plan&&xr_vsh_inputs(plan)==((1u<<9)|1u));
+    nv2a_vsh_run(code,0,c,0,in,&ref);
+    CHECK(ref.ok&&ref.o[10][0]==(in[0][2]+matrix.uv1_offset)*matrix.uv1_scale);
+    CHECK(ref.o[10][1]==(in[0][0]+matrix.uv1_offset)*matrix.uv1_scale);
+    code[8][2]^=1u<<28;
+    CHECK(!xr_vsh_lower(xr_vsh_prepare(code,0),c,&matrix));
 }
 static void class_copy_test(XrMemory *mem,XrGuestPages *pages,const char *root){
     NV2AState *gpu=xr_nv2a_create(mem);CHECK(gpu!=NULL);if(!gpu)return;
