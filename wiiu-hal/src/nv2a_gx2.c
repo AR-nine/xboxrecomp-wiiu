@@ -108,7 +108,7 @@ static void guest_blend(const HalNvDrawState *s){
 }
 bool hal_nv2a_draw(const HalNvMesh *m,const WHBGfxShaderGroup *shader,const HalNvDrawState *s,const float mvp[16]){
     if(!hal_gx2_owner()||!m||!m->vertices.buffer||!shader||!shader->vertexShader||!shader->pixelShader||!s||!mvp||
-       s->primitive>HAL_NV_TRIANGLE_STRIP||(unsigned)s->depth_compare>7||(unsigned)s->alpha_compare>7||
+       s->primitive>HAL_NV_LINES||(unsigned)s->depth_compare>7||(unsigned)s->alpha_compare>7||
        (s->texture&&!s->texture->valid)||s->sampler_slot>15)return false;
     unsigned target_w=0,target_h=0;
     if(s->guest_clip&&(!s->source_w||!s->source_h||!s->clip_w||!s->clip_h||
@@ -116,7 +116,7 @@ bool hal_nv2a_draw(const HalNvMesh *m,const WHBGfxShaderGroup *shader,const HalN
        s->clip_y>s->source_h||s->clip_h>s->source_h-s->clip_y||
        !hal_gx2_target_size(&target_w,&target_h)))return false;
     uint32_t count=m->index_count?m->index_count:m->vertex_count;
-    if(count<3||(s->primitive==HAL_NV_TRIANGLES&&count%3))return false;
+    if(s->primitive==HAL_NV_LINES?(count<2||count%2):(count<3||(s->primitive==HAL_NV_TRIANGLES&&count%3)))return false;
     if(shader->vertexShader->mode!=shader->pixelShader->mode)return false;
     GX2SetShaderMode(shader->vertexShader->mode);
     GX2SetFetchShader(&shader->fetchShader);GX2SetVertexShader(shader->vertexShader);GX2SetPixelShader(shader->pixelShader);
@@ -151,7 +151,7 @@ bool hal_nv2a_draw(const HalNvMesh *m,const WHBGfxShaderGroup *shader,const HalN
     }
     if(s->texture)hal_gx2_texture_bind(s->texture,s->sampler_slot);
     GX2RSetAttributeBuffer(clip?&transformed:(GX2RBuffer *)&m->vertices,0,sizeof(HalNvVertex),0);
-    GX2PrimitiveMode mode=s->primitive==HAL_NV_TRIANGLE_STRIP?GX2_PRIMITIVE_MODE_TRIANGLE_STRIP:GX2_PRIMITIVE_MODE_TRIANGLES;
+    GX2PrimitiveMode mode=s->primitive==HAL_NV_LINES?GX2_PRIMITIVE_MODE_LINES:s->primitive==HAL_NV_TRIANGLE_STRIP?GX2_PRIMITIVE_MODE_TRIANGLE_STRIP:GX2_PRIMITIVE_MODE_TRIANGLES;
     if(m->index_count)GX2DrawIndexedEx(mode,count,m->index_size==2?GX2_INDEX_TYPE_U16:GX2_INDEX_TYPE_U32,m->indices.buffer,0,1);
     else GX2DrawEx(mode,count,0,1);
     if(s->guest_clip){

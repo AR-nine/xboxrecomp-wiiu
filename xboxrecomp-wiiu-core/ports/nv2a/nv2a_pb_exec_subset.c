@@ -392,6 +392,10 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
     }
     /* Replicate the provoking color on each triangle without modifying
      * position/UV or the strip's alternating winding. */
+    if(flat&&d->prim==NV_PRIM_LINES){
+        for(unsigned i=0;i<d->idx_count;i+=2)memcpy(program_vertices+(i+(first?1:0))*10+4,program_vertices+(i+(first?0:1))*10+4,16);
+        flat=false; /* no triangle expansion for independent lines */
+    }
     if(flat){
         unsigned n=d->idx_count, out=0;
         unsigned groups=d->prim==8?n/4:d->prim==5?n/3:n-2;
@@ -453,7 +457,7 @@ static bool emit(const Subchannel *s){
         for(unsigned i=0;i<g.idx_count;i++)g.idx[i]=(uint16_t)i;
         g.inline_count=g.idx_count*(stride/4);source_vertices=g.idx_count;inl=true;
     }
-    if(g.idx_count<3||(g.prim==NV_PRIM_TRIANGLES&&g.idx_count%3))return false;
+    if(g.prim==NV_PRIM_LINES?(g.idx_count<2||g.idx_count%2):(g.idx_count<3||(g.prim==NV_PRIM_TRIANGLES&&g.idx_count%3)))return false;
     bool quads=g.prim==8;
     if(quads&&(g.idx_count%4||g.idx_count/4>NV_MAX_INDICES/6))return false;
     if(xf){
@@ -630,7 +634,7 @@ static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
         if(backend->on_zclear)backend->on_zclear(p&~2u);
         if(backend->on_clear)backend->on_clear(p);
         return true;
-    case 0x17fc:if(p){if(g.prim||(p!=NV_PRIM_TRIANGLES&&p!=NV_PRIM_TRIANGLE_STRIP&&p!=7&&p!=8))return false;g.prim=p;g.idx_count=g.inline_count=0;return true;}
+    case 0x17fc:if(p){if(g.prim||(p!=NV_PRIM_LINES&&p!=NV_PRIM_TRIANGLES&&p!=NV_PRIM_TRIANGLE_STRIP&&p!=7&&p!=8))return false;g.prim=p;g.idx_count=g.inline_count=0;return true;}
         if(!g.prim)return true;
         if(!render_state_supported(s)||!emit(s)){
             return false;

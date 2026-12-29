@@ -876,3 +876,17 @@ alpha test, rather than implementing hardware-specific hierarchical Z.
 Stencil-enabled rasterization is still rejected. The synthetic GX2 contract
 uses four vertices, implicit strip indices, the color-only combiner and
 writable Z. Cemu regression 81: 8115/8115, 11/11 suites, no unexpected errors.
+
+### Line lists and one-level mip selection
+
+Game iteration 80 progressed to 1,165,026 accepted NV2A methods and 954
+push buffers, then rejected BEGIN primitive 2 (line list). The adapter also
+reported two texture rejects for MIN/MAG filter 0x02062000. Support independent
+line pairs with even index/vertex counts through NV097, the vertex-program
+path (including flat provoking color) and GX2_PRIMITIVE_MODE_LINES. For
+textures admitted by the current executor (at most one mip level, no cube),
+a mip-filter request selects level zero, including linear within-level
+filtering. Multi-level mip chains and other unsupported modes remain outside
+the subset. The connected test now exercises this filter on a one-level
+texture and submits a two-vertex line list to GX2. Cemu regression 82:
+8119/8119 checks, 11/11 suites, zero unexpected emulator errors.

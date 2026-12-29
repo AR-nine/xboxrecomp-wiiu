@@ -4,7 +4,7 @@
 #include <whb/gfx.h>
 #include "hal/gx2_material.h"
 #include "hal/gx2_wiiu.h"
-typedef enum { HAL_NV_TRIANGLES, HAL_NV_TRIANGLE_STRIP } HalNvPrimitive;
+typedef enum { HAL_NV_TRIANGLES, HAL_NV_TRIANGLE_STRIP, HAL_NV_LINES } HalNvPrimitive;
 typedef struct { float pos[4],uv[2],color[4]; } HalNvVertex;
 typedef struct {
     GX2RBuffer vertices,indices;
