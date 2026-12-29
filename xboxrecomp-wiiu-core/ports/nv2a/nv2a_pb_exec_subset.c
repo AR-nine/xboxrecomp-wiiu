@@ -39,6 +39,7 @@ static const struct nv2a_pb_backend *backend;
 static XrMemory *mem;static NV2AState *device;
 static bool fault,texture_enabled,texture_offset_set,texture_format_supported,flip_armed;
 static unsigned matrix_mask;
+static unsigned depth_probes;
 static bool texture_seen[256],blend_seen[6],line_smooth_noted;
 static uint32_t inline_attr_mask;
 static float matrix[4][4];
@@ -484,6 +485,26 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
         if(v.shader_prog==0x61)data[12]=out.o[NV2A_VSH_O_T0+1][2];
         for(unsigned k=0;k<20;k++){if(!isfinite(data[k])){xr_telemetry_note("telemetry=nv2a_vsh_failure reason=nonfinite vertex=%u component=%u",i,k);return false;}program_vertices[i*20+k]=as_word(data[k]);}
     }
+    /* Sample post-program positions before triangulation. oPos.xyz is in
+     * surface units, and only the reciprocal of W is stored in the stream. */
+    if(v.depth_enable&&depth_probes<64&&(d->idx_count>=32||g.attr[0].size==4)){
+        float zlo=INFINITY,zhi=-INFINITY;
+        unsigned visible=0,positive=0,zok=0;
+        float limit=nv2a_zmax(g.format);
+        for(unsigned i=0;i<d->idx_count;i++){
+            const uint32_t *q=program_vertices+20*i;
+            float x=as_float(q[0]),y=as_float(q[1]),z=as_float(q[2])/limit;
+            zlo=fminf(zlo,z);zhi=fmaxf(zhi,z);
+            if(as_float(q[3])>0)positive++;
+            if(z>=0&&z<=1){
+                zok++;
+                if(as_float(q[3])>0&&x>=g.clip_x&&x<g.clip_x+g.clip_w&&y>=g.clip_y&&y<g.clip_y+g.clip_h)visible++;
+            }
+        }
+        depth_probes++;
+        xr_telemetry_note("telemetry=nv2a_depth target=%08x width=%u start=%u n=%u positive_w=%u in_z=%u inside=%u lo=%08x hi=%08x scale=%08x offset=%08x func=%x front=%x cull=%x",
+            g.color_offset,g.clip_w,v.start,d->idx_count,positive,zok,visible,as_word(zlo),as_word(zhi),as_word(v.vp_scale[2]),as_word(v.vp_off[2]),v.depth_func,v.front_face,v.cull_enable?v.cull_face:0);
+    }
     /* Replicate the provoking color on each triangle without modifying
      * position/UV or the strip's alternating winding. */
     if(flat&&d->prim==NV_PRIM_LINES){
@@ -917,7 +938,7 @@ static XrPbResult dma_execute(void *ctx,uint32_t lo,uint32_t hi,uint32_t get,uin
     if(r==XR_PB_LIMIT)xr_telemetry_note("telemetry=nv2a_walk_limit lo=%08x hi=%08x get=%08x put=%08x budget=%u relative=%u",lo,hi,get,put,(uint32_t)budget,relative);
     return r;
 }
-bool xr_pb_init(XrMemory *m,NV2AState *gpu){if(mem||!m||!m->ram||!gpu)return false;mem=m;device=gpu;memset(texture_seen,0,sizeof texture_seen);memset(blend_seen,0,sizeof blend_seen);line_smooth_noted=false;memset(&g,0,sizeof g);memset(&v,0,sizeof v);for(unsigned i=0;i<16;i++)v.inl[i][3]=1.f;memset(subs,0,sizeof subs);channel=xr_nv2a_channel(gpu);kelvin_bound=false;kelvin_instance=kelvin_sub=dma_bind_logs=0;memset(matrix,0,sizeof matrix);for(unsigned i=0;i<4;i++)matrix[i][i]=1;matrix_mask=inline_attr_mask=0;fault=texture_enabled=texture_offset_set=texture_format_supported=flip_armed=false;xr_nv2a_set_method_sink(gpu,method,NULL);xr_nv2a_set_dma_sink(gpu,dma_execute,NULL);return true;}
+bool xr_pb_init(XrMemory *m,NV2AState *gpu){if(mem||!m||!m->ram||!gpu)return false;mem=m;device=gpu;depth_probes=0;memset(texture_seen,0,sizeof texture_seen);memset(blend_seen,0,sizeof blend_seen);line_smooth_noted=false;memset(&g,0,sizeof g);memset(&v,0,sizeof v);for(unsigned i=0;i<16;i++)v.inl[i][3]=1.f;memset(subs,0,sizeof subs);channel=xr_nv2a_channel(gpu);kelvin_bound=false;kelvin_instance=kelvin_sub=dma_bind_logs=0;memset(matrix,0,sizeof matrix);for(unsigned i=0;i<4;i++)matrix[i][i]=1;matrix_mask=inline_attr_mask=0;fault=texture_enabled=texture_offset_set=texture_format_supported=flip_armed=false;xr_nv2a_set_method_sink(gpu,method,NULL);xr_nv2a_set_dma_sink(gpu,dma_execute,NULL);return true;}
 void xr_pb_shutdown(void){if(device){xr_nv2a_set_dma_sink(device,NULL,NULL);xr_nv2a_set_method_sink(device,NULL,NULL);}stencil_reset();free(transform_vertices);transform_vertices=NULL;transform_capacity=0;free(program_vertices);free(flat_vertices);program_vertices=flat_vertices=NULL;program_capacity=flat_capacity=0;device=NULL;mem=NULL;backend=NULL;}
 bool xr_pb_faulted(void){return fault;}
 XrPbResult xr_pb_execute(uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words){uint32_t n=0;XrPbResult r=execute(lo,hi,get,put,budget,&n,false);if(words)*words=n;xr_telemetry_nv_walk(r,n);return r;}

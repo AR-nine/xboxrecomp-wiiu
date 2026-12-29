@@ -1874,3 +1874,6 @@ BEGIN followed by END without submitted vertices completes without rendering. De
 
 ### Unlit fixed-function sprites
 Unlit quads with explicit texture coordinates use the screen-space composite once and ignore unused light, eye, fog-plane and texgen parameters. The flare shader doubles texture × primary RGB and retains vertex alpha. Connected coverage includes a 24-word DXT1 quad with additive blending.
+
+### Double RGB modulation with single alpha
+The modulate2 variant applies SHIFTLEFT_1 to RGB only. Connected coverage submits both windings of a 36-word FLOAT4 quad with a seven-level BC3 texture (NV2A color 0x0f). A bounded depth trace reports positive W, normalized Z and in-viewport vertex counts before clipping.
