@@ -1299,3 +1299,6 @@ The connected test exercises four explicit quad indices with FLOAT3, diffuse and
 
 ### Frame-local texture residency
 All texture units use one 32-slot frame cache. Each draw pins its active slots until submission. Mip chains are reusable only with matching sampler state, layout and complete snapshot contents. Repeated samplers retain all mip metadata. This bounds live entries and avoids allocating new GX2 images on every material change.
+
+### Opaque scene views
+NV097 X8 views (swizzled 0x07, linear 0x1E) select constant one for alpha. RGB565 (0x11) remains a 16-bit layout. For a separate same-size source-over composite, zero-cleared 0x128 A8 storage with RGB-only writes can be viewed as opaque. Other A8 passes retain stored alpha. The connected Cemu contract verifies submission and the bound component selector. GPU pixel readback may be unavailable.

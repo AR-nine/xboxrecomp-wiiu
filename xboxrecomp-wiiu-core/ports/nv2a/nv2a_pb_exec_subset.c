@@ -414,7 +414,7 @@ static unsigned font_bpp(uint32_t f){switch(f){
     case 0x28:case 0x02:case 0x04:case 0x05:case 0x1a:case 0x10:case 0x11:case 0x1d:case 0x20:return 2;
     default:return 0;}}
 static bool texture_span(unsigned levels){uint32_t w=g.tex.width,h=g.tex.height;if(!w||!h||w>4096||h>4096)return false;
-    uint64_t row,rows=h;if(g.tex.color==6||g.tex.color==0x12||g.tex.color==0x1e){row=(uint64_t)w*4;if(g.tex.color==0x12||g.tex.color==0x1e){if(g.tex.pitch<row)return false;row=g.tex.pitch;}}
+    uint64_t row,rows=h;if(g.tex.color==6||g.tex.color==7||g.tex.color==0x12||g.tex.color==0x1e){row=(uint64_t)w*4;if(g.tex.color==0x12||g.tex.color==0x1e){if(g.tex.pitch<row)return false;row=g.tex.pitch;}}
     else if(font_bpp(g.tex.color)){row=(uint64_t)w*font_bpp(g.tex.color);if(!nv2a_tex_size_from_format(g.tex.color)){if(g.tex.pitch<row)return false;row=g.tex.pitch;}}
     else if(g.tex.color==0x0b){row=w;if(!g.tex.palette||!g.tex.pal_len||!xr_memory_access(mem,g.tex.palette,g.tex.pal_len*4u,XR_ACCESS_READ))return false;}
     else if(g.tex.color==0x24||g.tex.color==0x25){row=((uint64_t)w+1)/2*4;if(g.tex.pitch<row)return false;row=g.tex.pitch;}
@@ -796,7 +796,7 @@ static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
     case 0x1b04:g.tex.color=(p>>8)&255;g.tex.width=g.tex.height=0;
         texture_format_supported=!(p&4)&&((p>>4)&15)<=2&&
             (((p>>16)&15)<=1||(((p>>16)&15)<=13&&(g.tex.color==0x28||g.tex.color==12||g.tex.color==14||g.tex.color==15)));
-        if(g.tex.color==6||g.tex.color==0x0b||g.tex.color==12||g.tex.color==14||g.tex.color==15||(font_bpp(g.tex.color)&&nv2a_tex_size_from_format(g.tex.color))){g.tex.width=1u<<((p>>20)&15);g.tex.height=1u<<((p>>24)&15);}else if(g.tex.color!=0x12&&g.tex.color!=0x1e&&g.tex.color!=0x24&&g.tex.color!=0x25&&!font_bpp(g.tex.color))texture_format_supported=false;return true;
+        if(g.tex.color==6||g.tex.color==7||g.tex.color==0x0b||g.tex.color==12||g.tex.color==14||g.tex.color==15||(font_bpp(g.tex.color)&&nv2a_tex_size_from_format(g.tex.color))){g.tex.width=1u<<((p>>20)&15);g.tex.height=1u<<((p>>24)&15);}else if(g.tex.color!=0x12&&g.tex.color!=0x1e&&g.tex.color!=0x24&&g.tex.color!=0x25&&!font_bpp(g.tex.color))texture_format_supported=false;return true;
     case 0x1b08:g.tex.addr_u=p&15;g.tex.addr_v=(p>>8)&15;return true;
     case 0x1b0c:texture_enabled=(p&(1u<<30))!=0;return true;
     case 0x1b10:g.tex.pitch=p>>16;return true;

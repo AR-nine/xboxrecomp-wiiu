@@ -1,3 +1,4 @@
+#include <gx2/utils.h>
 #include "hal/xboxrecomp_adapter.h"
 #include "hal/pvideo.h"
 #include "nv2a_pb_state.h"
@@ -110,7 +111,7 @@ static bool snapshot_matches(const Cmd *old,const Texture *t,size_t bytes,size_t
  * target with exact aliasing and unchanged guest bytes. CPU writes, partial
  * overlaps, swizzled layouts and cross-frame dependencies are not inferred. */
 static unsigned target_bpp(uint32_t fmt){
-    switch(fmt&0xff0fu){case 0x103:case 0x203:return 2;case 0x108:case 0x208:return 4;default:return 0;}
+    switch(fmt&0xff0fu){case 0x103:case 0x203:return 2;case 0x104:case 0x105:case 0x204:case 0x205:case 0x108:case 0x208:return 4;default:return 0;}
 }
 static GX2SurfaceFormat target_gx2_format(uint32_t fmt){
     return target_bpp(fmt)==2?GX2_SURFACE_FORMAT_UNORM_R5_G6_B5:GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8;
@@ -128,7 +129,7 @@ static void capture_target(Cmd *c,const struct nv2a_pb_gpu *g,const struct nv2a_
     /* Configured viewport is an upper bound, not the guest pitch.
      * Recognize a tightly pitched SD display even on a larger host view.
      * A centered 448-line safe area still addresses the 480-line image. */
-    if((g->format&0xff0f)==0x108&&g->pitch==640u*4&&
+    if(target_bpp(g->format)==4&&(g->format&0xff00)==0x100&&g->pitch==640u*4&&
        a.cfg.width>=640&&a.cfg.height>=480&&
        g->clip_x+g->clip_w<=640&&g->clip_y+g->clip_h<=480&&
        (g->clip_h==448||g->clip_h==480||v->depth_enable)){
@@ -177,7 +178,7 @@ static bool texture_target(const Cmd *c,const Texture *t,Cmd **out){
     unsigned bpp=target_bpp(p->target_format);
     uint32_t pitch=morton_target(p)?p->target_pitch:t->pitch;
     if(p->target_w!=t->width||p->target_h!=t->height||p->target_pitch!=pitch||
-       (morton_target(p)?t->color!=(bpp==2?5:6):bpp==2?t->color!=0x11:t->color!=0x12))return alias_failure(2,p,t->pitch);
+       (morton_target(p)?(bpp==2?t->color!=5:t->color!=6&&t->color!=7):bpp==2?t->color!=0x11:t->color!=0x12&&t->color!=0x1e))return alias_failure(2,p,t->pitch);
     uint64_t bytes=(uint64_t)pitch*t->height,end=(uint64_t)t->offset+bytes;
     if(c->rt_owner!=p&&(uint64_t)c->surface<end&&(uint64_t)t->offset<(uint64_t)c->surface+(uint64_t)c->target_pitch*c->target_h)return alias_failure(3,c,t->offset);
     for(Cmd *q=p->next;q;q=q->next){
@@ -198,7 +199,7 @@ static bool texture_target(const Cmd *c,const Texture *t,Cmd **out){
 }
 static bool texture(Cmd *c,const Texture *t,bool opaque,const uint32_t *regs){
     c->texture_offset=t->offset;c->texture_guest_format=t->color;c->texture_fail=1;
-    HalTexFormat fmt;bool morton=false;switch(t->color){case 0x28:fmt=HAL_TEX_RGBA8;break;case 0x06:case 0x0b:fmt=HAL_TEX_BGRA8;morton=true;break;case 0x12:case 0x1e:fmt=HAL_TEX_BGRA8;break;case 0x0c:fmt=HAL_TEX_BC1;break;case 0x0e:fmt=HAL_TEX_BC2;break;case 0x0f:fmt=HAL_TEX_BC3;break;case 0x24:case 0x25:fmt=HAL_TEX_RGBA8;c->yuv=true;break;default:if(!packed_font(t->color))return false;fmt=HAL_TEX_RGBA8;morton=nv2a_tex_size_from_format(t->color)!=0;break;}
+    HalTexFormat fmt;bool morton=false;switch(t->color){case 0x28:fmt=HAL_TEX_RGBA8;break;case 0x06:case 0x07:case 0x0b:fmt=HAL_TEX_BGRA8;morton=true;break;case 0x12:case 0x1e:fmt=HAL_TEX_BGRA8;break;case 0x0c:fmt=HAL_TEX_BC1;break;case 0x0e:fmt=HAL_TEX_BC2;break;case 0x0f:fmt=HAL_TEX_BC3;break;case 0x24:case 0x25:fmt=HAL_TEX_RGBA8;c->yuv=true;break;default:if(!packed_font(t->color))return false;fmt=HAL_TEX_RGBA8;morton=nv2a_tex_size_from_format(t->color)!=0;break;}
     /* For single-level textures, a mip MIN filter
      * clamps both selections to level zero; preserve within-level filtering. */
     if(t->addr_u==4||t->addr_v==4){
@@ -234,7 +235,13 @@ static bool texture(Cmd *c,const Texture *t,bool opaque,const uint32_t *regs){
     }
     if(levels<=1){
         Cmd *p=NULL;if(!texture_target(c,t,&p)){c->texture_fail=5;return false;}
-        if(p){c->rt_source=p;p->rt_needed=true;c->filtered=nv2a_tex_filter_linear(t->filter,0);return true;}
+        if(p){
+            c->rt_source=p;p->rt_needed=true;
+            unsigned color=p->target_format&15;
+            c->force_alpha=color==4||color==5||t->color==7||t->color==0x1e;
+            c->filtered=nv2a_tex_filter_linear(t->filter,0);
+            return true;
+        }
     }
     if(levels>1){
         /* BC chains are tightly packed, including the final 1x1 block. */
@@ -492,6 +499,21 @@ static void on_draw(const struct nv2a_pb_draw *d){
         for(unsigned k=0;k<stride/4;k++){if(!isfinite(q[k])){free(seen);goto fail;}putf(c->vertices+(size_t)j*stride+k*4,q[k]);}
     }free(seen);
     if(rc!=RC_COLOR){if(!texture(c,&stages[0],!four&&!g->blend_enable&&!v->atest_enable&&(g->color_keep&0xff000000u)==0xff000000u,regs)){OSLockMutex(&a.lock);a.stats.texture_fail_reason=c->texture_fail;a.stats.texture_fail_format=g->tex.color;a.stats.texture_fail_width=g->tex.width;a.stats.texture_fail_height=g->tex.height;a.stats.texture_fail_offset=g->tex.offset;a.stats.texture_fail_frame_bytes=a.build.bytes;OSUnlockMutex(&a.lock);free_cmd(c);reject(REJECT_TEXTURE,g->tex.filter);return;}if(!c->shared_tex)bytes+=c->texture_bytes?c->texture_bytes:c->mip.image.length;}
+    /* A8 scene storage sometimes doubles as an opaque scan image. Only
+     * reinterpret the zero-cleared, RGB-only scene during a separate
+     * source-over composite. Leave genuine A8 masks and bloom taps intact. */
+    const Cmd *scene=c->rt_source;
+    if(scene&&scene->target_format==0x128&&scene->kind==COLOR&&scene->rgba[3]==0.f&&
+       scene->surface!=c->surface&&scene->target_w==c->target_w&&scene->target_h==c->target_h&&
+       g->blend_enable&&g->blend_sfactor==0x302&&g->blend_dfactor==0x303&&
+       !v->atest_enable&&g->blend_equation==0x8006){
+        c->force_alpha=true;
+        for(const Cmd *w=scene->next;w;w=w->next)
+            if(w->rt_owner==scene&&(w->kind==COLOR||
+               (w->kind==DRAW&&(w->state.color_keep&0xff000000u)!=0xff000000u))){
+                c->force_alpha=false;break;
+            }
+    }
     if(four){
         for(unsigned t=1;t<(cube?7:units);t++){
             Cmd *x=calloc(1,sizeof *x);if(!x)goto fail;c->extra[t-1]=x;
@@ -500,7 +522,7 @@ static void on_draw(const struct nv2a_pb_draw *d){
             for(unsigned k=0;!cube&&k<t;k++)if(!memcmp(&stages[k],&stages[t],sizeof(Texture))&&
                regs[k*16+3]==regs[t*16+3]&&regs[k*16+9]==regs[t*16+9]){same=k?c->extra[k-1]:c;break;}
             if(same){x->tex=same->tex;x->mip=same->mip;x->shared_tex=true;x->rt_source=same->rt_source;
-                x->mip_count=same->mip_count;x->texture_bytes=same->texture_bytes;
+                x->force_alpha=same->force_alpha;x->mip_count=same->mip_count;x->texture_bytes=same->texture_bytes;
                 x->mip_filter=same->mip_filter;x->mip_control=same->mip_control;
                 x->border=same->border;x->filtered=same->filtered;x->clamp_u=same->clamp_u;x->clamp_v=same->clamp_v;
                 x->texture_offset=same->texture_offset;x->texture_guest_format=same->texture_guest_format;
@@ -652,11 +674,16 @@ static bool same_layout(const Cmd *a,const Cmd *b){
     const HalTexImage *x=&a->mip.image,*y=&b->mip.image;
     return a->texture_offset==b->texture_offset&&x->format==y->format&&x->width==y->width&&x->height==y->height&&x->length==y->length&&x->row_bytes==y->row_bytes&&a->mip.morton==b->mip.morton;
 }
+/* wut exposes the constant-one selector as component index 5. */
+static void opaque_view(HalGX2Texture *view){
+    view->texture.compMap=GX2_COMP_MAP(0,1,2,5);
+    GX2InitTextureRegs(&view->texture);
+}
 static HalGX2Texture *draw_texture(DrawTexture *slots,unsigned *next,uint32_t *pinned,const Cmd *c,unsigned *hits,unsigned *uploads,unsigned *refreshes){
     uint32_t hash=texture_fingerprint(&c->mip.image);bool changed=false;
     for(unsigned i=0;i<DRAW_TEXTURE_SLOTS;i++){DrawTexture *s=&slots[i];
         const Cmd *old=s->source;
-        if(!old||!same_layout(old,c)||old->mip_count!=c->mip_count)continue;
+        if(!old||old->texture_guest_format!=c->texture_guest_format||!same_layout(old,c)||old->mip_count!=c->mip_count)continue;
         size_t length=c->mip.image.length;
         if(c->mip_count>1){
             if(old->texture_bytes!=c->texture_bytes||old->mip_filter!=c->mip_filter||
@@ -694,6 +721,7 @@ static HalGX2Texture *draw_texture(DrawTexture *slots,unsigned *next,uint32_t *p
         float lo=fminf(hi,(float)((c->mip_control>>18)&0xfff)/256.f);
         GX2InitSamplerLOD(&s->texture.sampler,lo,hi,nv2a_tex_lod_bias(f));
     }else if(!hal_gx2_texture_create_mips(&s->texture,&c->mip,1,c->filtered))return NULL;
+    if(c->texture_guest_format==7||c->texture_guest_format==0x1e)opaque_view(&s->texture);
     GX2InitSamplerBorderType(&s->texture.sampler,c->border);
     GX2InitSamplerClamping(&s->texture.sampler,c->clamp_u,c->clamp_v,GX2_TEX_CLAMP_MODE_CLAMP);
     s->source=c;s->fingerprint=hash;(*uploads)++;if(changed)(*refreshes)++;return &s->texture;
@@ -749,6 +777,11 @@ static bool bind_source(RenderSlot *pool,HalGX2Offscreen *active,HalGX2Offscreen
             target=copy;
         }
         if(!hal_gx2_offscreen_texture(target,tex,src->filtered))return false;
+        if(src->force_alpha){
+            opaque_view(tex);
+            if(tex->texture.compMap!=GX2_COMP_MAP(0,1,2,5))return false;
+            OSLockMutex(&a.lock);a.stats.opaque_rt_binds++;OSUnlockMutex(&a.lock);
+        }
         GX2InitSamplerBorderType(&tex->sampler,src->border);
         GX2InitSamplerClamping(&tex->sampler,src->clamp_u,src->clamp_v,GX2_TEX_CLAMP_MODE_CLAMP);
         return true;
