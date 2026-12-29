@@ -5,13 +5,14 @@
 #include "nv2a_wiiu_combiner_variant.h"
 extern int nv2a_pb_dither_enabled(void);
 #include "nv2a_backend_common.h"
+#include "nv2a_wiiu_vertex.h"
 #include <coreinit/mutex.h>
 #include <gx2/event.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
 /* All pushbuffer data is copied on the ack thread. Only the presenter calls GX2. */
-enum { BUDGET=16*1024*1024, MAX_COMMANDS=1024, MAX_PENDING=64, QUEUE_BUDGET=64*1024*1024 };
+enum { BUDGET=32*1024*1024, MAX_COMMANDS=1024, MAX_PENDING=64, QUEUE_BUDGET=64*1024*1024 };
 typedef enum { COLOR, DEPTH, DRAW } Kind;
 typedef struct Cmd {struct Cmd *next;Kind kind;uint32_t surface,target_w,target_h,target_pitch,target_format,target_zeta;struct Cmd *rt_owner,*rt_source,*extra[3];unsigned four;float factors[19][4];uint8_t *rt_initial;bool rt_needed,rt_seed;float rgba[4],depth;HalNvDrawState state;uint8_t *vertices,*indices,*tex;uint32_t vc,ic,texture_offset,texture_guest_format,texture_fail;HalTexMipLevel mip;unsigned mip_count;size_t texture_bytes;uint32_t mip_filter,mip_control;bool filtered,guest_draw,yuv,shared_tex,force_alpha;GX2TexBorderType border;GX2TexClampMode clamp_u,clamp_v;} Cmd;
 typedef struct {Cmd *head,*tail;size_t bytes;unsigned count;bool bad,video;uint32_t surface;} Frame;
@@ -36,12 +37,13 @@ static bool attr(const struct nv2a_pb_draw *d,unsigned slot,unsigned index,float
     const VertexAttr *v=&d->attr[slot];out[0]=out[1]=out[2]=0;out[3]=1;if(!v->size)return true;
     if(v->size>4)return false;
     unsigned n;
-    switch(v->type){case 0:n=4;break;case 2:n=4*v->size;break;case 4:n=v->size;break;case 1:case 5:n=2*v->size;break;default:return false;}
+    switch(v->type){case 0:n=4;break;case 2:n=4*v->size;break;case 4:n=v->size;break;case 1:case 5:n=2*v->size;break;case 6:if(v->size!=1)return false;n=4;break;default:return false;}
     uint64_t off=(uint64_t)v->offset+(uint64_t)index*v->stride;uint8_t b[16];
     if(d->inline_data){/* inline_buf contains host-native decoded dwords, not guest-order bytes. */
         if(off+n>d->inline_bytes||!d->inline_buf)return false;
         for(unsigned i=0;i<n;i++){uint64_t pos=off+i;b[i]=(uint8_t)(d->inline_buf[pos/4]>>(8*(pos%4)));}
     }else if(off>UINT32_MAX||!read_guest((uint32_t)off,b,n))return false;
+    if(v->type==6){nv2a_cmp_decode(le32(b),out);return true;}
     if(v->type==0){color(le32(b),out);return true;}
     for(unsigned i=0;i<v->size;i++){
         if(v->type==2)out[i]=readf(b+4*i);

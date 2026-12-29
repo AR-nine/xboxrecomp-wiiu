@@ -6,6 +6,7 @@
 #include "hal/pvideo.h"
 #include "hal/input_wiiu.h"
 #include "nv2a_backend_common.h"
+#include "nv2a_wiiu_vertex.h"
 #include "xr_pvideo.h"
 #include "apu_xaudio2.h"
 #include <whb/proc.h>
@@ -232,6 +233,41 @@ static void render_test(void){
             CHECK(run());s=hal_xr_nv2a_stats();CHECK(s.accepted==30+batch&&s.frames==30+batch&&!s.rejected);
             CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));CHECK(hal_xr_nv2a_stats().render_errors==0);
         }
+        /* A signed 11:11:10 normal at offset 12. DP3(normal, light)
+         * feeds diffuse RGB. Keep positions and UVs in the same 24-byte stream. */
+        float normal[4];
+        nv2a_cmp_decode(1023u|(1025u<<11)|(511u<<22),normal);
+        CHECK(normal[0]==1&&normal[1]==-1&&normal[2]==1&&normal[3]==1);
+        nv2a_cmp_decode(1024u|(2047u<<11)|(512u<<22),normal);
+        CHECK(normal[0]==-1024.f/1023&&normal[1]==-1.f/1023&&normal[2]==-512.f/511);
+        for(unsigned i=0;i<3;i++){
+            uint32_t va=0x600000+24*i;
+            CHECK(xr_guest_store(&mem,va,4,word(i==1?110.f:12.f)));
+            CHECK(xr_guest_store(&mem,va+4,4,word(i==2?110.f:12.f)));
+            CHECK(xr_guest_store(&mem,va+8,4,word(1.f)));
+            CHECK(xr_guest_store(&mem,va+12,4,(511u-100*i)<<22));
+            CHECK(xr_guest_store(&mem,va+16,4,word(i==1?1.f:0.f)));
+            CHECK(xr_guest_store(&mem,va+20,4,word(i==2?1.f:0.f)));
+        }
+        HalXrNvStats pre=hal_xr_nv2a_stats();
+        pos=0x4000;cmd(0x1e94,6);cmd(0x1e9c,48);cmd(0x1ea0,48);
+        cmd(0x1ea4,0);cmd(0xb80,0);cmd(0xb84,0);cmd(0xb88,word(1.f));cmd(0xb8c,0);
+        cmd(0xb00,0);cmd(0xb04,(1u<<21)|0x1b);cmd(0xb08,2u<<26);cmd(0xb0c,0xf800);
+        cmd(0xb00,0);cmd(0xb04,(5u<<21)|(2u<<9)|0x1b);
+        cmd(0xb08,(2u<<26)|(0x1bu<<17)|(3u<<11));cmd(0xb0c,0xf818);
+        cmd(0xb00,0);cmd(0xb04,(1u<<21)|(9u<<9)|0x1b);cmd(0xb08,2u<<26);cmd(0xb0c,0xf849);
+        cmd(0x1720,0x600000);cmd(0x1760,0x1832);cmd(0x1728,0x60000c);cmd(0x1768,0x1816);
+        cmd(0x1744,0x600010);cmd(0x1784,0x1822);
+        cmd(0xac0,0x04080000);cmd(0x260,0x14180000);
+        /* Exceed 16 MiB with distinct BC3 images, then submit a 10-level chain. */
+        for(unsigned i=0;i<17;i++){
+            cmd(0x1b00,0x700000+(i<<20));cmd(0x1b04,i==16?0x079a0f29:0x0aa10f29);
+            cmd(0x17fc,5);cmd(0x1810,0x02000000);cmd(0x17fc,0);
+        }
+        cmd(0x12c,0);cmd(0x130,0);CHECK(run());
+        CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+        s=hal_xr_nv2a_stats();CHECK(!s.texture_fail_reason&&!s.dropped&&!s.render_errors);
+        CHECK(s.draws_presented==pre.draws_presented+17&&s.frames==pre.frames+1);
         /* Full Kelvin packet path: 52 inline dwords, ordered quad, packed
          * pitch 0x0a000280, actual uploaded vertex program and four samplers.
          * Synthetic textures only; no title data. */
@@ -449,7 +485,7 @@ static void render_test(void){
         xr_telemetry_end();bool logged=false;
         if(report&&log_start>=0&&fseek(report,log_start,SEEK_SET)==0){char line[1024];while(fgets(line,sizeof line,report))if(strstr(line,"telemetry=nv2a_draw_rejected phase=end")&&strstr(line,"pos_type=")&&strstr(line,"tex_format="))logged=true;fseek(report,0,SEEK_END);}
         CHECK(logged);
-        CHECK(hal_xr_nv2a_stats().frames==33&&hal_xr_nv2a_stats().draws_presented==37);
+        CHECK(hal_xr_nv2a_stats().frames==34&&hal_xr_nv2a_stats().draws_presented==54);
         s=hal_xr_nv2a_stats();CHECK(s.probe_attempts>0&&s.probe_attempts<=4);if(report)fprintf(report,"probe_readable=%u probe_samples=%u probe_changed=%u probe_nonblack=%u probe_nonuniform=%u probe_hash=%08x\n",s.probe_ok,s.probe.samples,s.probe.changed,s.probe.nonblack,s.probe.nonuniform,s.probe.hash);
         /* Synthetic YUY2: two rows, padded stride; base and offset distinct.
          * 0x8900 is BASE0, 0x8700 is the hardware buffer doorbell. */

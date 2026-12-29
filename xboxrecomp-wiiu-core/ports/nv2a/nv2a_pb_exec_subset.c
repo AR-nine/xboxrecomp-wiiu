@@ -6,6 +6,7 @@
 #include "nv2a_pb_state.h"
 #include "nv2a_wiiu_combiner_variant.h"
 #include "nv2a_backend_common.h"
+#include "nv2a_wiiu_vertex.h"
 #include "nv2a_regs.h"
 #include "nv2a_vsh_fields.h"
 #include <math.h>
@@ -376,7 +377,7 @@ const struct nv2a_pb_vsh *nv2a_pb_vsh_state(void){return &v;}
 int nv2a_pb_dither_enabled(void){return subs[kelvin_sub].value[0x310/4]!=0;}
 const struct nv2a_pb_backend *nv2a_pb_get_backend(void){return backend;}
 void nv2a_pb_set_backend(const struct nv2a_pb_backend *b){backend=b;}
-static unsigned attr_bytes(VertexAttr a){if(!a.size)return 0;if(a.size>4)return 0;switch(a.type){case 0:return 4;case 2:return 4*a.size;case 4:return a.size;case 1:case 5:return 2*a.size;default:return 0;}}
+static unsigned attr_bytes(VertexAttr a){if(!a.size)return 0;if(a.size>4)return 0;switch(a.type){case 0:return 4;case 2:return 4*a.size;case 4:return a.size;case 1:case 5:return 2*a.size;case 6:return a.size==1?4:0;default:return 0;}}
 static float as_float(uint32_t u){float f;memcpy(&f,&u,4);return f;}
 static uint32_t as_word(float f){uint32_t u;memcpy(&u,&f,4);return u;}
 static bool addr(uint32_t a){return a<XR_RAM_BYTES||(a>=0x80000000u&&a<0x84000000u);}
@@ -417,6 +418,7 @@ static bool program_input(const VertexAttr *a,unsigned idx,bool inl,float o[4]){
     if(!n||off>UINT32_MAX)return false;
     if(inl){if(off+n>4ull*g.inline_count||(off&3))return false;memcpy(w,g.inline_buf+off/4,(n+3)&~3u);}
     else if(!read_words((uint32_t)off,n,w))return false;
+    if(a->type==6){nv2a_cmp_decode(w[0],o);return true;}
     if(a->type==0){o[0]=((w[0]>>16)&255)/255.f;o[1]=((w[0]>>8)&255)/255.f;o[2]=(w[0]&255)/255.f;o[3]=(w[0]>>24)/255.f;}
     else for(unsigned k=0;k<a->size;k++){
         if(a->type==2)o[k]=as_float(w[k]);
@@ -511,7 +513,8 @@ static bool emit(const Subchannel *s){
     if(!backend||!backend->on_draw||!g.clip_w||!g.clip_h||g.clip_x+g.clip_w>4096||g.clip_y+g.clip_h>4096||((v.mode&3)&&!program)||v.stencil_enable||v.fog_enable||
        (program&&(v.cxt_write||!v.prog_dwords))||
        (g.blend_enable&&g.blend_equation&&!blend_equation_supported(g.blend_equation)))return false;
-    if(g.attr[0].type!=2||g.attr[0].size<2||g.attr[0].size>4)return false;
+    if(!(program&&g.attr[0].type==6&&g.attr[0].size==1)&&
+       (g.attr[0].type!=2||g.attr[0].size<2||g.attr[0].size>4))return false;
     if(v.depth_enable&&(v.control0&0x10000u)){
         xr_telemetry_note("telemetry=nv2a_draw_constraint reason=z_perspective control0=%08x",v.control0);return false;
     }

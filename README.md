@@ -1225,3 +1225,7 @@ Texture unit counts follow the matched contiguous project2D program. The connect
 ### Two-source resolve
 
 The final immediate quad samples the native 640x480 attachment via a feedback snapshot and the filtered 160x120 RGB565 image with separate UVs. The connected test now expects two additional display draws across both pages. It verifies queue acceptance, sampled target counts and successful GX2 submission. Pixel readback is unavailable on this Cemu configuration. The texture-only R0 pass uses the existing texture shader.
+
+### Packed vertex normals and capture budget
+
+CMP (type 6, count 1) consumes one little-endian word. Signed 11/11/10 fields are divided by 1023/1023/511 as in xboxrecomp. Both the vertex interpreter and direct adapter use the same decoder. Frame capture is bounded at 32 MiB with a separate 64 MiB pending queue. The connected contract uses 0x1768=0x1816, a DP3 light, sixteen distinct 1024x1024 BC3 maps and a ten-level 512x128 chain in one frame.
