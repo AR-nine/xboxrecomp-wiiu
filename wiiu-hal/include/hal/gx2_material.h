@@ -12,6 +12,7 @@ bool hal_gx2_texture_create_mips(HalGX2Texture *out,const HalTexMipLevel *levels
 bool hal_gx2_texture_create(HalGX2Texture *out,const HalTexImage *src,bool linear_filter);
 /* A borrowed texture view; destroy the offscreen, not this view. */
 bool hal_gx2_offscreen_texture(HalGX2Offscreen *target,HalGX2Texture *view,bool filtered);
+void hal_gx2_reset_texture_bindings(void);
 void hal_gx2_texture_bind(const HalGX2Texture *texture,unsigned unit);
 void hal_gx2_texture_destroy(HalGX2Texture *texture);
 void hal_gx2_blend(bool enabled);

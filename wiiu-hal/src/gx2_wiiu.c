@@ -11,6 +11,7 @@
 #include <gx2r/surface.h>
 #include <string.h>
 #include "hal/gx2_wiiu.h"
+#include "hal/gx2_material.h"
 
 /* Only the CPU1 owner is allowed to submit GX2 work. No mutex can make a
  * different core's GX2 command context safe; reject before touching GX2. */
@@ -100,7 +101,7 @@ bool hal_gx2_offscreen_bind(HalGX2Offscreen *t){
 }
 bool hal_gx2_offscreen_restore(void){
     if(!hal_gx2_healthy()||!in_frame||!view_color||!view_depth)return false;
-    GX2SetContextState(view_context);bind_target(view_color,view_depth);return true;
+    hal_gx2_reset_texture_bindings();GX2SetContextState(view_context);bind_target(view_color,view_depth);return true;
 }
 bool hal_gx2_offscreen_sample(HalGX2Offscreen *t){
     if(!hal_gx2_healthy()||!in_frame||!t||!t->valid||target_color==&t->color)return false;
@@ -118,7 +119,7 @@ void hal_gx2_clear_active(bool color,bool depth,const float c[4],float z){
     GX2ColorBuffer *saved_color=target_color;GX2DepthBuffer *saved_depth=target_depth;
     if(color&&c)GX2ClearColor(saved_color,c[0],c[1],c[2],c[3]);
     if(depth)GX2ClearDepthStencilEx(saved_depth,z,0,GX2_CLEAR_FLAGS_DEPTH);
-    if(color||depth){GX2SetContextState(view_context);bind_target(saved_color,saved_depth);}
+    if(color||depth){hal_gx2_reset_texture_bindings();GX2SetContextState(view_context);bind_target(saved_color,saved_depth);}
 }
 typedef struct { GX2ContextState *state; uint32_t size, hash; } ContextSeal;
 static ContextSeal tv,drc;
@@ -194,7 +195,7 @@ bool hal_gx2_frame(HalFramePlan plan,HalDrawView draw,HalDrawOverlay overlay,voi
     WHBGfxBeginRenderTV();
     clear_target(WHBGfxGetTVColourBuffer(),WHBGfxGetTVDepthBuffer());
     if(!hal_gx2_healthy())goto failed;
-    GX2SetContextState(tv.state);
+    hal_gx2_reset_texture_bindings();GX2SetContextState(tv.state);
     view_color=WHBGfxGetTVColourBuffer();view_depth=WHBGfxGetTVDepthBuffer();view_context=tv.state;
     target_color=view_color;target_depth=view_depth;target_w=view_color->surface.width;target_h=view_color->surface.height;
     if(draw)draw(plan.tv_view,ctx);
@@ -203,7 +204,7 @@ bool hal_gx2_frame(HalFramePlan plan,HalDrawView draw,HalDrawOverlay overlay,voi
     WHBGfxBeginRenderDRC();
     clear_target(WHBGfxGetDRCColourBuffer(),WHBGfxGetDRCDepthBuffer());
     if(!hal_gx2_healthy())goto failed;
-    GX2SetContextState(drc.state);
+    hal_gx2_reset_texture_bindings();GX2SetContextState(drc.state);
     view_color=WHBGfxGetDRCColourBuffer();view_depth=WHBGfxGetDRCDepthBuffer();view_context=drc.state;
     target_color=view_color;target_depth=view_depth;target_w=view_color->surface.width;target_h=view_color->surface.height;
     if(draw)draw(plan.drc_view,ctx);

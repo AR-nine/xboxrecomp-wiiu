@@ -123,11 +123,23 @@ int main(void){
         CHECK(s.texture_uploads==hud_before.texture_uploads+2&&s.draws_presented==hud_before.draws_presented+2);
         g.tex.filter=0;g.tex.width=1;g.tex.pitch=4;
         /* Multiple producer flips before the owner drains: preserve FIFO occupancy. */
-        unsigned before=s.frames;
+        unsigned before=s.frames;HalXrNvStats base_stats=s;
         for(unsigned i=0;i<8;i++){hooks->on_draw(&d);hooks->on_flip(16,2560);}
         s=hal_xr_nv2a_stats();CHECK(s.frames==before+8&&s.queue_depth==8&&s.queue_peak>=8&&!s.dropped);
         for(unsigned i=0;i<8;i++)CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
         s=hal_xr_nv2a_stats();CHECK(!s.queue_depth&&!s.queue_overflow);
+        CHECK(s.texture_uploads==base_stats.texture_uploads+1&&s.texture_hits==base_stats.texture_hits+7);
+        guest[128]^=0x80;
+        hooks->on_draw(&d);hooks->on_flip(16,2560);
+        CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+        CHECK(hal_xr_nv2a_stats().texture_uploads==s.texture_uploads+1);
+        guest[128]^=0x80;
+        for(unsigned j=0;j<3;j++){
+            g.tex.offset=256+j*64;
+            hooks->on_draw(&d);
+        }
+        g.tex.offset=128;hooks->on_flip(16,2560);
+        CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
         /* Real GX2 offscreen clear/draw then borrowed texture in the same
          * frame. Use synthetic guest ranges, not title resources. */
         const Texture saved_tex=g.tex;const struct nv2a_pb_vsh saved_v=v;
@@ -225,6 +237,7 @@ int main(void){
         hooks->on_draw(&d);hooks->on_flip(16,2560);
         s=hal_xr_nv2a_stats();CHECK(s.rejected==1&&s.dropped==1&&s.texture_fail_reason==5);
         d.program=1;hooks->on_draw(&d);hooks->on_flip(16,2560);s=hal_xr_nv2a_stats();CHECK(s.rejected==2&&s.dropped==2);
+        CHECK(probe_count==10);
         hal_xr_nv2a_unregister();CHECK(!hooks);hal_xr_shader_free(&shader);
     }
     hal_xr_audio_prepare();CHECK(xa2_channels()==2);CHECK(xa2_init());

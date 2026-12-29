@@ -1391,3 +1391,15 @@ With frame probes enabled, `texture_rgb` reports the first ten distinct
 offset/format/size combinations after conversion and before sampling.
 RGB means exclude pitch padding. BC colors use decoded base-level endpoints.
 The adapter checks a known asymmetric BGRA texel against RGB (255,128,64).
+
+### Retained texture cache
+
+The presenter keeps up to 256 guest textures and trims their combined
+snapshot and GPU storage to 48 MiB at frame retirement. Lookup checks
+offset, layout, sampler state and a sampled fingerprint. A hit across
+frames also requires byte equality of the full snapshot including mips.
+Only immutable, same-frame snapshots can skip that comparison. Borrowed
+render targets bypass this cache. The current draw pins its inputs.
+Texture and sampler descriptors are tracked independently per slot and
+invalidated on GX2 context restore. The adapter contract exercises eight
+queued frames, a subsequent interior update and ten RGB probes.

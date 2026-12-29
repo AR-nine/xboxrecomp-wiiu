@@ -85,8 +85,24 @@ bool hal_gx2_offscreen_texture(HalGX2Offscreen *target,HalGX2Texture *view,bool 
     GX2InitSampler(&view->sampler,GX2_TEX_CLAMP_MODE_CLAMP,filtered?GX2_TEX_XY_FILTER_MODE_LINEAR:GX2_TEX_XY_FILTER_MODE_POINT);
     view->valid=true;view->borrowed=true;return true;
 }
+/* Cache descriptors, not stack addresses. Borrowed views and samplers
+ * may be rewritten in place. Context restores invalidate every slot. */
+static struct {bool valid;GX2Texture image;GX2Sampler sampler;} last_bound_tex[8];
+void hal_gx2_reset_texture_bindings(void){
+    for(unsigned i=0;i<8;i++)last_bound_tex[i].valid=false;
+}
 void hal_gx2_texture_bind(const HalGX2Texture *t,unsigned unit){
-    if(hal_gx2_owner()&&t&&t->valid){GX2SetPixelTexture(&t->texture,unit);GX2SetPixelSampler(&t->sampler,unit);}
+    if(!hal_gx2_owner()||!t||!t->valid)return;
+    if(unit>=8){GX2SetPixelTexture(&t->texture,unit);GX2SetPixelSampler(&t->sampler,unit);return;}
+    if(!last_bound_tex[unit].valid||memcmp(&last_bound_tex[unit].image,&t->texture,sizeof t->texture)){
+        GX2SetPixelTexture(&t->texture,unit);
+        last_bound_tex[unit].image=t->texture;
+    }
+    if(!last_bound_tex[unit].valid||memcmp(&last_bound_tex[unit].sampler,&t->sampler,sizeof t->sampler)){
+        GX2SetPixelSampler(&t->sampler,unit);
+        last_bound_tex[unit].sampler=t->sampler;
+    }
+    last_bound_tex[unit].valid=true;
 }
 void hal_gx2_texture_destroy(HalGX2Texture *t){
     if(!hal_gx2_owner())return;
