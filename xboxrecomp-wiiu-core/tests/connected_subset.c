@@ -466,10 +466,12 @@ static void render_test(void){
         cmd(0xa60,0x0);cmd(0xa80,0x0);
         cmd(0x1b00,0x01016180);cmd(0x1b04,0x06670f29);cmd(0x1b08,0x10303);cmd(0x1b0c,0x4003ffc0);
         cmd(0x17fc,6);cmd(0x1810,0x02000000);cmd(0x17fc,0);
+        cmd(0x17fc,6);cmd(0x1810,0x02000000);cmd(0x17fc,0);
         cmd(0x2a4,0);cmd(0x12c,0);cmd(0x130,0);cmd(0x30c,0);cmd(0x1b4c,0);CHECK(run());
         CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
         s=hal_xr_nv2a_stats();CHECK(!s.rejected&&!s.dropped&&!s.render_errors);
-        CHECK(s.draws_presented==pre.draws_presented+22&&s.frames==pre.frames+1);
+        CHECK(s.texture_hits>pre.texture_hits);
+        CHECK(s.draws_presented==pre.draws_presented+23&&s.frames==pre.frames+1);
         CHECK(s.texture_snapshot_hits>=pre.texture_snapshot_hits+2);
         CHECK(s.offscreen_samples==pre.offscreen_samples+11&&s.offscreen_passes==pre.offscreen_passes+1);
         /* Full Kelvin packet path: 52 inline dwords, ordered quad, packed
@@ -689,7 +691,7 @@ static void render_test(void){
         xr_telemetry_end();bool logged=false;
         if(report&&log_start>=0&&fseek(report,log_start,SEEK_SET)==0){char line[1024];while(fgets(line,sizeof line,report))if(strstr(line,"telemetry=nv2a_draw_rejected phase=end")&&strstr(line,"pos_type=")&&strstr(line,"tex_format="))logged=true;fseek(report,0,SEEK_END);}
         CHECK(logged);
-        CHECK(hal_xr_nv2a_stats().frames==35&&hal_xr_nv2a_stats().draws_presented==76);
+        CHECK(hal_xr_nv2a_stats().frames==35&&hal_xr_nv2a_stats().draws_presented==77);
         s=hal_xr_nv2a_stats();CHECK(s.probe_attempts>0&&s.probe_attempts<=4);if(report)fprintf(report,"probe_readable=%u probe_samples=%u probe_changed=%u probe_nonblack=%u probe_nonuniform=%u probe_hash=%08x\n",s.probe_ok,s.probe.samples,s.probe.changed,s.probe.nonblack,s.probe.nonuniform,s.probe.hash);
         /* Synthetic YUY2: two rows, padded stride; base and offset distinct.
          * 0x8900 is BASE0, 0x8700 is the hardware buffer doorbell. */

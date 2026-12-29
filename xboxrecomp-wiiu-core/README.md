@@ -1883,3 +1883,6 @@ The composite transform preserves signed reciprocal W and guards division close 
 
 ### Indexed fixed-function flares and bright pass
 The connected test exercises four explicit quad indices with FLOAT3, diffuse and UV (24 input words, 28 after projection), DXT1, backface culling and additive blending. The bright2 shader doubles texture RGB with a zero final alpha. Frame lists allow 4096 commands within the existing 48 MiB limit. Budget detail uses bit 31 for command count, otherwise requested bytes. `gx2_mesh` samples target routing for large depth-tested draws.
+
+### Frame-local texture residency
+All texture units use one 32-slot frame cache. Each draw pins its active slots until submission. Mip chains are reusable only with matching sampler state, layout and complete snapshot contents. Repeated samplers retain all mip metadata. This bounds live entries and avoids allocating new GX2 images on every material change.
