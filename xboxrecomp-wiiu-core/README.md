@@ -1832,3 +1832,6 @@ Surface 0x213 uses log2 extents and two bytes per Morton texel. Initial snapshot
 ### Constant-alpha texture pass
 
 Kelvin's T0.rgb with T0.a × C0.a maps to ordinary modulation by white with the stage factor's alpha. The connected test blends the RGB565 feedback sample with a half-opacity constant. Game run 111 progressed to TrD_ENG.xmv without a rejected NV2A method.
+
+### Single-texture constant modulation and scanout
+The generated GX2 factor shader multiplies T0 by stage constants, with independent RGB and alpha selectors for C0/C1 and either AB operand order. The connected contract draws both selectors with blending and alpha testing. Direct 640x480 display draws and resolved frames use a centered 4:3 viewport with matching scissors on TV and DRC. Offscreen targets retain native coordinates.

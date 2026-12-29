@@ -4,6 +4,11 @@
 #include <whb/gfx.h>
 #include "hal/gx2_material.h"
 #include "hal/gx2_wiiu.h"
+typedef struct { unsigned x,y,w,h; } HalNvRect;
+static inline HalNvRect hal_nv2a_fit_480(unsigned w,unsigned h){
+    unsigned unit=w/4<h/3?w/4:h/3;
+    return (HalNvRect){(w-4*unit)/2,(h-3*unit)/2,4*unit,3*unit};
+}
 typedef enum { HAL_NV_TRIANGLES, HAL_NV_TRIANGLE_STRIP, HAL_NV_LINES } HalNvPrimitive;
 typedef struct { float pos[4],uv[2],color[4],uv_extra[3][2],secondary[4]; } HalNvVertex;
 typedef struct {
@@ -31,7 +36,7 @@ typedef struct {
     const HalGX2Texture *extra_texture[6];
     unsigned extra_count;
     const float *combiner_factors; /* 19 vec4, native floats */
-    bool guest_clip;
+    bool guest_clip,fit_display;
     uint32_t clip_x,clip_y,clip_w,clip_h,source_w,source_h,color_keep;
 } HalNvDrawState;
 /* Canonical decoded packet: 10 little-endian IEEE float32 values per vertex

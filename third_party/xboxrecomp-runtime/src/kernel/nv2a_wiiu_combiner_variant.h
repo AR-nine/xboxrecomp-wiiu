@@ -3,7 +3,8 @@
 #include "nv2a_pb_state.h"
 /* Same order as the baked shaders. Factors are supplied at draw time.
  * Only enabled stages participate in the key. Fog is disabled by the backend. */
-#define NV2A_GSH_COUNT 13
+#define NV2A_GSH_COUNT 14
+#define NV2A_GSH_FACTOR 14
 static const struct {
     uint32_t program, control, final0, final1;
     uint32_t ci[8],ai[8],co[8],ao[8];
@@ -86,12 +87,24 @@ static const struct {
      {0xc1d430d1u, 0xd930c150u, 0x1dd11010u, 0xdc30dd30u, 0xdcd81010u},
      {0x000000c0u, 0x00000000u, 0x00000000u, 0x00000c00u, 0x00000000u},
      {0x00000c00u, 0x00000d00u, 0x000200d0u, 0x00000c00u, 0x000000c0u}},
+    {1,0x11101,0xc00,0x1c80,{0xc8c10000},{0xd8d11010},{0xc0},{0xc0}},
 };
+/* T0 and constant are UNORM, so signed/unsigned identity coincide.
+ * Only AB is written. C and D have no observable result. */
+static inline unsigned nv2a_factor_source(uint32_t icw,unsigned lane){
+    unsigned a=icw>>24,b=(icw>>16)&255;
+    if((a&0x1f)!=lane+8){unsigned tmp=a;a=b;b=tmp;}
+    if((a!=lane+8&&a!=lane+0xc8)||(b&0xe0 && (b&0xe0)!=0xc0))return 0;
+    unsigned src=(b&31)-lane;
+    return src==1||src==2?src:0;
+}
 static inline int nv2a_wiiu_four_variant(const struct nv2a_pb_vsh *v){
     if(!v->rc_set||!v->shader_set||v->fog_enable)return 0;
     for(unsigned i=0;i<NV2A_GSH_COUNT;i++){
         if(v->shader_prog!=nv2a_programs[i].program||v->rc_ctl!=nv2a_programs[i].control||
            v->rc_fcw0!=nv2a_programs[i].final0||v->rc_fcw1!=nv2a_programs[i].final1)continue;
+        if(i+1==NV2A_GSH_FACTOR&&v->rc_cocw[0]==0xc0&&v->rc_aocw[0]==0xc0&&
+           nv2a_factor_source(v->rc_cicw[0],0)&&nv2a_factor_source(v->rc_aicw[0],16))return i+1;
         unsigned j=0;
         for(;j<(v->rc_ctl&255);j++)
             if(v->rc_cicw[j]!=nv2a_programs[i].ci[j]||v->rc_aicw[j]!=nv2a_programs[i].ai[j]||

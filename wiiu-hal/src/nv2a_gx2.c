@@ -150,11 +150,14 @@ bool hal_nv2a_draw(const HalNvMesh *m,const WHBGfxShaderGroup *shader,const HalN
     if(s->guest_clip){
         /* Vertices already use full-target NDC. Clip in physical output
          * pixels instead of applying the guest viewport a second time. */
-        unsigned x=(uint64_t)s->clip_x*target_w/s->source_w,y=(uint64_t)s->clip_y*target_h/s->source_h;
-        unsigned r=((uint64_t)(s->clip_x+s->clip_w)*target_w+s->source_w-1)/s->source_w;
-        unsigned b=((uint64_t)(s->clip_y+s->clip_h)*target_h+s->source_h-1)/s->source_h;
-        GX2SetViewport(0,0,target_w,target_h,0,1);
-        GX2SetScissor(x,y,r-x,b-y);
+        HalNvRect rect={0,0,target_w,target_h};
+        if(s->fit_display&&s->source_w==640&&s->source_h==480)
+            rect=hal_nv2a_fit_480(target_w,target_h);
+        unsigned x=(uint64_t)s->clip_x*rect.w/s->source_w,y=(uint64_t)s->clip_y*rect.h/s->source_h;
+        unsigned r=((uint64_t)(s->clip_x+s->clip_w)*rect.w+s->source_w-1)/s->source_w;
+        unsigned b=((uint64_t)(s->clip_y+s->clip_h)*rect.h+s->source_h-1)/s->source_h;
+        GX2SetViewport(rect.x,rect.y,rect.w,rect.h,0,1);
+        GX2SetScissor(rect.x+x,rect.y+y,r-x,b-y);
         unsigned mask=0;
         if(!(s->color_keep&0xff0000))mask|=GX2_CHANNEL_MASK_R;
         if(!(s->color_keep&0xff00))mask|=GX2_CHANNEL_MASK_G;

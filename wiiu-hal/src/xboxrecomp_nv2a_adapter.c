@@ -457,6 +457,10 @@ static void on_draw(const struct nv2a_pb_draw *d){
             if(!x->shared_tex)bytes+=x->texture_bytes?x->texture_bytes:x->mip.image.length;
         }
         for(unsigned i=0;i<8;i++){nv2a_rc_unpack(v->rc_f0[i],c->factors[2*i]);nv2a_rc_unpack(v->rc_f1[i],c->factors[2*i+1]);}
+        if(four==NV2A_GSH_FACTOR){
+            if(nv2a_factor_source(v->rc_cicw[0],0)==2)memcpy(c->factors[0],c->factors[1],3*sizeof(float));
+            if(nv2a_factor_source(v->rc_aicw[0],16)==2)c->factors[0][3]=c->factors[1][3];
+        }
         nv2a_rc_unpack(v->rc_sf[0],c->factors[16]);nv2a_rc_unpack(v->rc_sf[1],c->factors[17]);
         c->factors[18][0]=(g->format&15)==3&&nv2a_pb_dither_enabled()?1.f:0.f;
     }
@@ -616,14 +620,14 @@ static HalGX2Texture *draw_texture(DrawTexture *slots,unsigned *next,const Cmd *
     GX2InitSamplerClamping(&s->texture.sampler,c->clamp_u,c->clamp_v,GX2_TEX_CLAMP_MODE_CLAMP);
     s->source=c;s->fingerprint=hash;(*uploads)++;if(changed)(*refreshes)++;return &s->texture;
 }
-static bool blit_color(const HalGX2Texture *tex,unsigned w,unsigned h,const float m[16]){
+static bool blit_color(const HalGX2Texture *tex,unsigned w,unsigned h,const float m[16],bool display){
     HalNvMesh mesh={0};uint8_t vertices[160];const uint8_t indices[]={0,0,1,0,2,0,0,0,2,0,3,0};
     for(unsigned i=0;i<4;i++){
         float x=i==1||i==2?1.f:0.f,y=i>=2?1.f:0.f;
         float v[10]={2*x-1,1-2*y,0,1,x,y,1,1,1,1};for(unsigned j=0;j<10;j++)putf(vertices+40*i+4*j,v[j]);
     }
     bool ok=hal_nv2a_mesh_upload(&mesh,vertices,sizeof vertices,4,indices,sizeof indices,6,2);
-    HalNvDrawState state={.texture=tex,.primitive=HAL_NV_TRIANGLES,.guest_clip=true,.clip_w=w,.clip_h=h,.source_w=w,.source_h=h};
+    HalNvDrawState state={.texture=tex,.primitive=HAL_NV_TRIANGLES,.fit_display=display,.guest_clip=true,.clip_w=w,.clip_h=h,.source_w=w,.source_h=h};
     if(ok)ok=hal_nv2a_draw(&mesh,a.cfg.shader,&state,m);
     hal_nv2a_mesh_destroy(&mesh);return ok;
 }
@@ -650,7 +654,7 @@ static bool seed_color(const Cmd *c,const float m[16]){
     }
     HalGX2Texture tex={0};HalTexImage image={HAL_TEX_RGBA8,w,h,rgba,n,w*4};
     bool ok=hal_gx2_texture_create(&tex,&image,false);free(rgba);
-    if(ok)ok=blit_color(&tex,w,h,m);
+    if(ok)ok=blit_color(&tex,w,h,m,false);
     hal_gx2_texture_destroy(&tex);return ok;
 }
 enum { RT_SLOTS=16 };
@@ -725,6 +729,7 @@ static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIM
         if(c->four)c->state.combiner_factors=&c->factors[0][0];
         HalNvMesh mesh={0};bool uploaded=c->four?hal_nv2a_mesh_upload_extended(&mesh,c->vertices,(size_t)c->vc*80,c->vc,c->indices,(size_t)c->ic*2,c->ic,2):hal_nv2a_mesh_upload(&mesh,c->vertices,(size_t)c->vc*40,c->vc,c->indices,(size_t)c->ic*2,c->ic,2);
         bool ok=uploaded&&t==count;
+        c->state.fit_display=display&&!dest;
         if(ok)ok=hal_nv2a_draw(&mesh,c->four?&a.four_shader[c->four-1]:a.cfg.shader,&c->state,m);
         if(ok&&count==4)p->four++;
         if(!ok)p->errors++;else if(!display)p->offscreen_passes++;else if(c->guest_draw){p->draws++;if(c->yuv)p->yuv_draws++;}
@@ -734,7 +739,7 @@ static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIM
     if(output&&!p->errors){
         HalGX2Texture resolved={0};
         if(!hal_gx2_offscreen_texture(output,&resolved,true)||
-           !blit_color(&resolved,output->color.surface.width,output->color.surface.height,m))p->errors++;
+           !blit_color(&resolved,output->color.surface.width,output->color.surface.height,m,true))p->errors++;
     }
     for(unsigned i=0;i<RT_SLOTS;i++)hal_gx2_offscreen_destroy(&rt[i].target);
     bool synced=hal_gx2_sync();for(unsigned i=0;i<DRAW_TEXTURE_SLOTS;i++)hal_gx2_texture_destroy(&slots[i].texture);
