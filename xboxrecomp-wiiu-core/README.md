@@ -1534,3 +1534,48 @@ keyboard glyph appearance, successful profile save and menu transition need
 interactive verification. Primary user saves are not modified by fixtures.
 
 Cemu 2.6 regression 73: **7979/7979 checks**, 11/11 suites; zero unexpected Cemu errors. Save-game fixture and trace-disabled draw rejection record verified.
+
+### Dynamic textures, volume capacity and cooperative CS polling
+
+The fresh profile trace had zero NV2A/PB rejects, but the main game stalled
+at 404 presented frames with approximately 246k kernel calls/s near
+RtlEnter/LeaveCriticalSection and KeDelayExecutionThread. The tested changes
+are runtime-wide, not title patches. A per-host-thread streak of 1000 outer
+critical-section releases without a producer flip or blocking wait now
+sleeps for 100 us **after** releasing the native mutex and registry lock;
+no sleep occurs while another guest CS is held. Contention, real blocking
+waits, and producer flips reset the streak. `runtime_progress` reports
+`cs_poll_yields` and the texture cache counters; the first eight yields
+also log the relevant guest address.
+
+The previous GX2 adapter did not actually cache by guest address: it
+snapshotted and uploaded on every draw. The new bounded, frame-local cache
+compares guest offset, layout and sampler state, then a 16-sample fingerprint
+and exact snapshot bytes. A sparse change at an unsampled byte still forces
+a new upload. Old uploads remain valid until a GPU fence or bounded cache
+eviction; no reuse across frames. Guest clip/viewport and color masks are
+reset after every draw. The adapter contract draws four times at one texture
+offset, changing an interior unsampled byte between draws; it verifies two
+uploads, two hits, one refresh, four draws presented and no render errors.
+
+NtQueryVolumeInformationFile supports classes 3 (24-byte size information)
+and 7 (32-byte full size information) in Xbox LE format with 512-byte sectors
+and 32 sectors per allocation unit. Real statvfs totals/free space are
+respected; 8 GiB virtual capacity is used only when geometry is unavailable
+or empty, never to override known zero free space. The isolated U: test
+reports 524288 free blocks of 16 KiB. Directory FileStandardInformation now
+sets Directory correctly; FileAllocationInformation (19) handles shrink
+without growing EOF when reserving above EOF, as upstream POSIX does.
+The file-info diagnostic records class/status/size separately from the
+common error quota. The primary profile's existing SaveMeta.xbx is zero
+bytes and NtReadFile returns STATUS_END_OF_FILE; this was observed, not
+modified or repaired. A fresh profile attempt is still needed to establish
+actual save completion. Existing file disposition/delete-on-close and the
+full fixed-function renderer are not claimed by this patch.
+
+Cemu 2.6 regression 75: 8061/8061 checks, 11/11 suites, zero unexpected
+Cemu errors. Tests cover texture updates, volume classes and free blocks,
+standard directory info, save metadata allocation/EOF, 1000-release CS
+threshold, reset on Present/blocking wait, and nested lock safety.
+
+Normal game smoke run 75 (isolated Cemu, 15 s): final heartbeat 11224 ms, presented=164, NV2A accepted=93802 rejected=0, PB accepted=334 rejected=0, unimpl=0, VFS calls=54, last D:/ovid/englis30.xmv. Runtime progress: texture uploads=205, hits=0, refreshes=0, CS yields=0. This run did not reach profile or menu; those require live verification.

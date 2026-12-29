@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <stdatomic.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <unistd.h>
@@ -37,8 +38,24 @@ typedef struct {XrMemory *memory;XrGuestPages *pages;uint32_t address,size,refs,
 typedef struct {uint32_t address,routine,context,vector,irql;bool connected,share;} Interrupt;
 typedef struct {XrDpcCall call;bool queued,active;} Dpc;
 typedef struct Critical {struct Critical *next;uint32_t guest;OSMutex mutex;OSThread *owner;unsigned depth,entrants;} Critical;
-struct XrNt { OSMutex lock,interrupt_lock;XrIoState *io;XrShutdownCall notifications[32];unsigned notification_count;bool notifications_taken;XrMemory *notification_memory;Interrupt interrupts[32];uint32_t av_saved,av_mode,av_step,av_format,av_pitch,av_frame;bool shutdown_requested,clock_override;uint64_t clock_value,clock_anchor;uint8_t nv2a_pci[256];uint8_t smc_led_override,smc_led_states,smc_scratch,smc_version_index;Device devices[32];Critical *critical;unsigned critical_count; Slot slot[SLOTS];Object *links[26];Object *running[SLOTS];Object *owned_mutants;Ref reference[SLOTS];uint32_t next_reference;XrMemory *reference_memory; char mount[4][PATH_CAP]; Waiter *first,*last; Dpc dpc[SLOTS];uint8_t dpc_queue[SLOTS];unsigned dpc_count;bool dpc_pumping;XrMemory *dpc_memory; };
+typedef struct {OSThread *host;uint32_t guest,epoch,count;} CsPoll;
+static atomic_uint cs_present_epoch;
+struct XrNt { CsPoll cs_poll[SLOTS];uint32_t cs_yields; OSMutex lock,interrupt_lock;XrIoState *io;XrShutdownCall notifications[32];unsigned notification_count;bool notifications_taken;XrMemory *notification_memory;Interrupt interrupts[32];uint32_t av_saved,av_mode,av_step,av_format,av_pitch,av_frame;bool shutdown_requested,clock_override;uint64_t clock_value,clock_anchor;uint8_t nv2a_pci[256];uint8_t smc_led_override,smc_led_states,smc_scratch,smc_version_index;Device devices[32];Critical *critical;unsigned critical_count; Slot slot[SLOTS];Object *links[26];Object *running[SLOTS];Object *owned_mutants;Ref reference[SLOTS];uint32_t next_reference;XrMemory *reference_memory; char mount[4][PATH_CAP]; Waiter *first,*last; Dpc dpc[SLOTS];uint8_t dpc_queue[SLOTS];unsigned dpc_count;bool dpc_pumping;XrMemory *dpc_memory; };
 
+/* The producer flip is a progress epoch, not an emulated hardware wait.
+ * Private runtime ABI: generated guest code does not depend on these fields. */
+void xr_nt_cs_progress(void){atomic_fetch_add_explicit(&cs_present_epoch,1,memory_order_relaxed);}
+static CsPoll *cs_poll_slot(XrNt *nt,OSThread *host){
+    unsigned i=((uintptr_t)host>>5)%SLOTS;
+    for(unsigned j=0;j<SLOTS;j++){CsPoll *p=&nt->cs_poll[(i+j)%SLOTS];if(p->host==host)return p;}
+    for(unsigned j=0;j<SLOTS;j++){CsPoll *p=&nt->cs_poll[(i+j)%SLOTS];if(!p->host){p->host=host;return p;}}
+    return NULL;
+}
+static void cs_poll_reset(XrNt *nt,OSThread *host){CsPoll *p=cs_poll_slot(nt,host);if(p)p->count=0;}
+uint32_t xr_nt_cs_yields(XrNt *nt){OSLockMutex(&nt->lock);uint32_t n=nt->cs_yields;OSUnlockMutex(&nt->lock);return n;}
+static void xr_yield_guest_thread(void){/* Sleep, not only yield: lower-priority workers also get a turn. */
+    OSSleepTicks((OSTime)((OSTimerClockSpeed+9999u)/10000u));
+}
 static Object *thread_for_host(XrNt *nt,OSThread *host);
 static Object *make_object(Kind kind){
     Object *o=calloc(1,sizeof *o);if(o){o->kind=kind;o->refs=1;OSInitMutex(&o->lock);}return o;
@@ -434,7 +451,7 @@ static XrNtStatus wait_impl(XrNt *nt,XrMemory *m,const uint32_t *ids,unsigned co
     }
     if(grant(nt,&w))r=w.result;
     else if(timeout&&!*timeout)r=XR_NT_TIMEOUT;
-    else {OSInitEvent(&w.wake,false,OS_EVENT_MODE_MANUAL);
+    else {cs_poll_reset(nt,w.host);OSInitEvent(&w.wake,false,OS_EVENT_MODE_MANUAL);
         if(nt->last)nt->last->next=&w;else nt->first=&w;nt->last=&w;OSUnlockMutex(&nt->lock);
         bool pump=xr_recomp_wait_can_pump(nt),pump_failed=false;if(timer_wait||pump){
             const OSTime quantum=(OSTime)((OSTimerClockSpeed+999u)/1000u);
@@ -643,23 +660,35 @@ XrNtStatus xr_nt_file_set_size(XrNt *nt,XrHandle h,uint64_t size){
         (ftruncate(o->u.file.fd,(off_t)size)?from_errno(errno):XR_NT_OK);
     OSUnlockMutex(&o->lock);release(nt,o);return r;
 }
-XrNtStatus xr_nt_volume_info(XrNt *nt,XrHandle h,XrVolumeInfo *out){
-    if(!out)return XR_NT_INVALID_PARAMETER;
+XrNtStatus xr_nt_volume_info_full(XrNt *nt,XrHandle h,XrVolumeInfo *out,uint64_t *actual){
+    if(!out||!actual)return XR_NT_INVALID_PARAMETER;
     Object *o=acquire_filelike(nt,h);if(!o)return XR_NT_INVALID_HANDLE;
-    struct statvfs st;OSLockMutex(&o->lock);
+    struct statvfs st={0};OSLockMutex(&o->lock);
     const char *path=o->kind==FILE_OBJECT?o->u.file.path:o->u.directory.path;
-    XrNtStatus r=XR_NT_OK;
-    if(statvfs(path,&st)){
-        /* SDK/Cemu SD backend may not expose statvfs. Report a virtual disk
-         * capacity only for a still-valid file/directory. Actual writes
-         * remain subject to the host filesystem and can fail independently. */
-        struct stat valid;
-        int rc=o->kind==FILE_OBJECT?fstat(o->u.file.fd,&valid):stat(path,&valid);
-        if(rc)r=from_errno(errno);
-        else{out->total=UINT64_C(8)*1024*1024*1024/16384;out->available=o->read_only_volume?0:out->total;}
-    }
-    else{uint64_t block=st.f_frsize?st.f_frsize:st.f_bsize;if(!block||st.f_blocks>UINT64_MAX/block||st.f_bavail>UINT64_MAX/block)r=XR_NT_IO_ERROR;
-        else{out->total=(uint64_t)st.f_blocks*block/16384;out->available=o->read_only_volume?0:(uint64_t)st.f_bavail*block/16384;if(out->available>out->total)out->available=out->total;}}
+    XrNtStatus r=XR_NT_OK;int rc=statvfs(path,&st);uint64_t block=st.f_frsize?st.f_frsize:st.f_bsize;
+    if(rc||!block||!st.f_blocks){
+        /* Some SD backends succeed but return an empty geometry. Treat only
+         * unavailable geometry as virtual capacity, never override a real
+         * full disk (valid total, free == 0). */
+        struct stat valid;int check=o->kind==FILE_OBJECT?fstat(o->u.file.fd,&valid):stat(path,&valid);
+        if(check)r=from_errno(errno);
+        else{out->total=UINT64_C(8)*1024*1024*1024/16384;out->available=o->read_only_volume?0:out->total;*actual=out->available;}
+    }else if(st.f_blocks>UINT64_MAX/block||st.f_bavail>UINT64_MAX/block||st.f_bfree>UINT64_MAX/block)r=XR_NT_IO_ERROR;
+    else{out->total=(uint64_t)st.f_blocks*block/16384;out->available=o->read_only_volume?0:(uint64_t)st.f_bavail*block/16384;
+        *actual=o->read_only_volume?0:(uint64_t)st.f_bfree*block/16384;
+        if(*actual>out->total){*actual=out->total;}if(out->available>*actual)out->available=*actual;}
+    OSUnlockMutex(&o->lock);release(nt,o);return r;
+}
+XrNtStatus xr_nt_volume_info(XrNt *nt,XrHandle h,XrVolumeInfo *out){uint64_t actual;return xr_nt_volume_info_full(nt,h,out,&actual);}
+XrNtStatus xr_nt_file_set_allocation(XrNt *nt,XrHandle h,uint64_t size){
+    if(size>LONG_MAX)return XR_NT_INVALID_PARAMETER;
+    Object *o=acquire(nt,h,false,FILE_OBJECT);if(!o)return XR_NT_INVALID_HANDLE;
+    OSLockMutex(&o->lock);struct stat st;XrNtStatus r=XR_NT_OK;
+    if(!(o->u.file.access&XR_FILE_WRITE))r=XR_NT_ACCESS_DENIED;
+    else if(fstat(o->u.file.fd,&st))r=from_errno(errno);
+    else if(size<(uint64_t)st.st_size&&ftruncate(o->u.file.fd,(off_t)size))r=from_errno(errno);
+    /* FAT backend has no portable reservation above EOF; as upstream, grow
+     * on actual writes rather than changing observed file size. */
     OSUnlockMutex(&o->lock);release(nt,o);return r;
 }
 XrNtStatus xr_nt_volume_device(XrNt *nt,XrHandle h,uint32_t *type,uint32_t *characteristics){
@@ -706,7 +735,7 @@ XrNtStatus xr_nt_critical_init(XrNt *nt,uint32_t guest){
 XrNtStatus xr_nt_critical_enter(XrNt *nt,uint32_t guest){
     if(!nt||!guest)return XR_NT_INVALID_PARAMETER;
     OSLockMutex(&nt->lock);Critical *c=critical_find(nt,guest,true);
-    if(c)c->entrants++;
+    if(c){c->entrants++;if(c->owner&&c->owner!=OSGetCurrentThread())cs_poll_reset(nt,OSGetCurrentThread());}
     OSUnlockMutex(&nt->lock);if(!c)return XR_NT_NO_MEMORY;
     OSLockMutex(&c->mutex);OSLockMutex(&nt->lock);
     c->owner=OSGetCurrentThread();c->depth++;
@@ -716,8 +745,20 @@ XrNtStatus xr_nt_critical_leave(XrNt *nt,uint32_t guest){
     if(!nt||!guest)return XR_NT_INVALID_PARAMETER;
     OSLockMutex(&nt->lock);Critical *c=critical_find(nt,guest,false);
     if(!c||!c->depth||c->owner!=OSGetCurrentThread()){OSUnlockMutex(&nt->lock);return XR_NT_INVALID_PARAMETER;}
-    if(!--c->depth)c->owner=NULL;
-    c->entrants--;OSUnlockMutex(&nt->lock);OSUnlockMutex(&c->mutex);return XR_NT_OK;
+    bool yield=false;uint32_t n=0;
+    if(!--c->depth){c->owner=NULL;OSThread *host=OSGetCurrentThread();CsPoll *p=cs_poll_slot(nt,host);
+        if(p){uint32_t epoch=atomic_load_explicit(&cs_present_epoch,memory_order_relaxed);
+            if(p->epoch!=epoch){p->epoch=epoch;p->count=0;}p->guest=guest;
+            if(++p->count>=1000){p->count=0;yield=true;
+                /* Nested *different* sections must also be released first. */
+                for(Critical *other=nt->critical;other;other=other->next)if(other->owner==host){yield=false;break;}
+                if(yield)n=++nt->cs_yields;
+            }
+        }
+    }
+    c->entrants--;OSUnlockMutex(&nt->lock);OSUnlockMutex(&c->mutex);
+    if(yield){if(n<=8)xr_telemetry_note("telemetry=cs_poll_yield guest=%08x count=%u",guest,n);xr_yield_guest_thread();}
+    return XR_NT_OK;
 }uint32_t xr_nt_av_saved(XrNt *nt){if(!nt)return 0;OSLockMutex(&nt->lock);uint32_t v=nt->av_saved;OSUnlockMutex(&nt->lock);return v;}
 void xr_nt_set_av_saved(XrNt *nt,uint32_t guest){if(nt){OSLockMutex(&nt->lock);nt->av_saved=guest;OSUnlockMutex(&nt->lock);}}
 /* POSIX ctime is the closest available creation surrogate on CafeOS SD. */
@@ -1036,6 +1077,7 @@ XrNtStatus xr_nt_thread_unregister(XrNt *nt,uint32_t key){
             unsigned depth=c->depth;c->depth=0;c->owner=NULL;c->entrants-=depth;
             while(depth--)OSUnlockMutex(&c->mutex);
         }
+        CsPoll *poll=cs_poll_slot(nt,o->u.thread.host);if(poll)memset(poll,0,sizeof *poll);
         o->u.thread.done=true;o->u.thread.host=NULL;nt->running[i]=NULL;update_shadow(o);dispatch_locked(nt);drop_locked(o);st=XR_NT_OK;break;
     }}OSUnlockMutex(&nt->lock);return st;
 }

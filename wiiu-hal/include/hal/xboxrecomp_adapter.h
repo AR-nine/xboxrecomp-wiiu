@@ -11,7 +11,7 @@ typedef struct {
     bool probe_frames; /* diagnostic readback, up to four draws */
     const WHBGfxShaderGroup *shader; /* borrowed, owner thread */
 } HalXrNvConfig;
-typedef struct {uint32_t accepted,rejected,frames,dropped,render_errors,draws_presented,first_reject,last_reject,reject_detail,rc_words[6],probe_attempts,probe_ok,queue_depth,queue_peak,queue_overflow,yuv_draws_presented,linear_samples,linear_zero_alpha,linear_nonblack,linear_format,linear_opaque;HalGX2Probe probe;} HalXrNvStats;
+typedef struct {uint32_t accepted,rejected,frames,dropped,render_errors,draws_presented,first_reject,last_reject,reject_detail,rc_words[6],probe_attempts,probe_ok,queue_depth,queue_peak,queue_overflow,yuv_draws_presented,linear_samples,linear_zero_alpha,linear_nonblack,linear_format,linear_opaque,texture_hits,texture_uploads,texture_refreshes;HalGX2Probe probe;} HalXrNvStats;
 /* Start/stop only with executor stopped. Pump on GX2 owner thread. */
 bool hal_xr_shader_load(WHBGfxShaderGroup *out);
 void hal_xr_shader_free(WHBGfxShaderGroup *group);

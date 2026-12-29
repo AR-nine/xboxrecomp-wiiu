@@ -5,6 +5,9 @@
 #include <string.h>
 #include <coreinit/time.h>
 #include <coreinit/thread.h>
+extern void xr_telemetry_file_info(unsigned,uint32_t,uint32_t,uint32_t,uint64_t,uint64_t);
+extern XrNtStatus xr_nt_volume_info_full(XrNt *,XrHandle,XrVolumeInfo *,uint64_t *);
+extern XrNtStatus xr_nt_file_set_allocation(XrNt *,XrHandle,uint64_t);
 uint32_t xr_recomp_seh(XrImports *r,const uint32_t *a,bool unwind);
 uint32_t xr_recomp_fp_state(XrImports *r,uint32_t address,bool save);
 uint32_t xr_recomp_shutdown_register(XrImports *r,uint32_t address,uint32_t enable);
@@ -285,12 +288,15 @@ static uint32_t invoke(XrImports *r,unsigned ord,const uint32_t *a){
     case 207:return xr_nt_guest_query_directory(nt,m,a);
     case 218:{
         if(!ptr(m,a[1],8))return XR_NT_INVALID_PARAMETER;
-        uint32_t need=a[4]==3?24u:a[4]==4?8u:0u;
+        uint32_t need=a[4]==3?24u:a[4]==7?32u:a[4]==4?8u:0u;
         if(!need)st=XR_NT_NOT_SUPPORTED;
         else if(a[3]<need||!ptr(m,a[2],need))st=XR_NT_BUFFER_TOO_SMALL;
-        else if(a[4]==3){
-            XrVolumeInfo volume;st=xr_nt_volume_info(nt,a[0],&volume);
-            if(!st){xr_guest_store(m,a[2],8,volume.total);xr_guest_store(m,a[2]+8,8,volume.available);put32(m,a[2]+16,32);put32(m,a[2]+20,512);}
+        else if(a[4]==3||a[4]==7){
+            XrVolumeInfo volume;uint64_t actual;st=xr_nt_volume_info_full(nt,a[0],&volume,&actual);
+            if(!st){xr_guest_store(m,a[2],8,volume.total);xr_guest_store(m,a[2]+8,8,volume.available);
+                if(a[4]==7)xr_guest_store(m,a[2]+16,8,actual);
+                put32(m,a[2]+need-8,32);put32(m,a[2]+need-4,512);
+            }
         }else{uint32_t type,flags;st=xr_nt_volume_device(nt,a[0],&type,&flags);if(!st){put32(m,a[2],type);put32(m,a[2]+4,flags);}}
         put32(m,a[1],st);put32(m,a[1]+4,st?0:need);return st;}
     case 196:{
@@ -315,17 +321,20 @@ static uint32_t invoke(XrImports *r,unsigned ord,const uint32_t *a){
                 if(a[4]==4)put32(m,a[2]+32,attrs.attributes);
                 else{xr_guest_store(m,a[2]+32,8,attrs.allocation);xr_guest_store(m,a[2]+40,8,attrs.size);put32(m,a[2]+48,attrs.attributes);}
             }
-        }else if(!(st=xr_nt_file_info(nt,a[0],&info))){
-            if(a[4]==5){xr_guest_store(m,a[2],8,info.allocation);xr_guest_store(m,a[2]+8,8,info.size);put32(m,a[2]+16,info.links);put32(m,a[2]+20,0);}
-            else xr_guest_store(m,a[2],8,info.position);
-        }
+        }else if(a[4]==5){
+            XrFileAttributes attrs;st=xr_nt_handle_attributes(nt,a[0],&attrs);
+            if(!st){bool dir=(attrs.attributes&0x10u)!=0;
+                if(!dir)st=xr_nt_file_info(nt,a[0],&info);
+                if(!st){xr_guest_store(m,a[2],8,dir?0:info.allocation);xr_guest_store(m,a[2]+8,8,dir?0:info.size);put32(m,a[2]+16,dir?1:info.links);put32(m,a[2]+20,dir?0x100u:0);}
+            }
+        }else if(!(st=xr_nt_file_info(nt,a[0],&info)))xr_guest_store(m,a[2],8,info.position);
         put32(m,a[1],st);put32(m,a[1]+4,st?0:need);return st;}
     case 226:{
         if(!ptr(m,a[1],8))return XR_NT_INVALID_PARAMETER;
         uint64_t raw;
-        if(a[4]!=14&&a[4]!=20)st=XR_NT_NOT_SUPPORTED;
+        if(a[4]!=14&&a[4]!=19&&a[4]!=20)st=XR_NT_NOT_SUPPORTED;
         else if(a[3]<8||!ptr(m,a[2],8)||!xr_guest_load(m,a[2],8,&raw))st=XR_NT_INVALID_PARAMETER;
-        else st=a[4]==14?xr_nt_file_set_position(nt,a[0],raw):xr_nt_file_set_size(nt,a[0],raw);
+        else st=a[4]==14?xr_nt_file_set_position(nt,a[0],raw):a[4]==19?xr_nt_file_set_allocation(nt,a[0],raw):xr_nt_file_set_size(nt,a[0],raw);
         put32(m,a[1],st);put32(m,a[1]+4,0);return st;}
     case 219: case 236:
         /* Completion is immediate; optional event is signaled only after IOSB.
@@ -404,6 +413,13 @@ bool xr_import_dispatch_ecx(XrImports *r,unsigned ordinal,XrImportFrame *f,uint3
     if(open){open_path(r,f,path);xr_telemetry_vfs(false,ordinal,path,0);}
     bool ok=dispatch_ecx(r,ordinal,f,ecx);uint32_t eax=ok?f->eax:0;
     if(open)xr_telemetry_vfs(true,ordinal,path,ok?eax:XR_NT_INVALID_PARAMETER);
+    if(ok&&(ordinal==211||ordinal==218||ordinal==226)&&(in.valid&0x1fu)==0x1fu){
+        uint32_t information=0;uint64_t v0=0,v1=0;
+        get32(r->memory,in.args[1]+4,&information);
+        if(!eax&&ordinal!=226&&information>=8)xr_guest_load(r->memory,in.args[2],8,&v0);
+        if(!eax&&ordinal!=226&&information>=16)xr_guest_load(r->memory,in.args[2]+8,8,&v1);
+        xr_telemetry_file_info(ordinal,in.args[4],eax,information,v0,v1);
+    }
     xr_telemetry_kernel_end(ordinal,ok,eax);
     /* Raw high-bit return values are not always status codes; avoid known
        pointer/time/size-returning exports in the limited error stream. */

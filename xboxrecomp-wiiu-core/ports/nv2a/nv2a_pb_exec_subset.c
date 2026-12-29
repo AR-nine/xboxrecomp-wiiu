@@ -426,6 +426,7 @@ static void log_draw_rejected(const Subchannel *s,const char *phase,uint32_t pri
                 v.depth_enable,v.depth_mask,v.clip_min,v.clip_max,v.control0,v.shader_prog,s->value[0x1b04/4],s->value[0x1b0c/4],s->value[0x1b08/4],g.tex.filter,g.tex.width,g.tex.height,v.rc_ctl,v.rc_fcw0,v.rc_fcw1);
             for(unsigned i=0;i<16;i++)if(g.attr[i].size)xr_telemetry_note("telemetry=nv2a_draw_attr index=%u type=%u size=%u stride=%u offset=%08x",i,g.attr[i].type,g.attr[i].size,g.attr[i].stride,g.attr[i].offset);
 }
+extern void xr_nt_cs_progress(void);
 static bool emit(const Subchannel *s){
     bool program=(v.mode&3)==2;
     if(!backend||!backend->on_draw||!g.clip_w||!g.clip_h||g.clip_x+g.clip_w>4096||g.clip_y+g.clip_h>4096||((v.mode&3)&&!program)||v.stencil_enable||v.cull_enable||v.fog_enable||
@@ -638,7 +639,7 @@ static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
     case 0x1800:if(g.idx_count>NV_MAX_INDICES-2)return false;return add_index(p&65535)&&add_index(p>>16);case 0x1808:return add_index(p);
     case 0x1818:if(!g.prim||g.inline_count==NV_MAX_INLINE)return false;g.inline_buf[g.inline_count++]=p;return true;
     case 0x12c:if(flip_armed)return false;flip_armed=true;if(g.flip_modulo)g.flip_write=(g.flip_write+1)%g.flip_modulo;return true;
-    case 0x130:if(!flip_armed||!surface_context_supported(s)||!backend||!backend->on_flip)return false;flip_armed=false;backend->on_flip(g.color_offset,g.pitch);return true;
+    case 0x130:if(!flip_armed||!surface_context_supported(s)||!backend||!backend->on_flip)return false;flip_armed=false;backend->on_flip(g.color_offset,g.pitch);xr_nt_cs_progress();return true;
     default:
         if(setup_state(m)){s->deferred[m/4]=p!=0;return true;}
         *unknown=true;return false;

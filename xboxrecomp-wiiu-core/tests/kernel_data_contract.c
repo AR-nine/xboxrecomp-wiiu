@@ -291,6 +291,13 @@ static void directory_create_tests(XrImports *r,const char *root){
     CHECK(load(r->memory,0x5000,4)==0&&load(r->memory,0x5004,4)==24);
     uint64_t total=load(r->memory,0x5100,8),available=load(r->memory,0x5108,8);
     CHECK(total>0&&available<=total&&load(r->memory,0x5114,4)==512);
+    CHECK(available>50000&&load(r->memory,0x5110,4)==32);
+    CHECK(call(&tmp,218,5,(uint32_t[]){h,0x5000,0x5100,32,7})==0&&load(r->memory,0x5004,4)==32);
+    uint64_t actual=load(r->memory,0x5110,8),caller=load(r->memory,0x5108,8);
+    CHECK(caller>50000&&caller<=actual&&actual<=load(r->memory,0x5100,8)&&load(r->memory,0x5118,4)==32&&load(r->memory,0x511c,4)==512);
+    CHECK(call(&tmp,218,5,(uint32_t[]){h,0x5000,0x5100,24,7})==XR_NT_BUFFER_TOO_SMALL);
+    CHECK(call(&tmp,211,5,(uint32_t[]){h,0x5000,0x5100,24,5})==0&&load(r->memory,0x5115,1)==1&&load(r->memory,0x5108,8)==0);
+    if(report)fprintf(report,"u_volume_free_blocks=%llu actual=%llu total=%llu block_bytes=16384\n",(unsigned long long)caller,(unsigned long long)actual,(unsigned long long)total);
     CHECK(h&&xr_nt_close(nt,h)==0);
     h=directory_call(&tmp,tdata,0x10,XR_FILE_OPEN_IF,opts,3,0,XR_FILE_OPENED);CHECK(h&&xr_nt_close(nt,h)==0);
     if(report)fprintf(report,"tdir_free_space_options=00004021 total_nonzero=%u available_valid=%u\n",(unsigned)(total>0),(unsigned)(available<=total));
@@ -427,7 +434,10 @@ static void regular_create_tests(XrImports *r,const char *root){
     CHECK(xr_memory_write(m,0x6a00,save_meta,strlen(save_meta)));string_desc(m,0x6a40,0x6a00,strlen(save_meta),strlen(save_meta));
     CHECK(xr_guest_store(m,0x6aa0,8,4096));
     CHECK(call(&tmp,190,9,(uint32_t[]){0x6a60,rw,0x6a50,0x6a90,0x6aa0,4,0,3,0x22})==0&&load(m,0x6a94,4)==XR_FILE_CREATED);
-    h=load(m,0x6a60,4);regular_size(&tmp,h,0);regular_write(&tmp,h,"meta",4);CHECK(xr_nt_close(nt,h)==0);
+    h=load(m,0x6a60,4);regular_size(&tmp,h,0);regular_write(&tmp,h,"meta",4);
+    CHECK(xr_guest_store(m,0x5200,8,16384));CHECK(call(&tmp,226,5,(uint32_t[]){h,0x5000,0x5200,8,19})==0);regular_size(&tmp,h,4);
+    CHECK(xr_guest_store(m,0x5200,8,2));CHECK(call(&tmp,226,5,(uint32_t[]){h,0x5000,0x5200,8,19})==0);regular_size(&tmp,h,2);
+    CHECK(xr_guest_store(m,0x5200,8,0));CHECK(call(&tmp,226,5,(uint32_t[]){h,0x5000,0x5200,8,14})==0);regular_write(&tmp,h,"meta",4);CHECK(xr_nt_close(nt,h)==0);
     CHECK(call(&tmp,190,9,(uint32_t[]){0x6a60,rw,0x6a50,0x6a90,0x6aa0,4,0,3,0x22})==0&&load(m,0x6a94,4)==XR_FILE_OPENED);
     h=load(m,0x6a60,4);regular_read(&tmp,h,"meta",4);CHECK(xr_nt_close(nt,h)==0);
     CHECK(xr_guest_store(m,0x6aa0,8,UINT64_MAX));CHECK(call(&tmp,190,9,(uint32_t[]){0x6a60,rw,0x6a50,0x6a90,0x6aa0,4,0,3,0x22})==XR_NT_INVALID_PARAMETER);
@@ -743,6 +753,22 @@ static void critical_tests(XrImports *r){
         CHECK(call(r,294,1,(uint32_t[]){0x6000})==0);
         int rc=-1;CHECK(xr_thread_join(&t,&rc)&&rc==0&&atomic_load(&job.stage)==2);
     }else{call(r,294,1,(uint32_t[]){0x6000});call(r,294,1,(uint32_t[]){0x6000});}
+    extern uint32_t xr_nt_cs_yields(XrNt *);
+    extern void xr_nt_cs_progress(void);
+    uint32_t yields=xr_nt_cs_yields(r->nt);bool ok=true;xr_nt_cs_progress();
+    for(unsigned i=0;i<999;i++)ok&=xr_nt_critical_enter(r->nt,0x6000)==0&&xr_nt_critical_leave(r->nt,0x6000)==0;
+    CHECK(ok&&xr_nt_cs_yields(r->nt)==yields);
+    CHECK(xr_nt_critical_enter(r->nt,0x6000)==0&&xr_nt_critical_leave(r->nt,0x6000)==0&&xr_nt_cs_yields(r->nt)==yields+1);
+    /* A Present epoch and a genuinely blocking delay reset the streak. */
+    for(unsigned i=0;i<999;i++)ok&=xr_nt_critical_enter(r->nt,0x6000)==0&&xr_nt_critical_leave(r->nt,0x6000)==0;
+    xr_nt_cs_progress();CHECK(xr_nt_critical_enter(r->nt,0x6000)==0&&xr_nt_critical_leave(r->nt,0x6000)==0&&xr_nt_cs_yields(r->nt)==yields+1);
+    for(unsigned i=0;i<998;i++)ok&=xr_nt_critical_enter(r->nt,0x6000)==0&&xr_nt_critical_leave(r->nt,0x6000)==0;
+    CHECK(xr_nt_delay(r->nt,-10000,0,false)==0);
+    CHECK(xr_nt_critical_enter(r->nt,0x6000)==0&&xr_nt_critical_leave(r->nt,0x6000)==0&&xr_nt_cs_yields(r->nt)==yields+1);
+    CHECK(xr_nt_critical_enter(r->nt,0x6100)==0);xr_nt_cs_progress();
+    for(unsigned i=0;i<1000;i++)ok&=xr_nt_critical_enter(r->nt,0x6000)==0&&xr_nt_critical_leave(r->nt,0x6000)==0;
+    CHECK(ok&&xr_nt_cs_yields(r->nt)==yields+1&&xr_nt_critical_leave(r->nt,0x6100)==0);
+    if(report)fprintf(report,"cs_poll_yield_contract=1 threshold=1000 reset_present_wait=1 nested_safe=1\n");
     CHECK(xr_nt_critical_leave(r->nt,0x6000)==XR_NT_INVALID_PARAMETER);
     CHECK(call(r,294,1,(uint32_t[]){0x6000})==0); /* VOID ABI, redundant leave guarded */
 }

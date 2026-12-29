@@ -6,7 +6,7 @@
 #include <stdatomic.h>
 #include <string.h>
 
-enum { ICALL,KBEGIN,KEND,VBEGIN,VEND,UNIMPL,NV_OK,NV_FAIL,WALK_FAIL,WALK_OBJECT_FAIL,DOORBELL,WBC,SPIN,CS_LEAVE,KINDS,LIMIT=20 };
+enum { ICALL,KBEGIN,KEND,VBEGIN,VEND,UNIMPL,NV_OK,NV_FAIL,WALK_FAIL,WALK_OBJECT_FAIL,DOORBELL,WBC,SPIN,CS_LEAVE,FILE_INFO,KINDS,LIMIT=20 };
 typedef struct { unsigned count;uint64_t values[LIMIT]; } Seen;
 typedef struct {
     FILE *log;uint64_t start,last_beat;
@@ -190,6 +190,12 @@ void xr_telemetry_unimpl(uint32_t va,const char *text){
     if(!xr_telemetry_active())return;
     OSLockMutex(&lock);s.unimpl++;s.unimpl_last=va;
     if(first(UNIMPL,va)){fprintf(s.log,"telemetry=unimpl va=%08" PRIx32 " text=",va);char b[161];snprintf(b,sizeof b,"%.160s",text?text:"(unknown)");quote(b);fputc('\n',s.log);fflush(s.log);}
+    OSUnlockMutex(&lock);
+}
+void xr_telemetry_file_info(unsigned ordinal,uint32_t klass,uint32_t status,uint32_t information,uint64_t first_value,uint64_t second_value){
+    if(!xr_telemetry_active())return;
+    OSLockMutex(&lock);uint64_t key=((uint64_t)ordinal<<48)|((uint64_t)(klass&0xffffu)<<32)|status;
+    if(first(FILE_INFO,key))line("telemetry=file_info ordinal=%u class=%u status=%08x information=%u value0=%llu value1=%llu",ordinal,klass,status,information,(unsigned long long)first_value,(unsigned long long)second_value);
     OSUnlockMutex(&lock);
 }
 void xr_telemetry_nv_method(uint32_t sub,uint32_t klass,uint32_t method,uint32_t data,bool ok,bool unknown){
