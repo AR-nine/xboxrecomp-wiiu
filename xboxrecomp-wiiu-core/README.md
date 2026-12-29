@@ -1877,3 +1877,6 @@ Unlit quads with explicit texture coordinates use the screen-space composite onc
 
 ### Double RGB modulation with single alpha
 The modulate2 variant applies SHIFTLEFT_1 to RGB only. Connected coverage submits both windings of a 36-word FLOAT4 quad with a seven-level BC3 texture (NV2A color 0x0f). A bounded depth trace reports positive W, normalized Z and in-viewport vertex counts before clipping.
+
+### Eye-plane clipping for fixed-function batches
+The composite transform preserves signed reciprocal W and guards division close to zero. GX2 clips the resulting homogeneous triangles. A connected quad crosses the eye plane. Depth probes use separate quotas by target, normal format, vertex count and fog state.

@@ -39,7 +39,7 @@ static const struct nv2a_pb_backend *backend;
 static XrMemory *mem;static NV2AState *device;
 static bool fault,texture_enabled,texture_offset_set,texture_format_supported,flip_armed;
 static unsigned matrix_mask;
-static unsigned depth_probes;
+static unsigned depth_probes[16];
 static bool texture_seen[256],blend_seen[6],line_smooth_noted;
 static uint32_t inline_attr_mask;
 static float matrix[4][4];
@@ -404,7 +404,10 @@ static bool read_words(uint32_t a,unsigned n,uint32_t *out){uint8_t b[16]={0};if
 static bool identity(void){for(unsigned i=0;i<4;i++)for(unsigned j=0;j<4;j++)if(matrix[i][j]!=(i==j?1.f:0.f))return false;return true;}
 static bool transform(uint32_t *p,unsigned size){float q[4]={as_float(p[0]),as_float(p[1]),as_float(p[2]),size==4?as_float(p[3]):1.f},o[4]={0};
     for(unsigned i=0;i<4;i++)for(unsigned j=0;j<4;j++)o[i]+=matrix[i][j]*q[j];
-    if(!isfinite(o[3])||o[3]<=0.00001f)return false;
+    /* GX2 reconstructs clip coordinates from screen XYZ and reciprocal W.
+     * Keep vertices behind the eye for hardware polygon clipping. */
+    if(!isfinite(o[3]))return false;
+    if(fabsf(o[3])<1e-8f)o[3]=copysignf(1e-8f,o[3]);
     for(unsigned i=0;i<3;i++){float t=o[i]/o[3];if(!isfinite(t))return false;p[i]=as_word(t);}if(size==4)p[3]=as_word(1.f/o[3]);return true;}
 static unsigned font_bpp(uint32_t f){switch(f){
     case 0x00:case 0x13:case 0x19:case 0x1f:return 1;
@@ -487,7 +490,9 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
     }
     /* Sample post-program positions before triangulation. oPos.xyz is in
      * surface units, and only the reciprocal of W is stored in the stream. */
-    if(v.depth_enable&&depth_probes<64&&(d->idx_count>=32||g.attr[0].size==4)){
+    unsigned bucket=(g.clip_w==640?8:0)|(g.attr[2].type==6&&g.attr[2].size?4:0)|
+                    (d->idx_count>=256?2:0)|(v.fog_enable?1:0);
+    if(v.depth_enable&&depth_probes[bucket]<16&&(d->idx_count>=32||g.attr[0].size==4)){
         float zlo=INFINITY,zhi=-INFINITY;
         unsigned visible=0,positive=0,zok=0;
         float limit=nv2a_zmax(g.format);
@@ -501,9 +506,9 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
                 if(as_float(q[3])>0&&x>=g.clip_x&&x<g.clip_x+g.clip_w&&y>=g.clip_y&&y<g.clip_y+g.clip_h)visible++;
             }
         }
-        depth_probes++;
-        xr_telemetry_note("telemetry=nv2a_depth target=%08x width=%u start=%u n=%u positive_w=%u in_z=%u inside=%u lo=%08x hi=%08x scale=%08x offset=%08x func=%x front=%x cull=%x",
-            g.color_offset,g.clip_w,v.start,d->idx_count,positive,zok,visible,as_word(zlo),as_word(zhi),as_word(v.vp_scale[2]),as_word(v.vp_off[2]),v.depth_func,v.front_face,v.cull_enable?v.cull_face:0);
+        depth_probes[bucket]++;
+        xr_telemetry_note("telemetry=nv2a_depth bucket=%u target=%08x width=%u start=%u n=%u positive_w=%u in_z=%u inside=%u lo=%08x hi=%08x scale=%08x offset=%08x func=%x front=%x cull=%x",
+            bucket,g.color_offset,g.clip_w,v.start,d->idx_count,positive,zok,visible,as_word(zlo),as_word(zhi),as_word(v.vp_scale[2]),as_word(v.vp_off[2]),v.depth_func,v.front_face,v.cull_enable?v.cull_face:0);
     }
     /* Replicate the provoking color on each triangle without modifying
      * position/UV or the strip's alternating winding. */
@@ -938,7 +943,7 @@ static XrPbResult dma_execute(void *ctx,uint32_t lo,uint32_t hi,uint32_t get,uin
     if(r==XR_PB_LIMIT)xr_telemetry_note("telemetry=nv2a_walk_limit lo=%08x hi=%08x get=%08x put=%08x budget=%u relative=%u",lo,hi,get,put,(uint32_t)budget,relative);
     return r;
 }
-bool xr_pb_init(XrMemory *m,NV2AState *gpu){if(mem||!m||!m->ram||!gpu)return false;mem=m;device=gpu;depth_probes=0;memset(texture_seen,0,sizeof texture_seen);memset(blend_seen,0,sizeof blend_seen);line_smooth_noted=false;memset(&g,0,sizeof g);memset(&v,0,sizeof v);for(unsigned i=0;i<16;i++)v.inl[i][3]=1.f;memset(subs,0,sizeof subs);channel=xr_nv2a_channel(gpu);kelvin_bound=false;kelvin_instance=kelvin_sub=dma_bind_logs=0;memset(matrix,0,sizeof matrix);for(unsigned i=0;i<4;i++)matrix[i][i]=1;matrix_mask=inline_attr_mask=0;fault=texture_enabled=texture_offset_set=texture_format_supported=flip_armed=false;xr_nv2a_set_method_sink(gpu,method,NULL);xr_nv2a_set_dma_sink(gpu,dma_execute,NULL);return true;}
+bool xr_pb_init(XrMemory *m,NV2AState *gpu){if(mem||!m||!m->ram||!gpu)return false;mem=m;device=gpu;memset(depth_probes,0,sizeof depth_probes);memset(texture_seen,0,sizeof texture_seen);memset(blend_seen,0,sizeof blend_seen);line_smooth_noted=false;memset(&g,0,sizeof g);memset(&v,0,sizeof v);for(unsigned i=0;i<16;i++)v.inl[i][3]=1.f;memset(subs,0,sizeof subs);channel=xr_nv2a_channel(gpu);kelvin_bound=false;kelvin_instance=kelvin_sub=dma_bind_logs=0;memset(matrix,0,sizeof matrix);for(unsigned i=0;i<4;i++)matrix[i][i]=1;matrix_mask=inline_attr_mask=0;fault=texture_enabled=texture_offset_set=texture_format_supported=flip_armed=false;xr_nv2a_set_method_sink(gpu,method,NULL);xr_nv2a_set_dma_sink(gpu,dma_execute,NULL);return true;}
 void xr_pb_shutdown(void){if(device){xr_nv2a_set_dma_sink(device,NULL,NULL);xr_nv2a_set_method_sink(device,NULL,NULL);}stencil_reset();free(transform_vertices);transform_vertices=NULL;transform_capacity=0;free(program_vertices);free(flat_vertices);program_vertices=flat_vertices=NULL;program_capacity=flat_capacity=0;device=NULL;mem=NULL;backend=NULL;}
 bool xr_pb_faulted(void){return fault;}
 XrPbResult xr_pb_execute(uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words){uint32_t n=0;XrPbResult r=execute(lo,hi,get,put,budget,&n,false);if(words)*words=n;xr_telemetry_nv_walk(r,n);return r;}
