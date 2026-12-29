@@ -51,6 +51,17 @@ static void test_vsh_cache(void){
         }
     }
     code[4][3]&=~1u;CHECK(!xr_vsh_prepare(code,3));
+    /* Exercise single-lane dot rows independently of the GX2 recognizer. */
+    for(unsigned mac=5;mac<=7;mac+=2)for(unsigned row=0;row<4;row++){
+        code[3][1]=(mac<<21)|(1u<<13)|0x1b;
+        code[3][2]=(2u<<26)|(0x1bu<<17)|(3u<<11);
+        code[3][3]=(0x8000u>>row)|0x801;
+        const XrVshProgram *p=xr_vsh_prepare(code,3);
+        CHECK(p!=NULL);
+        if(!p)continue;
+        nv2a_vsh_run(code,3,c,0,in,&ref);xr_vsh_eval(p,c,in,&got);
+        CHECK(got.ok&&got.steps==1&&!memcmp(got.o,ref.o,sizeof got.o));
+    }
 }
 static void class_copy_test(XrMemory *mem,XrGuestPages *pages,const char *root){
     NV2AState *gpu=xr_nv2a_create(mem);CHECK(gpu!=NULL);if(!gpu)return;

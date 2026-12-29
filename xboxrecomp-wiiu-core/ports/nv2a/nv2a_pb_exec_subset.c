@@ -512,29 +512,41 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
             }
         }
         if(*accelerated){
-            /* Preserve the original homogeneous input until GX2 fetch.
-             * Fog uses pre-viewport Z, independent of the raster position. */
-            float *data=out.o[0];
-            memcpy(data,input[0],16);
-            float *dst=out.o[3];
-            if(matrix->color)memcpy(dst,input[3],16);
-            else {dst[0]=dst[1]=dst[2]=0;dst[3]=1;}
-            memset(out.o[4],0,16);out.o[4][3]=1;
-            memset(out.o[9],0,64);
-            if(matrix->uv)for(unsigned j=0;j<2;j++)out.o[9][j]=input[9][j]+matrix->uv_add[j];
-            out.o[5][0]=0;
-            if(interpolate_fog&&matrix->fog){
-                const float *z=matrix->rows[2];
-                float d0=data[0]*z[0]+data[1]*z[1]+data[2]*z[2]+data[3]*z[3];
-                out.o[5][0]=d0<matrix->fog_max?d0:matrix->fog_max;
+            /* Pack directly. No interpreter output file or secondary
+             * varyings need to be materialized for this shader family. */
+            uint32_t *dst=program_vertices+20*remap[i];
+            memcpy(dst,input[0],16);
+            memset(dst+4,0,64);
+            dst[7]=dst[19]=as_word(1.f);
+            if(matrix->color)for(unsigned j=0;j<4;j++){
+                float f=input[3][j];
+                dst[4+j]=as_word(f>0.f?(f<1.f?f:1.f):0.f);
             }
-            out.ok=1;
-        }else xr_vsh_eval(plan,v.c,input,&out);
+            if(matrix->uv)for(unsigned j=0;j<2;j++){
+                float f=input[9][j]+matrix->uv_add[j];
+                if(!isfinite(f))return false;
+                dst[8+j]=as_word(f);
+            }
+            if(interpolate_fog){
+                float fog=0;
+                if(matrix->fog){
+                    const float *z=matrix->rows[2],*a=input[0];
+                    float d0=a[0]*z[0]+a[1]*z[1]+a[2]*z[2]+a[3]*z[3];
+                    fog=d0<matrix->fog_max?d0:matrix->fog_max;
+                }
+                for(unsigned j=0;j<3;j++)dst[16+j]=as_word(((v.fog_color>>(8*j))&255)/255.f);
+                float f=nv2a_fog_factor(1,v.fog_mode,v.fog_param[0],v.fog_param[1],fog);
+                if(!isfinite(f))return false;
+                dst[19]=as_word(f);
+            }
+            continue;
+        }
+        xr_vsh_eval(plan,v.c,input,&out);
         float *p=out.o[NV2A_VSH_O_POS],*col=out.o[NV2A_VSH_O_D0],*uv=out.o[NV2A_VSH_O_T0];
         /* Keep signed reciprocal W for GX2 homogeneous clipping. One vertex
          * behind the eye must not invalidate the entire primitive stream. */
         if(!out.ok||!isfinite(p[3])){xr_telemetry_note("telemetry=nv2a_vsh_failure reason=position vertex=%u ok=%u w=%08x",i,out.ok,as_word(p[3]));return false;}
-        float data[20]={p[0],p[1],p[2],*accelerated?p[3]:(p[3]?1.f/p[3]:1.f),
+        float data[20]={p[0],p[1],p[2],p[3]?1.f/p[3]:1.f,
             fminf(1.f,fmaxf(0.f,col[0])),fminf(1.f,fmaxf(0.f,col[1])),
             fminf(1.f,fmaxf(0.f,col[2])),fminf(1.f,fmaxf(0.f,col[3])),uv[0],uv[1]};
         for(unsigned t=1;t<4;t++){data[8+t*2]=out.o[NV2A_VSH_O_T0+t][0];data[9+t*2]=out.o[NV2A_VSH_O_T0+t][1];}

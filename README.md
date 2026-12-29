@@ -1434,7 +1434,10 @@ remain live across draws. The decoded CPU evaluator shares the reference
 ALU implementation and preserves parallel MAC/ILU reads, R12/oPos,
 relative addressing and write masks. It is for read-only draw programs.
 The runtime contract compares all 112 MAC/ILU combinations at two sets
-of constants and checks invalidation when FINAL is removed.
+of constants and checks invalidation when FINAL is removed. Single-lane
+DP3 and DP4 operations with a direct constant row bypass general operand
+assembly. The contract compares each destination lane to the interpreter.
+Matrix submissions pack position and varyings directly into the draw stream.
 
 For compatible four-DP4 position programs with a viewport MUL/RCC and
 MAD, the presenter folds viewport scale, offset and render-target size

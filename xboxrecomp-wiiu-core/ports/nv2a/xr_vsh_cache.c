@@ -6,7 +6,7 @@
 typedef struct {uint8_t bank,reg,lane[4],neg,identity;} Operand;
 typedef struct {
     Operand src[3];
-    uint8_t mac,ilu,mr,ir,mm,im,output,om,unit,relative;
+    uint8_t mac,ilu,mr,ir,mm,im,output,om,unit,relative,dot,dst;
 } Op;
 struct XrVshProgram {
     unsigned length,start;
@@ -48,10 +48,23 @@ const XrVshProgram *xr_vsh_prepare(const uint32_t words[][4],unsigned start){
             a->reg=s.mux==NV2A_VSH_MUX_C?NV2A_VSH_CONST(w):s.mux==NV2A_VSH_MUX_V?NV2A_VSH_INPUT(w):s.reg;
             for(unsigned j=0;j<4;j++)a->lane[j]=NV2A_VSH_SWZ(s.swz,j);
         }
+        /* Common transform rows have an unmodified source, a constant
+         * row and a single destination component. */
+        Operand *a=op->src,*b=a+1;
+        unsigned mask=op->mm|op->om;
+        op->dot=0;
+        if((op->mac==MAC_DP4||op->mac==MAC_DP3)&&!op->ilu&&!op->relative&&
+           !op->unit&&mask&&!(mask&(mask-1))&&!(op->mm&&op->om)&&
+           a->identity&&!a->neg&&b->identity&&!b->neg&&
+           (a->bank==NV2A_VSH_MUX_V||(a->bank==NV2A_VSH_MUX_R&&a->reg<=12))&&
+           b->bank==NV2A_VSH_MUX_C&&b->reg<NV2A_VSH_CONSTANTS){
+            op->dot=op->mac==MAC_DP4?4:3;
+            op->dst=4*(op->mm?op->mr:12+op->output)+3-__builtin_ctz(mask);
+        }
     }
     return p;
 }
-static inline vec4 fetch(const Operand *a,float r[][4],float c[][4],const float v[][4],int rel){
+static inline __attribute__((always_inline)) vec4 fetch(const Operand *a,float r[][4],float c[][4],const float v[][4],int rel){
     const float *p=k_zero;
     if(a->bank==NV2A_VSH_MUX_R&&a->reg<=12)p=r[a->reg];
     else if(a->bank==NV2A_VSH_MUX_V)p=v[a->reg];
@@ -61,7 +74,10 @@ static inline vec4 fetch(const Operand *a,float r[][4],float c[][4],const float 
     }
     vec4 val;
     if(a->identity)memcpy(val.v,p,16);
-    else for(unsigned k=0;k<4;k++)val.v[k]=p[a->lane[k]];
+    else {
+        val.v[0]=p[a->lane[0]];val.v[1]=p[a->lane[1]];
+        val.v[2]=p[a->lane[2]];val.v[3]=p[a->lane[3]];
+    }
     if(a->neg)for(unsigned k=0;k<4;k++)val.v[k]=-val.v[k];
     return val;
 }
@@ -72,6 +88,15 @@ void xr_vsh_eval(const XrVshProgram *p,float c[][4],const float v[][4],Nv2aVshOu
     for(unsigned j=12;j<12+NV2A_VSH_O_COUNT;j++)r[j][3]=1;
     int address=0;
     for(const Op *op=p->ops;op<p->ops+p->length;op++){
+        if(op->dot){
+            const Operand *src=op->src;
+            const float *x=src->bank==NV2A_VSH_MUX_V?v[src->reg]:r[src->reg];
+            const float *y=c[src[1].reg];
+            float d=x[0]*y[0]+x[1]*y[1]+x[2]*y[2];
+            if(op->dot==4)d+=x[3]*y[3];
+            r[op->dst>>2][op->dst&3]=d;
+            continue;
+        }
         int rel=op->relative?address:0,wm=0,wi=0;
         unsigned mac=op->mac;
         vec4 a={{0}},b={{0}},d={{0}},m,l;
