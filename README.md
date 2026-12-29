@@ -1145,3 +1145,18 @@ persistence is inferred. The connected test now draws a partial quad into
 RGB565 and samples it in the subsequent four-stage pass.
 Regression 97 (Cemu 2.6): 8187/8187 checks, 11/11 suites, zero unexpected
 Cemu errors; the partial-overwrite connected test passes.
+
+Game run 97 (201.686 s): 469 presented frames, 9904 presented draws,
+3,147,335 accepted NV2A methods, 1047 accepted PBs, zero NV2A/PB rejects,
+zero unimplemented instructions and no MMIO/memory faults. The prior GX2
+0x5254 guard is no longer the blocker, but the live data now reaches a
+texture dependency rejection (reason 5, format 0x12, 640x480, offsets
+0x028c0000 and 0x029ec000). GX2 dropped 33 frames; four_submitted,
+four_presented, offscreen_passes and offscreen_samples are still zero in
+this particular live run. These counters are nonzero in the synthetic
+connected contract. The source must be associated with its real color
+surface across the frame, not loaded from stale RAM. No CAR1.bgv open was
+observed during this automated run. The last VFS call succeeded on
+D:\tracks\US\C3_V1\E_djrace.xwb, 179 VFS calls and 41 unique D: paths.
+No unexpected Cemu GPU or access-violation errors; framebuffer readback
+was unavailable (readable=0). Do not interpret this as visual certification.
