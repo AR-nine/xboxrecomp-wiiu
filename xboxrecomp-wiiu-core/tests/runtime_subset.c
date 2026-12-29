@@ -552,6 +552,18 @@ int main(void){WHBProcInit();if(!WHBMountSdCard()){WHBProcShutdown();return 2;}
         CHECK(xr_guest_store(&mem,0xfd003200,4,1)&&xr_guest_store(&mem,0xfd003204,4,0x100)&&xr_guest_store(&mem,0xfd003220,4,1)&&xr_guest_store(&mem,0xfd003250,4,1));
         CHECK(xr_guest_store(&mem,alias+0x800040,4,16)&&xr_guest_load(&mem,alias+0x800044,4,&v)&&v==16&&!xr_pb_faulted());
         CHECK(xr_guest_load(&mem,0xfd003244,4,&v)&&v==16);
+        /* Large valid object submission: 65536 padding words followed by a
+         * real Kelvin method. The old 65536-word DMA limit rejected it. */
+        uint32_t big=0;
+        CHECK(xr_pages_alloc(pages,0,0x80000,4096,true,&big,NULL));
+        uint32_t big_phys=big&0x0fffffffu;
+        uint8_t *pad=calloc(1,0x40000);CHECK(pad!=NULL);
+        if(pad){CHECK(xr_memory_write(&mem,big_phys,pad,0x40000));free(pad);}
+        CHECK(xr_guest_store(&mem,big_phys+0x40000,4,(1u<<18)|0x200)&&xr_guest_store(&mem,big_phys+0x40004,4,320u<<16));
+        CHECK(xr_guest_store(&mem,0xfd700104,4,0x7ffff)&&xr_guest_store(&mem,0xfd700108,4,big_phys)&&xr_guest_store(&mem,0xfd003244,4,0));
+        CHECK(xr_guest_store(&mem,0xfd800040,4,0x40008)&&xr_guest_load(&mem,0xfd800044,4,&v)&&v==0x40008&&!xr_pb_faulted());
+        uint32_t method_value=0;CHECK(xr_pb_method_state(0,0x200,&method_value)&&method_value==(320u<<16));
+        CHECK(xr_guest_store(&mem,0xfd700104,4,0xff)&&xr_guest_store(&mem,0xfd700108,4,0x4000)&&xr_guest_store(&mem,0xfd003244,4,16)&&xr_pages_free(pages,big,true));
         CHECK(xr_guest_store(&mem,0xfd800040,4,0x104)&&xr_guest_load(&mem,0xfd800044,4,&v)&&v==16);
         CHECK(xr_guest_load(&mem,0xfd003228,4,&v)&&(v&0xe0000000));
         CHECK(xr_guest_load(&mem,0xfd002100,4,&v)&&(v&0x1000));

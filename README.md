@@ -925,3 +925,16 @@ It is not consumed by explicit UV/color draws or vertex programs; fixed-function
 lighting and automatic texture-coordinate modes still use their existing
 unsupported-state checks. Exercise three nonzero components prior to a GX2
 strip draw. Cemu regression 85: 8119/8119, 11/11 suites, zero unexpected errors.
+
+### Bounded large DMA submissions
+
+Game iteration 85 advanced beyond the eye-vector setup without NV097 method
+rejections, but the DMA walker returned LIMIT after 65,536 words and poisoned
+the executor; later kicks could not resume it. Derive the synchronous walk
+budget from the validated DMA aperture (four visits per word, minimum 65,536,
+maximum 4,194,304). This is still a bounded walk, not unbounded retry or
+replay of partially executed methods. Log the exact aperture, GET, PUT and
+budget on LIMIT; malformed commands and sink failures remain fatal. A contract
+submits 65,536 count-zero headers followed by a real method and checks GET and
+method state. The existing cyclic-walk limit test remains. Cemu regression
+86: 8127/8127, 11/11 suites, zero unexpected errors.
