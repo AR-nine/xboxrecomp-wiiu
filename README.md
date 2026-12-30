@@ -1445,8 +1445,9 @@ checks the complete dense 80-byte program output layout before skipping
 sparse vertex lookup. Generic arrays retain the attribute decoder.
 
 For compatible four-DP4 position programs with a viewport MUL/RCC and
-MAD, the presenter folds viewport scale, offset and render-target size
-into a per-draw homogeneous matrix. GX2 performs position transformation.
+MAD, the adapter folds viewport scale, offset and render-target size
+into four homogeneous rows on the CPU. The adapter evaluates the rows
+before upload. GX2 receives clip XYZW and performs the perspective divide.
 The basic matrix path prepares color and UV offsets on the CPU.
 See below for the additional lighting and fog variants.
 A second supported family computes planar UV1 from position Z and X
@@ -1457,7 +1458,7 @@ so exceptional W values and rounding can differ from software RCC.
 The cumulative matrix_draws and matrix_vertices fields in runtime_progress
 count successful matrix submissions in presented frames.
 
-The basic pair comes from scene.gsh. The seven-attribute matrix pair uses
+The original matrix pairs are retained for compatibility checks. The extended pair uses
 kelvin_matrix.vert and kelvin_diffuse.frag compiled with CafeGLSL v0.2.0.
 The draw selects the existing pixel shader for the active combiner.
 Run wiiu-hal/shaders/embed_matrix.py after changing either GSH binary.
@@ -1534,3 +1535,20 @@ improved over baseline. Texture preparation and guest time rose and FPS
 regressed. Automated input does not guarantee identical scenes. Run 160
 also logged two frames of material probes. The contract runs passed
 8,771 and 8,786 checks respectively across all 11 suites.
+
+### Homogeneous position contract
+
+The lighting shader passes aPosition directly to gl_Position. The adapter
+computes the same position for basic, fog, specular and cube programs.
+The original object coordinates for lighting use UV3, secondary alpha and
+one lane unused by the selected lighting equation. Fog-only shaders receive
+the pre-viewport depth separately. The contract compares the four uploaded
+coordinate components with nv2a_vsh_run for an asymmetric viewport and
+positive and negative W. It checks the vertex shader input, without relying
+on framebuffer readback. Cemu 2.6 passed 8,797 checks in 11 suites.
+
+Frame telemetry splits nv2a_vertex_us into vsh_interp_us (software shader
+execution), vtx_unpack_us (program input decoding, index reuse and output
+assembly) and vtx_submit_us (remaining END work including clip conversion,
+ordinary geometry and HAL queue preparation). Texture snapshots are
+excluded. Each counter is averaged over the same presented frames.

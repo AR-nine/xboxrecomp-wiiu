@@ -24,7 +24,7 @@ static _Atomic uint32_t nv_pending;
 /* No timer or lock per guest instruction. Split a DMA walk at each flip,
  * including multiple flips within one walk. Keep the first partial frame
  * out of the averages. */
-static struct {uint64_t flip,start,busy,state,vertex;} producer;
+static struct {uint64_t flip,start,busy,state,vertex,batch,interp;} producer;
 static XrFrameProfile interval;
 static uint64_t audio_ticks;
 
@@ -41,7 +41,12 @@ void xr_profile_method(unsigned vertex,uint64_t ticks){
     if(vertex)producer.vertex+=ticks;
     else producer.state+=ticks;
 }
-void xr_profile_flip(uint64_t *guest,uint64_t *dma,uint64_t phases[3]){
+void xr_profile_batch(uint64_t total,uint64_t interp){
+    if(!producer.start)return;
+    producer.batch+=total;
+    producer.interp+=interp;
+}
+void xr_profile_flip(uint64_t *guest,uint64_t *dma,uint64_t phases[5]){
     if(!producer.start)return;
     uint64_t now=OSGetSystemTime();
     uint64_t elapsed=now-producer.flip;
@@ -52,13 +57,16 @@ void xr_profile_flip(uint64_t *guest,uint64_t *dma,uint64_t phases[3]){
     }
     phases[0]=producer.state;
     phases[1]=producer.vertex;
+    phases[3]=producer.batch;
+    phases[4]=producer.interp;
+    producer.batch=producer.interp=0;
     producer.state=producer.vertex=0;
     producer.start=producer.flip=now;
     producer.busy=0;
 }
 void xr_profile_audio(uint64_t ticks){audio_ticks+=ticks;}
 void xr_profile_present(uint64_t guest,uint64_t dma,uint64_t decode,
-                        uint64_t submit,uint64_t bind,const uint64_t phases[3]){
+                        uint64_t submit,uint64_t bind,const uint64_t phases[5]){
     uint64_t audio=audio_ticks;
     audio_ticks=0;
     if(!guest&&!dma)return;
@@ -78,6 +86,11 @@ void xr_profile_present(uint64_t guest,uint64_t dma,uint64_t decode,
     interval.state+=state;
     interval.wait+=wait;
     interval.vertex+=vertex;
+    uint64_t batch=phases[3]<vertex?phases[3]:vertex;
+    uint64_t interp=phases[4]<batch?phases[4]:batch;
+    interval.interp+=interp;
+    interval.unpack+=batch-interp;
+    interval.submit+=vertex-batch;
     interval.parse+=rest-state;
     interval.tex+=decode+bind;
     interval.decode+=decode;
@@ -95,6 +108,8 @@ XrFrameProfile xr_profile_interval(void){
         .guest=average_us(t.guest,t.frames),.nv2a=average_us(t.nv2a,t.frames),
         .tex=average_us(t.tex,t.frames),.gx2=average_us(t.gx2,t.frames),
         .apu=average_us(t.apu,t.frames),.frames=t.frames,
+        .interp=average_us(t.interp,t.frames),.unpack=average_us(t.unpack,t.frames),
+        .submit=average_us(t.submit,t.frames),
         .parse=average_us(t.parse,t.frames),.vertex=average_us(t.vertex,t.frames),
         .state=average_us(t.state,t.frames),.wait=average_us(t.wait,t.frames),
         .decode=average_us(t.decode,t.frames),.bind=average_us(t.bind,t.frames)};

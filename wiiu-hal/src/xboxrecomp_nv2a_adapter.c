@@ -8,6 +8,7 @@
 extern int nv2a_pb_dither_enabled(void);
 extern uint64_t nv2a_pb_ram_epoch(void) __attribute__((weak));
 #include "hal/kelvin_texel.h"
+#include "hal/kelvin_clip.h"
 #include "nv2a_wiiu_vertex.h"
 #include <coreinit/mutex.h>
 #include <coreinit/thread.h>
@@ -22,7 +23,7 @@ enum { BUDGET=48*1024*1024, MAX_COMMANDS=4096, MAX_PENDING=96, QUEUE_BUDGET=128*
 typedef enum { COLOR, DEPTH, DRAW } Kind;
 typedef struct Cmd {struct Cmd *next,*tex_next,*surface_next;uint64_t validated_epoch,tex_epoch;bool matrix,lighting,projected;float mvp[16],effects[12][4];Kind kind;uint32_t surface,target_w,target_h,target_pitch,target_format,target_zeta;struct Cmd *rt_owner,*rt_source,*extra[6];unsigned four;float factors[19][4];uint8_t *rt_initial;bool rt_needed,rt_seed;float rgba[4],depth;HalNvDrawState state;uint8_t *vertices,*indices,*tex;size_t arena_v,arena_i;uint32_t vc,ic,texture_offset,texture_guest_format,texture_fail;HalTexMipLevel mip;unsigned mip_count;size_t texture_bytes;uint32_t mip_filter,mip_control;bool filtered,guest_draw,yuv,shared_tex,force_alpha;GX2TexBorderType border;GX2TexClampMode clamp_u,clamp_v;} Cmd;
 typedef struct {Cmd *head,*tail;size_t bytes;unsigned count;bool bad,video;uint32_t surface;
-    uint64_t guest_ticks,dma_ticks,decode_ticks,phases[3];
+    uint64_t guest_ticks,dma_ticks,decode_ticks,phases[5];
 } Frame;
 /* The standalone adapter contract does not require a core telemetry sink. */
 extern void xr_profile_flip(uint64_t *,uint64_t *,uint64_t *) __attribute__((weak));
@@ -543,21 +544,13 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
         c->rt_owner=c;c->target_w=g->clip_w;c->target_h=g->clip_h;bytes+=n;
     }
     if(rows){
-        /* Convert surface pixels back to homogeneous GX2 clip space.
-         * Column-major storage for GLSL mat4. Translation multiplies W. */
         c->matrix=true;
         if(effects){
             if(!four||!lighting_ready)goto fail;
             c->lighting=true;
             memcpy(c->effects,effects,sizeof c->effects);
         }
-        for(unsigned k=0;k<4;k++){
-            float w=rows[3][k];
-            c->mvp[4*k]=(2.f/c->target_w)*(scale[0]*rows[0][k]+offset[0]*w)-w;
-            c->mvp[4*k+1]=w-(2.f/c->target_h)*(scale[1]*rows[1][k]+offset[1]*w);
-            c->mvp[4*k+2]=(scale[2]*rows[2][k]+offset[2]*w)/nv2a_zmax(g->format);
-            c->mvp[4*k+3]=w;
-        }
+        hal_kelvin_clip_rows(c->mvp,rows,scale,offset,c->target_w,c->target_h,nv2a_zmax(g->format));
     }
     bytes+=mark_primary(c);
     if((four||morton_target(c))&&c->rt_owner&&c->target_w<a.cfg.width)c->rt_owner->rt_needed=true;
@@ -602,7 +595,7 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
             uv[0]/=g->tex.width;uv[1]/=g->tex.height;
         }
         float q[20]={(2*p[0]/c->target_w-1)*w,(1-2*p[1]/c->target_h)*w,z*w,w,uv[0],uv[1],col[0],col[1],col[2],col[3]};
-        if(rows)memcpy(q,p,16);
+        if(rows)hal_kelvin_clip(q,c->mvp,p);
         if(four){
             q[4]=uv[0];q[5]=uv[1]; /* stage zero normalized above */
             for(unsigned t=1;t<units;t++){
@@ -626,6 +619,13 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
         if(effects&&effects[11][0]>0.f){
             if(!packed){free(seen);goto fail;}
             memcpy(q+10,src+10,16);
+            /* Lit variants never sample UV3. Fog overwrites secondary
+             * alpha. Reflection replaces primary RGB, directional uses
+             * only normal.xyz. Preserve object xyzw in these spare lanes. */
+            q[14]=p[0];q[15]=p[1];q[19]=p[2];
+            q[effects[11][0]==1.f?6:13]=p[3];
+        }else if(effects){
+            q[14]=hal_kelvin_dp4(effects[9],p);
         }
         for(unsigned k=0;k<stride/4;k++){if(!isfinite(q[k])){free(seen);goto fail;}putf(c->vertices+(size_t)j*stride+k*4,q[k]);}
     }free(seen);
@@ -1239,10 +1239,10 @@ static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIM
             ok=hal_nv2a_draw(&mesh,&projected_group,&c->state,m);
             if(ok)p->projected_draws++;
         }else if(ok&&c->matrix){
-            WHBGfxShaderGroup variant=c->lighting?lighting_group:matrix_groups[c->four!=0];
+            WHBGfxShaderGroup variant=c->lighting?lighting_group:(c->four?a.four_shader[c->four-1]:*a.cfg.shader);
             if(c->lighting)c->state.lighting=&c->effects[0][0];
             if(c->four)variant.pixelShader=a.four_shader[c->four-1].pixelShader;
-            ok=hal_nv2a_draw(&mesh,&variant,&c->state,c->mvp);
+            ok=hal_nv2a_draw(&mesh,&variant,&c->state,m);
             if(ok){p->matrix_draws++;p->matrix_vertices+=c->vc;
                 if(c->lighting&&c->effects[11][0]>0)p->lit_vertices+=c->vc;
                 if(c->lighting&&c->effects[11][3]>=0)p->fog_vertices+=c->vc;

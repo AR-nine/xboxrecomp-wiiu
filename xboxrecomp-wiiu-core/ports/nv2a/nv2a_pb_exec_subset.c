@@ -513,6 +513,7 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
     const bool compact=!flat;
     /* A single PROJECT2D stage owns the otherwise unused T1 pair.
      * Export oT0.zw only for a program that actually supplies Q. */
+    uint64_t batch_start=OSGetSystemTime(),interp_ticks=0;
     bool projective=false;
     float input[16][4];
     memcpy(input,v.inl,sizeof input);
@@ -578,7 +579,9 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
             }
             continue;
         }
+        uint64_t eval_start=OSGetSystemTime();
         xr_vsh_eval(plan,v.c,input,&out);
+        interp_ticks+=OSGetSystemTime()-eval_start;
         float *p=out.o[NV2A_VSH_O_POS],*col=out.o[NV2A_VSH_O_D0],*uv=out.o[NV2A_VSH_O_T0];
         /* Keep signed reciprocal W for GX2 homogeneous clipping. One vertex
          * behind the eye must not invalidate the entire primitive stream. */
@@ -655,6 +658,7 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
     attrs[0]=(VertexAttr){0,2,4,80};attrs[3]=(VertexAttr){16,2,4,80};
     attrs[4]=(VertexAttr){64,2,4,80};
     for(unsigned t=0;t<4;t++)attrs[9+t]=(VertexAttr){32+8*t,2,2,80};
+    xr_profile_batch(OSGetSystemTime()-batch_start,interp_ticks);
     if(projective)attrs[9].size=4;
     if(compact)memcpy(g.idx,remap,d->idx_count*sizeof *remap);
     else for(unsigned i=0;i<d->idx_count;i++)g.idx[i]=(uint16_t)i;

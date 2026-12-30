@@ -30,6 +30,14 @@ typedef struct {XrDeviceCond cond;OSMutex mutex;OSEvent ready;bool result;} Cond
 static int cond_job(void *arg){CondJob *j=arg;uint32_t ms=500;OSLockMutex(&j->mutex);OSSignalEvent(&j->ready);j->result=xr_device_cond_wait(&j->cond,&j->mutex,&ms);OSUnlockMutex(&j->mutex);return 0;}
 /* Standalone synthetic setup stream, no title data or code. */
 #include "xr_vsh_cache.h"
+#include <math.h>
+#if __has_include("../../wiiu-hal/include/hal/kelvin_clip.h")
+#include "../../wiiu-hal/include/hal/kelvin_clip.h"
+#elif __has_include("../../wiiu-hal-lab/include/hal/kelvin_clip.h")
+#include "../../wiiu-hal-lab/include/hal/kelvin_clip.h"
+#else
+#include "hal/kelvin_clip.h"
+#endif
 /* Synthetic Kelvin instruction builder. An operand carries its bank,
  * register and (optionally negated) lane selection. V and C indices
  * occupy shared fields across the three operands. */
@@ -88,6 +96,27 @@ static void test_directional_vsh(void){
     CHECK(!memcmp(matrix.effects[7],c[23],sizeof c[23]));
     CHECK(!memcmp(matrix.effects[8],c[25],sizeof c[25]));
     CHECK(!memcmp(matrix.effects[3],c[24],sizeof c[24]));
+    /* Compare the actual GX2 position attribute with the reference VSH
+     * after its viewport instructions, including negative homogeneous W. */
+    {
+        float in[16][4]={{.25f,-.75f,2.f,1.f},[2]={0,1,0,1}};
+        float rows[16],clip[4];
+        c[32][1]=.3f;c[33][3]=.125f;c[34][2]=.25f;
+        c[35][2]=.5f;c[41][2]=8388607.f;c[42][2]=8192.f;
+        c[42][0]=317.f;c[42][1]=241.f;
+        CHECK(xr_vsh_lower(plan,c,&matrix));
+        hal_kelvin_clip_rows(rows,matrix.rows,matrix.scale,matrix.offset,640,480,16777215.f);
+        for(unsigned i=0;i<2;i++){
+            Nv2aVshOut ref;
+            in[0][2]=i?-6.f:2.f;
+            nv2a_vsh_run(code,0,c,0,in,&ref);
+            float *p=ref.o[0],w=p[3];
+            float expected[4]={(p[0]/320.f-1.f)*w,(1.f-p[1]/240.f)*w,p[2]*w/16777215.f,w};
+            hal_kelvin_clip(clip,rows,in[0]);
+            CHECK(ref.ok);
+            for(unsigned j=0;j<4;j++)CHECK(fabsf(clip[j]-expected[j])<1e-5f);
+        }
+    }
     /* The same shape with a different reflection source must fall back. */
     test_vsh_op(code[11],dp3,0,TR(4,xyzw),TR(7,xyzw),none,9,4,0,0,0,0);
     plan=xr_vsh_prepare(code,0);
