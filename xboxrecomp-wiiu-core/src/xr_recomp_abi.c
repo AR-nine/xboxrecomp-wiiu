@@ -13,6 +13,7 @@
 #include <setjmp.h>
 #include <coreinit/event.h>
 #include <coreinit/mutex.h>
+#include <coreinit/fastmutex.h>
 
 ptrdiff_t g_xbox_mem_offset;
 uint32_t g_xbox_code_lo,g_xbox_code_hi;
@@ -20,15 +21,18 @@ volatile uint32_t g_icall_trace[ICALL_TRACE_SIZE];
 volatile uint32_t g_icall_trace_idx;
 volatile uint64_t g_icall_count;
 static XrMemory *image_owner;
-static uint32_t trace_gate;
+/* Use the CafeOS scheduler on contention. A one-microsecond retry loop
+ * could repeatedly wake the observer ahead of the guest holding the gate. */
+static OSFastMutex trace_gate;
+__attribute__((constructor)) static void trace_init(void){
+    OSFastMutex_Init(&trace_gate,"xr_icall_trace");
+}
 /* A bounded number of unique diagnostic addresses per image avoids flooding
  * the console. These helpers never change the guest stack or registers. */
 static uint32_t logged[2][32];
 static unsigned logged_count[2];
-static void trace_lock(void){
-    for(;;){uint32_t expected=0;if(__atomic_compare_exchange_n(&trace_gate,&expected,1,false,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED))return;xr_sleep_ns(1000);}
-}
-static void trace_unlock(void){__atomic_store_n(&trace_gate,0,__ATOMIC_RELEASE);}
+static void trace_lock(void){OSFastMutex_Lock(&trace_gate);}
+static void trace_unlock(void){OSFastMutex_Unlock(&trace_gate);}
 static void trace_reset(void){
     trace_lock();g_icall_count=0;g_icall_trace_idx=0;
     for(unsigned i=0;i<ICALL_TRACE_SIZE;i++)g_icall_trace[i]=0;
@@ -49,11 +53,17 @@ static void trace_record(uint32_t va,XrGuestThread *t,uint32_t host_sp){
     g_icall_trace[i&(ICALL_TRACE_SIZE-1)]=va;g_icall_trace_idx=i+1;
     g_icall_count=g_icall_count+1;trace_unlock();xr_telemetry_icall(va,t->frame.esp,t->kthread,host_sp);
 }
+static void trace_copy_locked(XrIcallTrace *out){
+    out->count=g_icall_count;out->index=g_icall_trace_idx;
+    for(unsigned i=0;i<ICALL_TRACE_SIZE;i++)out->targets[i]=g_icall_trace[i];
+}
 void xr_recomp_trace_snapshot(XrIcallTrace *out){
     if(!out)return;
-    trace_lock();out->count=g_icall_count;out->index=g_icall_trace_idx;
-    for(unsigned i=0;i<ICALL_TRACE_SIZE;i++)out->targets[i]=g_icall_trace[i];
-    trace_unlock();
+    trace_lock();trace_copy_locked(out);trace_unlock();
+}
+bool xr_recomp_trace_try_snapshot(XrIcallTrace *out){
+    if(!out||!OSFastMutex_TryLock(&trace_gate))return false;
+    trace_copy_locked(out);trace_unlock();return true;
 }
 static void trace_log(unsigned kind,uint32_t va){
     bool emit=false;trace_lock();unsigned n=logged_count[kind];

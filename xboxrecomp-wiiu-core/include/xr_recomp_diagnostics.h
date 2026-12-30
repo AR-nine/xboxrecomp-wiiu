@@ -24,6 +24,8 @@ void xr_recomp_clear_image(XrMemory *mem);
 /* Synchronized snapshot for readers (including the 64-bit count on PPC). */
 typedef struct {uint64_t count;uint32_t index,targets[ICALL_TRACE_SIZE];} XrIcallTrace;
 void xr_recomp_trace_snapshot(XrIcallTrace *out);
+/* Periodic observers must not delay scanout. On contention leave out untouched. */
+bool xr_recomp_trace_try_snapshot(XrIcallTrace *out);
 #ifdef __cplusplus
 }
 #endif

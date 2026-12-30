@@ -245,6 +245,7 @@ static char record[10240],escaped[2][4096];
 static void vline(const char *fmt,va_list args){
     va_list copy;
     va_copy(copy,args);
+    xr_lan_io("format");
     int n=vsnprintf(record,sizeof record,fmt,copy);
     va_end(copy);
     if(n>=0&&(size_t)n<sizeof record){
@@ -518,8 +519,15 @@ void xr_telemetry_spin_wait(uint32_t va){
 void xr_telemetry_heartbeat(uint64_t pcm,unsigned frames,unsigned presented,bool done,bool final){
     if(!xr_telemetry_active())return;
     uint64_t now=xr_monotonic_ns();if(!final&&now-s.last_beat<UINT64_C(1000000000))return;
-    XrIcallTrace trace;xr_recomp_trace_snapshot(&trace);
-    OSLockMutex(&lock);s.last_beat=now;
+    XrIcallTrace trace;
+    xr_lan_frame(presented,"trace_snapshot");
+    if(final)xr_recomp_trace_snapshot(&trace);
+    else if(!xr_recomp_trace_try_snapshot(&trace))return;
+    xr_lan_frame(presented,"heartbeat_lock");
+    if(final)OSLockMutex(&lock);
+    else if(!OSTryLockMutex(&lock))return;
+    xr_lan_frame(presented,"heartbeat_record");
+    s.last_beat=now;
     s.nv_ok+=atomic_exchange_explicit(&nv_pending,0,memory_order_relaxed);
     uint32_t last=trace.count?trace.targets[(trace.index-1)&(ICALL_TRACE_SIZE-1)]:0;
     line("telemetry=%s elapsed_ms=%" PRIu64 " guest_done=%u frames=%u presented=%u g_icall_count=%" PRIu64 " icall_last=%08" PRIx32 " guest_last_va=%08" PRIx32

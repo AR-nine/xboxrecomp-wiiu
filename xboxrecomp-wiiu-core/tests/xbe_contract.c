@@ -118,6 +118,10 @@ static void good(const char *path,XrMemory *mem,const char *root,bool debug){
             for(unsigned i=0;i<20;i++){PUSH32(g_esp,0x1234);RECOMP_ICALL(0x11004);}
             xr_recomp_trace_snapshot(&trace);
             CHECK(trace.count==25&&trace.index==25&&g_icall_count==25&&g_icall_trace_idx==25);
+            XrIcallTrace sample={0};
+            CHECK(!xr_recomp_trace_try_snapshot(NULL));
+            CHECK(xr_recomp_trace_try_snapshot(&sample)&&sample.count==trace.count&&sample.index==trace.index&&
+                  !memcmp(sample.targets,trace.targets,sizeof trace.targets));
             for(unsigned i=0;i<ICALL_TRACE_SIZE;i++)CHECK(trace.targets[i]==0x11004&&g_icall_trace[i]==0x11004);
             CHECK(g_esp==sp);
             dispatch_contract(mem,&imports,&img.initial_thread);
