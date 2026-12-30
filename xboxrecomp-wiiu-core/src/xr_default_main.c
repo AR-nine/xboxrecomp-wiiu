@@ -1,5 +1,6 @@
 #include "xr_default_main.h"
 #include "xr_boot.h"
+#include "xr_lan.h"
 #include <whb/log.h>
 #include <coreinit/debug.h>
 #include "xr_kernel_data.h"
@@ -128,6 +129,7 @@ int main(int argc,char **argv){
     if(!xr_telemetry_begin(log)){
         fputs("telemetry=boot stage=telemetry.failed\n",log);fflush(log);goto cleanup;
     }
+    if(join_path(path,sizeof path,root,"debug-ip.txt"))xr_telemetry_lan(path);
     xr_boot_stage("telemetry.ready");
     heap_snapshot(log,"before_ram");
     note(log,"sd=1 app=%s",root);
@@ -226,6 +228,7 @@ int main(int argc,char **argv){
     unsigned startup_polls=0;
     xr_boot_stage("frame_loop.begin");
     for(;;){
+        xr_lan_frame(presented,"tick");
         xr_kernel_data_update_clock(&memory);
         bool ticked=xr_nv2a_try_tick(gpu);
         if(first_tick_after_present){
@@ -236,6 +239,7 @@ int main(int argc,char **argv){
          * Track progress even when no third presentation is queued. */
         unsigned poll=presented==2&&startup_polls<64?++startup_polls:0;
         if(poll==1)xr_boot_scanout("next_tick",presented,ticked);
+        xr_lan_frame(presented,"input");
         xr_ohci_tick(ohci);
         bool running=WHBProcIsRunning()!=0;
         if(!running||xr_nt_shutdown_pending(nt)){atomic_store_explicit(&stop_requested,true,memory_order_release);}
@@ -248,6 +252,7 @@ int main(int argc,char **argv){
             if(p->input)p->input(&snapshot,plan,touch,p->context);
             if(!audio_worker)audio_tick(&audio);
             xr_profile_audio(atomic_exchange_explicit(&audio.ticks,0,memory_order_relaxed));
+            xr_lan_frame(presented,"present");
             if(hal_xr_nv2a_present(plan,p->draw_extra,p->overlay,p->context)){
                 if(++presented==1){
                     xr_boot_stage("guest_frame.presented");
@@ -266,6 +271,7 @@ int main(int argc,char **argv){
             frames++;
         }
         bool done=atomic_load_explicit(&guest_done,memory_order_acquire);
+        xr_lan_frame(presented,"heartbeat");
         uint64_t now=xr_monotonic_ns();if(now>=next_beat){XrApuClock clock;if(xr_apu_clock(apu,&clock))xr_telemetry_note("telemetry=apu_clock vp_frames=%llu gp_periods=%llu ep_periods=%llu gp_reset=%08x ep_reset=%08x gp_commands=%llu ssl_packets=%u ssl_starvations=%u ssl_paced_periods=%u ssl_guarded_banks=%u ssl_burst_periods=%u",(unsigned long long)clock.vp_frames,(unsigned long long)clock.gp_periods,(unsigned long long)clock.ep_periods,clock.gp_reset,clock.ep_reset,(unsigned long long)clock.gp_commands,clock.ssl_packets,clock.ssl_starvations,clock.ssl_paced_periods,clock.ssl_guarded_banks,clock.ssl_burst_periods);HalXrNvStats rs=hal_xr_nv2a_stats();extern uint32_t xr_nt_cs_yields(XrNt *);
             HalAudioAxStats audio_stats=hal_audio_ax_stats();
             xr_telemetry_note("telemetry=ax_output callbacks=%u delivered=%llu nonzero=%llu queued=%d underruns=%u",

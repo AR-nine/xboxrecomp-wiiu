@@ -1,5 +1,5 @@
 add_library(xboxrecomp_wiiu_core STATIC src/xr_cafe_platform.c src/xr_ohci.c src/xr_nvnet.c src/xr_apu_mmio.c src/xr_ac97.c src/xr_kernel_data.c src/xr_mmio_upstream.c src/xr_nt.c src/xr_io.c src/xr_nt_guest.c src/xr_guest_pages.c src/xr_imports.c src/xr_crypto.c src/xr_rtl.c ports/nv2a/nv2a_core.c src/xr_nv2a_walk.c src/xr_apu_port.c src/xr_device_sync.c "${XBOXRECOMP_DIR}/src/apu/apu_speakers.c" "${XBOXRECOMP_DIR}/src/apu/apu_limit.c")
-target_sources(xboxrecomp_wiiu_core PRIVATE ports/nv2a/nv2a_pb_exec_subset.c ports/nv2a/xr_vsh_cache.c src/xr_icall.c src/xr_xbe_loader.c src/xr_recomp_abi.c src/xr_telemetry.c)
+target_sources(xboxrecomp_wiiu_core PRIVATE ports/nv2a/nv2a_pb_exec_subset.c ports/nv2a/xr_vsh_cache.c src/xr_icall.c src/xr_xbe_loader.c src/xr_recomp_abi.c src/xr_telemetry.c src/xr_lan.c)
 target_include_directories(xboxrecomp_wiiu_core PRIVATE "${XBOXRECOMP_DIR}/src/apu" "${XBOXRECOMP_DIR}/src/kernel")
 set_source_files_properties(ports/nv2a/nv2a_core.c PROPERTIES COMPILE_OPTIONS "-fwrapv;-fno-strict-aliasing;-Wno-unused-parameter")
 target_include_directories(xboxrecomp_wiiu_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")

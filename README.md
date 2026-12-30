@@ -583,6 +583,25 @@ directory, SD write access and free space first.
   `kernel_return ordinal=255 dispatched=1 eax=00000000` confirm completion.
   These records can appear on either side of the initial display swap.
 
+### Optional Wii U LAN diagnostics
+
+On a trusted private LAN, run `python tools/xr_lan.py 192.168.1.20`
+on the PC, replacing the example with its current LAN IPv4 address.
+Place that address alone in a plain ASCII `debug-ip.txt` beside the WUHB
+in the app's SD directory. Remove the file to disable the sender.
+Only RFC 1918 addresses and 127.0.0.1 for local Cemu testing are accepted.
+Allow inbound UDP 44052 from the console on the private network if needed.
+
+The console sends unencrypted diagnostic records including guest addresses
+and file paths. It accepts no commands. A separate worker drains a bounded
+queue and sends `lan_alive` once a second with the latest frame, main-loop
+phase and guest address. A stationary frame count with continuing pulses
+means the network worker is alive. Missing pulses can also mean packet loss
+or network failure. Compare the receiver's sequence gaps and sender counters
+with the SD log, which also covers startup before network logging begins.
+The receiver appends to `xr-lan.log` and locks onto the first sender until
+Ctrl+C. Use `--output PATH` or `--seconds N` to change capture settings.
+
 The raw `\Device\Harddisk0\partition0` device shares one SD file descriptor
 across compatible concurrent opens to avoid CafeOS EBUSY. Each independent
 open keeps its own position and access rights. Seek and transfer are

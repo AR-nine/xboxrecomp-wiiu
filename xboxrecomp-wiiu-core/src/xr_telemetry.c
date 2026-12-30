@@ -1,5 +1,6 @@
 #include "xr_telemetry.h"
 #include "xr_boot.h"
+#include "xr_lan.h"
 #include <unistd.h>
 #include <errno.h>
 #include <coreinit/debug.h>
@@ -225,7 +226,9 @@ bool xr_telemetry_begin(FILE *log){
     s.last_sync=s.start;s.sd_log=atomic_load(&boot_active);
     atomic_store_explicit(&enabled,true,memory_order_release);return true;
 }
+void xr_telemetry_lan(const char *path){xr_lan_start(path,&last_guest_va);}
 void xr_telemetry_end(void){
+    xr_lan_stop();
     if(!xr_telemetry_active())return;
     atomic_store(&boot_active,false);
     atomic_store(&boot_allocations,false);
@@ -242,6 +245,7 @@ static void vline(const char *fmt,va_list args){
     va_end(copy);
     if(n>=0&&(size_t)n<sizeof record){
         record[n]='\n';
+        xr_lan_record(record,(size_t)n+1);
         fwrite(record,1,(size_t)n+1,s.log);
     }else{
         vfprintf(s.log,fmt,args);

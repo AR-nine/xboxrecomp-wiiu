@@ -1,0 +1,8 @@
+#pragma once
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stddef.h>
+void xr_lan_start(const char *path,const _Atomic uint32_t *guest);
+void xr_lan_frame(unsigned presented,const char *phase);
+void xr_lan_record(const char *line,size_t bytes);
+void xr_lan_stop(void);
