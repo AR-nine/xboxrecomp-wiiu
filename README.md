@@ -1487,8 +1487,8 @@ not every point light or vertex program. GX2 interpolates the material outputs a
 combiner, including any guest-requested scaling.
 
 The lit_vertices and fog_vertices counters count submitted vertices
-in presented frames. They can overlap. The three uniform rings retain
-2048 aligned per-draw slots each and synchronize before reuse.
+in presented frames. They can overlap. The material path packs both
+outputs into the vertex stream, without a lighting uniform allocation.
 
 BC1/2/3 snapshots are reused within a serialized DMA epoch. A new walk
 or GPU-side memory write invalidates that shortcut. Dynamic images,
@@ -1537,11 +1537,10 @@ also logged two frames of material probes. The contract runs passed
 
 ### Homogeneous position contract
 
-The lighting shader passes aPosition directly to gl_Position. The adapter
+The passthrough shader forwards aPosition to gl_Position. The adapter
 computes the same position for basic, fog, specular and cube programs.
 The original lighting path reused material lanes for object coordinates.
-The updated lit path keeps position separate from primary color throughout. Fog-only shaders receive
-the pre-viewport depth separately. The contract compares the four uploaded
+The updated lit path keeps position separate from primary color throughout. Fog uses the depth before the viewport transform. The contract compares the four uploaded
 coordinate components with nv2a_vsh_run for an asymmetric viewport and
 positive and negative W. It checks the vertex shader input, without relying
 on framebuffer readback. Cemu 2.6 passed 8,797 checks in 11 suites.
@@ -1614,3 +1613,28 @@ equations, independent of where the arithmetic runs.
 Cemu 2.6 passed 8,840 checks in 11 suites. The lighting cases compare
 directional D0 with the instruction interpreter and exercise diffuse
 levels 0.25, 0.50 and 0.75 with two reflection directions.
+
+### World texture visibility through fog
+
+The packed matrix path now evaluates the guest oFog minimum and the
+shared NV2A fog function before submission. Secondary RGB carries the
+ABGR fog color and secondary alpha carries the full interpolation factor.
+The final combiner clamps that factor. Near fragments keep the stage-zero
+texture contribution, including the guest UV offset. Distant fragments
+converge to the fog color. The same vertex layout works for P8 and BC
+textures and leaves sampler selection and the surface cache unchanged.
+
+Cemu 2.6 passed 8,858 checks in 11 suites. Tests compare the packed fog
+calculation and UV offset against the original vertex instructions, then
+check the two-stage sunlit combiner with contrasting samples at three
+depths. The connected test also submits that combiner to GX2. The
+contract framebuffer probe reported no readable pixels.
+
+A visible Cemu 2.6 run showed graded red paint, decals and a reflected
+body in the garage, then pavement, lane markings and storefronts on the
+track. A blue region remained in the near road and some views darkened
+with a grainy pattern. The run logged 1,156 presentations, zero rejected
+methods, zero dropped frames and zero render errors. These counters do
+not detect visual artifacts. The garage sample averaged 3.56 FPS over
+19.084 seconds and the race introduction averaged 2.17 FPS over 29.527
+seconds. A separate emulator session was running at the same time.

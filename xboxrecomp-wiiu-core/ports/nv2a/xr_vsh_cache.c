@@ -2,6 +2,7 @@
  * share exact ALU, masked-write and exceptional floating-point rules. */
 #include "nv2a_vsh_cpu.c"
 #include "xr_vsh_cache.h"
+#include "nv2a_backend_common.h"
 
 typedef struct {uint8_t bank,reg,lane[4],neg,identity;} Operand;
 typedef struct {
@@ -290,7 +291,7 @@ static bool lighting(const XrVshProgram *p,const float c[][4],XrMatrixPlan *o){
         if(i<4)memcpy(o->rows[i],k[i],16);
     }
     memcpy(o->scale,k[4],16);memcpy(o->offset,k[5],16);
-    o->uv=true;o->effects[11][0]=cube?1.f:2.f;
+    o->uv=true;o->light=cube?XR_LIGHT_CUBE:XR_LIGHT_DIRECTIONAL;
     if(cube){
         for(unsigned i=0;i<9;i++)memcpy(o->effects[i],k[i+6],16);
     }else{
@@ -362,7 +363,7 @@ static inline float light_dp4(const float *a,const float *b){
 void xr_vsh_light(const XrMatrixPlan *plan,const float input[][4],float d0[4],float t1[3]){
     const float (*k)[4]=plan->effects;
     const float *p=input[0],*normal=input[2],*eye=k[7],*coeff=k[8];
-    const bool cube=k[11][0]==1.f;
+    const bool cube=plan->light==XR_LIGHT_CUBE;
     float n[4],v[3];
     for(unsigned j=0;j<3;j++){
         n[j]=cube?light_dp3(k[j],normal):normal[j];
@@ -395,4 +396,15 @@ void xr_vsh_light(const XrMatrixPlan *plan,const float input[][4],float d0[4],fl
         d0[3]=input[3][3]*run_ilu(ILU_LIT,&arg,&wr).v[2];
     }
     for(unsigned j=0;j<4;j++)d0[j]=d0[j]>0.f?(d0[j]<1.f?d0[j]:1.f):0.f;
+}
+
+/* The recognized oFog MIN precedes viewport scale, offset and RCC.
+ * Keep the full factor through interpolation. The final combiner clamps it. */
+float xr_vsh_fog(const XrMatrixPlan *plan,const float p[4],uint32_t mode,float p0,float p1){
+    float distance=0.f;
+    if(plan->fog){
+        float z=light_dp4(plan->rows[2],p);
+        distance=z<plan->fog_max?z:plan->fog_max;
+    }
+    return nv2a_fog_factor(1,mode,p0,p1,distance);
 }

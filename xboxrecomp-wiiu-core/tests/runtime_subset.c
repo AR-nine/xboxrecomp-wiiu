@@ -92,7 +92,7 @@ static void test_directional_vsh(void){
     XrMatrixPlan matrix={0};
     const XrVshProgram *plan=xr_vsh_prepare(code,0);
     CHECK(plan&&xr_vsh_lower(plan,c,&matrix));
-    CHECK(matrix.effects[11][0]==2.f);
+    CHECK(matrix.light==XR_LIGHT_DIRECTIONAL);
     CHECK(!memcmp(matrix.effects[7],c[23],sizeof c[23]));
     CHECK(!memcmp(matrix.effects[8],c[25],sizeof c[25]));
     CHECK(!memcmp(matrix.effects[3],c[24],sizeof c[24]));
@@ -129,7 +129,7 @@ static void test_directional_vsh(void){
         for(unsigned j=0;j<4;j++)CHECK(fabsf(d0[j]-ref.o[NV2A_VSH_O_D0][j])<1e-5f);
         XrMatrixPlan cube={0};
         float (*k)[4]=cube.effects;
-        k[11][0]=1.f;
+        cube.light=XR_LIGHT_CUBE;
         k[0][0]=k[1][1]=k[2][2]=1.f;
         k[3][3]=.25f;k[6][3]=.5f;
         k[7][2]=4.f;k[8][0]=.125f;k[8][1]=.5f;k[8][2]=k[8][3]=1.f;
@@ -141,6 +141,17 @@ static void test_directional_vsh(void){
             CHECK(d0[3]==(i?.625f:.125f));
             CHECK(t1[2]==(i?-1.f:1.f));
         }
+    }
+    /* Vary only the pre-viewport depth. The viewport maps Z to millions
+     * of depth units and must have no influence on oFog or texture UV. */
+    for(unsigned j=0;j<3;j++){
+        float in[16][4]={{0,0,50.f*j,1},[2]={0,1,0,1},[9]={.125f,.25f}};
+        Nv2aVshOut ref;
+        nv2a_vsh_run(code,0,c,0,in,&ref);
+        float f=xr_vsh_fog(&matrix,in[0],0x2601,2.f,-.04f);
+        CHECK(ref.ok&&fabsf(f-(1.f-.5f*j))<1e-5f);
+        CHECK(fabsf(f-(1.f-.04f*ref.o[NV2A_VSH_O_FOG][0]))<1e-5f);
+        for(unsigned k=0;k<2;k++)CHECK(in[9][k]+matrix.uv_add[k]==ref.o[NV2A_VSH_O_T0][k]);
     }
     /* The same shape with a different reflection source must fall back. */
     test_vsh_op(code[11],dp3,0,TR(4,xyzw),TR(7,xyzw),none,9,4,0,0,0,0);

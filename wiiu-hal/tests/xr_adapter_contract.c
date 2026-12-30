@@ -96,6 +96,24 @@ int main(void){
          * lookup. Use distinct channels so a double swap cannot pass. */
         float rgba[4];nv2a_rc_unpack(0x7fe14315u,rgba);
         CHECK(rgba[0]==225/255.f&&rgba[1]==67/255.f&&rgba[2]==21/255.f&&rgba[3]==127/255.f);
+        /* The sunlit pass must retain T0 contrast at close range.
+         * A fully fogged pair must converge to the ABGR fog color. */
+        {
+            Nv2aCombiner world={.control=0x11102,.stage_program=1,
+                .color_icw={0xc8c40000,0xdcc120cc},.alpha_icw={0xd8d41010},
+                .color_ocw={0x100c0,0xc00},.alpha_ocw={0xc0},
+                .final0=0x130c0300,.final1=0x1c80};
+            float fog[4]={111/255.f,91/255.f,69/255.f,1},base[4]={.5f,.5f,.5f,1};
+            float samples[4][4]={{0,0,0,1}},pixel[4];
+            for(unsigned j=0;j<3;j++){
+                fog[3]=1.f-.5f*j;
+                for(unsigned u=0;u<2;u++){
+                    samples[0][0]=u?.75f:.125f;
+                    nv2a_rc_eval(&world,base,zero,fog,samples,pixel);
+                    CHECK(fabsf(pixel[0]-(samples[0][0]*fog[3]+fog[0]*(1.f-fog[3])))<1e-5f);
+                }
+            }
+        }
         /* One general stage multiplies V0 by T0, including alpha. */
         attrs[9]=(VertexAttr){64,2,2,8};guest[128]=64;guest[129]=128;guest[130]=255;guest[131]=128;
         g.tex=(Texture){.offset=128,.width=1,.height=1,.pitch=4,.color=0x12,.valid=1,.addr_u=3,.addr_v=2};

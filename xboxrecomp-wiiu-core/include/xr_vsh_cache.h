@@ -9,11 +9,13 @@ void xr_vsh_eval(const XrVshProgram *plan,float constants[][4],const float input
 
 typedef struct {
     float rows[4][4],scale[4],offset[4],uv_add[2],fog_max;
-    float effects[12][4]; /* LightingBlock after the clip matrix */
+    enum { XR_LIGHT_NONE, XR_LIGHT_CUBE, XR_LIGHT_DIRECTIONAL } light;
+    float effects[9][4]; /* world rows, light rows, eye and coefficients */
     float uv1_scale,uv1_offset;
-    bool color,uv,fog,project_uv1,gpu_effects;
+    bool color,uv,fog,project_uv1;
 } XrMatrixPlan;
 bool xr_vsh_lower(const XrVshProgram *,const float c[][4],XrMatrixPlan *);
 /* Evaluate a recognized lighting family, preserving the NV2A D0 and T1
  * outputs independently of clip position. */
 void xr_vsh_light(const XrMatrixPlan *,const float input[][4],float d0[4],float t1[3]);
+float xr_vsh_fog(const XrMatrixPlan *,const float position[4],uint32_t mode,float p0,float p1);
