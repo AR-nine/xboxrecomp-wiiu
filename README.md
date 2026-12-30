@@ -1471,3 +1471,28 @@ that window. This is a performance regression despite successful offload.
 The timer also covers draw preparation and submission. Automated input
 does not guarantee identical views. The final contract run passed 8,759
 checks across 11 suites.
+
+### Kelvin lighting, fog and texture reuse
+
+Two additional vertex program families use kelvin_lighting.vert. One
+computes a directional specular term with LIT. The other transforms a
+normal, evaluates a quadratic light term and computes an eye-relative
+cube reflection and Fresnel alpha. The recognizer checks the MAC/ILU
+dependencies, write masks and swizzles and binds the current constants.
+It also supports pre-viewport linear, exponential and squared exponential
+fog for compatible programs. Flat lit primitives and unrecognized
+programs keep the software evaluator. This covers specific equations,
+not every point light or vertex program. The new vertex shader pairs
+with the existing extended combiner pixel shaders. Bake it with
+kelvin_diffuse.frag using CafeGLSL v0.2.0 and run embed_matrix.py.
+
+The lit_vertices and fog_vertices counters count submitted vertices
+in presented frames. They can overlap. The three uniform rings retain
+2048 aligned per-draw slots each and synchronize before reuse.
+
+BC1/2/3 snapshots are reused within a serialized DMA epoch. A new walk
+or GPU-side memory write invalidates that shortcut. Dynamic images,
+palette changes and CPU updates across epochs retain byte verification.
+A two-lane 64-bit sample fingerprint filters mismatches on the render
+thread. Identical frame snapshots skip the full mip comparison. New
+snapshots still require equality because a sample can miss edits.

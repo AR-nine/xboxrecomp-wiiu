@@ -9,7 +9,8 @@ void xr_vsh_eval(const XrVshProgram *plan,float constants[][4],const float input
 
 typedef struct {
     float rows[4][4],scale[4],offset[4],uv_add[2],fog_max;
+    float effects[12][4]; /* LightingBlock after the clip matrix */
     float uv1_scale,uv1_offset;
-    bool color,uv,fog,project_uv1;
+    bool color,uv,fog,project_uv1,gpu_effects;
 } XrMatrixPlan;
 bool xr_vsh_lower(const XrVshProgram *,const float c[][4],XrMatrixPlan *);

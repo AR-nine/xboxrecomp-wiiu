@@ -30,7 +30,74 @@ typedef struct {XrDeviceCond cond;OSMutex mutex;OSEvent ready;bool result;} Cond
 static int cond_job(void *arg){CondJob *j=arg;uint32_t ms=500;OSLockMutex(&j->mutex);OSSignalEvent(&j->ready);j->result=xr_device_cond_wait(&j->cond,&j->mutex,&ms);OSUnlockMutex(&j->mutex);return 0;}
 /* Standalone synthetic setup stream, no title data or code. */
 #include "xr_vsh_cache.h"
+/* Synthetic Kelvin instruction builder. An operand carries its bank,
+ * register and (optionally negated) lane selection. V and C indices
+ * occupy shared fields across the three operands. */
+typedef struct {unsigned bank,reg,swz;} TestOperand;
+static void test_vsh_op(uint32_t w[4],unsigned mac,unsigned ilu,
+                        TestOperand a,TestOperand b,TestOperand c,
+                        unsigned reg,unsigned mask,unsigned imask,
+                        unsigned output,unsigned omask,unsigned from_ilu){
+    unsigned vi=a.bank==2?a.reg:b.bank==2?b.reg:c.bank==2?c.reg:0;
+    unsigned ci=a.bank==3?a.reg:b.bank==3?b.reg:c.bank==3?c.reg:0;
+    unsigned ra=a.bank==1?a.reg:0,rb=b.bank==1?b.reg:0,rc=c.bank==1?c.reg:0;
+    w[0]=0;
+    w[1]=(mac<<21)|(ilu<<25)|(ci<<13)|(vi<<9)|a.swz;
+    w[2]=(ra<<28)|(a.bank<<26)|(b.swz<<17)|(rb<<13)|(b.bank<<11)|(c.swz<<2)|(rc>>2);
+    w[3]=(rc<<30)|(c.bank<<28)|(mask<<24)|(reg<<20)|(imask<<16)|
+         (omask<<12)|(1u<<11)|(output<<3)|(from_ilu<<2);
+}
+static void test_directional_vsh(void){
+    static uint32_t code[NV2A_VSH_SLOTS][4];
+    static float c[NV2A_VSH_CONSTANTS][4]={
+        [23]={4,-3,8,1},[24]={0,.6f,.8f,0},[25]={1,0,0,12},[26]={.125f,.5f},
+        [32]={1},[33]={0,1},[34]={0,0,1},[35]={0,0,0,1},
+        [40]={0,0,25},[41]={320,-240,1,1},[42]={320,240,0,0}
+    };
+    enum {mov=1,mul=2,add=3,mad=4,dp3=5,dp4=7,minimum=9,rcc=3,rsq=4,lit=7};
+    enum {xyzw=0x1b,xxxx=0,zzzz=0xaa,wwww=0xff,xyyy=0x15,neg=0x100};
+#define TR(n,s) ((TestOperand){1,n,s})
+#define TV(n,s) ((TestOperand){2,n,s})
+#define TC(n,s) ((TestOperand){3,n,s})
+    const TestOperand none={0};
+    /* Build the view ray, pass RGB through, and compute the specular
+     * contribution from the reflected light direction. */
+    test_vsh_op(code[0],add,0,TV(0,xyzw),none,TC(23,neg|xyzw),2,14,0,0,0,0);
+    test_vsh_op(code[1],dp3,0,TV(2,xyzw),TC(24,xyzw),none,5,1,0,0,0,0);
+    test_vsh_op(code[2],dp3,mov,TR(2,xyzw),TR(2,xyzw),TV(3,xyzw),3,1,0,3,14,1);
+    test_vsh_op(code[3],mov,0,TC(25,xyzw),none,none,9,9,0,0,0,0);
+    test_vsh_op(code[4],mul,rsq,TV(2,xyzw),TR(5,wwww),TR(3,wwww),6,14,1,0,0,0);
+    test_vsh_op(code[5],add,0,TV(9,xyyy),none,TC(26,xyyy),0,0,0,9,12,0);
+    test_vsh_op(code[6],mul,0,TR(2,xyzw),TR(1,wwww),none,4,14,0,0,0,0);
+    test_vsh_op(code[7],add,0,TR(6,xyzw),none,TR(6,xyzw),7,14,0,0,0,0);
+    test_vsh_op(code[8],dp4,0,TV(0,xyzw),TC(32,xyzw),none,0,0,0,0,8,0);
+    test_vsh_op(code[9],add,0,TR(7,xyzw),none,TC(24,neg|xyzw),8,14,0,0,0,0);
+    test_vsh_op(code[10],dp4,0,TV(0,xyzw),TC(33,xyzw),none,0,0,0,0,4,0);
+    test_vsh_op(code[11],dp3,0,TR(4,xyzw),TR(8,xyzw),none,9,4,0,0,0,0);
+    test_vsh_op(code[12],dp4,0,TV(0,xyzw),TC(35,xyzw),none,0,0,0,0,1,0);
+    test_vsh_op(code[13],dp4,lit,TV(0,xyzw),TC(34,xyzw),TR(9,xyzw),1,0,2,0,2,0);
+    test_vsh_op(code[14],mul,0,TV(3,wwww),TR(1,zzzz),none,0,0,0,3,1,0);
+    test_vsh_op(code[15],minimum,0,TR(12,zzzz),TC(40,zzzz),none,0,0,0,5,15,0);
+    test_vsh_op(code[16],mul,rcc,TR(12,xyzw),TC(41,xyzw),TR(12,wwww),1,0,8,0,14,0);
+    test_vsh_op(code[17],mad,0,TR(12,xyzw),TR(1,xxxx),TC(42,xyzw),0,0,0,0,14,0);
+    code[17][3]|=1u;
+    XrMatrixPlan matrix={0};
+    const XrVshProgram *plan=xr_vsh_prepare(code,0);
+    CHECK(plan&&xr_vsh_lower(plan,c,&matrix));
+    CHECK(matrix.effects[11][0]==2.f);
+    CHECK(!memcmp(matrix.effects[7],c[23],sizeof c[23]));
+    CHECK(!memcmp(matrix.effects[8],c[25],sizeof c[25]));
+    CHECK(!memcmp(matrix.effects[3],c[24],sizeof c[24]));
+    /* The same shape with a different reflection source must fall back. */
+    test_vsh_op(code[11],dp3,0,TR(4,xyzw),TR(7,xyzw),none,9,4,0,0,0,0);
+    plan=xr_vsh_prepare(code,0);
+    CHECK(plan&&!xr_vsh_lower(plan,c,&matrix));
+#undef TC
+#undef TV
+#undef TR
+}
 static void test_vsh_cache(void){
+    test_directional_vsh();
     static uint32_t code[NV2A_VSH_SLOTS][4];
     static float c[NV2A_VSH_CONSTANTS][4],in[16][4];
     Nv2aVshOut ref,got;

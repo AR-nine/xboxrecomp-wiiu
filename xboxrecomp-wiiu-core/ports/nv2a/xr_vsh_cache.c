@@ -185,13 +185,130 @@ static bool planar(const XrVshProgram *p,const float c[][4],XrMatrixPlan *o){
     o->uv=o->project_uv1=true;
     return true;
 }
+/* Match lighting expressions by their register dependencies. Constant
+ * operands name parameter roles, never guest register numbers. */
+typedef struct {
+    unsigned mac,a,b,c,temp,output,ilu,im;
+} LightingStep;
+#define R(i) (0x1000u | ((i)<<8) | 27)
+#define V(i) (0x2000u | ((i)<<8) | 27)
+#define K(i) (0x3000u | ((i)<<8) | 27)
+#define SW(x,s) (((x)&~255u)|(s))
+#define X(x) SW(x,0)
+#define Y(x) SW(x,85)
+#define Z(x) SW(x,170)
+#define W(x) SW(x,255)
+#define NEG(x) ((x)|0x8000u)
+#define DST(r,m) (((r)<<4)|(m))
+#define ILU_OUT(r,m) (256|DST(r,m))
+#define POS(k,m) {MAC_DP4,V(0),K(k),0,0,DST(0,m),0,0}
+#define VIEW {MAC_MUL,R(12),K(4),W(R(12)),0,DST(0,14),ILU_RCC,8}
+#define PROJECT {MAC_MAD,R(12),X(R(1)),K(5),0,DST(0,14),0,0}
+#define STEP(op,a,b,c,r,m) {MAC_##op,a,b,c,DST(r,m),0,0,0}
+#define EMIT(op,a,b,c,r,m) {MAC_##op,a,b,c,0,DST(r,m),0,0}
+static const LightingStep directional[]={
+    STEP(ADD,V(0),0,NEG(K(6)),2,14),
+    STEP(DP3,V(2),K(7),0,5,1),
+    {MAC_DP3,R(2),R(2),V(3),DST(3,1),ILU_OUT(3,14),ILU_MOV,0},
+    STEP(MOV,K(8),0,0,9,9),
+    {MAC_MUL,V(2),W(R(5)),W(R(3)),DST(6,14),0,ILU_RSQ,1},
+    EMIT(ADD,SW(V(9),21),0,SW(K(9),21),9,12),
+    STEP(MUL,R(2),W(R(1)),0,4,14),
+    STEP(ADD,R(6),0,R(6),7,14),
+    POS(0,8),STEP(ADD,R(7),0,NEG(K(7)),8,14),
+    POS(1,4),STEP(DP3,R(4),R(8),0,9,4),POS(3,1),
+    {MAC_DP4,V(0),K(2),R(9),0,DST(0,2),ILU_LIT,2},
+    EMIT(MUL,W(V(3)),Z(R(1)),0,3,1),
+    EMIT(MIN,Z(R(12)),Z(K(10)),0,5,15),VIEW,PROJECT
+};
+static const LightingStep reflection[]={
+    STEP(DP3,V(2),K(6),0,2,8),STEP(DP3,V(2),K(7),0,2,4),
+    STEP(DP3,V(2),K(8),0,2,2),STEP(MOV,W(V(2)),0,0,2,1),
+    {MAC_DP4,R(2),K(9),V(9),DST(3,8),ILU_OUT(9,15),ILU_MOV,0},
+    STEP(DP4,R(2),K(10),0,3,4),STEP(DP4,R(2),K(11),0,3,2),
+    STEP(DP4,R(2),K(12),0,3,1),STEP(DP4,V(0),K(6),0,4,8),
+    EMIT(DP4,R(3),R(2),0,3,14),
+    STEP(DP4,V(0),K(7),0,4,4),STEP(DP4,V(0),K(8),0,4,2),
+    STEP(ADD,K(13),0,NEG(R(4)),5,14),
+    STEP(ADD,SW(R(2),26),0,SW(R(2),26),9,14),
+    STEP(DP3,R(5),R(5),0,6,1),POS(1,4),
+    {MAC_DP4,V(0),K(0),W(R(6)),0,DST(0,8),ILU_RSQ,1},
+    POS(2,2),STEP(MUL,R(5),W(R(1)),0,7,14),
+    STEP(DP3,R(7),R(2),0,8,1),STEP(DP3,R(2),R(7),0,10,1),
+    EMIT(MAD,SW(R(9),26),W(R(8)),NEG(SW(R(7),26)),10,14),
+    STEP(MAX,W(R(10)),NEG(W(R(10))),0,11,1),
+    STEP(ADD,W(K(14)),0,NEG(W(R(11))),0,1),POS(3,1),
+    STEP(MUL,W(R(0)),W(R(0)),0,2,8),STEP(MUL,X(R(2)),X(R(2)),0,3,8),
+    STEP(MUL,X(R(3)),W(R(0)),0,4,8),
+    STEP(MAD,X(R(4)),Y(K(14)),X(K(14)),5,8),VIEW,
+    EMIT(MIN,X(R(5)),Z(K(14)),0,3,1),PROJECT
+};
+#undef R
+#undef V
+#undef K
+#undef SW
+#undef X
+#undef Y
+#undef Z
+#undef W
+#undef NEG
+#undef DST
+#undef ILU_OUT
+#undef POS
+#undef VIEW
+#undef PROJECT
+#undef STEP
+#undef EMIT
+
+static bool lighting(const XrVshProgram *p,const float c[][4],XrMatrixPlan *o){
+    bool cube=p->length==sizeof reflection/sizeof *reflection;
+    if(!cube&&p->length!=sizeof directional/sizeof *directional)return false;
+    const LightingStep *steps=cube?reflection:directional;
+    const float *k[15]={0};
+    for(unsigned i=0;i<p->length;i++){
+        const LightingStep *s=steps+i;
+        const Op *op=p->ops+i;
+        unsigned t=op->mm?op->mr*16u+op->mm:0;
+        unsigned out=op->om?op->unit*256u+op->output*16u+op->om:0;
+        if(op->relative||op->mac!=s->mac||op->ilu!=s->ilu||op->im!=s->im||
+           t!=s->temp||out!=s->output)return false;
+        unsigned src[3]={s->a,s->b,s->c};
+        for(unsigned j=0;j<3;j++)if(src[j]){
+            const Operand *a=op->src+j;
+            unsigned id=(src[j]>>8)&15,bank=(src[j]>>12)&7;
+            if(a->neg!=(src[j]>>15)||a->bank!=bank)return false;
+            if(bank==NV2A_VSH_MUX_C){
+                if(a->reg>=NV2A_VSH_CONSTANTS||(k[id]&&k[id]!=c[a->reg]))return false;
+                k[id]=c[a->reg];
+            }else if(a->reg!=id)return false;
+            for(unsigned l=0;l<4;l++)if(a->lane[l]!=((src[j]>>(6-2*l))&3))return false;
+        }
+    }
+    for(unsigned i=0;i<(cube?15u:11u);i++){
+        if(!k[i])return false;
+        for(unsigned j=0;j<4;j++)if(!isfinite(k[i][j]))return false;
+        if(i<4)memcpy(o->rows[i],k[i],16);
+    }
+    memcpy(o->scale,k[4],16);memcpy(o->offset,k[5],16);
+    o->uv=true;o->effects[11][0]=cube?1.f:2.f;
+    if(cube){
+        for(unsigned i=0;i<9;i++)memcpy(o->effects[i],k[i+6],16);
+    }else{
+        o->color=true;o->fog=true;o->fog_max=k[10][2];
+        memcpy(o->effects[7],k[6],16);memcpy(o->effects[3],k[7],16);
+        memcpy(o->effects[8],k[8],16);memcpy(o->uv_add,k[9],8);
+    }
+    return true;
+}
 /* Strict dataflow recognizer. Four independent DP4 lanes, optional
  * MIN fog and pass-through varyings, then viewport MUL+RCC and MAD.
  * Reject aliases, extra writes and dependencies outside this subset. */
 bool xr_vsh_lower(const XrVshProgram *p,const float c[][4],XrMatrixPlan *o){
-    if(!p||p->length<6||(p->length>9&&p->length!=11))return false;
+    if(!p||p->length<6)return false;
     unsigned lanes=0;
     memset(o,0,sizeof *o);
+    if(p->length>11)return lighting(p,c,o);
+    if(p->length==10)return false;
     for(unsigned i=0;i<p->length;i++){
         const Op *op=&p->ops[i];const Operand *a=op->src,*b=a+1,*d=a+2;
         if(p->length==11&&i==4){

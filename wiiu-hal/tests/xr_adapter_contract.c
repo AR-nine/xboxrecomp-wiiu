@@ -36,7 +36,11 @@ void nv2a_pb_set_backend(const struct nv2a_pb_backend *b){hooks=b;}
 void xbox_SoundtrackInfo(char *dir,size_t cap,int *st,int *songs){if(dir&&cap)dir[0]=0;if(st)*st=0;if(songs)*songs=0;}
 int xbox_SoundtrackActive(void){return 0;}
 static uint8_t guest[4*1024*1024];
-static bool read_guest(void *unused,uint32_t p,void *dst,size_t n){(void)unused;if(p>sizeof guest||n>sizeof guest-p)return false;memcpy(dst,guest+p,n);return true;}
+static uint64_t test_epoch;
+static unsigned bc_reads;
+enum {BC_BASE=0x80000};
+uint64_t nv2a_pb_ram_epoch(void){return test_epoch;}
+static bool read_guest(void *unused,uint32_t p,void *dst,size_t n){(void)unused;if(p>sizeof guest||n>sizeof guest-p)return false;if(p==BC_BASE)bc_reads++;memcpy(dst,guest+p,n);return true;}
 static void putf(unsigned off,float f){uint32_t u;memcpy(&u,&f,4);for(unsigned j=0;j<4;j++)guest[off+j]=(uint8_t)(u>>(8*j));}
 static int called;
 static void next(void *ctx){(void)ctx;called++;}
@@ -100,8 +104,8 @@ int main(void){
         hooks->on_draw(&d);hooks->on_flip(16,2560);s=hal_xr_nv2a_stats();CHECK(s.accepted==2&&s.frames==2&&s.rejected==0);
         CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
         CHECK(probe_count==1&&strstr(probes[0],"r=255 g=128 b=64"));
-        /* Four draws share one GPU offset. An interior byte not sampled by
-         * the fingerprint changes, so the full compare must force upload. */
+        /* Four draws share one GPU offset. An interior byte changes in
+         * this dynamic linear image, so the next draw must force upload. */
         g.tex.width=g.tex.height=4;g.tex.pitch=16;memset(guest+128,0xff,64);
         HalXrNvStats tex_before=hal_xr_nv2a_stats();
         hooks->on_draw(&d);hooks->on_draw(&d);
@@ -122,6 +126,30 @@ int main(void){
         s=hal_xr_nv2a_stats();
         CHECK(s.texture_uploads==hud_before.texture_uploads+2&&s.draws_presented==hud_before.draws_presented+2);
         g.tex.filter=0;g.tex.width=1;g.tex.pitch=4;
+        /* A BC3 chain has 256 level-zero bytes and 64 mip bytes.
+         * A second draw in one walk must not read it again. A change in
+         * the unsampled mip interior after a write must still upload. */
+        {
+            Texture saved=g.tex;
+            HalXrNvStats initial=hal_xr_nv2a_stats();
+            g.tex=(Texture){.offset=BC_BASE,.width=16,.height=16,.color=0x0f,
+                            .valid=1,.addr_u=3,.addr_v=2,.filter=0x02042000};
+            tex_regs[1]=0x04420f29;tex_regs[3]=0x4003ffc0;
+            test_epoch=1;
+            hooks->on_draw(&d);hooks->on_draw(&d);
+            CHECK(bc_reads==1);
+            guest[BC_BASE+267]^=1;
+            test_epoch++;
+            hooks->on_draw(&d);hooks->on_draw(&d);
+            CHECK(bc_reads==3);
+            hooks->on_flip(16,2560);
+            CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+            s=hal_xr_nv2a_stats();
+            CHECK(s.texture_uploads==initial.texture_uploads+2&&s.texture_hits==initial.texture_hits+2);
+            CHECK(s.texture_snapshot_hits==initial.texture_snapshot_hits+2);
+            CHECK(s.draws_presented==initial.draws_presented+4&&!s.render_errors&&!s.rejected);
+            test_epoch=0;g.tex=saved;tex_regs[1]=tex_regs[3]=0;
+        }
         /* Multiple producer flips before the owner drains: preserve FIFO occupancy. */
         unsigned before=s.frames;HalXrNvStats base_stats=s;
         for(unsigned i=0;i<8;i++){hooks->on_draw(&d);hooks->on_flip(16,2560);}

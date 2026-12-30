@@ -53,7 +53,7 @@ static bool load_basic(WHBGfxShaderGroup *s,const uint8_t *data){
 void hal_xr_shader_free(WHBGfxShaderGroup *s){if(s&&hal_gx2_owner()&&hal_gx2_sync()){WHBGfxFreeShaderGroup(s);memset(s,0,sizeof *s);}}
 
 bool hal_xr_shader_load(WHBGfxShaderGroup *s){return load_basic(s,bridge_gsh);}
-static bool load_extended(WHBGfxShaderGroup *s,unsigned variant){
+static bool load_extended(WHBGfxShaderGroup *s,unsigned variant,bool lighting){
     if(!hal_gx2_owner()||!s)return false;
     memset(s,0,sizeof *s);
     static const uint8_t *const shaders[]={kelvin_four_gsh,
@@ -70,7 +70,7 @@ static bool load_extended(WHBGfxShaderGroup *s,unsigned variant){
         kelvin_diffuse_gsh,
         kelvin_gloss_gsh,kelvin_factor_gsh,kelvin_mist_gsh,kelvin_haze_gsh,kelvin_veil_gsh,kelvin_sunlit_gsh,kelvin_opaque_rgb_gsh,kelvin_bump_gsh,kelvin_crossfade_gsh,kelvin_streak_gsh,kelvin_lacquer_gsh,kelvin_flare_gsh,kelvin_modulate2_gsh,kelvin_bright2_gsh};
     if(variant>sizeof shaders/sizeof *shaders||
-       !WHBGfxLoadGFDShaderGroup(s,0,variant?shaders[variant-1]:kelvin_matrix_matrix_data))return false;
+       !WHBGfxLoadGFDShaderGroup(s,0,variant?shaders[variant-1]:(lighting?kelvin_lighting_matrix_data:kelvin_matrix_matrix_data)))return false;
     hal_gx2_fix_vertex_semantics(s->vertexShader);
     if(s->vertexShader->mode!=s->pixelShader->mode||
        !WHBGfxInitShaderAttribute(s,"aPosition",0,offsetof(HalNvVertex,pos),GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32)||
@@ -90,8 +90,11 @@ static bool load_extended(WHBGfxShaderGroup *s,unsigned variant){
 }
 
 bool hal_xr_four_shader_load(WHBGfxShaderGroup *s,unsigned variant){
-    return variant&&load_extended(s,variant);
+    return variant&&load_extended(s,variant,false);
+}
+bool hal_xr_lighting_load(WHBGfxShaderGroup *s){
+    return load_extended(s,0,true);
 }
 bool hal_xr_matrix_load(WHBGfxShaderGroup *s,bool extended){
-    return extended?load_extended(s,0):load_basic(s,scene_matrix_data);
+    return extended?load_extended(s,0,false):load_basic(s,scene_matrix_data);
 }

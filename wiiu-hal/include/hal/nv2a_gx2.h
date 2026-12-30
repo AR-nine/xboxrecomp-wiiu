@@ -35,6 +35,7 @@ typedef struct {
     unsigned sampler_slot;
     const HalGX2Texture *extra_texture[6];
     unsigned extra_count;
+    const float *lighting; /* 12 vec4 following the clip matrix */
     const float *combiner_factors; /* 19 vec4, native floats */
     bool guest_clip,fit_display;
     uint32_t clip_x,clip_y,clip_w,clip_h,source_w,source_h,color_keep;

@@ -475,8 +475,9 @@ static bool program_input(const VertexAttr *a,unsigned idx,bool inl,const uint8_
  * screen-space ABI consumed by GX2. Do not infer a shader from its inputs. */
 /* Optional backend extension. Other sinks still receive screen coordinates. */
 extern bool hal_xr_matrix_ready(const struct nv2a_pb_backend *) __attribute__((weak));
+extern bool hal_xr_lighting_ready(void) __attribute__((weak));
 extern void hal_xr_matrix_draw(const struct nv2a_pb_draw *,const float [4][4],
-                               const float *,const float *) __attribute__((weak));
+                               const float *,const float *,const float [12][4]) __attribute__((weak));
 static inline float saturate_color(float x){return x>0.f?(x<1.f?x:1.f):0.f;}
 static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,bool first,
                           XrMatrixPlan *matrix,bool *accelerated){
@@ -484,9 +485,27 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
     bool final=plan!=NULL;
     if(!final||!reserve_program(&program_vertices,&program_capacity,d->idx_count)){xr_telemetry_note("telemetry=nv2a_vsh_failure reason=program_bounds final=%u count=%u",final,d->idx_count);return false;}
     *accelerated=hal_xr_matrix_ready&&hal_xr_matrix_draw&&hal_xr_matrix_ready(backend)&&
-                 (v.shader_prog<=1||v.shader_prog==0x21)&&xr_vsh_lower(plan,v.c,matrix);
+                 (v.shader_prog<=1||v.shader_prog==0x21||v.shader_prog==0x61)&&xr_vsh_lower(plan,v.c,matrix);
     const bool interpolate_fog=v.fog_enable&&(v.rc_fcw0==0x130c0300||v.rc_fcw0==0x13000300);
 
+    if(*accelerated){
+        bool lit=matrix->effects[11][0]!=0.f;
+        bool fog=interpolate_fog&&matrix->fog;
+        uint32_t func=0,absolute=0,edge=0;
+        if(fog&&!nv2a_fog_mode(v.fog_mode,&func,&absolute,&edge))fog=false;
+        bool supported=(lit||fog)&&hal_xr_lighting_ready&&hal_xr_lighting_ready();
+        /* Flat shading needs the provoking vertex's computed color. */
+        if((lit&&(!supported||flat))||(v.shader_prog==0x61&&matrix->effects[11][0]!=1.f))
+            *accelerated=false;
+        else if(supported){
+            matrix->gpu_effects=true;
+            memcpy(matrix->effects[9],matrix->rows[2],16);
+            memcpy(matrix->effects[10],v.fog_param,8);
+            matrix->effects[11][1]=matrix->fog_max;
+            matrix->effects[11][2]=(float)absolute;
+            matrix->effects[11][3]=fog?(float)func:-1.f;
+        }
+    }
     /* Constant writes are disabled. Memoize pure shader invocations only
      * within this draw. Preserve per-corner results for flat shading. */
     static uint16_t previous[65536],remap[65536];
@@ -536,7 +555,13 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
                     dst[10+j]=as_word(f);
                 }
             }
-            if(interpolate_fog){
+            if(matrix->effects[11][0]!=0.f){
+                memcpy(dst+10,input[2],16);
+                if(matrix->color)dst[7]=as_word(input[3][3]);
+            }
+            if(interpolate_fog&&matrix->gpu_effects&&matrix->effects[11][3]>=0){
+                for(unsigned j=0;j<3;j++)dst[16+j]=as_word(((v.fog_color>>(8*j))&255)/255.f);
+            }else if(interpolate_fog){
                 float fog=0;
                 if(matrix->fog){
                     const float *z=matrix->rows[2],*a=input[0];
@@ -751,7 +776,7 @@ static bool emit(const Subchannel *s){
         }
     }
     if(g.tex.valid&&!texture_seen[g.tex.color]){texture_seen[g.tex.color]=true;xr_telemetry_note("telemetry=nv2a_texture_draw format=%02x width=%u height=%u pitch=%u offset=%08x filter=%08x",g.tex.color,g.tex.width,g.tex.height,g.tex.pitch,g.tex.offset,g.tex.filter);}
-    if(accelerated)hal_xr_matrix_draw(&d,matrix.rows,matrix.scale,matrix.offset);
+    if(accelerated)hal_xr_matrix_draw(&d,matrix.rows,matrix.scale,matrix.offset,matrix.gpu_effects?matrix.effects:NULL);
     else backend->on_draw(&d);
     g.draws++;return true;
 }

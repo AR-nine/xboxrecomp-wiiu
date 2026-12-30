@@ -137,13 +137,13 @@ bool hal_gx2_mvp_bind(const GX2VertexShader *s,const char *name,const float m[16
     if(s->mode==GX2_SHADER_MODE_UNIFORM_BLOCK){
         /* MatrixBlock is the explicit std140 interface of scene.vert. Each
          * draw retains unique storage until the GX2 command stream is done. */
-        static float slots[64][64] __attribute__((aligned(GX2_UNIFORM_BLOCK_ALIGNMENT)));
+        static float slots[2048][64] __attribute__((aligned(GX2_UNIFORM_BLOCK_ALIGNMENT)));
         static unsigned next;
         if(strcmp(name,"uModelViewProj"))return false;
         for(unsigned i=0;i<s->uniformBlockCount;i++){
             const GX2UniformBlock *b=&s->uniformBlocks[i];
             if(!b->name||strcmp(b->name,"MatrixBlock")||b->size!=64)continue;
-            if(next==64){if(!hal_gx2_sync())return false;next=0;}
+            if(next==2048){if(!hal_gx2_sync())return false;next=0;}
             float *dst=slots[next++];memcpy(dst,m,64);
             DCFlushRange(dst,64);GX2Invalidate(GX2_INVALIDATE_MODE_UNIFORM_BLOCK,dst,64);
             GX2SetVertexUniformBlock(b->offset,b->size,dst);return true;

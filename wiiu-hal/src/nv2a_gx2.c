@@ -110,14 +110,25 @@ static void guest_blend(const HalNvDrawState *s){
     GX2SetBlendControl(GX2_RENDER_TARGET_0,b->src,b->dst,b->equation,TRUE,b->src_alpha,b->dst_alpha,b->equation);
 }
 static bool pixel_factors(const GX2PixelShader *ps,const float *f){
-    static float slots[32][128] __attribute__((aligned(GX2_UNIFORM_BLOCK_ALIGNMENT)));
+    static float slots[2048][128] __attribute__((aligned(GX2_UNIFORM_BLOCK_ALIGNMENT)));
     static unsigned next;
     const GX2UniformBlock *b=GX2GetPixelUniformBlock(ps,"CombinerBlock");
     if(!b||b->size>sizeof slots[0]||b->size<19*16)return false;
-    if(next==32){if(!hal_gx2_sync())return false;next=0;}
+    if(next==2048){if(!hal_gx2_sync())return false;next=0;}
     float *dst=slots[next++];memset(dst,0,sizeof slots[0]);memcpy(dst,f,19*16);
     DCFlushRange(dst,b->size);GX2Invalidate(GX2_INVALIDATE_MODE_UNIFORM_BLOCK,dst,b->size);
     GX2SetPixelUniformBlock(b->offset,b->size,dst);return true;
+}
+static bool lighting_block(const GX2VertexShader *vs,const float *matrix,const float *params){
+    static float slots[2048][64] __attribute__((aligned(GX2_UNIFORM_BLOCK_ALIGNMENT)));
+    static unsigned next;
+    const GX2UniformBlock *b=GX2GetVertexUniformBlock(vs,"LightingBlock");
+    if(!b||b->size!=sizeof slots[0])return false;
+    if(next==2048){if(!hal_gx2_sync())return false;next=0;}
+    float *dst=slots[next++];
+    memcpy(dst,matrix,64);memcpy(dst+16,params,192);
+    DCFlushRange(dst,256);GX2Invalidate(GX2_INVALIDATE_MODE_UNIFORM_BLOCK,dst,256);
+    GX2SetVertexUniformBlock(b->offset,256,dst);return true;
 }
 bool hal_nv2a_draw(const HalNvMesh *m,const WHBGfxShaderGroup *shader,const HalNvDrawState *s,const float mvp[16]){
     if(!hal_gx2_owner()||!m||!m->vertices.buffer||!shader||!shader->vertexShader||!shader->pixelShader||!s||!mvp||
@@ -153,6 +164,8 @@ bool hal_nv2a_draw(const HalNvMesh *m,const WHBGfxShaderGroup *shader,const HalN
         for(unsigned i=0;i<m->vertex_count;i++){dest[i]=src[i];hal_mvp_transform(dest[i].pos,mvp,src[i].pos);}
         GX2RUnlockBufferEx(&transformed,GX2R_RESOURCE_BIND_NONE);
         GX2Invalidate(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER,transformed.buffer,m->vertex_count*sizeof(HalNvVertex));
+    }else if(s->lighting){
+        if(!lighting_block(shader->vertexShader,mvp,s->lighting))return false;
     }else if(!kelvin&&!clip&&!hal_gx2_mvp_bind(shader->vertexShader,"uModelViewProj",mvp))return false;
     GX2SetCullOnlyControl(s->front_face,s->cull_front,s->cull_back);
     GX2SetDepthOnlyControl(s->depth_test,s->depth_write,s->depth_compare);
