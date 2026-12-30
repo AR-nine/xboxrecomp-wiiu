@@ -173,6 +173,19 @@ int main(int argc,char **argv){
     note(log,"gx2_context tv=%p tv_list=%p tv_size=%u tv_first=%08x tv_depth=%x drc=%p drc_list=%p drc_size=%u drc_first=%08x drc_depth=%x",
         tv,tv->shadowDisplayList,tv->shadowDisplayListSize,tv->shadowDisplayList[0],WHBGfxGetTVDepthBuffer()->surface.format,
         drc,drc->shadowDisplayList,drc->shadowDisplayListSize,drc->shadowDisplayList[0],WHBGfxGetDRCDepthBuffer()->surface.format);
+    /* Allow a console with an incompatible diagnostic to opt out on SD. */
+    char skip_path[512];
+    FILE *skip=join_path(skip_path,sizeof skip_path,root,"skip-triangle.txt")?fopen(skip_path,"rb"):NULL;
+    if(skip){fclose(skip);note(log,"telemetry=gx2_triangle skipped=1");}
+    else{
+        HalGX2Triangle tri[2]={{0}};
+        note(log,"telemetry=gx2_triangle phase=begin");
+        bool ok=hal_gx2_boot_triangle(tri);
+        note(log,"telemetry=gx2_triangle phase=end retired=%u tv_valid=%u tv_left=%u tv_right=%u drc_valid=%u drc_left=%u drc_right=%u",
+             (unsigned)ok,tri[0].valid,tri[0].left,tri[0].right,tri[1].valid,tri[1].left,tri[1].right);
+        if(!ok){note(log,"error=gx2_triangle");goto cleanup;}
+        xr_sleep_ns(800000000);
+    }
     xr_boot_stage("input.begin");
     hal_input_init();input=true;
     xr_boot_stage("audio.begin");

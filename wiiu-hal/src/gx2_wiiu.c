@@ -7,6 +7,8 @@
 #include <coreinit/memfrmheap.h>
 #include <gx2/clear.h>
 #include <gx2/context.h>
+#include <gx2/utils.h>
+#include <gx2/draw.h>
 #include <gx2/event.h>
 #include <gx2/mem.h>
 #include <gx2/state.h>
@@ -87,7 +89,7 @@ static unsigned frames,target_w,target_h;
 static GX2ColorBuffer *target_color,*view_color;
 static GX2DepthBuffer *target_depth,*view_depth;
 static GX2ContextState *view_context;
-bool hal_gx2_probe(HalGX2Probe *p){
+static bool probe_halves(HalGX2Probe *p,unsigned *halves){
     if(!p||!hal_gx2_owner()||!in_frame||!target_color)return false;
     memset(p,0,sizeof *p);
     const GX2Surface *src=&target_color->surface;
@@ -117,6 +119,7 @@ bool hal_gx2_probe(HalGX2Probe *p){
                     p->samples++;p->hash=(p->hash^rgb)*16777619u;
                     if(rgb==0x5a5a5a&&data[off+3]==0x5a)continue;
                     p->changed++;p->nonblack+=rgb!=0;
+                    if(halves&&rgb)halves[x>=16]++;
                     if(!have_first){first=rgb;have_first=true;}else p->nonuniform+=rgb!=first;
                 }
                 GX2RUnlockSurfaceEx(&dst,0,GX2R_RESOURCE_USAGE_CPU_READ);
@@ -126,6 +129,7 @@ bool hal_gx2_probe(HalGX2Probe *p){
     }
     GX2RDestroySurfaceEx(&dst,0);return ok;
 }
+bool hal_gx2_probe(HalGX2Probe *p){return probe_halves(p,NULL);}
 bool hal_gx2_target_size(unsigned *w,unsigned *h){
     if(!hal_gx2_owner()||!in_frame||!target_w||!target_h||!w||!h)return false;
     *w=target_w;*h=target_h;return true;
@@ -303,6 +307,82 @@ bool hal_gx2_init(void){
         WHBGfxShutdown();atomic_store(&owner,NULL);return false;
     }
     return true;
+}
+/* Startup control independent of GFD, MatrixBlock, textures and NV2A.
+ * Latte CF words are little endian. Native attribute floats use fetch swap.
+ * CALL_FS, PARAM0 = R2.xyzw, POS0 = R1.xy01, then PIX0 = R0.xyzw. */
+static bool triangle_view(GX2ColorBuffer *color,GX2ContextState *context,
+                          GX2DepthBuffer *depth,HalGX2Triangle *result){
+    static uint32_t programs[3][64] __attribute__((aligned(GX2_SHADER_PROGRAM_ALIGNMENT)));
+    static const uint32_t vs_words[]={0,0x89800000,0xc0014000,0x94000688,0xc000a03c,0x94200b08};
+    static const uint32_t ps_words[]={0xc0000000,0x94200688};
+    static float vertices[6][6] __attribute__((aligned(GX2_VERTEX_BUFFER_ALIGNMENT)))={
+        {-.94f,-.70f,1,0,0,1},{-.06f,-.70f,0,1,0,1},{-.50f,.70f,0,0,1,1},
+        { .06f,-.70f,1,0,0,1},{ .94f,-.70f,0,1,0,1},{ .50f,.70f,0,0,1,1}};
+    GX2VertexShader vs={.mode=GX2_SHADER_MODE_UNIFORM_REGISTER,.size=sizeof vs_words,
+        .program=programs[0],.regs={.sq_pgm_resources_vs=0x103,.num_spi_vs_out_id=1,
+        .spi_vs_out_id={0xffffff80u},.sq_vtx_semantic_clear=0xffffffffu,
+        .num_sq_vtx_semantic=2,.sq_vtx_semantic={0,1},
+        .vgt_vertex_reuse_block_cntl=14,.vgt_hos_reuse_depth=16}};
+    GX2PixelShader ps={.mode=GX2_SHADER_MODE_UNIFORM_REGISTER,.size=sizeof ps_words,
+        .program=programs[1],.regs={.sq_pgm_resources_ps=0x200001,.sq_pgm_exports_ps=2,
+        .spi_ps_in_control_0=0x10000001,.num_spi_ps_input_cntl=1,.spi_ps_input_cntls={0x80},
+        .cb_shader_mask=15,.cb_shader_control=1,.db_shader_control=0x10}};
+    GX2AttribStream attr[2]={
+        {.location=0,.format=GX2_ATTRIB_FORMAT_FLOAT_32_32,.mask=GX2_COMP_MAP(0,1,4,5),.endianSwap=GX2_ENDIAN_SWAP_8_IN_32},
+        {.location=1,.offset=8,.format=GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32,.mask=GX2_COMP_MAP(0,1,2,3),.endianSwap=GX2_ENDIAN_SWAP_8_IN_32}};
+    GX2FetchShader fetch={0};
+    if(GX2CalcFetchShaderSizeEx(2,GX2_FETCH_SHADER_TESSELLATION_NONE,GX2_TESSELLATION_MODE_DISCRETE)>sizeof programs[2])return false;
+    for(unsigned j=0;j<6;j++)programs[0][j]=__builtin_bswap32(vs_words[j]);
+    for(unsigned j=0;j<2;j++)programs[1][j]=__builtin_bswap32(ps_words[j]);
+    GX2InitFetchShaderEx(&fetch,(uint8_t *)programs[2],2,attr,GX2_FETCH_SHADER_TESSELLATION_NONE,GX2_TESSELLATION_MODE_DISCRETE);
+    DCFlushRange(programs,sizeof programs);GX2Invalidate(GX2_INVALIDATE_MODE_SHADER,programs,sizeof programs);
+    DCFlushRange(vertices,sizeof vertices);GX2Invalidate(GX2_INVALIDATE_MODE_ATTRIBUTE_BUFFER,vertices,sizeof vertices);
+    target_color=color;
+    WHBGfxClearColor(0,0,0,1);
+    HalGX2Probe black={0},draw={0};
+    bool clear=hal_gx2_probe(&black)&&black.samples==576&&black.changed==576&&!black.nonblack;
+    if(!hal_gx2_healthy())return false;
+    for(unsigned i=0;i<2;i++){
+        if(i){restore_view(context);bind_target(color,depth);}
+        GX2SetViewport(0,0,color->surface.width,color->surface.height,0,1);
+        GX2SetScissor(0,0,color->surface.width,color->surface.height);
+        GX2SetCullOnlyControl(GX2_FRONT_FACE_CCW,FALSE,FALSE);
+        GX2SetDepthOnlyControl(FALSE,FALSE,GX2_COMPARE_FUNC_ALWAYS);
+        GX2SetAlphaTest(FALSE,GX2_COMPARE_FUNC_ALWAYS,0.f);
+        GX2SetColorControl(GX2_LOGIC_OP_COPY,0,FALSE,TRUE);
+        GX2SetTargetChannelMasks(GX2_CHANNEL_MASK_RGBA,0,0,0,0,0,0,0);
+        GX2SetShaderMode(GX2_SHADER_MODE_UNIFORM_REGISTER);
+        GX2SetFetchShader(&fetch);GX2SetVertexShader(&vs);GX2SetPixelShader(&ps);
+        GX2SetAttribBuffer(0,sizeof vertices,sizeof vertices[0],vertices);
+        hal_gx2_stage(i?"triangle.restored":"triangle.whb");
+        GX2DrawEx(GX2_PRIMITIVE_MODE_TRIANGLES,3,3*i,1);
+        if(!hal_gx2_sync_at(i?"triangle_restored":"triangle_whb"))return false;
+    }
+    unsigned halves[2]={0};
+    result->valid=probe_halves(&draw,halves)&&clear&&draw.samples==576&&draw.changed==576;
+    result->left=halves[0];result->right=halves[1];
+    return hal_gx2_healthy();
+}
+bool hal_gx2_boot_triangle(HalGX2Triangle out[2]){
+    if(!out||!hal_gx2_healthy()||in_frame||frames)return false;
+    memset(out,0,2*sizeof *out);
+    in_frame=true;
+    WHBGfxBeginRender();
+    WHBGfxBeginRenderTV();
+    bool ok=triangle_view(WHBGfxGetTVColourBuffer(),tv.state,WHBGfxGetTVDepthBuffer(),out);
+    if(ok){
+        WHBGfxFinishRenderTV();
+        WHBGfxBeginRenderDRC();
+        ok=triangle_view(WHBGfxGetDRCColourBuffer(),drc.state,WHBGfxGetDRCDepthBuffer(),out+1);
+    }
+    if(ok){
+        WHBGfxFinishRenderDRC();
+        WHBGfxFinishRender();
+        ok=hal_gx2_sync_at("triangle_present");
+    }
+    in_frame=false;target_color=NULL;target_depth=NULL;hal_gx2_reset_texture_bindings();
+    return ok;
 }
 void hal_gx2_shutdown(void){
     if(!hal_gx2_owner()||in_frame)return;

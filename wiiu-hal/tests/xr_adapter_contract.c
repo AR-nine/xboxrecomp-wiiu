@@ -115,6 +115,10 @@ int main(void){
     WHBProcInit();bool gx=hal_gx2_init();WHBGfxShaderGroup shader={0};bool loaded=gx&&hal_xr_shader_load(&shader);
     unsigned checks=0,fail=0,stress_frames=0; char failures[1024]={0}; size_t flen=0; uint64_t stress_ms=0;
 #define CHECK(x) do{checks++;if(!(x)){fail++;if(flen<sizeof failures-1)flen+=snprintf(failures+flen,sizeof failures-flen,"%u:%s\n",__LINE__,#x);}}while(0)
+    HalGX2Triangle triangle[2]={{0}};
+    CHECK(gx&&hal_gx2_boot_triangle(triangle));
+    CHECK(hal_gx2_frames()==0&&hal_gx2_healthy());
+    for(unsigned i=0;i<2;i++)CHECK(!triangle[i].valid||(triangle[i].left&&triangle[i].right));
     CHECK(loaded);
     CHECK(loaded&&group_ok(&shader));
     const GX2VertexShader *direct=loaded?hal_xr_identity_variant(shader.vertexShader):NULL;

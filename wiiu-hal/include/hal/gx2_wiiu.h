@@ -30,6 +30,8 @@ __attribute__((access(none,2)))
 #endif
 void hal_gx2_alloc_note(const char *tag,const void *ptr,size_t bytes);
 bool hal_gx2_init(void);
+typedef struct {unsigned valid,left,right;} HalGX2Triangle;
+bool hal_gx2_boot_triangle(HalGX2Triangle out[2]);
 void hal_gx2_shutdown(void);
 /* Only the CPU1 thread that initialized GX2 may issue graphics calls. */
 bool hal_gx2_owner(void);

@@ -517,6 +517,19 @@ directory, SD write access and free space first.
   white results after verified black baselines enable that group
   (`enabled=1`) for subsequent base draws. This leaves other shader
   groups untouched. Confirm game output separately at frames 32 and 64.
+* A later hardware run returned `center_valid=1 center_lit=0` and
+  both WHB scene draws stayed black. Default entry now starts with an
+  independent TV and GamePad check before NV2A or guest execution.
+  Two RGB triangles appear for about 0.8 seconds. The left uses WHB's
+  view, the right repeats the draw after a HAL context restore.
+  Both use a standalone register-mode shader pair, XY and RGBA floats,
+  no textures, no uniform blocks, and no indices.
+  In `gx2_triangle phase=end`, `retired=1` means the diagnostic completed.
+  Interpret left/right lit counts only for views with `tv_valid=1` or
+  `drc_valid=1` (black clear and complete readback). The scanout
+  check is excluded from guest presentation counters. If the probe
+  stalls, save the SD log and create an empty `skip-triangle.txt` next to
+  `xr-default-main.log` on the SD card to bypass it on the next boot.
 * The first diagnostic draw fences the state setup once before issuing
   the draw. A timeout in `phase=geometry_state` precedes the draw command.
   If `gx2_state_retired frame=3` appears followed by a timeout in
