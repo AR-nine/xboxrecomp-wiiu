@@ -44,6 +44,7 @@ static void audio_tick(AudioJob *j){
     xr_apu_tick(j->apu);
     xr_ac97_tick(j->ac97);
     hal_xr_audio_pump();
+    xr_lan_audio();
     atomic_fetch_add_explicit(&j->ticks,(unsigned)(OSGetSystemTime()-start),memory_order_relaxed);
 }
 
@@ -228,6 +229,7 @@ int main(int argc,char **argv){
     unsigned startup_polls=0;
     xr_boot_stage("frame_loop.begin");
     for(;;){
+        xr_lan_loop();
         xr_lan_frame(presented,"tick");
         xr_kernel_data_update_clock(&memory);
         bool ticked=xr_nv2a_try_tick(gpu);
@@ -271,19 +273,28 @@ int main(int argc,char **argv){
             frames++;
         }
         bool done=atomic_load_explicit(&guest_done,memory_order_acquire);
-        xr_lan_frame(presented,"heartbeat");
-        uint64_t now=xr_monotonic_ns();if(now>=next_beat){XrApuClock clock;if(xr_apu_clock(apu,&clock))xr_telemetry_note("telemetry=apu_clock vp_frames=%llu gp_periods=%llu ep_periods=%llu gp_reset=%08x ep_reset=%08x gp_commands=%llu ssl_packets=%u ssl_starvations=%u ssl_paced_periods=%u ssl_guarded_banks=%u ssl_burst_periods=%u",(unsigned long long)clock.vp_frames,(unsigned long long)clock.gp_periods,(unsigned long long)clock.ep_periods,clock.gp_reset,clock.ep_reset,(unsigned long long)clock.gp_commands,clock.ssl_packets,clock.ssl_starvations,clock.ssl_paced_periods,clock.ssl_guarded_banks,clock.ssl_burst_periods);HalXrNvStats rs=hal_xr_nv2a_stats();extern uint32_t xr_nt_cs_yields(XrNt *);
+        xr_lan_frame(presented,"apu_clock");
+        uint64_t now=xr_monotonic_ns();if(now>=next_beat){XrApuClock clock;bool clock_ok=xr_apu_clock(apu,&clock);
+            xr_lan_frame(presented,"apu_log");
+            if(clock_ok)xr_telemetry_note("telemetry=apu_clock vp_frames=%llu gp_periods=%llu ep_periods=%llu gp_reset=%08x ep_reset=%08x gp_commands=%llu ssl_packets=%u ssl_starvations=%u ssl_paced_periods=%u ssl_guarded_banks=%u ssl_burst_periods=%u",(unsigned long long)clock.vp_frames,(unsigned long long)clock.gp_periods,(unsigned long long)clock.ep_periods,clock.gp_reset,clock.ep_reset,(unsigned long long)clock.gp_commands,clock.ssl_packets,clock.ssl_starvations,clock.ssl_paced_periods,clock.ssl_guarded_banks,clock.ssl_burst_periods);
+            xr_lan_frame(presented,"gx2_stats");
+            HalXrNvStats rs=hal_xr_nv2a_stats();extern uint32_t xr_nt_cs_yields(XrNt *);
+            xr_lan_frame(presented,"ax_stats");
             HalAudioAxStats audio_stats=hal_audio_ax_stats();
             xr_telemetry_note("telemetry=ax_output callbacks=%u delivered=%llu nonzero=%llu queued=%d underruns=%u",
                   audio_stats.callbacks,(unsigned long long)audio_stats.delivered,
                   (unsigned long long)audio_stats.nonzero,xa2_queued_samples(),xa2_underruns());
             xr_telemetry_note("telemetry=gx2_arena arena_draws=%u attrib_binds=%u attrib_skips=%u arena_flushes=%u",
                               rs.arena_draws,rs.attrib_binds,rs.arena_draws-rs.attrib_binds,rs.arena_flushes);
+            xr_lan_frame(presented,"profile");
             XrFrameProfile avg=xr_profile_interval();
+            xr_lan_frame(presented,"nt_stats");
+            uint32_t yields=xr_nt_cs_yields(nt);
+            xr_lan_frame(presented,"stats_log");
             xr_telemetry_note("telemetry=runtime_progress texture_hits=%u texture_uploads=%u texture_refreshes=%u cs_poll_yields=%u texture_snapshot_hits=%u"
                               " matrix_draws=%u matrix_vertices=%u lit_vertices=%u fog_vertices=%u projected_draws=%u profile_frames=%u guest_us=%llu nv2a_us=%llu tex_us=%llu gx2_us=%llu apu_us=%llu tex_decode_us=%llu tex_bind_us=%llu"
                               " nv2a_pb_parse_us=%llu nv2a_vertex_us=%llu nv2a_state_us=%llu nv2a_gx2_wait_us=%llu vsh_interp_us=%llu vtx_unpack_us=%llu vtx_submit_us=%llu gx2_pack_us=%llu gx2_target_us=%llu gx2_draw_us=%llu gx2_fence_us=%llu gx2_other_us=%llu seed_hits=%u seed_misses=%u",
-                              rs.texture_hits,rs.texture_uploads,rs.texture_refreshes,xr_nt_cs_yields(nt),rs.texture_snapshot_hits,
+                              rs.texture_hits,rs.texture_uploads,rs.texture_refreshes,yields,rs.texture_snapshot_hits,
                               rs.matrix_draws,rs.matrix_vertices,rs.lit_vertices,rs.fog_vertices,rs.projected_draws,avg.frames,(unsigned long long)avg.guest,(unsigned long long)avg.nv2a,
                               (unsigned long long)avg.tex,(unsigned long long)avg.gx2,(unsigned long long)avg.apu,
                               (unsigned long long)avg.decode,(unsigned long long)avg.bind,
@@ -296,7 +307,10 @@ int main(int argc,char **argv){
             const uint32_t *t=rs.rt_failure;
             xr_telemetry_note("telemetry=gx2_rt_failure offset=%08x fmt=%08x pitch=%u clip=%u,%u,%u,%u depth=%u bytes=%u shader=%08x",t[0],t[1],t[2],t[3],t[4],t[5],t[6],t[7],t[8],t[9]);
         }
-        if(rs.alias_reason){xr_telemetry_note("telemetry=gx2_alias_failure reason=%u surface=%08x size=%ux%u pitch=%u format=%08x detail=%08x",rs.alias_reason,rs.alias_addr,rs.alias_width,rs.alias_height,rs.alias_pitch,rs.alias_format,rs.alias_byte);}if(rs.texture_fail_reason)xr_telemetry_note("telemetry=gx2_texture_failure reason=%u format=%02x width=%u height=%u offset=%08x frame_bytes=%u",rs.texture_fail_reason,rs.texture_fail_format,rs.texture_fail_width,rs.texture_fail_height,rs.texture_fail_offset,rs.texture_fail_frame_bytes);xr_telemetry_note("telemetry=gx2_frames accepted=%u rejected=%u queued=%u dropped=%u render_errors=%u draws_presented=%u first_reject=%u last_reject=%u detail=%08x queue_depth=%u queue_peak=%u queue_overflow=%u pvideo_frames=%u yuv_draws_presented=%u offscreen_passes=%u offscreen_samples=%u four_submitted=%u four_presented=%u clip_diffuse=%u scene_resolves=%u rt_reused=%u rt_preserved=%u rt_reseeds=%u rt_feedback=%u cube_groups=%u cube_rebinds=%u cube_deferred=%u cube_hits=%u",rs.accepted,rs.rejected,rs.frames,rs.dropped,rs.render_errors,rs.draws_presented,rs.first_reject,rs.last_reject,rs.reject_detail,rs.queue_depth,rs.queue_peak,rs.queue_overflow,hal_xr_pvideo_frames(),rs.yuv_draws_presented,rs.offscreen_passes,rs.offscreen_samples,rs.four_submitted,rs.four_presented,rs.clip_diffuse,rs.scene_resolves,rs.rt_reused,rs.rt_preserved,rs.rt_reseeds,rs.rt_feedback,rs.cube_groups,rs.cube_rebinds,rs.cube_deferred,rs.cube_hits);if(rs.linear_samples)xr_telemetry_note("telemetry=kelvin_linear format=%02x samples=%u nonblack=%u zero_alpha=%u opaque=%u",rs.linear_format,rs.linear_samples,rs.linear_nonblack,rs.linear_zero_alpha,rs.linear_opaque);if(rs.first_reject==3||rs.last_reject==3)xr_telemetry_note("telemetry=gx2_combiner final0=%08x final1=%08x cicw=%08x aicw=%08x cocw=%08x aocw=%08x cicw1=%08x aicw1=%08x cocw1=%08x aocw1=%08x shader=%08x keep=%08x blend=%u atest=%u ctl=%08x",rs.rc_words[0],rs.rc_words[1],rs.rc_words[2],rs.rc_words[3],rs.rc_words[4],rs.rc_words[5],rs.rc_words[6],rs.rc_words[7],rs.rc_words[8],rs.rc_words[9],rs.rc_words[10],rs.rc_words[11],rs.rc_words[12],rs.rc_words[13],rs.rc_words[14]);if(rs.probe_attempts)xr_telemetry_note("telemetry=gx2_framebuffer attempts=%u readable=%u width=%u height=%u samples=%u changed=%u nonblack=%u nonuniform=%u hash=%08x",rs.probe_attempts,rs.probe_ok,rs.probe.width,rs.probe.height,rs.probe.samples,rs.probe.changed,rs.probe.nonblack,rs.probe.nonuniform,rs.probe.hash);xr_telemetry_heartbeat(xa2_samples_played(),frames,presented,done,false);next_beat=now+UINT64_C(1000000000);}
+        if(rs.alias_reason){xr_telemetry_note("telemetry=gx2_alias_failure reason=%u surface=%08x size=%ux%u pitch=%u format=%08x detail=%08x",rs.alias_reason,rs.alias_addr,rs.alias_width,rs.alias_height,rs.alias_pitch,rs.alias_format,rs.alias_byte);}if(rs.texture_fail_reason)xr_telemetry_note("telemetry=gx2_texture_failure reason=%u format=%02x width=%u height=%u offset=%08x frame_bytes=%u",rs.texture_fail_reason,rs.texture_fail_format,rs.texture_fail_width,rs.texture_fail_height,rs.texture_fail_offset,rs.texture_fail_frame_bytes);xr_telemetry_note("telemetry=gx2_frames accepted=%u rejected=%u queued=%u dropped=%u render_errors=%u draws_presented=%u first_reject=%u last_reject=%u detail=%08x queue_depth=%u queue_peak=%u queue_overflow=%u pvideo_frames=%u yuv_draws_presented=%u offscreen_passes=%u offscreen_samples=%u four_submitted=%u four_presented=%u clip_diffuse=%u scene_resolves=%u rt_reused=%u rt_preserved=%u rt_reseeds=%u rt_feedback=%u cube_groups=%u cube_rebinds=%u cube_deferred=%u cube_hits=%u",rs.accepted,rs.rejected,rs.frames,rs.dropped,rs.render_errors,rs.draws_presented,rs.first_reject,rs.last_reject,rs.reject_detail,rs.queue_depth,rs.queue_peak,rs.queue_overflow,hal_xr_pvideo_frames(),rs.yuv_draws_presented,rs.offscreen_passes,rs.offscreen_samples,rs.four_submitted,rs.four_presented,rs.clip_diffuse,rs.scene_resolves,rs.rt_reused,rs.rt_preserved,rs.rt_reseeds,rs.rt_feedback,rs.cube_groups,rs.cube_rebinds,rs.cube_deferred,rs.cube_hits);if(rs.linear_samples)xr_telemetry_note("telemetry=kelvin_linear format=%02x samples=%u nonblack=%u zero_alpha=%u opaque=%u",rs.linear_format,rs.linear_samples,rs.linear_nonblack,rs.linear_zero_alpha,rs.linear_opaque);if(rs.first_reject==3||rs.last_reject==3)xr_telemetry_note("telemetry=gx2_combiner final0=%08x final1=%08x cicw=%08x aicw=%08x cocw=%08x aocw=%08x cicw1=%08x aicw1=%08x cocw1=%08x aocw1=%08x shader=%08x keep=%08x blend=%u atest=%u ctl=%08x",rs.rc_words[0],rs.rc_words[1],rs.rc_words[2],rs.rc_words[3],rs.rc_words[4],rs.rc_words[5],rs.rc_words[6],rs.rc_words[7],rs.rc_words[8],rs.rc_words[9],rs.rc_words[10],rs.rc_words[11],rs.rc_words[12],rs.rc_words[13],rs.rc_words[14]);if(rs.probe_attempts)xr_telemetry_note("telemetry=gx2_framebuffer attempts=%u readable=%u width=%u height=%u samples=%u changed=%u nonblack=%u nonuniform=%u hash=%08x",rs.probe_attempts,rs.probe_ok,rs.probe.width,rs.probe.height,rs.probe.samples,rs.probe.changed,rs.probe.nonblack,rs.probe.nonuniform,rs.probe.hash);
+            xr_lan_frame(presented,"heartbeat");
+            xr_telemetry_heartbeat(xa2_samples_played(),frames,presented,done,false);next_beat=now+UINT64_C(1000000000);}
+        xr_lan_frame(presented,"pace");
         if(done)break;
         uint64_t elapsed=xr_monotonic_ns()-start;
         if(elapsed<16666667u)xr_sleep_ns(16666667u-elapsed);

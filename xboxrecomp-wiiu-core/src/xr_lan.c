@@ -17,7 +17,8 @@ static struct {
     struct sockaddr_in addr;
     XrThread *worker;
     const _Atomic uint32_t *guest;
-    atomic_uint head,tail,dropped,presented;
+    atomic_uint head,tail,dropped,presented,loops,audio;
+    _Atomic(const char *) io;
     _Atomic(const char *) phase;
     atomic_bool stop;
 } lan;
@@ -41,12 +42,16 @@ void xr_lan_frame(unsigned presented,const char *phase){
     atomic_store(&lan.presented,presented);
     atomic_store(&lan.phase,phase);
 }
+/* Independent counters remain readable even when the log lock is held. */
+void xr_lan_loop(void){if(lan.queue)atomic_fetch_add_explicit(&lan.loops,1,memory_order_relaxed);}
+void xr_lan_audio(void){if(lan.queue)atomic_fetch_add_explicit(&lan.audio,1,memory_order_relaxed);}
+void xr_lan_io(const char *phase){if(lan.queue)atomic_store(&lan.io,phase);}
 static int sender(void *unused){
     (void)unused;
     int fd=socket(AF_INET,SOCK_DGRAM,IPPROTO_UDP);
     if(fd<0)return -1;
     unsigned seq=0,failed=0;
-    uint64_t next=0;
+    uint64_t next=0,start=xr_monotonic_ns();
     for(;;){
         char buf[1280];
         uint64_t now=xr_monotonic_ns();
@@ -54,9 +59,10 @@ static int sender(void *unused){
         unsigned tail=atomic_load(&lan.tail);
         if(now>=next){
             next=now+1000000000ull;
-            n+=snprintf(buf+n,sizeof buf-n,"telemetry=lan_alive presented=%u phase=%s guest_last_va=%08x dropped=%u send_errors=%u\n",
+            n+=snprintf(buf+n,sizeof buf-n,"telemetry=lan_alive presented=%u phase=%s guest_last_va=%08x dropped=%u send_errors=%u loops=%u audio=%u io=%s uptime_s=%u\n",
                 atomic_load(&lan.presented),atomic_load(&lan.phase),atomic_load(lan.guest),
-                atomic_load(&lan.dropped),failed);
+                atomic_load(&lan.dropped),failed,atomic_load(&lan.loops),atomic_load(&lan.audio),
+                atomic_load(&lan.io),(unsigned)((now-start)/1000000000ull));
         }else if(tail!=atomic_load(&lan.head)){
             Packet *p=&lan.queue[tail%CAP];
             memcpy(buf+n,p->text,p->len);n+=p->len;
@@ -84,6 +90,7 @@ void xr_lan_start(const char *path,const _Atomic uint32_t *guest){
     lan.addr.sin_addr.s_addr=htonl((a<<24)|(b<<16)|(c<<8)|d);
     atomic_store(&lan.head,0);atomic_store(&lan.tail,0);atomic_store(&lan.dropped,0);
     atomic_store(&lan.stop,false);lan.guest=guest;
+    atomic_store(&lan.io,"idle");atomic_store(&lan.loops,0);atomic_store(&lan.audio,0);
     lan.queue=calloc(CAP,sizeof(Packet));
     if(lan.queue){
         xr_lan_frame(0,"boot");

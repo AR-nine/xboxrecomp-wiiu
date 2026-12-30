@@ -595,7 +595,10 @@ Allow inbound UDP 44052 from the console on the private network if needed.
 The console sends unencrypted diagnostic records including guest addresses
 and file paths. It accepts no commands. A separate worker drains a bounded
 queue and sends `lan_alive` once a second with the latest frame, main-loop
-phase and guest address. A stationary frame count with continuing pulses
+phase and guest address. Compare `loops` (main loop iterations), `audio`
+(completed APU/AC97/AX updates), `io` (SD log activity) and `uptime_s`
+(seconds since the sender started) across consecutive pulses. A stationary
+frame count with continuing pulses
 means the network worker is alive. Missing pulses can also mean packet loss
 or network failure. Compare the receiver's sequence gaps and sender counters
 with the SD log, which also covers startup before network logging begins.

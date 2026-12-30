@@ -161,14 +161,18 @@ bool xr_telemetry_active(void){return atomic_load_explicit(&enabled,memory_order
 static atomic_bool boot_active,boot_allocations;
 bool xr_boot_sd_log(void){return xr_telemetry_active()&&s.sd_log;}
 static void sync_log(FILE *log){
+    xr_lan_io("flush");
     if(fflush(log)){
+        xr_lan_io("idle");
         OSReport("xr: log flush failed errno=%d\n",errno);
         return;
     }
     int fd=fileno(log);
-    if(fd<0)return;
+    if(fd<0){xr_lan_io("idle");return;}
+    xr_lan_io("fsync");
     int result;
     do{result=fsync(fd);}while(result<0&&errno==EINTR);
+    xr_lan_io("idle");
     /* A failing SD stream cannot reliably report its own error. */
     if(result<0)OSReport("xr: log sync failed errno=%d\n",errno);
 }
@@ -246,12 +250,15 @@ static void vline(const char *fmt,va_list args){
     if(n>=0&&(size_t)n<sizeof record){
         record[n]='\n';
         xr_lan_record(record,(size_t)n+1);
+        xr_lan_io("write");
         fwrite(record,1,(size_t)n+1,s.log);
     }else{
         vfprintf(s.log,fmt,args);
         fputc('\n',s.log);
     }
+    xr_lan_io("flush");
     fflush(s.log);
+    xr_lan_io("idle");
 }
 static void line(const char *fmt,...){
     va_list args;va_start(args,fmt);vline(fmt,args);va_end(args);
