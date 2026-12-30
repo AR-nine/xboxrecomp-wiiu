@@ -2288,4 +2288,6 @@ The decoded texture LRU has 512 entries. RGBA8 expansions may retain already all
 
 The BC1/2/3 compatibility decoder expands four native RGBA words per row, including clipped mip tails. Contract tests cover unaligned output, adjacent blocks and untouched row padding.
 
-Canonical and mirrored RAM share a range test. Word-aligned vector transfers copy the guest register layout directly within a checked page. Dispatch samples record the busiest recent primary thread target during active polls. This estimates target frequency and does not measure exclusive CPU time.
+Canonical and mirrored RAM share a range test. Word-aligned vector transfers copy the guest register layout directly within a checked page. Dispatch samples record the most frequent sampled target of the busiest guest thread per poll during active polls. This estimates target frequency and does not measure exclusive CPU time.
+
+The CafeOS MMX pass combines six adjacent register operations into a two-lane butterfly while preserving all three outputs. Aliased registers, different shifts and branch labels keep the original operations.

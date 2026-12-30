@@ -34,6 +34,18 @@ static inline uint32_t xr_pack_q15(float v){
 #endif
 }
 
+/* Both lanes use the unmodified dword inputs. Keep the shifted sum
+ * for subsequent instructions as well as the two masked results. */
+static inline void xr_mmx_butterfly(RecompMmx *__restrict__ tmp,RecompMmx *__restrict__ left,
+                                    RecompMmx *__restrict__ right,RecompMmx mask){
+    for(unsigned i=0;i<2;i++){
+        uint32_t r=right->ud[i],s=(tmp->ud[i]+r)<<16;
+        tmp->ud[i]=s;
+        left->ud[i]=(left->ud[i]&mask.ud[i])|s;
+        right->ud[i]=(r&mask.ud[i])|s;
+    }
+}
+
 /* Four-lane Q15 color matrix. The recognizer checks the entire register
  * sequence, including the optional OR mask. No assumptions about the
  * guest coefficients, filler bytes, image dimensions or memory layout. */
@@ -48,6 +60,8 @@ xr_mmx_color4(RecompMmx m[8],RecompXmm x[8],int mask){
     base.q|=pad.q|(pad.q<<16)|(pad.q<<8);
     RecompMmx out[2]={base,base},green=pad;
     RecompXmm sum,product;
+    /* Keep all four packed results in registers until the final stores. */
+#pragma GCC unroll 4
     for(unsigned i=0;i<4;i++){
         /* PMADDWD wraps in 32 bits, even for -32768 * -65536. */
         float l=(float)(int32_t)((uint32_t)y.w[i]*(uint32_t)scale[i&1]);

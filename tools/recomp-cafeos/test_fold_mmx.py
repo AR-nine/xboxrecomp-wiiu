@@ -14,6 +14,20 @@ CODE = """#define XR_RECOMP_CACHED_CONTEXT 1
 
 
 class PackTests(unittest.TestCase):
+    def test_butterfly(self):
+        block = CODE.split('    mm1 =')[0] + """    mm1 = MMX_PADDD(mm1, mm5); /* paddd */
+    mm1 = MMX_PSLLD(mm1, 16u); /* pslld */
+    mm4 = MMX_PAND(mm4, mm0); /* pand */
+    mm5 = MMX_PAND(mm5, mm0); /* pand */
+    mm5 = MMX_POR(mm5, mm1); /* por */
+    mm4 = MMX_POR(mm4, mm1); /* por */
+"""
+        self.assertIn('xr_mmx_butterfly(&mm1, &mm4, &mm5, mm0)', fold(block))
+        for a, b in [('mm0', 'mm1'), ('mm5', 'mm4'), ('16u', '15u'),
+                     ('/* pslld */', '/* pslld */\\nloc_2: ;')]:
+            bad = block.replace(a, b)
+            self.assertEqual(fold(bad), bad)
+
     def test_pair(self):
         result = fold(CODE)
         self.assertIn('mm1 = xr_mmx_expand_u8(xmm3.f[0], xmm3.f[1], 15u, mm4);', result)

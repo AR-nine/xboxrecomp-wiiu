@@ -71,11 +71,30 @@ def _fold_color(code):
     return code
 
 
+
+# Register-only butterfly used before two PMADDWD operations. Preserve
+# the mask, both operands and the temporary, including dword overflow.
+_BUTTERFLY = re.compile(
+    r'^    (?P<t>mm[0-7]) = MMX_PADDD\((?P=t), (?P<b>mm[0-7])\); /\* paddd \*/\n'
+    r'    (?P=t) = MMX_PSLLD\((?P=t), 16u\); /\* pslld \*/\n'
+    r'    (?P<a>mm[0-7]) = MMX_PAND\((?P=a), (?P<mask>mm[0-7])\); /\* pand \*/\n'
+    r'    (?P=b) = MMX_PAND\((?P=b), (?P=mask)\); /\* pand \*/\n'
+    r'    (?P<x>mm[0-7]) = MMX_POR\((?P=x), (?P=t)\); /\* por \*/\n'
+    r'    (?P<y>mm[0-7]) = MMX_POR\((?P=y), (?P=t)\); /\* por \*/$', re.MULTILINE)
+
+
+def _butterfly(m):
+    t, a, b, mask = (m[k] for k in ('t', 'a', 'b', 'mask'))
+    if len({t, a, b, mask}) != 4 or {a, b} != {m['x'], m['y']}:
+        return m[0]
+    return f'    xr_mmx_butterfly(&{t}, &{a}, &{b}, {mask});'
+
+
 def fold(code):
     if ('#define XR_RECOMP_CACHED_CONTEXT 1\n' not in code or
-            _HEADER not in code or ('MMX_PACKSSDW(' not in code and 'xr_mmx_expand_u8(' not in code)):
+            _HEADER not in code or ('MMX_PACKSSDW(' not in code and 'xr_mmx_expand_u8(' not in code and 'MMX_PADDD(' not in code)):
         return code
-    result = _fold_color(_PACK.sub(_replace, code))
+    result = _BUTTERFLY.sub(_butterfly, _fold_color(_PACK.sub(_replace, code)))
     if result != code and _HELPER not in result:
         result = result.replace(_HEADER, _HEADER + _HELPER, 1)
     return result
@@ -89,14 +108,14 @@ def main():
         parser.error('expected a generated source directory')
     for path in sorted(directory.glob('recomp_[0-9]*.c')):
         raw = path.read_bytes()
-        if b'MMX_PACKSSDW(' not in raw and b'xr_mmx_expand_u8(' not in raw:
+        if b'MMX_PACKSSDW(' not in raw and b'xr_mmx_expand_u8(' not in raw and b'MMX_PADDD(' not in raw:
             continue
         newline = '\r\n' if b'\r\n' in raw else '\n'
         code = raw.decode('utf-8').replace('\r\n', '\n')
         result = fold(code)
         if result != code:
             path.write_bytes(result.replace('\n', newline).encode('utf-8'))
-            print(path, result.count('xr_mmx_expand_u8('), 'pairs,', result.count('xr_mmx_color4('), 'color blocks')
+            print(path, result.count('xr_mmx_expand_u8('), 'pairs,', result.count('xr_mmx_color4('), 'color blocks,', result.count('xr_mmx_butterfly('), 'butterflies')
 
 
 if __name__ == '__main__':

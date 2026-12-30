@@ -163,5 +163,14 @@ int main(void){WHBProcInit();if(!WHBMountSdCard()){WHBProcShutdown();return 2;}
     const char *root=WHBGetSdCardMountPath();char path[512];snprintf(path,sizeof path,"%s/xr-vector-contract.txt",root);
     report=fopen(path,"w");XrMemory mem={0};CHECK(xr_memory_init(&mem));if(mem.ram){test(&mem,root);xr_memory_shutdown(&mem);}
     test_mmx_pair();test_color4();
+    {
+        RecompMmx l,r,t,m;
+        l.q=UINT64_C(0x12345678bbccddee);r.q=UINT64_C(0x80008000ffffffff);
+        t.q=UINT64_C(0x8000800000000002);m.q=UINT64_C(0x0000ffff55aa55aa);
+        RecompMmx sum=MMX_PSLLD(MMX_PADDD(t,r),16);
+        RecompMmx a=MMX_POR(MMX_PAND(l,m),sum),b=MMX_POR(MMX_PAND(r,m),sum);
+        xr_mmx_butterfly(&t,&l,&r,m);
+        CHECK(t.q==sum.q&&l.q==a.q&&r.q==b.q);
+    }
     if(report){fprintf(report,"checks=%u\nfail=%u\n",checks,fail);fclose(report);}WHBUnmountSdCard();WHBProcShutdown();return fail?1:0;
 }
