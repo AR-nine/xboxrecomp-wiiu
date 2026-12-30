@@ -98,11 +98,15 @@ bool hal_gx2_probe(HalGX2Probe *p){
     uint8_t *data=GX2RLockSurfaceEx(&dst,0,GX2R_RESOURCE_USAGE_CPU_WRITE);
     if(data){
         memset(data,0x5a,dst.imageSize);DCFlushRange(data,dst.imageSize);GX2RUnlockSurfaceEx(&dst,0,GX2R_RESOURCE_USAGE_CPU_WRITE);
+        /* Publish color writes to the copy engine before the CPU probe. */
+        GX2Invalidate(GX2_INVALIDATE_MODE_COLOR_BUFFER|GX2_INVALIDATE_MODE_TEXTURE,
+                      src->image,src->imageSize);
         GX2CopySurface(src,0,0,&dst,0,0);
         if(!hal_gx2_sync_at("readback"))return false; /* Keep in-flight destination alive. */
         {
             data=GX2RLockSurfaceEx(&dst,0,GX2R_RESOURCE_USAGE_CPU_READ);
             if(data){
+                DCInvalidateRange(data,dst.imageSize);
                 p->width=dst.width;p->height=dst.height;p->hash=2166136261u;
                 uint32_t first=0;bool have_first=false;
                 for(unsigned y=0;y<18;y++)for(unsigned x=0;x<32;x++){

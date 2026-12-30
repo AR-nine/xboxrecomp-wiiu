@@ -462,6 +462,15 @@ directory, SD write access and free space first.
   If `gx2_state_retired frame=3` appears followed by a timeout in
   `phase=geometry`, the GPU processed the state submission but did not
   retire the draw. Keep the complete SD log for diagnosis.
+* During startup, pair each `gx2_prepare` with `gx2_present_result`
+  for submissions 1–8, 16, 32, 64 and 128. The latter records the
+  surface, draw count, errors and GX2 fault code after presentation.
+  The first geometry submission is logged even if it comes later.
+* `gx2_probe_result` samples the TV target on geometry frames 8, 32,
+  64 and 128, stopping when samples differ. A black first frame can
+  occur during a fade. `readable=0` means the copy could not be verified.
+  A successful fence alone does not establish that pixels are visible.
+
 * On a delayed fence, `gx2_fence_wait` records the phase and the submitted
   and retired timestamps before one extra wait for the same submission.
   `gx2_fence` reports the result. If `recovered=0`, the owner stops
@@ -521,6 +530,19 @@ not validate physical SD persistence or Espresso cache behavior.
 
 ## Verification
 
+A physical Wii U log confirmed the replacement shader retired all three
+draws on frame 3 and presented that frame. The first readback returned
+576 black samples. At the last heartbeat (3.260 s) five more frames were
+queued. No later result was recorded. The revised sampling schedule
+and per-frame checkpoints still require hardware verification.
+
+The updated Cemu 2.6 run passed 9,518 checks in 11 suites. The WUHB
+presented 228 frames in 20.311 seconds with all 12 checkpoint pairs,
+zero dropped frames and zero render errors. All four emulator readbacks
+reported `readable=0`, so the test verifies submission only.
+
+### Earlier shader replacement tests
+
 Cemu 2.6 passed 9,517 checks in 11 suites with the external clip
 shader input. The repository's native scene input also passed the
 428-check adapter contract. Both fixtures reserved 512 MiB. They
@@ -530,7 +552,7 @@ check the loaded shader pair, zero padding, surface alignment,
 The release WUHB reached the opening video with 166 presentations
 in 10.146 seconds. Frame 3 submitted 42 vertices and 42 indices with
 a 256 × 256 BC3 texture. Cemu retired the state setup and the first
-three draws. Hardware confirmation of the replacement is pending.
+three draws.
 
 ### Earlier race test before the shader replacement
 

@@ -47,7 +47,7 @@ typedef struct {uint32_t offset,format,w,h;} ProbeKey;
 static struct {Cmd *tex_head[256],*surface_head[256],*surface_tail[256];ProbeKey seen[10];unsigned probes,initial_draws;
     /* Display-owner resources, independent of the pending frame lock. */
     HalGX2Texture white;
-    unsigned prepared;
+    unsigned prepared,probe_draw_frames;
     bool geometry_seen;
     OSMutex lock;bool registered;HalXrNvConfig cfg;Frame pending[MAX_PENDING],build;unsigned pending_head,pending_count,video_frames;size_t pending_bytes;unsigned arena_hint;HalXrPoolLimits limits;HalXrNvStats stats;WHBGfxShaderGroup four_shader[NV2A_GSH_COUNT];bool four_loaded[NV2A_GSH_COUNT];const struct nv2a_pb_backend *previous;} a;
 /* The immutable vertex and index snapshots have the same lifetime.
@@ -1922,9 +1922,24 @@ static void render(HalView view,void *ctx){
     a.stats.cube_deferred+=p->cube_deferred;a.stats.cube_hits+=p->cube_hits;
     a.stats.texture_hits+=hits;a.stats.texture_uploads+=uploads;a.stats.texture_refreshes+=refreshes;OSUnlockMutex(&a.lock);
     if(!synced){p->errors++;return;}
-    if(a.cfg.probe_frames&&p->draws){
-        OSLockMutex(&a.lock);bool probe=a.stats.probe_attempts<4&&!a.stats.probe.nonuniform;if(probe)a.stats.probe_attempts++;OSUnlockMutex(&a.lock);
-        if(probe){HalGX2Probe result={0};bool readable=hal_gx2_probe(&result);OSLockMutex(&a.lock);a.stats.probe_ok=readable;a.stats.probe=result;OSUnlockMutex(&a.lock);}
+    /* Avoid synchronous 1080p readback on the first few fade frames.
+     * Space the four attempts across startup and stop on visible variation. */
+    if(a.cfg.probe_frames&&p->draws&&a.probe_draw_frames<128){
+        unsigned n=++a.probe_draw_frames;
+        if(n==8||n==32||n==64||n==128){
+            HalGX2Probe result={0};
+            bool readable=hal_gx2_probe(&result);
+            OSLockMutex(&a.lock);
+            a.stats.probe_attempts++;
+            a.stats.probe_ok=readable;
+            a.stats.probe=result;
+            OSUnlockMutex(&a.lock);
+            if(readable&&result.nonuniform)a.probe_draw_frames=128;
+            if(xr_telemetry_note)xr_telemetry_note(
+                "telemetry=gx2_probe_result draw_frame=%u readable=%u samples=%u nonblack=%u nonuniform=%u",
+                n,(unsigned)readable,result.samples,result.nonblack,result.nonuniform);
+            if(xr_telemetry_checkpoint)xr_telemetry_checkpoint();
+        }
     }
     if(p->extra)p->extra(view,p->context);
 }
@@ -1943,10 +1958,13 @@ bool hal_xr_nv2a_present(HalFramePlan plan,HalDrawView extra,HalDrawOverlay ov,v
     if(!p.frame.head)return false;
     /* Record the handoff before WHB, arena invalidation or texture upload.
      * Bound the checkpoints even for titles that only clear at startup. */
-    if(a.cfg.probe_frames&&xr_telemetry_note&&(a.prepared<3||!a.geometry_seen)){
+    bool checkpoint=false;
+    if(a.cfg.probe_frames&&xr_telemetry_note&&(a.prepared<128||!a.geometry_seen)){
         const Cmd *draw=p.frame.head;
         while(draw&&draw->kind!=DRAW)draw=draw->next;
-        if(a.prepared<3||draw){
+        unsigned n=a.prepared+1;
+        checkpoint=n<=8||n==16||n==32||n==64||n==128||(!a.geometry_seen&&draw);
+        if(checkpoint){
             xr_telemetry_note("telemetry=gx2_prepare n=%u surface=%08x queued=%u commands=%u geometry=%u vertices=%u indices=%u",
                 a.prepared+1,p.frame.surface,queued,p.frame.count,(unsigned)(draw!=NULL),draw?draw->vc:0,draw?draw->ic:0);
             if(xr_telemetry_checkpoint)xr_telemetry_checkpoint();
@@ -1956,6 +1974,11 @@ bool hal_xr_nv2a_present(HalFramePlan plan,HalDrawView extra,HalDrawOverlay ov,v
     }
     OSTime begin=OSGetSystemTime();
     if(!hal_nv2a_frame(plan,render,overlay,&p))p.errors++;
+    if(checkpoint){
+        xr_telemetry_note("telemetry=gx2_present_result n=%u surface=%08x draws=%u errors=%u fault=%u",
+                          a.prepared,p.frame.surface,p.draws,p.errors,hal_gx2_fault_code());
+        if(xr_telemetry_checkpoint)xr_telemetry_checkpoint();
+    }
     bool video=p.frame.video;
     if(!p.errors&&xr_profile_present)
         xr_profile_present(p.frame.guest_ticks,p.frame.dma_ticks,p.frame.decode_ticks,

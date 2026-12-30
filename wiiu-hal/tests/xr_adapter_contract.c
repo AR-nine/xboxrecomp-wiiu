@@ -31,10 +31,11 @@ void xr_boot_event(const char *tag,const void *p,size_t bytes){
     if(!strncmp(tag,"GX2SwapScanBuffers.",19))swap_events++;
 }
 static char probes[10][144];
-static unsigned probe_count,draw_starts,draw_completions;
+static unsigned probe_count,draw_starts,draw_completions,present_results;
 void xr_telemetry_note(const char *fmt,...){
     if(!strcmp(fmt,"telemetry=gx2_state_retired frame=%u"))state_fences++;
     if(!strncmp(fmt,"telemetry=gx2_prepare ",22))preparations++;
+    if(!strncmp(fmt,"telemetry=gx2_present_result ",29))present_results++;
     if(!strncmp(fmt,"telemetry=gx2_first_draw ",25))draw_starts++;
     if(!strncmp(fmt,"telemetry=gx2_draw_retired ",27))draw_completions++;
     if(probe_count>=10||strncmp(fmt,"telemetry=texture_rgb ",22))return;
@@ -322,7 +323,8 @@ int main(void){
         CHECK(preparations==3&&draw_completions==1&&texture_allocations==textures+1);
         hooks->on_draw(&d);hooks->on_flip(16,2560);
         CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
-        CHECK(preparations==3&&draw_completions==2&&texture_allocations==textures+1);
+        CHECK(preparations==4&&draw_completions==2&&texture_allocations==textures+1);
+        CHECK(present_results==4&&hal_xr_nv2a_stats().probe_attempts==0);
         /* Observe actual converted GX2 base levels, including palette
          * lookup. Use distinct channels so a double swap cannot pass. */
         float rgba[4];nv2a_rc_unpack(0x7fe14315u,rgba);
