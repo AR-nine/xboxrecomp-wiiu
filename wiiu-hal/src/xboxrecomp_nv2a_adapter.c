@@ -21,9 +21,10 @@ extern uint64_t nv2a_pb_ram_epoch(void) __attribute__((weak));
 /* All pushbuffer data is copied on the ack thread. Only the presenter calls GX2. */
 enum { BUDGET=48*1024*1024, MAX_COMMANDS=4096, MAX_PENDING=96, QUEUE_BUDGET=128*1024*1024 };
 typedef enum { COLOR, DEPTH, DRAW } Kind;
-typedef struct Cmd {struct Cmd *next,*tex_next,*surface_next;uint64_t validated_epoch,tex_epoch;bool matrix,lighting,fogged,projected,native,cube_face,cube_target;float mvp[16];Kind kind;uint32_t surface,target_w,target_h,target_pitch,target_format,target_zeta;struct Cmd *rt_owner,*rt_source,*extra[6];unsigned four;float factors[19][4];uint8_t *rt_initial;bool rt_needed,rt_seed;float rgba[4],depth;HalNvDrawState state;uint8_t *vertices,*indices,*tex;size_t arena_v,arena_i;uint32_t vc,ic,texture_offset,texture_guest_format,texture_fail;HalTexMipLevel mip;unsigned mip_count;size_t texture_bytes,p8_bytes;uint8_t *p8_source;uint32_t mip_filter,mip_control;bool filtered,guest_draw,yuv,shared_tex,force_alpha;GX2TexBorderType border;GX2TexClampMode clamp_u,clamp_v;} Cmd;
+typedef struct Cmd {struct Cmd *next,*tex_next,*surface_next,*checked_tail;uint64_t validated_epoch,tex_epoch;bool matrix,lighting,fogged,projected,native,cube_face,cube_target;float mvp[16];Kind kind;uint32_t surface,target_w,target_h,target_pitch,target_format,target_zeta;struct Cmd *rt_owner,*rt_source,*extra[6];unsigned four;float factors[19][4];uint8_t *rt_initial;bool rt_needed,rt_seed;float rgba[4],depth;HalNvDrawState state;uint8_t *vertices,*indices,*tex;size_t arena_v,arena_i;uint32_t vc,ic,texture_offset,texture_guest_format,texture_fail;HalTexMipLevel mip;unsigned mip_count,p8_length;uint32_t p8_palette;size_t texture_bytes,p8_bytes;uint8_t *p8_source;uint32_t mip_filter,mip_control;bool filtered,guest_draw,yuv,shared_tex,force_alpha;GX2TexBorderType border;GX2TexClampMode clamp_u,clamp_v;} Cmd;
 typedef struct {Cmd *head,*tail;size_t bytes;unsigned count;bool bad,video;uint32_t surface;
     uint64_t guest_ticks,dma_ticks,decode_ticks,phases[9];
+    unsigned snapshot_hits;
 } Frame;
 /* The standalone adapter contract does not require a core telemetry sink. */
 extern void xr_profile_flip(uint64_t *,uint64_t *,uint64_t *) __attribute__((weak));
@@ -131,16 +132,27 @@ static bool packed_font(uint32_t f){switch(f){
     case 0x00:case 0x13:case 0x19:case 0x1f:case 0x02:case 0x04:case 0x05:
     case 0x03:case 0x1c:case 0x1a:case 0x10:case 0x11:case 0x1d:case 0x20:return true;
     default:return false;}}
-/* A compressed snapshot is immutable for a single serialized DMA walk.
+/* A compressed or Morton snapshot is immutable for a single serialized DMA walk.
  * A nested walk, M2M, notifier or release advances the RAM epoch. Dynamic
  * images and unversioned readers always take the exact comparison path. */
-static uint64_t compressed_epoch(unsigned color){
-    return (color==0x0c||color==0x0e||color==0x0f)&&nv2a_pb_ram_epoch?
+static uint64_t snapshot_epoch(unsigned color){
+    return (color==6||color==7||color==0x0b||color==0x0c||color==0x0e||
+            color==0x0f||color==0x28||nv2a_tex_size_from_format(color))&&nv2a_pb_ram_epoch?
            nv2a_pb_ram_epoch():0;
 }
+static const uint8_t *guest_span(uint32_t address,size_t bytes){
+    if(!a.cfg.read_span||!bytes||bytes-1>UINT32_MAX-address)return NULL;
+    return a.cfg.read_span(a.cfg.context,address,bytes);
+}
 static bool snapshot_matches(Cmd *old,const Texture *t,size_t bytes){
-    uint64_t epoch=compressed_epoch(t->color);
+    uint64_t epoch=snapshot_epoch(t->color);
     if(epoch&&old->tex_epoch==epoch)return true;
+    const uint8_t *ram=guest_span(t->offset,bytes);
+    if(ram){
+        if(memcmp(ram,old->tex,bytes))return false;
+        old->tex_epoch=epoch;
+        return true;
+    }
     uint8_t chunk[4096];
     for(size_t off=0;off<bytes;){
         size_t n=bytes-off;if(n>sizeof chunk)n=sizeof chunk;
@@ -161,6 +173,14 @@ static GX2SurfaceFormat target_gx2_format(uint32_t fmt){
     return target_bpp(fmt)==2?GX2_SURFACE_FORMAT_UNORM_R5_G6_B5:GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8;
 }
 static Cmd *target_owner(uint32_t surface,uint32_t pitch,uint32_t format){
+    /* The latest command carries the exact owner chosen at capture.
+     * Commands for other addresses can share this bucket. */
+    Cmd *last=a.surface_tail[bucket(surface)];
+    if(last&&last->surface==surface){
+        Cmd *owner=last->rt_owner;
+        return owner&&owner->target_pitch==pitch&&
+            (owner->target_format&0xff0f)==(format&0xff0f)?owner:NULL;
+    }
     Cmd *out=NULL;for(Cmd *p=a.surface_head[bucket(surface)];p;p=p->surface_next){
         if(p->surface!=surface)continue;
         if(p->rt_owner==p&&p->target_pitch==pitch&&(p->target_format&0xff0f)==(format&0xff0f))out=p;
@@ -214,7 +234,11 @@ static bool texture_target(const Cmd *c,const Texture *t,Cmd **out){
     *out=NULL;
     if(!t->width||!t->height)return true;
     Cmd *p=NULL;
-    for(Cmd *q=a.surface_head[bucket(t->offset)];q;q=q->surface_next)if(q->surface==t->offset&&q->rt_owner==q&&q->rt_initial)p=q;
+    Cmd *tail=a.surface_tail[bucket(t->offset)];
+    if(tail&&tail->surface==t->offset&&tail->rt_owner&&tail->rt_owner->rt_initial)
+        p=tail->rt_owner;
+    else for(Cmd *q=a.surface_head[bucket(t->offset)];q;q=q->surface_next)
+        if(q->surface==t->offset&&q->rt_owner==q&&q->rt_initial)p=q;
     if(!p){
         if(c->four)for(Cmd *q=a.surface_head[bucket(t->offset)];q;q=q->surface_next)if(q->surface==t->offset)return alias_failure(1,q,t->pitch);
         return true;
@@ -225,15 +249,28 @@ static bool texture_target(const Cmd *c,const Texture *t,Cmd **out){
        (morton_target(p)?(bpp==2?t->color!=5:t->color!=6&&t->color!=7):bpp==2?t->color!=0x11:t->color!=0x12&&t->color!=0x1e))return alias_failure(2,p,t->pitch);
     uint64_t bytes=(uint64_t)pitch*t->height,end=(uint64_t)t->offset+bytes;
     if(c->rt_owner!=p&&(uint64_t)c->surface<end&&(uint64_t)t->offset<(uint64_t)c->surface+(uint64_t)c->target_pitch*c->target_h)return alias_failure(3,c,t->offset);
-    for(Cmd *q=p->next;q;q=q->next){
+    /* Commands are append-only until flip. A successful prefix scan
+     * remains valid for this owner and extent, even across DMA walks. */
+    for(Cmd *q=p->checked_tail?p->checked_tail->next:p->next;q;q=q->next){
         if(q->rt_owner==p)continue;
         uint64_t qend=(uint64_t)q->surface+(uint64_t)q->target_pitch*q->target_h;
         if(q->surface==p->surface||((uint64_t)q->surface<end&&(uint64_t)t->offset<qend))return alias_failure(4,q,t->offset);
     }
+    p->checked_tail=a.build.tail;
     /* Keep all layout and overlap checks above. A validated, GPU-owned
      * snapshot is immutable within the same synchronous DMA walk. */
     uint64_t epoch=nv2a_pb_ram_epoch?nv2a_pb_ram_epoch():0;
-    if(epoch&&!p->rt_seed&&p->validated_epoch==epoch){
+    if(epoch&&p->validated_epoch==epoch){
+        *out=p;return true;
+    }
+    const uint8_t *ram=guest_span(t->offset,(size_t)bytes);
+    if(ram){
+        if(memcmp(ram,p->rt_initial,(size_t)bytes)){
+            size_t off=0;
+            while(off<bytes&&ram[off]==p->rt_initial[off])off++;
+            return alias_failure(6,p,(uint32_t)off);
+        }
+        p->validated_epoch=epoch;
         *out=p;return true;
     }
     uint8_t tmp[4096];
@@ -265,11 +302,29 @@ static bool snapshot_texture(Cmd *c,const Texture *t,bool opaque,const uint32_t 
     }
     HalTexLayout lay;if(t->face_stride||!clamp_mode(t->addr_u,&c->clamp_u)||!clamp_mode(t->addr_v,&c->clamp_v)||(t->color!=0x28&&nv2a_tex_signed_mask(t->filter))||!hal_tex_layout(fmt,t->width,t->height,&lay))return false;
     unsigned levels=(regs[1]>>16)&15;
+    /* Expanded chains have no byte-for-byte RGBA equivalent in RAM.
+     * Within one serialized walk reuse the immutable source by its full
+     * descriptor. Single-level attachments must first resolve aliases. */
+    if(t->color==0x28&&(nv2a_tex_signed_mask(t->filter)&3)!=3)return false;
+    if(t->color==0x28||(morton&&levels>1)||t->color==0x0b){
+        unsigned n=levels?levels:1;
+        uint64_t epoch=snapshot_epoch(t->color);
+        if(epoch)for(Cmd *old=a.tex_head[bucket(t->offset)];old;old=old->tex_next){
+            if(old->tex_epoch!=epoch||old->texture_offset!=t->offset||
+               old->texture_guest_format!=t->color||old->mip_count!=n||
+               old->mip.image.width!=t->width||old->mip.image.height!=t->height)continue;
+            if(t->color==0x0b&&(old->p8_palette!=t->palette||old->p8_length!=t->pal_len))continue;
+            c->tex=old->tex;c->shared_tex=true;c->mip=old->mip;c->mip_count=n;
+            c->texture_bytes=old->texture_bytes;c->mip_control=regs[3];
+            a.build.snapshot_hits++;
+            return true;
+        }
+    }
     if(t->color==0x28){
         /* The bump shader expects biased signed bytes in B and G. Bias
          * before bilinear filtering and retain Morton order for each mip. */
         if(!levels)levels=1;
-        if(levels>13||(nv2a_tex_signed_mask(t->filter)&3)!=3)return false;
+        if(levels>13)return false;
         size_t pixels=0;
         for(unsigned i=0;i<levels;i++)
             pixels+=(size_t)nv2a_tex_level_dim(t->width,i)*nv2a_tex_level_dim(t->height,i);
@@ -297,24 +352,24 @@ static bool snapshot_texture(Cmd *c,const Texture *t,bool opaque,const uint32_t 
     if(levels>1&&!morton){
         /* BC chains are tightly packed, including the final 1x1 block. */
         if(levels>13||fmt<HAL_TEX_BC1)return false;
+        /* Validate all levels once per epoch. Sampler controls stay per draw. */
+        for(Cmd *old=a.tex_head[bucket(t->offset)];old;old=old->tex_next){
+            if(!old->tex||old->shared_tex||old->mip_count!=levels||!old->texture_bytes||
+               old->texture_offset!=t->offset||old->texture_guest_format!=t->color||
+               old->mip.image.width!=t->width||old->mip.image.height!=t->height)continue;
+            if(snapshot_matches(old,t,old->texture_bytes)){
+                c->tex=old->tex;c->shared_tex=true;c->mip=old->mip;c->mip_count=levels;
+                c->texture_bytes=old->texture_bytes;c->mip_control=regs[3];
+                a.build.snapshot_hits++;
+                return true;
+            }
+        }
         size_t bytes=0;
         for(unsigned i=0;i<levels;i++){
             HalTexLayout l;
             if(!hal_tex_layout(fmt,nv2a_tex_level_dim(t->width,i),nv2a_tex_level_dim(t->height,i),&l))return false;
             if(l.rows>BUDGET/l.row_bytes||l.rows*l.row_bytes>BUDGET-bytes)return false;
             bytes+=l.rows*l.row_bytes;
-        }
-        /* Validate all levels once per epoch. Sampler controls stay per draw. */
-        for(Cmd *old=a.tex_head[bucket(t->offset)];old;old=old->tex_next){
-            if(!old->tex||old->shared_tex||old->mip_count!=levels||old->texture_bytes!=bytes||
-               old->texture_offset!=t->offset||old->texture_guest_format!=t->color||
-               old->mip.image.width!=t->width||old->mip.image.height!=t->height)continue;
-            if(snapshot_matches(old,t,bytes)){
-                c->tex=old->tex;c->shared_tex=true;c->mip=old->mip;c->mip_count=levels;
-                c->texture_bytes=bytes;c->mip_control=regs[3];
-                OSLockMutex(&a.lock);a.stats.texture_snapshot_hits++;OSUnlockMutex(&a.lock);
-                return true;
-            }
         }
         if(!bytes||bytes>BUDGET-a.build.bytes)return false;
         c->tex=malloc(bytes);
@@ -329,6 +384,7 @@ static bool snapshot_texture(Cmd *c,const Texture *t,bool opaque,const uint32_t 
         if(!levels)levels=1;
         if(levels>13||(t->width&(t->width-1))||(t->height&(t->height-1)))return false;
         const bool p8=t->color==0x0b;
+        bool compared=false;
         unsigned lin=nv2a_tex_linear_twin(t->color);
         unsigned bpp=p8?1u:fmt==HAL_TEX_BGRA8?4u:nv2a_tex_texel_bytes(lin);
         if(!bpp||bpp>4)return false;
@@ -343,6 +399,24 @@ static bool snapshot_texture(Cmd *c,const Texture *t,bool opaque,const uint32_t 
          * The source is owned by exactly one draw and charged to the queue. */
         if(p8){
             if(!t->palette||!t->pal_len||t->pal_len>256)return false;
+            /* A mapped range is borrowed only during the exact comparison.
+             * Misses still create a command-owned, immutable copy. */
+            const uint8_t *indices=guest_span(t->offset,count);
+            const uint8_t *palette=guest_span(t->palette,4*t->pal_len);
+            compared=indices&&palette;
+            if(compared)for(Cmd *old=a.tex_head[bucket(t->offset)];old;old=old->tex_next){
+                if(!old->p8_source||old->p8_length!=t->pal_len||old->p8_bytes!=1024+count||
+                   old->texture_offset!=t->offset||old->mip.image.width!=t->width||
+                   old->mip.image.height!=t->height||old->mip_count!=levels)continue;
+                if(memcmp(palette,old->p8_source,4*t->pal_len)||
+                   memcmp(indices,old->p8_source+1024,count))continue;
+                c->tex=old->tex;c->shared_tex=true;c->mip=old->mip;c->mip_count=levels;
+                c->texture_bytes=count*4;c->mip_control=regs[3];
+                old->p8_palette=t->palette;old->tex_epoch=snapshot_epoch(t->color);
+                a.build.snapshot_hits++;
+                return true;
+            }
+            c->p8_length=t->pal_len;c->p8_palette=t->palette;
             c->p8_bytes=1024+count;
             c->p8_source=malloc(c->p8_bytes);
             if(!c->p8_source||!read_guest(t->palette,c->p8_source,t->pal_len*4)||
@@ -355,7 +429,7 @@ static bool snapshot_texture(Cmd *c,const Texture *t,bool opaque,const uint32_t 
             if(bpp<4)for(size_t i=count;i-- >0;)
                 if(!hal_kelvin_unpack(lin,c->tex+bpp*i,c->tex+4*i))return false;
         }
-        for(Cmd *old=a.tex_head[bucket(t->offset)];old;old=old->tex_next){
+        if(!compared)for(Cmd *old=a.tex_head[bucket(t->offset)];old;old=old->tex_next){
             if(!old->tex||old->shared_tex||old->texture_guest_format!=t->color||
                old->texture_offset!=t->offset||old->mip.image.width!=t->width||
                old->mip.image.height!=t->height||old->mip_count!=levels||old->texture_bytes!=count*4)continue;
@@ -364,7 +438,7 @@ static bool snapshot_texture(Cmd *c,const Texture *t,bool opaque,const uint32_t 
                 free(c->p8_source);c->p8_source=NULL;c->p8_bytes=0;
             }else if(memcmp(old->tex,c->tex,count*4))continue;
             free(c->tex);c->tex=old->tex;c->shared_tex=true;
-            OSLockMutex(&a.lock);a.stats.texture_snapshot_hits++;OSUnlockMutex(&a.lock);
+            a.build.snapshot_hits++;
             break;
         }
         if(!c->shared_tex&&count*4>BUDGET-a.build.bytes)return false;
@@ -434,7 +508,7 @@ static bool snapshot_texture(Cmd *c,const Texture *t,bool opaque,const uint32_t 
            im->length!=bytes||im->row_bytes!=(morton?0:pitch)||old->mip.morton!=morton)continue;
         if(snapshot_matches(old,t,bytes)){
             c->tex=old->tex;c->shared_tex=true;c->mip=old->mip;
-            OSLockMutex(&a.lock);a.stats.texture_snapshot_hits++;OSUnlockMutex(&a.lock);return true;
+            a.build.snapshot_hits++;return true;
         }
     }
     if(bytes>BUDGET-a.build.bytes){c->texture_fail=2;return false;}
@@ -456,7 +530,7 @@ static bool snapshot_texture(Cmd *c,const Texture *t,bool opaque,const uint32_t 
 static bool texture(Cmd *c,const Texture *t,bool opaque,const uint32_t *regs){
     OSTime begin=OSGetSystemTime();
     bool ok=snapshot_texture(c,t,opaque,regs);
-    if(ok&&c->tex&&!c->shared_tex)c->tex_epoch=compressed_epoch(t->color);
+    if(ok&&c->tex&&!c->shared_tex)c->tex_epoch=snapshot_epoch(t->color);
     a.build.decode_ticks+=OSGetSystemTime()-begin;
     return ok;
 }
@@ -780,6 +854,7 @@ static void on_flip(uint32_t surface,uint32_t pitch){
     memset(a.surface_head,0,sizeof a.surface_head);
     memset(a.surface_tail,0,sizeof a.surface_tail);
     (void)pitch;uint64_t queued=OSGetSystemTime();OSLockMutex(&a.lock);
+    a.stats.texture_snapshot_hits+=a.build.snapshot_hits;
     /* The presenter can reclaim pending bytes while the producer sleeps.
      * Bound the wait if scanout stalls, and never wait on the GX2 owner. */
     if(!a.build.bad&&a.build.head&&!hal_gx2_owner()&&
@@ -861,7 +936,8 @@ typedef struct {Frame frame;uint64_t bind_ticks;HalDrawView extra;HalDrawOverlay
 enum { DRAW_TEXTURE_SLOTS=256, RETAIN_BYTES=48*1024*1024 };
 /* Only the GX2 owner touches these entries. Snapshot identities expire
  * at frame retirement. Across frames compare every byte, including mips. */
-typedef struct {
+typedef struct DrawTexture {
+    struct DrawTexture *next;
     Cmd key;
     const uint8_t *snapshot;
     uint64_t fingerprint;
@@ -869,9 +945,15 @@ typedef struct {
     uint64_t used;
     HalGX2Texture texture;
 } DrawTexture;
-static DrawTexture slots[DRAW_TEXTURE_SLOTS];
+static DrawTexture slots[DRAW_TEXTURE_SLOTS],*texture_bucket[256];
 static uint64_t draw_id;
 static void discard_texture(DrawTexture *s){
+    /* Unlink before releasing the retained copy, including on LRU reuse. */
+    if(s->key.tex){
+        DrawTexture **link=&texture_bucket[bucket(s->key.texture_offset)];
+        while(*link&&*link!=s)link=&(*link)->next;
+        if(*link)*link=s->next;
+    }
     if(s->texture.valid)GX2RDestroySurfaceEx(&s->texture.texture.surface,GX2R_RESOURCE_BIND_NONE);
     free(s->key.tex);
     memset(s,0,sizeof *s);
@@ -1073,13 +1155,8 @@ static void probe_texture(const Cmd *c,const GX2Surface *s){
 static HalGX2Texture *draw_texture(const Cmd *c,unsigned *hits,unsigned *uploads,unsigned *refreshes){
     const size_t bytes=c->mip_count>1?c->texture_bytes:c->mip.image.length;
     uint64_t hash=0;bool hashed=false,changed=false;
-    /* Start at the most recently used slot for this address. This is a
-     * hint only, so slot retirement and bucket collisions need no cleanup. */
-    static unsigned hint[256];
-    unsigned h=bucket(c->texture_offset),start=hint[h];
-    for(unsigned i=0;i<DRAW_TEXTURE_SLOTS;i++){
-        unsigned index=(start+i)%DRAW_TEXTURE_SLOTS;
-        DrawTexture *s=&slots[index];
+    unsigned h=bucket(c->texture_offset);
+    for(DrawTexture *s=texture_bucket[h];s;s=s->next){
         const Cmd *old=&s->key;
         if(!old->tex||old->texture_guest_format!=c->texture_guest_format||old->force_alpha!=c->force_alpha||!same_layout(old,c)||old->mip_count!=c->mip_count)continue;
         if(c->mip_count>1&&(old->texture_bytes!=bytes||old->mip_control!=c->mip_control))continue;
@@ -1088,7 +1165,6 @@ static HalGX2Texture *draw_texture(const Cmd *c,unsigned *hits,unsigned *uploads
             if(!hashed){hash=texture_fingerprint(c,bytes);hashed=true;}
             if(s->fingerprint!=hash||memcmp(old->tex,c->tex,bytes)){changed=true;continue;}
         }
-        hint[h]=index;
         s->snapshot=c->tex;s->used=draw_id;(*hits)++;return &s->texture;
     }
     /* A later sampler must never evict a slot already bound by this draw. */
@@ -1121,12 +1197,14 @@ static HalGX2Texture *draw_texture(const Cmd *c,unsigned *hits,unsigned *uploads
     GX2InitSamplerBorderType(&s->texture.sampler,c->border);
     GX2InitSamplerClamping(&s->texture.sampler,c->clamp_u,c->clamp_v,GX2_TEX_CLAMP_MODE_CLAMP);
     if(!hashed)hash=texture_fingerprint(c,bytes);
-    hint[h]=(unsigned)(s-slots);
     s->key=(Cmd){.force_alpha=c->force_alpha,.texture_offset=c->texture_offset,.texture_guest_format=c->texture_guest_format,
         .mip=c->mip,.mip_count=c->mip_count,.mip_control=c->mip_control,.texture_bytes=c->texture_bytes,
         .mip_filter=c->mip_filter,.filtered=c->filtered,.border=c->border,.clamp_u=c->clamp_u,.clamp_v=c->clamp_v};
     s->key.tex=malloc(bytes);
-    if(s->key.tex)memcpy(s->key.tex,c->tex,bytes);
+    if(s->key.tex){
+        memcpy(s->key.tex,c->tex,bytes);
+        s->next=texture_bucket[h];texture_bucket[h]=s;
+    }
     s->key.mip.image.data=s->key.tex;
     s->bytes=bytes+s->texture.texture.surface.imageSize+s->texture.texture.surface.mipmapSize;
     s->used=draw_id;s->snapshot=c->tex;s->fingerprint=hash;(*uploads)++;if(changed)(*refreshes)++;return &s->texture;

@@ -42,10 +42,17 @@ void xbox_SoundtrackInfo(char *dir,size_t cap,int *st,int *songs){if(dir&&cap)di
 int xbox_SoundtrackActive(void){return 0;}
 static uint8_t guest[4*1024*1024];
 static uint64_t test_epoch;
-static unsigned bc_reads;
 enum {BC_BASE=0x80000};
+static unsigned bc_reads,p8_reads,p8_spans;
+static const uint8_t *guest_span(void *unused,uint32_t p,size_t n){
+    (void)unused;
+    /* Leave BC on the bounded-copy fallback for its read-count contract. */
+    if(p==0x90000)p8_spans++;
+    if(p==BC_BASE||p>sizeof guest||n>sizeof guest-p)return NULL;
+    return guest+p;
+}
 uint64_t nv2a_pb_ram_epoch(void){return test_epoch;}
-static bool read_guest(void *unused,uint32_t p,void *dst,size_t n){(void)unused;if(p>sizeof guest||n>sizeof guest-p)return false;if(p==BC_BASE)bc_reads++;memcpy(dst,guest+p,n);return true;}
+static bool read_guest(void *unused,uint32_t p,void *dst,size_t n){(void)unused;if(p>sizeof guest||n>sizeof guest-p)return false;if(p==BC_BASE)bc_reads++;if(p==0x90000)p8_reads++;memcpy(dst,guest+p,n);return true;}
 static void putf(unsigned off,float f){uint32_t u;memcpy(&u,&f,4);for(unsigned j=0;j<4;j++)guest[off+j]=(uint8_t)(u>>(8*j));}
 static int called;
 static void next(void *ctx){(void)ctx;called++;}
@@ -136,7 +143,7 @@ int main(void){
         CHECK(!memcmp(&hud,&ref,sizeof hud));
     }
     if(loaded){
-        HalXrNvConfig cfg={.probe_frames=true,.read=read_guest,.width=640,.height=480,.shader=&shader};
+        HalXrNvConfig cfg={.probe_frames=true,.read=read_guest,.read_span=guest_span,.width=640,.height=480,.shader=&shader};
         CHECK(hal_xr_nv2a_register(&cfg));CHECK(hooks&&hooks->on_draw&&hooks->on_clear&&hooks->on_flip);
         g.clip_w=640;g.clip_h=480;g.color_offset=16;g.format=0x20;
         VertexAttr attrs[16]={0};attrs[0]=(VertexAttr){0,2,4,16};
@@ -260,15 +267,28 @@ int main(void){
                     .palette=0x91000,.pal_len=32};
                 tex_regs[1]=0x02340029|(formats[i]<<8);tex_regs[3]=0x4003ffc0;
                 HalXrNvStats initial=hal_xr_nv2a_stats();
+                if(i==0)test_epoch=1;
                 hooks->on_draw(&d);hooks->on_draw(&d);
-                if(i==0){guest[0x91004]^=0x7f;hooks->on_draw(&d);}
+                if(i==0){
+                    CHECK(p8_reads==1&&p8_spans==1);
+                    /* A new walk revalidates every mip. Swapping the palette
+                     * within that walk changes the key without touching indices. */
+                    test_epoch++;
+                    hooks->on_draw(&d);
+                    CHECK(p8_reads==1&&p8_spans==2);
+                    memcpy(guest+0x92000,guest+0x91000,128);
+                    g.tex.palette=0x92000;guest[0x92004]^=0x7f;hooks->on_draw(&d);
+                    CHECK(p8_reads==2);
+                    test_epoch=0;
+                }
                 guest[addr+35*bpp]=i==0?2:31;
                 hooks->on_draw(&d);hooks->on_flip(16,2560);
                 CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
                 s=hal_xr_nv2a_stats();
+                if(i==0)CHECK(p8_reads==3);
                 CHECK(s.texture_uploads==initial.texture_uploads+(i==0?3:2));
-                CHECK(s.texture_hits==initial.texture_hits+1&&s.texture_snapshot_hits==initial.texture_snapshot_hits+1);
-                CHECK(s.draws_presented==initial.draws_presented+(i==0?4:3)&&!s.render_errors&&!s.rejected);
+                CHECK(s.texture_hits==initial.texture_hits+(i==0?2:1)&&s.texture_snapshot_hits==initial.texture_snapshot_hits+(i==0?2:1));
+                CHECK(s.draws_presented==initial.draws_presented+(i==0?5:3)&&!s.render_errors&&!s.rejected);
             }
             g.tex=saved;tex_regs[1]=tex_regs[3]=0;
         }

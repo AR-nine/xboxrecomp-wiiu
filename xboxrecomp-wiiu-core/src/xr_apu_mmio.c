@@ -7,9 +7,10 @@
 #include <math.h>
 #include <string.h>
 typedef struct {
-    unsigned bank,seg,high,budget,cooldown;
+    unsigned bank,seg,high,budget,cooldown,spacing;
     uint64_t cursor,drained;
-    bool live;
+    uint16_t margin,fade_in;
+    bool live,handoff,guarded;
 } PcmStream;
 enum { MIX_PERIODS=64 };
 typedef struct {uint64_t period;int32_t pcm[64];} PeriodMix;
@@ -359,7 +360,7 @@ typedef struct {
     unsigned h;
     uint32_t va,notify[2];
     PcmStream next;
-    bool resumed,extended;
+    bool resumed,extended,guard_started;
 } StreamAdvance;
 
 static inline int ssl_sample(const uint8_t *p,unsigned k){
@@ -373,14 +374,53 @@ static inline int ssl_interp(const uint8_t *pcm,unsigned frames,unsigned ch,unsi
     return x+(int)((int64_t)delta*(int)(cur&65535)/65536);
 }
 
-/* A late refill is observable only when fresh data arrives. Recover some
- * headroom on the last queued bank without detuning the voice. Splice two
+/* The producer can only recycle A after its completion, so B must
+ * cover the guest's next scheduling interval. Plan in 48 kHz output
+ * frames, independent of the AX callback size and the source pitch.
+ * A short packet (UI, decoder tail) never gets a speculative delay. */
+enum { SSL_MIN_FRAMES=96*48, SSL_COVER=264*48, SSL_EXTRA=36*48, SSL_RAMP=96 };
+static bool ssl_guard(XrApuMmio *a,PcmStream *s,uint32_t cfg,unsigned frames,uint32_t step){
+    uint64_t first=(uint64_t)a->reg[NV_PAPU_VPSSLADDR/4]+8ull*(cfg>>8);
+    unsigned count=cfg&255;
+    if(first+8ull*count>XR_RAM_BYTES)return false;
+    /* Lengths are only a scheduling hint. All data pointers, formats,
+     * lengths and notifications are still checked at consumption. */
+    uint64_t length=frames;
+    for(unsigned seg=1;seg<count;seg++){
+        uint64_t desc;
+        if(!xr_guest_load(a->m,(uint32_t)first+8*seg+4,4,&desc)||!(desc&65535))return false;
+        length+=desc&65535;
+    }
+    if((length<<16)<=s->cursor)return false;
+    uint64_t duration=((length<<16)-s->cursor)/step;
+    if(duration<SSL_MIN_FRAMES||duration>=320u*48+s->margin)return false;
+    /* Longer banks can bridge a slower presentation without stretching
+     * short clips further. Cap extra coverage at 104 ms for these banks. */
+    unsigned target=(unsigned)duration+104*48;
+    if(target<SSL_COVER)target=SSL_COVER;
+    if(target>320*48)target=320*48;
+    target+=s->margin;
+    if(duration+96>=target)return false;
+    /* Play the first third unmodified. Distribute the remaining
+     * extension across the packet and stop as soon as a refill lands.
+     * Bound the work even if the guest stops delivering altogether. */
+    s->guarded=true;
+    s->budget=target-(unsigned)duration;
+    s->cooldown=(unsigned)duration/3;
+    s->spacing=((unsigned)duration-s->cooldown)*128/s->budget;
+    if(s->spacing<64)s->spacing=64;
+    if(s->spacing>1024)s->spacing=1024;
+    return true;
+}
+
+/* Recover headroom without detuning the voice. Splice two
  * similar windows of the *same, still owned* segment across a VP period.
- * Both channels use one delay, with at least 256 new frames between
+ * Both channels use one delay, with at least 64 new frames between
  * splices. Never read a completed descriptor or loop an empty queue. */
 static unsigned ssl_overlap(const uint8_t *pcm,unsigned ch,uint64_t cur,uint32_t step,unsigned budget){
     unsigned last=budget>256?256:budget;
-    if(cur<(uint64_t)last*step||last<96)return 0;
+    if(cur<(uint64_t)last*step)last=(unsigned)(cur/step);
+    if(last<96)return 0;
     unsigned best=0,cost=UINT32_MAX;
     for(unsigned lag=last;lag>=last-64;lag--){
         unsigned error=0;
@@ -429,34 +469,57 @@ static unsigned stream_locked(XrApuMmio *a,const PeriodMix *slot){
                 if(!a->reg[NV_PAPU_FENADDR/4]||addr>XR_RAM_BYTES-2||!xr_ram_span(a->m,(uint32_t)addr,2))break;
                 notify=(uint32_t)addr;
             }
+            bool last=p.notify[1-bank]||!(a->ssl[h][1-bank]&255);
+            if(!last){
+                /* A ready alternate bank is a better reserve than a
+                 * synthesized extension. Never delay the next notifier. */
+                s->guarded=false;
+                s->budget=s->cooldown=0;
+            }
             if(s->drained){
                 uint64_t gap=a->clock.vp_frames+1-s->drained;
                 /* Ignore normal scheduler jitter and long deliberate stops.
                  * Never owe more than 250 ms of catch-up for a refill. */
                 if(gap>=6&&gap<=1500){
-                    s->budget=gap>375?12000:(unsigned)gap*32;
+                    unsigned late=gap>375?12000:(unsigned)gap*32;
+                    if(last){s->budget=late;s->spacing=256;s->handoff=true;}
+                    /* Extra tolerance for repeatedly late producers. */
+                    if(late>SSL_EXTRA)late=SSL_EXTRA;
+                    if(late>s->margin)s->margin=(uint16_t)late;
                     p.resumed=true;
                 }
                 s->drained=0;
             }
+            if(s->handoff){
+                s->handoff=false;
+                if(last&&ssl_guard(a,s,cfg,frames,step))p.guard_started=true;
+                if(!last)s->margin/=2;
+            }
             unsigned lag=0;
-            bool last=p.notify[1-bank]||!(a->ssl[h][1-bank]&255);
-            if(!j&&last&&s->budget>=96&&!s->cooldown&&s->cursor+32u*step<=end){
+            if(!j&&last&&s->budget>=96&&!s->cooldown&&s->cursor+32u*step<=end&&
+               (!s->guarded||!notify||end-s->cursor>(uint64_t)SSL_RAMP*step)){
                 lag=ssl_overlap(pcm,ch,s->cursor,step,s->budget);
                 if(lag){
-                    s->budget-=lag;s->cooldown=lag+256;p.extended=true;
+                    s->budget-=lag;s->cooldown=lag+s->spacing;p.extended=true;
                     s->cursor-=lag*step;
                 }
             }
             for(;j<32&&s->cursor<end;j++,s->cursor+=step){
                 int sample[2]={0};
+                /* If even the reserve expires, ramp over the last 2 ms.
+                 * Only this SSL voice fades. Engine/UI audio is independent. */
+                unsigned gain=SSL_RAMP;
+                if(s->guarded&&notify&&end-s->cursor<=(uint64_t)SSL_RAMP*step){
+                    gain=(unsigned)((end-s->cursor-1)/step);
+                    s->fade_in=(uint16_t)(SSL_RAMP-gain);
+                }else if(s->fade_in)gain=SSL_RAMP-(--s->fade_in);
                 for(unsigned c=0;c<ch;c++){
                     int x=ssl_interp(pcm,frames,ch,c,s->cursor);
                     if(lag){
                         int y=ssl_interp(pcm,frames,ch,c,s->cursor+lag*step);
                         x=(y*(31-(int)j)+x*(int)j)/31;
                     }
-                    sample[c]=x;
+                    sample[c]=gain==SSL_RAMP?x:x*(int)gain/SSL_RAMP;
                 }
                 mix[2*j]+=sample[0];mix[2*j+1]+=sample[ch-1];
                 if(s->cooldown)s->cooldown--;
@@ -469,7 +532,9 @@ static unsigned stream_locked(XrApuMmio *a,const PeriodMix *slot){
             s->cursor-=end;s->seg++;s->high=0;
             if(notify){
                 p.notify[bank]=notify;s->bank^=1;s->seg=0;
-                if(last){s->drained=a->clock.vp_frames+1;s->budget=0;}
+                s->guarded=false;s->handoff=!last;
+                s->budget=s->cooldown=0;
+                if(last)s->drained=a->clock.vp_frames+1;
             }
         }
         if(j||p.notify[0]||p.notify[1])changes[count++]=p;
@@ -483,6 +548,7 @@ static unsigned stream_locked(XrApuMmio *a,const PeriodMix *slot){
         *s=p->next;
         if(p->resumed)a->clock.ssl_starvations++;
         if(p->extended)a->clock.ssl_paced_periods++;
+        if(p->guard_started)a->clock.ssl_guarded_banks++;
         vs(a,p->va,NV_PAVS_VOICE_PAR_OFFSET,0xffffffu,s->high);
         for(unsigned b=0;b<2;b++){
             unsigned bank=first^b;

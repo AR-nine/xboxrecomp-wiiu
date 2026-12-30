@@ -21,6 +21,10 @@
 #include <stdatomic.h>
 #include <coreinit/core.h>
 
+static const uint8_t *texture_span(void *ctx,uint32_t address,size_t n){
+    if(address>=XR_KERNEL_DATA_BASE||n>XR_KERNEL_DATA_BASE-address)return NULL;
+    return xr_ram_read_span(ctx,address,n);
+}
 static atomic_bool stop_requested,guest_done;
 bool xr_default_stop_requested(void){return atomic_load_explicit(&stop_requested,memory_order_acquire);}
 /* Feed AX from a host worker. A presentation can span many VP periods.
@@ -137,7 +141,7 @@ int main(int argc,char **argv){
     if(!shader_ok||!gpu){note(log,"error=nv2a_init");goto cleanup;}
     xr_nv2a_set_guest_pages(gpu,image.pages);
     exec=xr_pb_init(&memory,gpu);if(!exec){note(log,"error=nv2a_executor");goto cleanup;}
-    HalXrNvConfig cfg={.context=&memory,.read=xr_memory_ram_read,.width=p->viewport_width,.height=p->viewport_height,.probe_frames=true,.shader=&shader};
+    HalXrNvConfig cfg={.context=&memory,.read=xr_memory_ram_read,.read_span=texture_span,.width=p->viewport_width,.height=p->viewport_height,.probe_frames=true,.shader=&shader};
     backend=hal_xr_nv2a_register(&cfg);if(!backend){note(log,"error=nv2a_backend");goto cleanup;}
     xr_pvideo_set_sink(gpu,hal_xr_pvideo_submit,NULL);
     xr_memory_bind(&memory,xr_nv2a_bus(gpu),(XrMmioDevice){0});
@@ -176,7 +180,7 @@ int main(int argc,char **argv){
             frames++;
         }
         bool done=atomic_load_explicit(&guest_done,memory_order_acquire);
-        uint64_t now=xr_monotonic_ns();if(now>=next_beat){XrApuClock clock;if(xr_apu_clock(apu,&clock))xr_telemetry_note("telemetry=apu_clock vp_frames=%llu gp_periods=%llu ep_periods=%llu gp_reset=%08x ep_reset=%08x gp_commands=%llu ssl_packets=%u ssl_starvations=%u ssl_paced_periods=%u",(unsigned long long)clock.vp_frames,(unsigned long long)clock.gp_periods,(unsigned long long)clock.ep_periods,clock.gp_reset,clock.ep_reset,(unsigned long long)clock.gp_commands,clock.ssl_packets,clock.ssl_starvations,clock.ssl_paced_periods);HalXrNvStats rs=hal_xr_nv2a_stats();extern uint32_t xr_nt_cs_yields(XrNt *);
+        uint64_t now=xr_monotonic_ns();if(now>=next_beat){XrApuClock clock;if(xr_apu_clock(apu,&clock))xr_telemetry_note("telemetry=apu_clock vp_frames=%llu gp_periods=%llu ep_periods=%llu gp_reset=%08x ep_reset=%08x gp_commands=%llu ssl_packets=%u ssl_starvations=%u ssl_paced_periods=%u ssl_guarded_banks=%u",(unsigned long long)clock.vp_frames,(unsigned long long)clock.gp_periods,(unsigned long long)clock.ep_periods,clock.gp_reset,clock.ep_reset,(unsigned long long)clock.gp_commands,clock.ssl_packets,clock.ssl_starvations,clock.ssl_paced_periods,clock.ssl_guarded_banks);HalXrNvStats rs=hal_xr_nv2a_stats();extern uint32_t xr_nt_cs_yields(XrNt *);
             HalAudioAxStats audio_stats=hal_audio_ax_stats();
             xr_telemetry_note("telemetry=ax_output callbacks=%u delivered=%llu nonzero=%llu queued=%d underruns=%u",
                   audio_stats.callbacks,(unsigned long long)audio_stats.delivered,

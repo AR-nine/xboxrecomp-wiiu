@@ -251,6 +251,56 @@ int main(void){WHBProcInit();unsigned checks=0,fail=0;
             CHECK(xr_guest_load(&m,0x987e,2,&v)&&v==0x101);
             CHECK(xr_guest_store(&m,0x9004,4,0x850020)&&xr_guest_store(&m,XR_APU_BASE+0x20320,4,1));
             CHECK(xr_apu_stream_step(apu)==32&&xr_apu_stream_step(apu)==0);
+            /* A 160 ms bank, split over eight SG descriptors, must last
+             * until the guest requeues its partner after 150 or 250 ms.
+             * Drive exact VP periods, independent of emulator host speed. */
+            for(unsigned i=0;i<8;i++){
+                CHECK(xr_guest_store(&m,0x9008+8*i,4,0xe000)&&
+                      xr_guest_store(&m,0x900c+8*i,4,0x8503c0));
+            }
+            loaded=true;
+            for(unsigned i=0;i<960;i++)if(!xr_guest_store(&m,0xe000+4*i,4,0xe0002000))loaded=false;
+            CHECK(loaded);
+            for(unsigned pass=0;pass<3;pass++){
+                unsigned lead=XR_APU_BASE+(pass==1?0x20320:0x2035c);
+                unsigned tail=XR_APU_BASE+(pass==1?0x2035c:0x20320);
+                unsigned marker=pass==1?0x987e:0x986e;
+                unsigned periods=pass==0?225:375;
+                CHECK(xr_guest_store(&m,marker,2,0x8000)&&
+                      xr_guest_store(&m,lead,4,1)&&xr_guest_store(&m,tail,4,0x108));
+                CHECK(xr_apu_stream_step(apu)==32&&xr_apu_clock(apu,&c0));
+                xr_apu_stream_set_sink(apu,pcm_reject);
+                CHECK(!xr_apu_stream_step(apu)&&xr_apu_clock(apu,&c1)&&
+                      c1.ssl_guarded_banks==c0.ssl_guarded_banks);
+                xr_apu_stream_set_sink(apu,pcm_submit);
+                continuous=true;
+                for(unsigned k=0;k<periods;k++){
+                    if(xr_apu_stream_step(apu)!=32||pcm_pair[0]!=0x2000||pcm_pair[1]!=-0x2000)continuous=false;
+                }
+                CHECK(continuous&&xr_guest_load(&m,marker,2,&v)&&v==0x8000);
+                CHECK(xr_apu_clock(apu,&c1)&&c1.ssl_packets==c0.ssl_packets&&
+                      c1.ssl_guarded_banks==c0.ssl_guarded_banks+1&&c1.ssl_paced_periods>c0.ssl_paced_periods);
+                /* Last run deliberately withholds the refill. The reserve
+                 * must finish with a finite fade and a single notification. */
+                unsigned paced_before_refill=c1.ssl_paced_periods;
+                if(pass<2)CHECK(xr_guest_store(&m,lead,4,1));
+                unsigned remaining=0;
+                while(remaining<260&&xr_apu_stream_step(apu)==32)remaining++;
+                CHECK(remaining&&remaining<(pass==0?245:80));
+                CHECK(xr_apu_clock(apu,&c1)&&c1.ssl_packets==c0.ssl_packets+(pass<2?2:1)&&
+                      c1.ssl_starvations==c0.ssl_starvations);
+                CHECK(xr_guest_load(&m,marker,2,&v)&&v==0x101);
+                if(pass<2)CHECK(c1.ssl_paced_periods==paced_before_refill);
+                else CHECK(pcm_pair[0]>=0&&pcm_pair[0]<0x2000);
+            }
+            /* Fresh data after the bounded hold ramps back in. Short
+             * packets still finish in exactly their nominal duration. */
+            CHECK(xr_guest_store(&m,0x9004,4,0x850060)&&
+                  xr_guest_store(&m,XR_APU_BASE+0x2035c,4,1)&&xr_guest_store(&m,XR_APU_BASE+0x20320,4,1));
+            CHECK(xr_apu_stream_step(apu)==32&&pcm_pair[0]>0&&pcm_pair[0]<512&&pcm_pair[1]==-pcm_pair[0]);
+            CHECK(xr_apu_stream_step(apu)==32&&xr_apu_stream_step(apu)==32);
+            CHECK(xr_apu_stream_step(apu)==32&&pcm_pair[0]==0x2000&&pcm_pair[1]==-0x2000);
+            CHECK(xr_apu_stream_step(apu)==32&&xr_apu_stream_step(apu)==32&&!xr_apu_stream_step(apu));
             CHECK(xr_guest_store(&m,XR_APU_BASE+0x1000,4,0x61)&&!xr_apu_irq_pending(&m));
             CHECK(xr_guest_store(&m,0x987e,2,0x8000));
             pcm_frames=0;pcm_first=0;

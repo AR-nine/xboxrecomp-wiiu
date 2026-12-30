@@ -54,6 +54,19 @@ for oversized frames. The native copy checks each binary32 exponent as it
 stores the word, rejecting nonfinite data once per vertex. No guest pointers
 survive submission.
 
+### Texture snapshots
+
+The adapter can borrow a checked RAM span during capture. Within a
+synchronous DMA walk the same Morton or compressed image can reuse an
+immutable snapshot. The P8 key includes palette location and length.
+When the RAM epoch changes, the adapter compares every palette entry and
+mip index before reusing a P8 expansion. Segmented readers use the copying
+path. A validated color attachment stays valid until the epoch changes.
+The alias check still inspects newly appended draws.
+On the GX2 owner thread, an address bucket narrows the search for retained
+textures. Reuse across frames requires matching layout, sampler state and
+all image bytes, including the tail of the last mip.
+
 For timing comparisons, use a steady camera segment and check the matrix
 vertex and offscreen pass counts per presented frame. Divide the change in
 `presented` by elapsed seconds. Weight the interval means in
@@ -79,14 +92,20 @@ The current stereo mix omits GP effects, HRTF and static ADPCM decoding.
 
 The streaming mixer crosses segment and SSL bank boundaries within one
 32-frame period. It commits cursors and notifiers only after the sink
-accepts the mix. After a late refill the last queued bank can recover
-up to 250 ms of margin using short stereo overlap-add windows from the
-still-owned segment. Long gaps in guest delivery can still be audible.
-`apu_clock` reports completed banks (`ssl_packets`), late resumes
-(`ssl_starvations`) and extended periods (`ssl_paced_periods`) separately
-from AX underruns. The audio contracts exercise a rejected submission,
-a late refill, a 16,512-frame burst across two device wraps and a short
-sound after the queue drains.
+accepts the mix. At a bank handoff the mixer estimates the remaining
+duration from the segment lengths and pitch. For a last bank of at least
+96 ms it can stretch short stereo windows from the currently owned
+segment to target 264 to 320 ms of coverage, depending on the bank length.
+Previous late refills can add up to
+36 ms to that target. A new bank cancels stretching. If the reserve runs
+out, the guarded voice fades over 2 ms and ramps back up on refill.
+Long gaps in guest delivery can still be audible.
+
+`apu_clock` reports completed banks (`ssl_packets`), guarded banks
+(`ssl_guarded_banks`), late resumes (`ssl_starvations`) and extended periods
+(`ssl_paced_periods`) separately from AX underruns. The contracts exercise
+150 and 250 ms refills, a rejected submission, a longer gap, a short tail
+and a 16,512-frame burst across two device wraps.
 
 ## Architecture
 
