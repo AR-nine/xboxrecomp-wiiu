@@ -1100,6 +1100,7 @@ bool hal_xr_nv2a_register(const HalXrNvConfig *cfg){
     a.cfg=*cfg;
     hal_nv2a_identity_override(NULL,NULL);
     hal_gx2_matrix_swap_shader(NULL);
+    hal_gx2_expand_bc_uploads(false);
     for(unsigned i=0;i<NV2A_GSH_COUNT;i++)a.four_loaded[i]=hal_xr_four_shader_load(&a.four_shader[i],i+1);
     init_matrix_groups();
     /* Sample after the mandatory guest and WHB allocations. Keep this
@@ -1114,6 +1115,7 @@ bool hal_xr_nv2a_register(const HalXrNvConfig *cfg){
 static void release_textures(void);
 static MeshRun *unfenced;
 void hal_xr_nv2a_unregister(void){if(!a.registered)return;hal_nv2a_identity_override(NULL,NULL);hal_gx2_matrix_swap_shader(NULL);
+    hal_gx2_expand_bc_uploads(false);
     if(a.native_loaded&&hal_gx2_sync())WHBGfxFreeShaderGroup(&a.native_owner);
     release_textures();if(projected_ready){hal_xr_shader_free(&projected_group);projected_ready=false;}if(matrix_ready){matrix_ready=false;hal_xr_shader_free(&matrix_groups[0]);hal_xr_shader_free(&matrix_groups[1]);}nv2a_pb_set_backend(a.previous);for(unsigned i=0;i<MAX_PENDING;i++)free_frame(&a.pending[i]);free_frame(&a.build);for(unsigned i=0;i<NV2A_GSH_COUNT;i++)if(a.four_loaded[i])hal_xr_shader_free(&a.four_shader[i]);a.registered=false;}
 HalXrNvStats hal_xr_nv2a_stats(void){if(!a.registered)return (HalXrNvStats){0};OSLockMutex(&a.lock);HalXrNvStats r=a.stats;OSUnlockMutex(&a.lock);return r;}
@@ -1723,6 +1725,9 @@ static void probe_quad(void){
                         selected=i==1;
                     }
                     if(!selected)hal_gx2_matrix_swap_shader(NULL);
+                    /* The verified swapped-MatrixBlock console retired RGBA
+                     * draws but stalled on the first linear BC3 fetch. */
+                    hal_gx2_expand_bc_uploads(selected);
                 }
                 /* Separate raster coverage from sampled RGB and vertex color.
                  * The selector view borrows the white pixel without editing it. */
@@ -1802,6 +1807,7 @@ static void probe_quad(void){
     bool valid=control&&drawn&&readable&&quad.samples==clear.samples&&quad.changed==quad.samples;
     bool linear=control&&plain_ok&&plain.samples==clear.samples&&plain.changed==plain.samples;
     if(xr_telemetry_note){
+        xr_telemetry_note("telemetry=gx2_upload_policy bc_to_rgba=%u",(unsigned)selected);
         xr_telemetry_note("telemetry=gx2_native_probe center_valid=%u center_lit=%u loaded=%u indexed_lit=%u linear_lit=%u enabled=%u",
             (unsigned)center_valid,center.nonblack,(unsigned)native_ready,native[0].nonblack,native[1].nonblack,(unsigned)use_native);
         xr_telemetry_note("telemetry=gx2_quad_position tried=%u indexed_lit=%u linear_lit=%u indexed_white=%u linear_white=%u enabled=%u",

@@ -537,6 +537,17 @@ directory, SD write access and free space first.
   check is excluded from guest presentation counters. If the probe
   stalls, save the SD log and create an empty `skip-triangle.txt` next to
   `xr-default-main.log` on the SD card to bypass it on the next boot.
+* The next Aroma capture confirmed 84 lit samples on each half of both
+  displays. The indexed and linear scene probes each returned 576 white
+  samples with swapped MatrixBlock words. The first guest draw then
+  stalled after its state fence (42 vertices, 42 indices, 256 x 256 BC3).
+  This identifies the submission, not the cause of the stall.
+  When both matrix retries succeed, `gx2_upload_policy bc_to_rgba=1`
+  expands BC1, BC2 and BC3 directly into pitched RGBA8 surface storage
+  on cache misses. This costs more texture memory. Guest cache keys and
+  mip levels are preserved. Unverified readback keeps native BC uploads.
+  For the affected draw check `gx2_first_draw` for `fmt=1a` and pitch
+  in pixels, then look for `gx2_draw_retired n=1` and later frame probes.
 * The first diagnostic draw fences the state setup once before issuing
   the draw. A timeout in `phase=geometry_state` precedes the draw command.
   If `gx2_state_retired frame=3` appears followed by a timeout in

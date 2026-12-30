@@ -16,6 +16,52 @@ bool hal_tex_layout(HalTexFormat f,unsigned width,unsigned height,HalTexLayout *
     l.row_bytes=l.columns*l.bytes_per_unit;
     *o=l;return true;
 }
+/* Decode guest block rows directly into a pitched RGBA8 mip. All
+ * endpoints and selector bit fields are little endian, including BC3's
+ * six-byte alpha selector stream. Never read beyond the final block. */
+bool hal_tex_expand_bc(const HalTexImage *src,void *dst,size_t length,size_t pitch){
+    HalTexLayout l;
+    if(!src||!src->data||!dst||src->format<HAL_TEX_BC1||
+       !hal_tex_layout(src->format,src->width,src->height,&l))return false;
+    size_t step=src->row_bytes?src->row_bytes:l.row_bytes;
+    if(!fits(src->length,step,l.rows,l.row_bytes)||!fits(length,pitch,src->height,4u*src->width))return false;
+    for(unsigned by=0;by<l.rows;by++)for(unsigned bx=0;bx<l.columns;bx++){
+        const uint8_t *b=(const uint8_t *)src->data+by*step+bx*l.bytes_per_unit;
+        const uint8_t *c=b+l.bytes_per_unit-8;
+        unsigned a=c[0]|(c[1]<<8),z=c[2]|(c[3]<<8);
+        bool punch=src->format==HAL_TEX_BC1&&a<=z;
+        uint8_t rgba[4][4]={{0}};
+        for(unsigned j=0;j<3;j++){
+            unsigned shift=j==0?11:j==1?5:0,mask=j==1?63:31;
+            unsigned u=(a>>shift)&mask,v=(z>>shift)&mask;
+            if(j==1){u=(u<<2)|(u>>4);v=(v<<2)|(v>>4);}
+            else{u=(u<<3)|(u>>2);v=(v<<3)|(v>>2);}
+            rgba[0][j]=u;rgba[1][j]=v;
+            rgba[2][j]=punch?(u+v)/2:(2*u+v)/3;
+            rgba[3][j]=punch?0:(u+2*v)/3;
+        }
+        for(unsigned i=0;i<4;i++)rgba[i][3]=punch&&i==3?0:255;
+        uint8_t alpha[8]={b[0],b[1],0,0,0,0,0,255};
+        if(src->format==HAL_TEX_BC3){
+            unsigned n=b[0]>b[1]?7:5;
+            for(unsigned i=1;i<n;i++)alpha[i+1]=((n-i)*b[0]+i*b[1])/n;
+        }
+        for(unsigned y=0;y<4&&4*by+y<src->height;y++){
+            uint8_t *row=(uint8_t *)dst+(4*by+y)*pitch+16*bx;
+            unsigned selectors=0;
+            if(src->format==HAL_TEX_BC3){
+                unsigned k=2+3*(y/2);
+                selectors=(b[k]|(b[k+1]<<8)|(b[k+2]<<16))>>(12*(y%2));
+            }
+            for(unsigned x=0;x<4&&4*bx+x<src->width;x++){
+                memcpy(row+4*x,rgba[(c[4+y]>>(2*x))&3],4);
+                if(src->format==HAL_TEX_BC2)row[4*x+3]=17*((b[2*y+x/2]>>(4*(x%2)))&15);
+                if(src->format==HAL_TEX_BC3)row[4*x+3]=alpha[(selectors>>(3*x))&7];
+            }
+        }
+    }
+    return true;
+}
 bool hal_tex_copy_linear(const HalTexImage *src,void *dest,size_t dest_length,size_t dest_row_bytes){
     HalTexLayout l;
     if(!src||!src->data||!dest||!hal_tex_layout(src->format,src->width,src->height,&l))return false;

@@ -13,6 +13,8 @@
 /* Exported by gx2 and present in wut's import archive, missing from this
  * installed wut header. Pitch is in block units for BC formats. */
 extern uint32_t GX2GetSurfaceMipPitch(GX2Surface *surface,uint32_t level);
+static bool expand_bc;
+void hal_gx2_expand_bc_uploads(bool enable){expand_bc=enable;}
 bool hal_gx2_texture_create_mips(HalGX2Texture *out,const HalTexMipLevel *levels,unsigned count,bool filter){
     if(!hal_gx2_owner()||!out||out->valid||!levels||!count||count>13)return false;
     const HalTexImage *src=&levels[0].image;
@@ -26,6 +28,8 @@ bool hal_gx2_texture_create_mips(HalGX2Texture *out,const HalTexMipLevel *levels
         case HAL_TEX_BC3:fmt=GX2_SURFACE_FORMAT_UNORM_BC3;break;
         default:return false;
     }
+    const bool decode=expand_bc&&src->format>=HAL_TEX_BC1;
+    if(decode)fmt=GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8;
     unsigned w=src->width,h=src->height;
     for(unsigned i=0;i<count;i++){
         const HalTexImage *m=&levels[i].image;
@@ -47,12 +51,12 @@ bool hal_gx2_texture_create_mips(HalGX2Texture *out,const HalTexMipLevel *levels
     if(s->mipLevels!=count||!hal_gx2_surface_aligned(s))goto fail;
     /* Packed single-level uploads overwrite every byte. Preserve zeroed
      * padding for tiles, partial rows and aligned tails. */
-    if(count!=1||s->pitch!=l.columns||l.rows!=s->imageSize/l.row_bytes||s->imageSize%l.row_bytes)
+    if(decode||count!=1||s->pitch!=l.columns||l.rows!=s->imageSize/l.row_bytes||s->imageSize%l.row_bytes)
         memset(s->image,0,s->imageSize);
     if(count>1)memset(s->mipmaps,0,s->mipmapSize);
     for(unsigned i=0;i<count;i++){
         const HalTexImage *m=&levels[i].image;
-        if(!hal_tex_layout(m->format,m->width,m->height,&l))goto fail;
+        if(!hal_tex_layout(decode?HAL_TEX_RGBA8:m->format,m->width,m->height,&l))goto fail;
         uint8_t *target=s->image;size_t available=s->imageSize;
         uint32_t pitch=i?GX2GetSurfaceMipPitch(s,i):s->pitch;
         if(i){
@@ -64,7 +68,8 @@ bool hal_gx2_texture_create_mips(HalGX2Texture *out,const HalTexMipLevel *levels
         }
         if(!pitch||pitch>SIZE_MAX/l.bytes_per_unit)goto fail;
         size_t row_bytes=(size_t)pitch*l.bytes_per_unit;
-        bool ok=levels[i].morton?hal_tex_copy_morton(m,target,available,row_bytes):
+        bool ok=decode?(!levels[i].morton&&hal_tex_expand_bc(m,target,available,row_bytes)):
+                levels[i].morton?hal_tex_copy_morton(m,target,available,row_bytes):
                                 hal_tex_copy_linear(m,target,available,row_bytes);
         if(!ok)goto fail;
     }

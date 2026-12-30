@@ -313,7 +313,38 @@ int main(void){
                 }
                 hal_gx2_texture_destroy(&upload);
             }
+            hal_gx2_expand_bc_uploads(true);
+            CHECK(hal_gx2_texture_create_mips(&upload,levels,5,true));
+            if(upload.valid){
+                GX2Surface *surface=&upload.texture.surface;
+                CHECK(surface->format==GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8&&surface->mipLevels==5);
+                for(unsigned i=0;i<5;i++){
+                    const uint8_t *dst=i?(const uint8_t *)surface->mipmaps+(i==1?0:surface->mipLevelOffset[i-1]):surface->image;
+                    uint8_t expected[16*8*4];
+                    unsigned pitch=levels[i].image.width*4;
+                    CHECK(hal_tex_expand_bc(&levels[i].image,expected,sizeof expected,pitch)&&!memcmp(dst,expected,pitch));
+                }
+                hal_gx2_texture_destroy(&upload);
+            }
+            hal_gx2_expand_bc_uploads(false);
         }
+        /* RGB565 red/blue endpoints and all eight alpha selectors. */
+        uint8_t bc[16]={255,0,0x88,0xc6,0xfa,0x88,0xc6,0xfa,0,248,31,0,0xe4,0xe4,0xe4,0xe4};
+        uint8_t pixels[80];memset(pixels,0x5a,sizeof pixels);
+        HalTexImage compressed={HAL_TEX_BC3,4,4,bc,sizeof bc,16};
+        CHECK(hal_tex_expand_bc(&compressed,pixels,sizeof pixels,20));
+        CHECK(pixels[0]==255&&pixels[2]==0&&pixels[3]==255&&pixels[6]==255&&pixels[7]==0);
+        CHECK(pixels[8]==170&&pixels[10]==85&&pixels[11]==218&&pixels[75]==36&&pixels[76]==0x5a);
+        bc[0]=0;bc[1]=200;
+        CHECK(hal_tex_expand_bc(&compressed,pixels,sizeof pixels,20)&&pixels[11]==40&&pixels[71]==0&&pixels[75]==255);
+        compressed.format=HAL_TEX_BC2;bc[0]=0xf3;
+        CHECK(hal_tex_expand_bc(&compressed,pixels,sizeof pixels,20)&&pixels[3]==51&&pixels[7]==255);
+        compressed=(HalTexImage){HAL_TEX_BC1,3,1,bc+8,8,8};
+        bc[8]=0;bc[9]=0;bc[12]=3;
+        CHECK(hal_tex_expand_bc(&compressed,pixels,12,12)&&pixels[3]==0&&pixels[7]==255);
+        CHECK(!hal_tex_expand_bc(&compressed,pixels,11,12));
+        compressed.length=7;
+        CHECK(!hal_tex_expand_bc(&compressed,pixels,12,12));
         GX2Sampler hud={0},ref={0};
         hal_kelvin_xy_filter(&hud,0x01020000);
         GX2InitSamplerXYFilter(&ref,GX2_TEX_XY_FILTER_MODE_POINT,GX2_TEX_XY_FILTER_MODE_LINEAR,GX2_TEX_ANISO_RATIO_NONE);
@@ -564,7 +595,9 @@ int main(void){
             first.prim=NV_PRIM_TRIANGLE_STRIP;first.idx_count=34;hooks->on_draw(&first);
             v.rc_ctl=ctl;v.rc_fcw0=final0;v.rc_fcw1=final1;
             hooks->on_flip(16,2560);
+            hal_gx2_expand_bc_uploads(true);
             CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+            hal_gx2_expand_bc_uploads(false);
             s=hal_xr_nv2a_stats();
             CHECK(s.draws_presented==initial.draws_presented+3&&!s.render_errors&&!s.rejected);
             CHECK(s.arena_draws==initial.arena_draws+3&&s.attrib_binds==initial.attrib_binds+1);
