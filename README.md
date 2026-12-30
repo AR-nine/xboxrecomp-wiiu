@@ -447,7 +447,7 @@ directory, SD write access and free space first.
   records for actual geometry. The extra per-draw waits and SD
   checkpoints stop after those three draws. Compare the executable lengths
   (`vs`, `ps`, `fetch`) with their `*_alloc` storage sizes and `*_addr`
-  addresses. The direct VS, PS and fetch program use 32, 80 and 64
+  addresses. The scene VS, PS and fetch program use 192, 80 and 64
   bytes respectively. Each occupies a zero-padded 256-byte allocation.
   The loader flushes and invalidates the full ranges before binding.
   Draws require 64-byte vertex and 32-byte index bases and the alignment
@@ -455,18 +455,17 @@ directory, SD write access and free space first.
 * A console log showed that the legacy 32/400 pair still stalled at
   frame 3 after alignment and export fixes. `shader.clip_replaced_by_scene`
   means both legacy signatures matched and the loader selected the
-  scene pair before building the fetch layout. The subsequent marker
-  `shader.scene_direct_xyzw` identifies a direct clip-space vertex
-  program with no matrix block. It exports the vertex position including
-  W and keeps the scene pixel shader's UV and color slots. Float fetch
-  uses explicit 8-in-32 byte swapping for native Espresso data. Separate
-  matrix, lighting and combiner groups retain their original programs.
-* On geometry frame 8, `gx2_quad_probe` checks a private 64 × 64 target.
-  The test clears it to black and draws an indexed white quad. It restores
-  the display target before scanout. `valid=0` means the control or copy
-  failed, so the result is inconclusive. With `valid=1`, `white=1` means
-  the sampled RGB hash matched a solid white image. Compare that result
-  with `gx2_probe_result` for actual guest content.
+  scene pair before building the fetch layout. This pair uses the
+  original MatrixBlock and WHB fetch configuration. Already transformed
+  clip positions receive an identity matrix.
+* On geometry frame 8 the renderer checks a private 64 × 64 target.
+  `gx2_quad_control` reports white and black clear results, followed
+  by the result for six unindexed vertices. `gx2_quad_probe` reports
+  the same white rectangle using four vertices and six indices.
+  Compare `linear_white` and `white` only if both `linear_valid` and
+  `valid` are 1. Both controls must match and each read must return a
+  full sample grid. Otherwise a failed copy could resemble a black draw.
+  No diagnostic pixels reach scanout.
 * The first diagnostic draw fences the state setup once before issuing
   the draw. A timeout in `phase=geometry_state` precedes the draw command.
   If `gx2_state_retired frame=3` appears followed by a timeout in
@@ -545,12 +544,16 @@ checkpoints through submission 128. Each of the four TV readbacks
 returned 576 black samples. The log ended after geometry frame 128
 without a reported fence timeout.
 
-With direct XYZW export, Cemu 2.6 passed 9,523 checks in 11 suites.
-The WUHB presented 229 frames in 20.278 seconds and reached
-`cri_rw30.xmv` with 119,612 accepted NV2A methods, zero rejections,
-zero dropped frames and zero render errors. The emulator returned
-nonblack samples even for the black control clear (`valid=0`). Pixel
-visibility on the physical console remains unverified.
+The experimental 32/80 direct XYZW pair passed Cemu but timed out on
+the console after `gx2_state_retired frame=3`. Timestamp 22 did not
+retire and execution never reached the reference quad. The build now
+restores the 192/80 shader and fetch configuration used in the earlier
+hardware test. Pixel visibility still requires console verification.
+
+The restored configuration passed 9,520 checks across 11 Cemu suites.
+The WUHB presented 230 frames in 20.302 seconds and reached
+`cri_rw30.xmv` without dropped frames or renderer errors. Both clear
+controls failed on the emulator, so the pixel results are inconclusive.
 
 ### Earlier shader replacement tests
 

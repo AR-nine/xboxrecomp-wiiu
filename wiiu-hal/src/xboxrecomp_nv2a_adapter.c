@@ -1440,16 +1440,25 @@ static HalGX2Texture *draw_texture(const Cmd *c,unsigned *hits,unsigned *uploads
     s->bytes=(s->image_key?0:bytes)+surface->imageSize+surface->mipmapSize;
     s->used=draw_id;s->snapshot=c->tex;s->fingerprint=hash;(*uploads)++;if(changed)(*refreshes)++;return &s->texture;
 }
-static bool blit_color(const HalGX2Texture *tex,unsigned w,unsigned h,const float m[16],bool display){
+static bool draw_quad(const HalGX2Texture *tex,unsigned w,unsigned h,const float m[16],bool display,bool indexed){
     HalNvMesh mesh={0};uint8_t vertices[160];const uint8_t indices[]={0,0,1,0,2,0,0,0,2,0,3,0};
     for(unsigned i=0;i<4;i++){
         float x=i==1||i==2?1.f:0.f,y=i>=2?1.f:0.f;
         float v[10]={2*x-1,1-2*y,0,1,x,y,1,1,1,1};for(unsigned j=0;j<10;j++)putf(vertices+40*i+4*j,v[j]);
     }
-    bool ok=hal_nv2a_mesh_upload(&mesh,vertices,sizeof vertices,4,indices,sizeof indices,6,2);
+    bool ok;
+    if(indexed)ok=hal_nv2a_mesh_upload(&mesh,vertices,sizeof vertices,4,indices,sizeof indices,6,2);
+    else{
+        uint8_t expanded[6*40];
+        for(unsigned i=0;i<6;i++)memcpy(expanded+i*40,vertices+indices[2*i]*40,40);
+        ok=hal_nv2a_mesh_upload(&mesh,expanded,sizeof expanded,6,NULL,0,0,0);
+    }
     HalNvDrawState state={.texture=tex,.primitive=HAL_NV_TRIANGLES,.fit_display=display,.guest_clip=true,.clip_w=w,.clip_h=h,.source_w=w,.source_h=h};
     if(ok)ok=hal_nv2a_draw(&mesh,a.cfg.shader,&state,m);
     hal_nv2a_mesh_destroy(&mesh);return ok;
+}
+static bool blit_color(const HalGX2Texture *tex,unsigned w,unsigned h,const float m[16],bool display){
+    return draw_quad(tex,w,h,m,display,true);
 }
 /* Upload guest-order color through the ordinary texture shader; no host
  * endian assumptions about tiled RGB565 images are needed. */
@@ -1629,36 +1638,52 @@ static HalGX2Texture *white_texture(void){
     }
     return &a.white;
 }
-/* Compare a hardware clear and an indexed white quad on a private
- * target. Neither the diagnostic pixels nor its depth reach scanout. */
+/* A black readback alone cannot distinguish a failed copy from an empty
+ * frame. Check both clear colors, then vary only the index source. */
+static bool probe_solid(const HalGX2Probe *p,uint32_t rgb){
+    if(!p->samples||p->changed!=p->samples||p->nonuniform)return false;
+    uint32_t hash=2166136261u;
+    for(unsigned i=0;i<p->samples;i++)hash=(hash^rgb)*16777619u;
+    return p->hash==hash;
+}
 static void probe_quad(void){
     HalGX2Offscreen target={0};
-    HalGX2Probe clear={0},quad={0};
-    bool cleared=false,drawn=false,readable=false;
+    HalGX2Probe clear={0},bright={0},quad={0},plain={0};
+    bool cleared=false,drawn=false,readable=false,plain_ok=false,bright_ok=false;
     if(hal_gx2_offscreen_create(&target,64,64,GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8)&&
        hal_gx2_offscreen_bind(&target)){
-        const float black[]={0,0,0,1};
+        const float black[]={0,0,0,1},light[]={1,1,1,1};
         float identity[16];hal_mvp_identity(identity);
-        hal_gx2_clear_active(true,true,black,1.f);
-        cleared=hal_gx2_probe(&clear);
+        hal_gx2_clear_active(true,true,light,1.f);
+        bright_ok=hal_gx2_probe(&bright)&&probe_solid(&bright,0xffffffu);
+        if(hal_gx2_healthy()){
+            hal_gx2_clear_active(true,true,black,1.f);
+            cleared=hal_gx2_probe(&clear);
+        }
         if(hal_gx2_healthy()){
             HalGX2Texture *white=white_texture();
             drawn=white&&blit_color(white,64,64,identity,false);
             if(drawn)readable=hal_gx2_probe(&quad);
+            if(white&&hal_gx2_healthy()){
+                hal_gx2_clear_active(true,true,black,1.f);
+                plain_ok=draw_quad(white,64,64,identity,false,false)&&hal_gx2_probe(&plain);
+            }
         }
         hal_gx2_offscreen_restore();
     }
     hal_gx2_offscreen_destroy(&target);
-    /* Some backends return stale memory even for a black clear. Reject
-     * incomplete transfers and require the exact white RGB sample hash. */
-    bool valid=cleared&&clear.samples&&clear.changed==clear.samples&&!clear.nonblack&&
-        drawn&&readable&&quad.samples==clear.samples&&quad.changed==quad.samples;
-    uint32_t white_hash=2166136261u;
-    for(unsigned i=0;i<quad.samples;i++)white_hash=(white_hash^0xffffffu)*16777619u;
-    if(xr_telemetry_note)xr_telemetry_note(
-        "telemetry=gx2_quad_probe clear_read=%u clear_rgb=%u drawn=%u quad_read=%u lit=%u samples=%u valid=%u white=%u",
-        (unsigned)cleared,clear.nonblack,(unsigned)drawn,(unsigned)readable,quad.nonblack,quad.samples,
-        (unsigned)valid,(unsigned)(valid&&quad.hash==white_hash));
+    bool black_ok=cleared&&probe_solid(&clear,0);
+    bool control=bright_ok&&black_ok&&bright.samples==clear.samples;
+    bool valid=control&&drawn&&readable&&quad.samples==clear.samples&&quad.changed==quad.samples;
+    bool linear=control&&plain_ok&&plain.samples==clear.samples&&plain.changed==plain.samples;
+    if(xr_telemetry_note){
+        xr_telemetry_note("telemetry=gx2_quad_control clear_white=%u clear_black=%u linear_valid=%u linear_white=%u",
+            (unsigned)bright_ok,(unsigned)black_ok,(unsigned)linear,(unsigned)(linear&&probe_solid(&plain,0xffffffu)));
+        xr_telemetry_note(
+            "telemetry=gx2_quad_probe clear_read=%u clear_rgb=%u drawn=%u quad_read=%u lit=%u samples=%u valid=%u white=%u",
+            (unsigned)cleared,clear.nonblack,(unsigned)drawn,(unsigned)readable,quad.nonblack,quad.samples,
+            (unsigned)valid,(unsigned)(valid&&probe_solid(&quad,0xffffffu)));
+    }
 }
 static void render(HalView view,void *ctx){
     Present *p=ctx;

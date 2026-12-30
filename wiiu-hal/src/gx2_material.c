@@ -212,6 +212,6 @@ void hal_gx2_fix_vertex_semantics(GX2VertexShader *s){
 }
 bool hal_gx2_clip_shader(const GX2VertexShader *s){
     if(!s||s->uniformBlockCount||s->uniformVarCount||s->attribVarCount!=3)return false;
-    bool uv=false,col=false,pos=false;for(unsigned i=0;i<s->attribVarCount;i++){const char *n=s->attribVars[i].name;if(!n)continue;uv|=!strcmp(n,"aTexCoord")||!strcmp(n,"aUV");col|=!strcmp(n,"aColour")||!strcmp(n,"aColor");pos|=!strcmp(n,"aPosition");}return uv&&col&&pos;
+    bool uv=false,col=false,pos=false;for(unsigned i=0;i<s->attribVarCount;i++){const char *n=s->attribVars[i].name;if(!n)continue;uv|=!strcmp(n,"aTexCoord");col|=!strcmp(n,"aColour");pos|=!strcmp(n,"aPosition");}return uv&&col&&pos;
 }
 void hal_mvp_transform(float out[4],const float m[16],const float p[4]){float q[4];for(unsigned i=0;i<4;i++)q[i]=m[i]*p[0]+m[4+i]*p[1]+m[8+i]*p[2]+m[12+i]*p[3];memcpy(out,q,sizeof q);}
