@@ -18,6 +18,7 @@ bool hal_gx2_offscreen_texture(HalGX2Offscreen *target,HalGX2Texture *view,bool 
  * samplers occupy a disjoint range from ordinary 2D units 0..3. */
 enum { HAL_GX2_FACE_FIRST=4, HAL_GX2_FACE_COUNT=6 };
 void hal_gx2_reset_texture_bindings(void);
+unsigned hal_gx2_binding_epoch(void);
 void hal_gx2_reset_attrib_binding(void);
 bool hal_gx2_bind_attrib(const void *base,unsigned bytes,unsigned stride);
 bool hal_gx2_prepare_cube(const HalGX2Texture faces[6],bool rewritten);

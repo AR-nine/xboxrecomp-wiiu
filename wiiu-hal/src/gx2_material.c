@@ -115,7 +115,10 @@ bool hal_gx2_bind_attrib(const void *base,unsigned bytes,unsigned stride){
     attrib.base=base;attrib.bytes=bytes;attrib.stride=stride;
     return true;
 }
+static unsigned binding_epoch;
+unsigned hal_gx2_binding_epoch(void){return binding_epoch;}
 void hal_gx2_reset_texture_bindings(void){
+    ++binding_epoch;
     hal_gx2_reset_attrib_binding();
     for(unsigned i=0;i<HAL_GX2_FACE_FIRST+HAL_GX2_FACE_COUNT;i++)last_bound_tex[i].valid=false;
 }

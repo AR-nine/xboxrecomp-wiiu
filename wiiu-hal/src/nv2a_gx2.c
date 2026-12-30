@@ -1,3 +1,4 @@
+#include <stddef.h>
 #include "hal/nv2a_gx2.h"
 #include <gx2/draw.h>
 #include <gx2/clear.h>
@@ -172,7 +173,20 @@ bool hal_nv2a_draw_stream(const HalNvMesh *m,const WHBGfxShaderGroup *shader,
     uint32_t count=m->index_count?m->index_count:m->vertex_count;
     if(s->primitive==HAL_NV_POINTS?(!count||!isfinite(s->point_size)||s->point_size<0):s->primitive==HAL_NV_LINES?(count<2||count%2):(count<3||(s->primitive==HAL_NV_TRIANGLES&&count%3)))return false;
     if(shader->vertexShader->mode!=shader->pixelShader->mode)return false;
-    GX2SetShaderMode(shader->vertexShader->mode);
+    /* Only immutable streamed groups owned by this renderer can reuse
+     * bindings. Disarm before any command so all error exits are cold. */
+    static struct {
+        bool valid;
+        unsigned epoch;
+        const WHBGfxShaderGroup *shader;
+        const GX2VertexShader *vs;
+        const GX2PixelShader *ps;
+        HalNvDrawState draw;
+    } cache;
+    unsigned epoch=hal_gx2_binding_epoch();
+    bool stream=stride&&s->guest_blend&&!s->probe_coverage&&!s->probe_state;
+    bool reuse=stream&&cache.valid&&cache.epoch==epoch;
+    cache.valid=false;
     GX2RBuffer transformed={0};bool clip=hal_gx2_clip_shader(shader->vertexShader);
     /* Kelvin vertices are already homogeneous clip coordinates. A baked
      * seven-attribute shader has no MatrixBlock. Do not silently discard
@@ -185,7 +199,12 @@ bool hal_nv2a_draw_stream(const HalNvMesh *m,const WHBGfxShaderGroup *shader,
      * identity case rather than allocating and fencing a second copy. */
     const GX2VertexShader *vs=shader->vertexShader;
     if(identity&&vs==identity_source&&identity_variant)vs=identity_variant;
-    GX2SetFetchShader(&shader->fetchShader);GX2SetVertexShader(vs);GX2SetPixelShader(shader->pixelShader);
+    if(!reuse||cache.shader!=shader||cache.vs!=vs||cache.ps!=shader->pixelShader){
+        GX2SetShaderMode(shader->vertexShader->mode);
+        GX2SetFetchShader(&shader->fetchShader);
+        GX2SetVertexShader(vs);
+        GX2SetPixelShader(shader->pixelShader);
+    }
     bool transform=clip&&!identity;
     if(kelvin&&!identity)return false;
     if(stride){
@@ -206,12 +225,21 @@ bool hal_nv2a_draw_stream(const HalNvMesh *m,const WHBGfxShaderGroup *shader,
     }else if(!kelvin&&!clip&&!hal_gx2_mvp_bind(shader->vertexShader,"uModelViewProj",mvp))return false;
     /* Match the restored boot draw. Default clip and polygon state come
      * from restore_view. Only change the guest culling and depth controls. */
-    GX2SetCullOnlyControl(s->front_face,s->cull_front,s->cull_back);
-    GX2SetDepthOnlyControl(s->depth_test,s->depth_write,
-        s->depth_test?s->depth_compare:GX2_COMPARE_FUNC_ALWAYS);
-    GX2SetAlphaTest(s->alpha_test,s->alpha_test?s->alpha_compare:GX2_COMPARE_FUNC_ALWAYS,
-        s->alpha_test?s->alpha_ref:0.f);
-    if(s->guest_blend)guest_blend(s);else hal_gx2_blend(s->blend);
+    const HalNvDrawState *prev=&cache.draw;
+    if(!reuse||prev->front_face!=s->front_face||prev->cull_front!=s->cull_front||prev->cull_back!=s->cull_back)
+        GX2SetCullOnlyControl(s->front_face,s->cull_front,s->cull_back);
+    if(!reuse||prev->depth_test!=s->depth_test||prev->depth_write!=s->depth_write||
+       (s->depth_test&&prev->depth_compare!=s->depth_compare))
+        GX2SetDepthOnlyControl(s->depth_test,s->depth_write,
+            s->depth_test?s->depth_compare:GX2_COMPARE_FUNC_ALWAYS);
+    if(!reuse||prev->alpha_test!=s->alpha_test||
+       (s->alpha_test&&(prev->alpha_compare!=s->alpha_compare||prev->alpha_ref!=s->alpha_ref)))
+        GX2SetAlphaTest(s->alpha_test,s->alpha_test?s->alpha_compare:GX2_COMPARE_FUNC_ALWAYS,
+            s->alpha_test?s->alpha_ref:0.f);
+    if(!reuse||prev->blend!=s->blend||
+       (s->blend&&memcmp(&prev->blend_state,&s->blend_state,sizeof(HalNvBlend)))){
+        if(s->guest_blend)guest_blend(s);else hal_gx2_blend(s->blend);
+    }
     float point_w=s->point_size>0?s->point_size:1.f,point_h=point_w;
     if(s->guest_clip){
         /* Vertices already use full-target NDC. Clip in physical output
@@ -264,6 +292,11 @@ bool hal_nv2a_draw_stream(const HalNvMesh *m,const WHBGfxShaderGroup *shader,
         GX2SetViewport(0,0,target_w,target_h,0,1);
         GX2SetScissor(0,0,target_w,target_h);
         GX2SetTargetChannelMasks(GX2_CHANNEL_MASK_RGBA,0,0,0,0,0,0,0);
+    }
+    if(stream){
+        cache.epoch=epoch;cache.shader=shader;cache.vs=vs;cache.ps=shader->pixelShader;
+        memcpy(&cache.draw,s,offsetof(HalNvDrawState,texture));
+        cache.valid=true;
     }
     if(transform){if(!hal_gx2_sync())return false;GX2RDestroyBufferEx(&transformed,GX2R_RESOURCE_BIND_NONE);}
     return true;

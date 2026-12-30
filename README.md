@@ -2293,3 +2293,5 @@ Canonical and mirrored RAM share a range test. Word-aligned vector transfers cop
 The CafeOS MMX pass combines six adjacent register operations into a two-lane butterfly while preserving all three outputs. Aliased registers, different shifts and branch labels keep the original operations.
 
 Vertex unpacking shares signed CMP11/10 and normalized byte tables across array and inline paths. Sampling follows work dispatched after the bootstrap thread hands off execution.
+
+Streamed draws reuse shader, blend, alpha, depth and culling state only within a GX2 binding epoch. Context restores, probes, non-stream draws and failed submissions invalidate reuse. Texture slots, uniform uploads, target clipping and hardware cache maintenance remain independent.
