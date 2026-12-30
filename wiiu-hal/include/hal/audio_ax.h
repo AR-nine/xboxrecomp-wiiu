@@ -3,8 +3,14 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
-/* Single owner-thread interface. Counts are stereo frames at the source
- * rate, not scalar samples. Call pump at least once per video frame. */
+/* Producer and lifecycle calls are serialized by the owner. The AX app
+ * callback consumes stereo frames at source rate independently of GX2.
+ * Keep calling pump as a fallback if AX has no free callback slot. */
+typedef struct {
+    uint64_t delivered,nonzero; /* Source frames retired by AX, before gain. */
+    uint32_t callbacks;
+} HalAudioAxStats;
+HalAudioAxStats hal_audio_ax_stats(void);
 bool hal_audio_ax_init(unsigned source_hz);
 void hal_audio_ax_shutdown(void);
 void hal_audio_ax_pump(void);

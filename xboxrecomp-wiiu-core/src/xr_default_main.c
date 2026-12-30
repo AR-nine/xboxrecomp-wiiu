@@ -12,6 +12,7 @@
 #include "xr_worker_lifecycle.h"
 #include "hal/xboxrecomp_adapter.h"
 #include "hal/pvideo.h"
+#include "hal/audio_ax.h"
 #include "xr_pvideo.h"
 #include "apu_xaudio2.h"
 #include <whb/proc.h>
@@ -22,6 +23,30 @@
 
 static atomic_bool stop_requested,guest_done;
 bool xr_default_stop_requested(void){return atomic_load_explicit(&stop_requested,memory_order_acquire);}
+/* Feed AX from a host worker. A presentation can span many VP periods.
+ * Only the main thread updates the interval profiler. */
+typedef struct {
+    XrApuMmio *apu;
+    XrAc97 *ac97;
+    atomic_uint ticks;
+} AudioJob;
+
+static void audio_tick(AudioJob *j){
+    OSTime start=OSGetSystemTime();
+    xr_apu_tick(j->apu);
+    xr_ac97_tick(j->ac97);
+    hal_xr_audio_pump();
+    atomic_fetch_add_explicit(&j->ticks,(unsigned)(OSGetSystemTime()-start),memory_order_relaxed);
+}
+
+static int audio_run(void *arg){
+    while(!xr_default_stop_requested()){
+        audio_tick(arg);
+        xr_sleep_ns(2000000);
+    }
+    return 0;
+}
+
 typedef struct {XrXbeImage *image;XrImports *imports;XrIcallTable *calls;} GuestJob;
 static int guest_run(void *arg){
     GuestJob *j=arg;CPUContext cpu={0};XrGuestThread *t=&j->image->initial_thread;
@@ -62,7 +87,7 @@ static bool relative(const char *p){
 }
 int main(int argc,char **argv){
     (void)argc;(void)argv;const XrDefaultProgram *p=&xr_default_program;
-    XrMemory memory={0};XrXbeImage image={0};XrNt *nt=NULL;XrIcallTable *calls=NULL;NV2AState *gpu=NULL;XrOhci *ohci=NULL;XrNvNet *nic=NULL;XrApuMmio *apu=NULL;XrAc97 *ac97=NULL;XrThread *worker=NULL;
+    XrMemory memory={0};XrXbeImage image={0};XrNt *nt=NULL;XrIcallTable *calls=NULL;NV2AState *gpu=NULL;XrOhci *ohci=NULL;XrNvNet *nic=NULL;XrApuMmio *apu=NULL;XrAc97 *ac97=NULL;XrThread *worker=NULL,*audio_worker=NULL;AudioJob audio={0};
     WHBGfxShaderGroup shader={0};bool mounted=false,gx=false,input=false,ax=false,shader_ok=false,exec=false,backend=false;
     FILE *log=NULL,*file=NULL;int result=1,guest_status=1;unsigned frames=0,presented=0;
     char root[512],path[512],log_path[512];
@@ -122,6 +147,9 @@ int main(int argc,char **argv){
     XrImports imports={&memory,nt,image.pages};GuestJob job={&image,&imports,calls};
     uint64_t cache_partitions=0;xr_guest_load(&memory,xr_kernel_data_address(&memory,40),4,&cache_partitions);
     note(log,"ke_tick_count=%u cache_partitions=%u",xr_kernel_data_update_clock(&memory),(unsigned)cache_partitions);
+    audio.apu=apu;audio.ac97=ac97;atomic_init(&audio.ticks,0);
+    audio_worker=xr_thread_start_affinity(audio_run,&audio,96*1024,15,OS_THREAD_ATTRIB_AFFINITY_CPU0);
+    note(log,"apu_worker=%s",audio_worker?"started":"frame_fallback");
     worker=xr_thread_start_affinity(guest_run,&job,2*1024*1024,16,OS_THREAD_ATTRIB_AFFINITY_CPU2);
     if(!worker){note(log,"error=thread_create");goto cleanup;}
     note(log,"guest_thread=started");HalDisplayState state=hal_display_init();uint64_t next_beat=xr_monotonic_ns()+UINT64_C(1000000000);
@@ -137,9 +165,8 @@ int main(int argc,char **argv){
             HalInputSnapshot snapshot=hal_input_poll(0);
             HalFramePlan plan=hal_display_plan(&state);HalTouchEvent touch=hal_input_touch(&state,&snapshot);
             if(p->input)p->input(&snapshot,plan,touch,p->context);
-            OSTime audio_start=OSGetSystemTime();
-            xr_apu_tick(apu);xr_ac97_tick(ac97);hal_xr_audio_pump();
-            xr_profile_audio(OSGetSystemTime()-audio_start);
+            if(!audio_worker)audio_tick(&audio);
+            xr_profile_audio(atomic_exchange_explicit(&audio.ticks,0,memory_order_relaxed));
             if(hal_xr_nv2a_present(plan,p->draw_extra,p->overlay,p->context))presented++;
             else if(!frames&&!hal_gx2_frame(plan,p->draw_extra,p->overlay,p->context))note(log,"error=gx2_initial_frame");
             if(!hal_gx2_healthy()){
@@ -150,6 +177,10 @@ int main(int argc,char **argv){
         }
         bool done=atomic_load_explicit(&guest_done,memory_order_acquire);
         uint64_t now=xr_monotonic_ns();if(now>=next_beat){XrApuClock clock;if(xr_apu_clock(apu,&clock))xr_telemetry_note("telemetry=apu_clock vp_frames=%llu gp_periods=%llu ep_periods=%llu gp_reset=%08x ep_reset=%08x gp_commands=%llu",(unsigned long long)clock.vp_frames,(unsigned long long)clock.gp_periods,(unsigned long long)clock.ep_periods,clock.gp_reset,clock.ep_reset,(unsigned long long)clock.gp_commands);HalXrNvStats rs=hal_xr_nv2a_stats();extern uint32_t xr_nt_cs_yields(XrNt *);
+            HalAudioAxStats audio_stats=hal_audio_ax_stats();
+            xr_telemetry_note("telemetry=ax_output callbacks=%u delivered=%llu nonzero=%llu queued=%d underruns=%u",
+                  audio_stats.callbacks,(unsigned long long)audio_stats.delivered,
+                  (unsigned long long)audio_stats.nonzero,xa2_queued_samples(),xa2_underruns());
             XrFrameProfile avg=xr_profile_interval();
             xr_telemetry_note("telemetry=runtime_progress texture_hits=%u texture_uploads=%u texture_refreshes=%u cs_poll_yields=%u texture_snapshot_hits=%u"
                               " matrix_draws=%u matrix_vertices=%u lit_vertices=%u fog_vertices=%u projected_draws=%u profile_frames=%u guest_us=%llu nv2a_us=%llu tex_us=%llu gx2_us=%llu apu_us=%llu tex_decode_us=%llu tex_bind_us=%llu"
@@ -186,6 +217,9 @@ cleanup:
     if(worker&&!xr_thread_join(&worker,&guest_status)){
         /* No safe way to reclaim live guest objects. Stop rather than UAF. */
         note(log,"fatal=guest_join_failed");abort();
+    }
+    if(audio_worker&&!xr_thread_join(&audio_worker,NULL)){
+        note(log,"fatal=audio_join_failed");abort();
     }
     if(file)fclose(file);
     if(memory.ram)xr_memory_bind(&memory,(XrMmioDevice){0},(XrMmioDevice){0});

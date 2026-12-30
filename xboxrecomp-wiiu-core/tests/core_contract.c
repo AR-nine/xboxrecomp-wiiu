@@ -13,7 +13,7 @@ static bool wr(void *ctx,uint32_t off,unsigned n,uint64_t v){if(ctx!=&reg)return
 static OSMutex mutex;static int counter;
 static int worker(void *p){xr_mutex_lock(&mutex);counter+=*(int *)p;xr_mutex_unlock(&mutex);return 17;}
 static int pcm_reject(const int16_t *s,int n){(void)s;(void)n;return 0;}
-static int pcm_frames;static int16_t pcm_first;static int pcm_submit(const int16_t *s,int n){pcm_first=s[0];pcm_frames+=n;return 1;}
+static int16_t pcm_pair[4];static int pcm_frames;static int16_t pcm_first;static int pcm_submit(const int16_t *s,int n){if(n>=2)memcpy(pcm_pair,s,sizeof pcm_pair);pcm_first=s[0];pcm_frames+=n;return 1;}
 static unsigned xid_reports;
 static bool xid_test_input(void *ctx,uint8_t report[20]){
     (void)ctx;memset(report,0,20);report[1]=20;report[2]=0x10;report[4]=255;
@@ -273,6 +273,27 @@ int main(void){WHBProcInit();unsigned checks=0,fail=0;
                 CHECK(xr_guest_load(&m,XR_APU_BASE+0x1300,4,&v)&&v==0x8000);
                 CHECK(xr_guest_load(&m,XR_APU_BASE+0x1304,4,&v)&&v==h);
             }
+            /* A static VP voice crosses two non-contiguous scatter pages.
+             * Both channels and the sign must survive the stereo mix. */
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x2030,4,0xa100));
+            CHECK(xr_guest_store(&m,0xa100,4,0xc000)&&xr_guest_store(&m,0xa108,4,0xe000));
+            CHECK(xr_guest_store(&m,0xcffe,2,0x1234)&&xr_guest_store(&m,0xe000,2,0xedcc));
+            CHECK(xr_guest_store(&m,0xe002,2,0x0200)&&xr_guest_store(&m,0xe004,2,0xfe00));
+            for(unsigned stereo=0;stereo<=1;stereo++){
+                unsigned h=6+stereo,va=0x7000+128*h;
+                CHECK(xr_guest_store(&m,XR_APU_BASE+0x1000,4,0x71)&&xr_guest_store(&m,XR_APU_BASE+0x1100,4,0));
+                CHECK(xr_guest_store(&m,XR_APU_BASE+0x2054,4,0xffff));
+                CHECK(xr_guest_store(&m,va+4,4,stereo?0x5801e0c3:0x5000e0c3));
+                CHECK(xr_guest_store(&m,va+0x20,4,4094)&&xr_guest_store(&m,va+0x60,4,0));
+                CHECK(xr_guest_store(&m,va+0x5c,4,31)&&xr_guest_store(&m,va+0x7c,4,0));
+                pcm_frames=0;memset(pcm_pair,0,sizeof pcm_pair);
+                CHECK(xr_guest_store(&m,XR_APU_BASE+0x20120,4,0x10000)&&xr_guest_store(&m,XR_APU_BASE+0x20124,4,0x22000000|h));
+                xr_sleep_ns(5000000);xr_apu_tick(apu);
+                CHECK(pcm_frames==32&&pcm_pair[0]==0x1234&&pcm_pair[1]==(stereo?-0x1234:0x1234));
+                CHECK(pcm_pair[2]==(stereo?512:-0x1234)&&pcm_pair[3]==(stereo?-512:-0x1234));
+                CHECK(xr_guest_load(&m,va+0x54,4,&v)&&!(v&0x200000));
+            }
+            pcm_frames=0;pcm_first=0;
             /* Looping ADPCM must never emit a premature completion. */
             CHECK(xr_guest_store(&m,XR_APU_BASE+0x1000,4,0x71)&&xr_guest_store(&m,XR_APU_BASE+0x1100,4,0));
             CHECK(xr_guest_store(&m,XR_APU_BASE+0x2054,4,0xffff));

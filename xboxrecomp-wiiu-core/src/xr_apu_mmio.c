@@ -1,5 +1,5 @@
 /* MCPX front-end register subset, based on upstream apu_core.c and apu_regs.h.
- * Linear PCM stream playback is a subset; DSP execution and general voice mixing are not modeled. */
+ * Stereo PCM subset for static and streamed voices. No GP DSP execution. */
 #include "xr_apu_mmio.h"
 #include "xr_telemetry.h"
 #include "apu_regs.h"
@@ -7,7 +7,13 @@
 #include <math.h>
 #include <string.h>
 typedef struct {unsigned bank,seg;uint64_t cursor;bool live;} PcmStream;
-struct XrApuMmio {XrMemory *m;OSMutex lock;uint64_t clock_start,clock_last;XrApuClock clock;uint32_t gp_stage[4096],gp_bad_cmd,gp_bad_sge;uint32_t reg[0x80000/4];unsigned trace;uint32_t vp_seen[0x1000/4/32];bool idle_dirty,idle_pending[MCPX_HW_MAX_VOICES],releasing[MCPX_HW_MAX_VOICES];uint64_t release_frame[MCPX_HW_MAX_VOICES],sample_frame[MCPX_HW_MAX_VOICES];uint32_t sample_fraction[MCPX_HW_MAX_VOICES];struct {uint32_t address,count;} polls[128];uint32_t hrtf[HRTF_ENTRY_COUNT][16],ssl[MCPX_HW_MAX_VOICES][2];bool voice_lock[MCPX_HW_MAX_VOICES];PcmStream streams[MCPX_HW_MAX_VOICES];XrApuStreamSubmit submit;uint64_t stream_period;unsigned stream_done,stream_trace;};
+enum { MIX_PERIODS=64 };
+typedef struct {uint64_t period;int32_t pcm[64];} PeriodMix;
+struct XrApuMmio {
+    PeriodMix mix[MIX_PERIODS];
+    uint16_t pending[MCPX_HW_MAX_VOICES];
+    unsigned pending_count;
+    XrMemory *m;OSMutex lock;uint64_t clock_start,clock_last;XrApuClock clock;uint32_t gp_stage[4096],gp_bad_cmd,gp_bad_sge;uint32_t reg[0x80000/4];unsigned trace;uint32_t vp_seen[0x1000/4/32];bool idle_dirty,idle_pending[MCPX_HW_MAX_VOICES],releasing[MCPX_HW_MAX_VOICES];uint64_t release_frame[MCPX_HW_MAX_VOICES],sample_frame[MCPX_HW_MAX_VOICES];uint32_t sample_fraction[MCPX_HW_MAX_VOICES];struct {uint32_t address,count;} polls[128];uint32_t hrtf[HRTF_ENTRY_COUNT][16],ssl[MCPX_HW_MAX_VOICES][2];bool voice_lock[MCPX_HW_MAX_VOICES];PcmStream streams[MCPX_HW_MAX_VOICES];XrApuStreamSubmit submit;uint64_t stream_period;unsigned stream_done,stream_trace;};
 /* Calculate scheduled periods from a fixed time origin; no drift,
  * no dependency on the UI thread's presentation frequency. */
 static void clock_locked(XrApuMmio *a){
@@ -64,11 +70,31 @@ static void gp_service_locked(XrApuMmio *a){
         if(a->clock.gp_commands<=20)xr_telemetry_note("telemetry=apu_gp_ack cmd=%u door=%08x dst=%u src=%08x words=%u execution=state_load",cmd,door,dst,src,count);
     }
 }
-static unsigned stream_locked(XrApuMmio *a);
+static unsigned stream_locked(XrApuMmio *a,const PeriodMix *slot);
+/* The bank can change on packet completion. Include both banks in this
+ * per-tick list so the next segment is eligible during the same tick. */
+static void pending_streams(XrApuMmio *a){
+    a->pending_count=0;
+    for(unsigned h=0;h<MCPX_HW_MAX_VOICES;h++)
+        if(a->streams[h].live&&((a->ssl[h][0]|a->ssl[h][1])&255))
+            a->pending[a->pending_count++]=(uint16_t)h;
+}
 static void voice_service_locked(XrApuMmio *a);
 void xr_apu_tick(XrApuMmio *a){if(a){OSLockMutex(&a->lock);clock_locked(a);gp_service_locked(a);voice_service_locked(a);
-    uint64_t now=a->clock.vp_frames;if(now-a->stream_period>64)a->stream_period=now-64;
-    while(a->stream_period<now){if(!stream_locked(a)){a->stream_period=now;break;}a->stream_period++;}
+    uint64_t now=a->clock.vp_frames;
+    if(!a->submit)a->stream_period=now;
+    if(now-a->stream_period>MIX_PERIODS)a->stream_period=now-MIX_PERIODS;
+    if(a->stream_period<now)pending_streams(a);
+    while(a->stream_period<now){
+        uint64_t t=a->stream_period+1;
+        PeriodMix *slot=&a->mix[t%MIX_PERIODS];
+        bool buffered=slot->period==t;
+        if(buffered||a->pending_count){
+            unsigned n=stream_locked(a,buffered?slot:NULL);
+            if(n==UINT32_MAX)break; /* sink full, retry without consuming SSL */
+        }
+        a->stream_period=t;
+    }
     OSUnlockMutex(&a->lock);}}
 bool xr_apu_clock(XrApuMmio *a,XrApuClock *out){
     if(!a||!out)return false;
@@ -142,9 +168,102 @@ static bool voice_release(XrApuMmio *a,unsigned h){
     vs(a,va,NV_PAVS_VOICE_PAR_STATE,NV_PAVS_VOICE_PAR_STATE_EACUR|NV_PAVS_VOICE_PAR_STATE_EFCUR,0x66000000u);
     clock_locked(a);a->release_frame[h]=a->clock.vp_frames;a->releasing[h]=true;return true;
 }
+/* VP buffer addresses index the input scatter/gather list. Cache a
+ * translation only within a single locked voice update. */
+typedef struct {
+    XrMemory *memory;
+    const uint8_t *page;
+    uint32_t table,index;
+} PcmReader;
+static inline const uint8_t *pcm_pointer(PcmReader *r,uint32_t off){
+    uint32_t index=off>>12;
+    if(index!=r->index){
+        uint64_t entry=(uint64_t)r->table+8ull*index,pa;
+        if(off>=XR_RAM_BYTES||entry>XR_RAM_BYTES-8||
+           !xr_guest_load(r->memory,(uint32_t)entry,4,&pa)||
+           !pa||(pa&4095)||pa>XR_RAM_BYTES-4096)return NULL;
+        r->page=xr_ram_span(r->memory,(uint32_t)pa,4096);
+        if(!r->page)return NULL;
+        r->index=index;
+    }
+    return r->page+(off&4095);
+}
+static inline bool read_pcm(PcmReader *r,uint32_t off,unsigned sample,int *out){
+    /* Take the most significant 16 bits of right-aligned guest PCM. */
+    if(sample)off+=sample-1;
+    const uint8_t *p=pcm_pointer(r,off);
+    if(!p)return false;
+    if(!sample){*out=((int)p[0]-128)*256;return true;}
+    unsigned lo=*p;
+    if((off&4095)==4095){
+        p=pcm_pointer(r,off+1);
+        if(!p)return false;
+    }else p++;
+    *out=(int16_t)(lo|((unsigned)*p<<8));
+    return true;
+}
+static unsigned gain_q15(unsigned vol){
+    if(vol==4095)return 0;
+    return vol?(unsigned)(32768.f*powf(10.f,-(float)vol/1280.f)+.5f):32768;
+}
+
+/* BA is a byte offset. CBO, LBO and inclusive EBO are source frames.
+ * Schedule by VP period, including intervals split by a lock or pause.
+ * Advance the same fractional phase as the timing path, even on a seek
+ * past the bounded mix history. The stereo subset uses the first two
+ * voice attenuations and omits DSP sends and hardware HRTF processing. */
+static void mix_buffer_locked(XrApuMmio *a,uint32_t va,uint32_t fmt,
+                              uint32_t cbo,uint32_t lbo,uint32_t ebo,
+                              uint64_t dt,uint64_t fixed,uint32_t step){
+    unsigned cs=fmt>>30,sample=(fmt>>28)&3,ch=(fmt&NV_PAVS_VOICE_CFG_FMT_STEREO)?2:1;
+    unsigned spb=1+((fmt>>16)&31);
+    bool loop=(fmt&NV_PAVS_VOICE_CFG_FMT_LOOP)!=0;
+    uint32_t table=a->reg[NV_PAPU_VPSGEADDR/4];
+    if(!table||(table&7)||cs==2||ch>spb||(loop&&lbo>ebo))return;
+    uint64_t now=a->clock.vp_frames;
+    if(now<=a->stream_period)return;
+    if(dt>now-a->stream_period)dt=now-a->stream_period;
+    if(dt>MIX_PERIODS)dt=MIX_PERIODS;
+    uint64_t base=fixed-dt*step;
+    uint64_t start=cbo+(base>>16);
+    uint32_t end=ebo+1;
+    if(start>=end){
+        if(!loop)return;
+        start=lbo+(start-end)%(end-lbo);
+    }
+    uint32_t pos=(uint32_t)start,phase=((uint32_t)base&65535)<<5;
+    uint32_t ba=vg(a,va,NV_PAVS_VOICE_CUR_PSL_START)&0xffffffu;
+    unsigned bytes=cs==3?4:cs+1;
+    uint32_t vol=vg(a,va,NV_PAVS_VOICE_TAR_VOLA);
+    int gl=(int)gain_q15((vol>>4)&4095),gr=(int)gain_q15(vol>>20);
+    PcmReader reader={.memory=a->m,.table=table,.index=UINT32_MAX};
+    for(uint64_t t=now-dt+1;t<=now;t++){
+        PeriodMix *slot=&a->mix[t%MIX_PERIODS];
+        for(unsigned i=0;i<32;i++){
+            if(pos>=end){
+                if(!loop)return;
+                pos=lbo+(pos-end)%(end-lbo);
+            }
+            uint32_t address=ba+pos*spb*bytes;
+            int left,right;
+            if(!read_pcm(&reader,address,sample,&left))return;
+            right=left;
+            if(ch==2&&!read_pcm(&reader,address+bytes,sample,&right))return;
+            if(slot->period!=t){
+                memset(slot->pcm,0,sizeof slot->pcm);
+                slot->period=t;
+            }
+            slot->pcm[2*i]+=left*gl/32768;
+            slot->pcm[2*i+1]+=right*gr/32768;
+            phase+=step;
+            pos+=phase>>21;
+            phase&=0x1fffffu;
+        }
+    }
+}
+
 /* Static buffer playback clock. CBO/EBO/LBO are sample indices, even for
- * ADPCM (upstream decodes 64 samples per compressed block).  This models
- * completion timing, not audible sample mixing. SSL streams retain their
+ * ADPCM (upstream decodes 64 samples per compressed block). ADPCM remains timing-only. SSL streams retain their
  * separate sink-backed cursor; multipass voices have no linear buffer. */
 static bool timed_format(uint32_t fmt){
     unsigned sample=(fmt>>28)&3,container=fmt>>30;
@@ -172,6 +291,7 @@ static void buffer_voice_clock_locked(XrApuMmio *a,unsigned h){
          * before multiplication to prevent an integer rollover. */
         if(step&&dt>(UINT64_MAX-a->sample_fraction[h])/step)dt=(UINT64_MAX-a->sample_fraction[h])/step;
         uint64_t fixed=dt*step+a->sample_fraction[h];
+        if(a->submit)mix_buffer_locked(a,va,fmt,cbo,lbo,ebo,dt,fixed,(uint32_t)step);
         uint64_t advance=fixed>>16; a->sample_fraction[h]=(uint32_t)fixed&0xffff;
         if(!advance)return;
         uint64_t end=(uint64_t)ebo+1, next=(uint64_t)cbo+advance;
@@ -181,7 +301,7 @@ static void buffer_voice_clock_locked(XrApuMmio *a,unsigned h){
                 next=lbo+(next-end)%(end-lbo);
             }else{
                 vs(a,va,NV_PAVS_VOICE_PAR_OFFSET,0xffffffu,ebo);
-                if(voice_off(a,h))xr_telemetry_note("telemetry=apu_buffer_done handle=%04x format=%08x ebo=%u playback=timing",h,fmt,ebo);
+                if(voice_off(a,h))xr_telemetry_note("telemetry=apu_buffer_done handle=%04x format=%08x ebo=%u",h,fmt,ebo);
                 return;
             }
         }
@@ -225,11 +345,13 @@ static void voice_service_locked(XrApuMmio *a){
     a->idle_dirty=locked_pending;
 }
 static int16_t clip_pcm(int x){return x>32767?32767:x<-32768?-32768:(int16_t)x;}
-static unsigned stream_locked(XrApuMmio *a){
+static unsigned stream_locked(XrApuMmio *a,const PeriodMix *slot){
     if(!a->submit)return 0;
     typedef struct {unsigned h;uint32_t va,notify;uint64_t cursor;bool end,packet;} Advance;
-    Advance changes[MCPX_HW_MAX_VOICES];unsigned count=0;int mix[64]={0};
-    for(unsigned h=0;h<MCPX_HW_MAX_VOICES;h++){
+    Advance changes[MCPX_HW_MAX_VOICES];unsigned count=0;int32_t mix[64]={0};
+    if(slot)memcpy(mix,slot->pcm,sizeof mix);
+    for(unsigned id=0;id<a->pending_count;id++){
+        unsigned h=a->pending[id];
         PcmStream *s=&a->streams[h];uint32_t va;
         if(!s->live||a->voice_lock[h]||!voice_addr(a,h,&va))continue;
         uint32_t state=vg(a,va,NV_PAVS_VOICE_PAR_STATE),fmt=vg(a,va,NV_PAVS_VOICE_CFG_FMT);
@@ -257,9 +379,9 @@ static unsigned stream_locked(XrApuMmio *a){
             int16_t l=(int16_t)(pcm[k]|pcm[k+1]<<8),r=ch==2?(int16_t)(pcm[k+2]|pcm[k+3]<<8):l;mix[2*j]+=l;mix[2*j+1]+=r;}
         changes[count++]=(Advance){h,va,notify,cur,cur>=end,packet};
     }
-    if(!count)return 0;
+    if(!count&&!slot)return 0;
     int16_t pcm[64];for(unsigned i=0;i<64;i++)pcm[i]=clip_pcm(mix[i]);
-    if(!a->submit(pcm,32))return 0;
+    if(!a->submit(pcm,32))return UINT32_MAX;
     for(unsigned i=0;i<count;i++){
         Advance *p=&changes[i];PcmStream *s=&a->streams[p->h];s->cursor=p->cursor;
         if(p->end){s->cursor=0;s->seg++;
@@ -273,7 +395,14 @@ static unsigned stream_locked(XrApuMmio *a){
     return 32;
 }
 void xr_apu_stream_set_sink(XrApuMmio *a,XrApuStreamSubmit cb){if(a){OSLockMutex(&a->lock);a->submit=cb;a->stream_period=a->clock.vp_frames;OSUnlockMutex(&a->lock);}}
-unsigned xr_apu_stream_step(XrApuMmio *a){if(!a)return 0;OSLockMutex(&a->lock);unsigned n=stream_locked(a);OSUnlockMutex(&a->lock);return n;}
+unsigned xr_apu_stream_step(XrApuMmio *a){
+    if(!a)return 0;
+    OSLockMutex(&a->lock);
+    pending_streams(a);
+    unsigned n=stream_locked(a,NULL);
+    OSUnlockMutex(&a->lock);
+    return n==UINT32_MAX?0:n;
+}
 bool xr_apu_irq_pending(XrMemory *m){if(!m||!m->apu.ctx||m->apu.read!=rd)return false;XrApuMmio *a=m->apu.ctx;OSLockMutex(&a->lock);bool pending=(a->reg[NV_PAPU_ISTS/4]&1)!=0;OSUnlockMutex(&a->lock);return pending;}
 static bool voice_on(XrApuMmio *a,uint32_t arg){
     uint32_t *r=a->reg,va,prev=0,head,feav=r[NV_PAPU_FEAV/4];
@@ -303,7 +432,7 @@ static bool voice_on(XrApuMmio *a,uint32_t arg){
     a->streams[h]=(PcmStream){.live=true};a->idle_pending[h]=false;a->releasing[h]=false;
     clock_locked(a);a->sample_frame[h]=a->clock.vp_frames;a->sample_fraction[h]=0;
     uint32_t fmt=vg(a,va,NV_PAVS_VOICE_CFG_FMT);
-    xr_telemetry_note("telemetry=apu_voice_on handle=%04x list=%u format=%08x renderer=%s ebo=%u",h,list,fmt,timed_format(fmt)?"buffer_timing":"unmodeled",vg(a,va,NV_PAVS_VOICE_PAR_NEXT)&0xffffffu);
+    xr_telemetry_note("telemetry=apu_voice_on handle=%04x list=%u format=%08x renderer=%s ebo=%u",h,list,fmt,timed_format(fmt)?((fmt>>30)==2?"buffer_timing":"buffer_pcm"):"unmodeled",vg(a,va,NV_PAVS_VOICE_PAR_NEXT)&0xffffffu);
     return true;
 }
 /* Port upstream VP configuration and command state, not playback. */

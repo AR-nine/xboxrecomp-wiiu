@@ -5,6 +5,9 @@
 #include "hal/nv2a_gx2.h"
 #include "nv2a_combiner.h"
 #include "apu_xaudio2.h"
+#include "hal/audio_ax.h"
+#include <coreinit/thread.h>
+#include <coreinit/time.h>
 #include "xbox_soundtrack.h"
 #include <whb/proc.h>
 #include <whb/sdcard.h>
@@ -442,7 +445,21 @@ int main(void){
         hal_xr_nv2a_unregister();CHECK(!hooks);hal_xr_shader_free(&shader);
     }
     hal_xr_audio_prepare();CHECK(xa2_channels()==2);CHECK(xa2_init());
-    if(xa2_is_active()){int16_t silence[128*2]={0};CHECK(xa2_submit_samples(silence,128));xa2_expect_drain();hal_xr_audio_pump();xa2_shutdown();}
+    if(xa2_is_active()){
+        /* More than one device ring. No GX2 frame or manual pump is issued. */
+        static int16_t pcm[5000*2];
+        for(unsigned i=0;i<5000;i++){pcm[i*2]=i%2?8:-8;pcm[i*2+1]=-pcm[i*2];}
+        CHECK(xa2_submit_samples(pcm,5000));
+        xa2_expect_drain();
+        HalAudioAxStats stats={0};
+        for(unsigned i=0;i<150&&stats.delivered<5000;i++){
+            OSSleepTicks(OSMillisecondsToTicks(10));stats=hal_audio_ax_stats();
+        }
+        CHECK(stats.callbacks>0);
+        CHECK(stats.delivered==5000&&stats.nonzero==5000);
+        CHECK(xa2_samples_played()==5000&&xa2_queued_samples()==0);
+        xa2_shutdown();
+    }
     CHECK(!xa2_is_active());HalMediaCallbacks cb={.next=next};hal_xr_audio_set_transport(&cb);HalMediaCallbacks media=hal_xr_audio_media_callbacks();
     HalDisplayState state=hal_display_init();HalTouchEvent t={.active=true,.pressed=true,.x=260,.y=430};hal_media_touch(hal_display_plan(&state),t,&media);CHECK(called==1);hal_display_mode(&state,HAL_TWO_PLAYER);hal_media_touch(hal_display_plan(&state),t,&media);CHECK(called==1);
     if(WHBMountSdCard()){char path[256];snprintf(path,sizeof path,"%s/xr_adapter_contract.txt",WHBGetSdCardMountPath());FILE *f=fopen(path,"w");if(f){for(unsigned j=0;j<probe_count;j++)fprintf(f,"%s\n",probes[j]);fprintf(f,"checks=%u\nfail=%u\nshader_loaded=%d\nstress_frames=%u\nstress_ms=%llu\nowner_rejections=%u\n",checks,fail,loaded,stress_frames,(unsigned long long)stress_ms,hal_gx2_rejected_calls());fprintf(f,"gx2_frames=%u healthy=%d fault=%u\n%s",hal_gx2_frames(),hal_gx2_healthy(),hal_gx2_fault_code(),failures);if(gx){GX2ContextState *c=WHBGfxGetTVContextState();fprintf(f,"tv_ctx=%p size=%u first=%08x depth=%x\n",c,c->shadowDisplayListSize,c->shadowDisplayList[0],WHBGfxGetTVDepthBuffer()->surface.format);}fclose(f);}WHBUnmountSdCard();}

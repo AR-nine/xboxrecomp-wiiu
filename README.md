@@ -14,6 +14,26 @@ bump matrix from register order 00, 01, 11, 10.
 Contracts cover independent S and T offsets and palette and lower-level changes
 in rectangular Morton mip chains alongside BC1, BC2 and BC3 uploads.
 
+## PCM output on Wii U
+
+The default entry point services the APU and AC97 on a CafeOS worker every
+2 ms. The VP mixes mono and stereo PCM through the guest scatter/gather
+table, accounting for pitch, loop bounds and the first two volume controls.
+It combines these samples with SSL audio in 32-frame periods, then clamps
+the sum to signed 16-bit stereo. The worker never runs inside the AX callback.
+
+The sndcore2 app frame callback feeds two looping AX voices for TV and DRC
+from a 16,384-frame queue. Each device ring holds 4,096 samples per channel.
+A manual pump remains available if callback registration fails.
+`telemetry=ax_output` reports callbacks, retired source frames, frames
+with nonzero PCM before device gain, queue depth and underruns. These
+measure AX consumption. Host output routing and speaker volume are separate.
+The current stereo mix omits GP effects, HRTF and static ADPCM decoding.
+
+Cemu 2.6 passed 8,927 checks across 11 suites. The audio contracts cover
+non-contiguous guest PCM pages and 5,000 nonzero stereo frames across
+an AX ring wrap with no manual pump or video presentation.
+
 ## Architecture
 
 ```
@@ -864,10 +884,8 @@ changes and LBO wrapping. The observed 0x5000e0c3 word is S16/B16 PCM;
 ADPCM uses container 2 (e.g. 0x9000e0c3). Both use inclusive EBO in sample
 units. On natural one-shot completion, the existing voice-off path clears
 ACTIVE_VOICE, updates the notifier, and queues the SE2FE_IDLE_VOICE trap
-and interrupt. New telemetry distinguishes `renderer=buffer_timing` and
-`apu_buffer_done` from actual stream PCM submission. This is a timing-only
-model for static buffers, not ADPCM decoding, DSP mixing or audible static
-voice output; the existing sink-backed SSL PCM path is unchanged.
+and interrupt. Static PCM playback now shares the VP mix with SSL streams.
+Xbox ADPCM buffers retain cursor and completion emulation only.
 
 Cemu 2.6 regression 77: 8101/8101 checks, 11/11 suites, zero unexpected Cemu
 errors. Tests independently cover static S16 and ADPCM cursor progression,
@@ -1384,7 +1402,7 @@ PVIDEO are excluded. The queue carries producer timings with the frame.
 | nv2a_us | DMA processing and queue waits excluding texture preparation |
 | tex_us | Producer snapshot/decode (tex_decode_us) plus presenter texture binding and uploads (tex_bind_us) |
 | gx2_us | Presenter time including GX2 submission, fences and swap, excluding texture binding |
-| apu_us | Main-loop APU, AC97 and audio pump time between presentations |
+| apu_us | Audio worker time accumulated between presentations, including APU, AC97 and the fallback pump |
 
 Producer and presenter run concurrently. Adding the columns double-counts
 overlap. Measure FPS from changes in presented and elapsed_ms. GX2 times
