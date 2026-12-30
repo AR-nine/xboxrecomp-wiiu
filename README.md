@@ -308,7 +308,14 @@ powerpc-eabi-cmake -S . -B build-contract -G Ninja \
 cmake --build build-contract
 ```
 
-The bundled minimal runtime sources are the default dependency. For a compatible custom source tree, `-DXBOXRECOMP_DIR=/absolute/path/to/runtime` overrides them. Do not configure an unrelated full desktop runtime as a replacement for the CafeOS core. A local installation with a broken nested Ninja compiler probe may need `-DCMAKE_C_COMPILER_FORCED=TRUE` (and CXX equivalent for external builds); this does not bypass actual compilation and linking.
+The build defaults to the bundled minimal runtime. The current core also
+requires `src/apu/apu_regs.h`. If the snapshot lacks that header, pass
+`-DXBOXRECOMP_DIR=/absolute/path/to/xboxrecomp` to the configure command.
+The runs below used a matching local checkout for the runtime headers
+and portable sources. Keep the CafeOS core selected. If the local
+nested Ninja compiler probe fails, set `-DCMAKE_C_COMPILER_FORCED=TRUE`
+and the CXX equivalent for external builds. Compilation and linking
+still run normally.
 
 The RPX contracts are named `xr_*_contract.rpx` or `xr_*_subset.rpx`. Launch with Cemu, with an isolated writable SD mount. Each writes a small text report to SD. None uses protected game content; tests generate their own synthetic data. Portable HAL host tests can be configured independently via `cmake -S wiiu-hal -B build-host -DHAL_HOST_TESTS=ON` and run with `ctest --test-dir build-host --output-on-failure` after building.
 
@@ -511,27 +518,37 @@ not validate physical SD persistence or Espresso cache behavior.
 
 ## Verification
 
-All 9,445 checks in 11 Cemu 2.6 suites passed. Startup tests cover
-encoder output, partition0 reopening, clip shader exports, pending and
-completed DMA snapshots, two clears without texture allocation and
-reuse of the fallback texture. The adapter fixture held 512 MiB and
-completed 438 frames without a GX2 fault.
+Two independent Cemu 2.6 configurations passed the same 11 suites.
+The adapter fixture held 512 MiB during rendering in both runs. It
+checked the base shader and 30 additional groups, including all 26
+combiner variants. The checks cover program addresses, zero padding,
+fetch sizes, surface alignment and the first three geometry fences.
 
-The release WUHB presented 174 frames in 10.16 seconds and reached
-the opening video. The first two guest frames cleared alternating
-surfaces. The third frame used a 256 × 256 BC3 texture followed by two
-draws with the 1 × 1 fallback. GX2 confirmed all three draws.
+| Base VS / PS lengths | Checks passed | Adapter frames | GX2 faults |
+| --- | ---: | ---: | ---: |
+| 192 / 80 bytes (repository default) | 9,516 / 9,516 | 438 | 0 |
+| 32 / 400 bytes (external clip shader) | 9,516 / 9,516 | 437 | 0 |
+
+The release WUHB reached the opening video with 168 presentations in
+10.218 seconds. Frame 3 submitted 42 vertices and 42 indices with a
+256 × 256 BC3 texture. The VS, PS and fetch program allocations were
+256, 512 and 256 bytes, respectively. All three addresses were aligned
+to 256 bytes. Cemu retired this draw and both following draws.
 
 A separate instrumented game run reserved 512 MiB before pool selection.
-Cemu reported no reliable MEM2 budget, so the adapter used the low tier.
-The run reached `crash1.rws` and presented 1,078 frames overall. The
-counter advanced from 974 to 1,078 in the 14.185 seconds following the
-first `ident0.awd` heartbeat. This short interval includes the start of
-the race. The run accepted 26,205,787 NV2A methods
-with zero rejections, dropped frames or renderer errors. Cemu also
-reported a host XAudio2 device enumeration error. These results cover
-emulation only. The first textured draws still need verification on
-physical hardware with Aroma.
+Cemu reported no reliable MEM2 budget, so the adapter used the low tier
+with 12 MiB each for textures and the vertex arena. The game opened
+`crash1.rws` successfully. The counter advanced from 959 to 1,069
+presentations in the 17.249 seconds following the first `ident0.awd`
+heartbeat. The full run accepted 25,297,671 NV2A methods and 2,529
+push buffers with zero rejections, dropped frames or renderer errors.
+The release package excludes the input and heap pressure fixtures.
+
+Cemu reported a host XAudio2 device enumeration error. These tests
+cover emulation only. On a physical Wii U, check for
+`gx2_draw_retired n=1 frame=3` after the 42-index draw, followed by
+the next two completions. A successful Cemu run cannot establish the
+cause of a hardware fence timeout.
 
 Previous independent Cemu regression: 575/575 core/NT/device/services/XBE/vector checks; a separate actual generated-C contract passed 15/15. These are historical results from the source modules, not a claim of arbitrary program compatibility. See `TESTING.md` for this cleaned repository's separate build and runtime results.
 
