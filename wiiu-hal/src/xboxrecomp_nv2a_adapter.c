@@ -627,7 +627,14 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
         }else if(effects){
             q[14]=hal_kelvin_dp4(effects[9],p);
         }
-        for(unsigned k=0;k<stride/4;k++){if(!isfinite(q[k])){free(seen);goto fail;}putf(c->vertices+(size_t)j*stride+k*4,q[k]);}
+        uint8_t *vertex=c->vertices+(size_t)j*stride;
+        for(unsigned k=0;k<stride/4;k++){
+            uint32_t bits;
+            memcpy(&bits,q+k,4);
+            if((bits&0x7f800000u)==0x7f800000u){free(seen);goto fail;}
+            bits=__builtin_bswap32(bits);
+            memcpy(vertex+4*k,&bits,4);
+        }
     }free(seen);
     if(rc!=RC_COLOR){if(!texture(c,&stages[0],!four&&!g->blend_enable&&!v->atest_enable&&(g->color_keep&0xff000000u)==0xff000000u,regs)){OSLockMutex(&a.lock);a.stats.texture_fail_reason=c->texture_fail;a.stats.texture_fail_format=g->tex.color;a.stats.texture_fail_width=g->tex.width;a.stats.texture_fail_height=g->tex.height;a.stats.texture_fail_offset=g->tex.offset;a.stats.texture_fail_frame_bytes=a.build.bytes;OSUnlockMutex(&a.lock);free_cmd(c);reject(REJECT_TEXTURE,g->tex.filter);return;}if(!c->shared_tex)bytes+=c->texture_bytes?c->texture_bytes:c->mip.image.length;}
     /* A8 scene storage sometimes doubles as an opaque scan image. Only

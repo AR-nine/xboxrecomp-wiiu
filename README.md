@@ -1552,3 +1552,25 @@ execution), vtx_unpack_us (program input decoding, index reuse and output
 assembly) and vtx_submit_us (remaining END work including clip conversion,
 ordinary geometry and HAL queue preparation). Texture snapshots are
 excluded. Each counter is averaged over the same presented frames.
+
+### Contiguous vertex streams
+
+The fast path reads validated contiguous FLOAT, CMP, D3DCOLOR and RGBA
+streams with fixed-width loads. A 256-entry table preserves byte-to-float
+normalization. Inline and sparse reads retain the checked decoder. The
+adapter packs finite attribute words using one endian conversion each.
+
+Cemu 2.6 runs 162 and 163 passed 8,797 checks each. The table uses the
+first complete heartbeat intervals within 30 seconds of ident0.awd after
+crash1.rws. Phase times are weighted by profile_frames, in microseconds.
+
+| Run | FPS | nv2a_vertex_us | vsh_interp_us | vtx_unpack_us | vtx_submit_us |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Clip fix | 1.869 | 265453 | 4289 | 191769 | 69395 |
+| Stream optimization | 3.390 | 105888 | 3979 | 64747 | 37161 |
+
+From that marker through the final heartbeat, FPS rose from 1.821 to
+3.035. The runs cover different numbers of frames and views. Run 163
+recorded a single queue overflow while streaming track data, zero render
+errors and zero rejected NV2A methods. The hidden run reported unreadable
+framebuffer data, so these measurements cannot establish visual parity.

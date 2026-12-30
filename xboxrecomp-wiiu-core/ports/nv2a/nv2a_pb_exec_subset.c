@@ -445,7 +445,44 @@ static bool texture_span(unsigned levels){uint32_t w=g.tex.width,h=g.tex.height;
  * gaps use the original individual reads, never a relaxed permission. */
 static const uint8_t *streams[16];
 static unsigned stream_first;
+/* Only contiguous, previously validated spans take this route.
+ * Use constant-size loads so GCC can emit lwbrx even on unaligned data. */
+static inline uint32_t stream_word(const uint8_t *p){
+    uint32_t v;
+    memcpy(&v,p,sizeof v);
+    return __builtin_bswap32(v);
+}
+static inline bool stream_float(const uint8_t *p,float *out){
+    uint32_t word=stream_word(p);
+    if((word&0x7f800000u)==0x7f800000u)return false;
+    memcpy(out,&word,4);
+    return true;
+}
+static float unorm8[256];
 static bool program_input(const VertexAttr *a,unsigned idx,bool inl,const uint8_t *base,float o[4]){
+    if(base&&!inl){
+        const uint8_t *src=base+(idx-stream_first)*a->stride;
+        if(a->type==2){
+            if(a->size<4)o[3]=1.f;
+            if(a->size<3)o[2]=0.f;
+            if(a->size<2)o[1]=0.f;
+            return stream_float(src,o) &&
+                   (a->size<2||stream_float(src+4,o+1)) &&
+                   (a->size<3||stream_float(src+8,o+2)) &&
+                   (a->size<4||stream_float(src+12,o+3));
+        }
+        if(a->type==0||(a->type==4&&a->size==4)){
+            unsigned r=a->type==0?2:0;
+            o[0]=unorm8[src[r]];o[1]=unorm8[src[1]];
+            o[2]=unorm8[src[2-r]];o[3]=unorm8[src[3]];
+            return true;
+        }
+        if(a->type==6){
+            o[3]=1.f;
+            nv2a_cmp_decode(stream_word(src),o);
+            return true;
+        }
+    }
     unsigned n=attr_bytes(*a);
     uint64_t off=(uint64_t)a->offset+(uint64_t)idx*a->stride;
     uint32_t w[4]={0};
@@ -541,7 +578,8 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
              * varyings need to be materialized for this shader family. */
             uint32_t *dst=program_vertices+20*remap[i];
             memcpy(dst,input[0],16);
-            memset(dst+4,0,64);
+            /* Avoid a tiny libc clear per vertex. */
+            for(unsigned j=4;j<20;j++)dst[j]=0;
             dst[7]=dst[19]=as_word(1.f);
             if(matrix->color)for(unsigned j=0;j<4;j++){
                 float f=input[3][j];
@@ -1094,7 +1132,7 @@ static XrPbResult dma_execute(void *ctx,uint32_t lo,uint32_t hi,uint32_t get,uin
     if(r==XR_PB_LIMIT)xr_telemetry_note("telemetry=nv2a_walk_limit lo=%08x hi=%08x get=%08x put=%08x budget=%u relative=%u",lo,hi,get,put,(uint32_t)budget,relative);
     return r;
 }
-bool xr_pb_init(XrMemory *m,NV2AState *gpu){if(mem||!m||!m->ram||!gpu)return false;mem=m;device=gpu;memset(depth_probes,0,sizeof depth_probes);memset(texture_seen,0,sizeof texture_seen);memset(blend_seen,0,sizeof blend_seen);line_smooth_noted=false;memset(&g,0,sizeof g);memset(&v,0,sizeof v);for(unsigned i=0;i<16;i++)v.inl[i][3]=1.f;memset(subs,0,sizeof subs);channel=xr_nv2a_channel(gpu);kelvin_bound=false;kelvin_instance=kelvin_sub=dma_bind_logs=0;memset(matrix,0,sizeof matrix);for(unsigned i=0;i<4;i++)matrix[i][i]=1;matrix_mask=inline_attr_mask=0;fault=texture_enabled=texture_offset_set=texture_format_supported=flip_armed=false;xr_nv2a_set_method_sink(gpu,method,NULL);xr_nv2a_set_dma_sink(gpu,dma_execute,NULL);return true;}
+bool xr_pb_init(XrMemory *m,NV2AState *gpu){if(mem||!m||!m->ram||!gpu)return false;mem=m;device=gpu;for(unsigned k=0;k<256;k++)unorm8[k]=k/255.f;memset(depth_probes,0,sizeof depth_probes);memset(texture_seen,0,sizeof texture_seen);memset(blend_seen,0,sizeof blend_seen);line_smooth_noted=false;memset(&g,0,sizeof g);memset(&v,0,sizeof v);for(unsigned i=0;i<16;i++)v.inl[i][3]=1.f;memset(subs,0,sizeof subs);channel=xr_nv2a_channel(gpu);kelvin_bound=false;kelvin_instance=kelvin_sub=dma_bind_logs=0;memset(matrix,0,sizeof matrix);for(unsigned i=0;i<4;i++)matrix[i][i]=1;matrix_mask=inline_attr_mask=0;fault=texture_enabled=texture_offset_set=texture_format_supported=flip_armed=false;xr_nv2a_set_method_sink(gpu,method,NULL);xr_nv2a_set_dma_sink(gpu,dma_execute,NULL);return true;}
 void xr_pb_shutdown(void){if(device){xr_nv2a_set_dma_sink(device,NULL,NULL);xr_nv2a_set_method_sink(device,NULL,NULL);}stencil_reset();free(transform_vertices);transform_vertices=NULL;transform_capacity=0;free(program_vertices);free(flat_vertices);program_vertices=flat_vertices=NULL;program_capacity=flat_capacity=0;device=NULL;mem=NULL;backend=NULL;}
 bool xr_pb_faulted(void){return fault;}
 XrPbResult xr_pb_execute(uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words){uint32_t n=0;XrPbResult r=execute(lo,hi,get,put,budget,&n,false);if(words)*words=n;xr_telemetry_nv_walk(r,n);return r;}
