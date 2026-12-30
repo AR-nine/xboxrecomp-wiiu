@@ -1447,12 +1447,12 @@ sparse vertex lookup. Generic arrays retain the attribute decoder.
 For compatible four-DP4 position programs with a viewport MUL/RCC and
 MAD, the presenter folds viewport scale, offset and render-target size
 into a per-draw homogeneous matrix. GX2 performs position transformation.
-Color, UV offsets and any needed pre-viewport fog remain on the CPU.
+The basic matrix path prepares color and UV offsets on the CPU.
+See below for the additional lighting and fog variants.
 A second supported family computes planar UV1 from position Z and X
 with a shared offset and scale. The recognizer verifies the operand
 sources, masks, temporary registers and instruction order before lowering.
-Programs with unsupported dependencies, lighting or texture generation
-use the CPU evaluator. The matrix path uses hardware perspective division,
+Programs with unsupported dependencies use the CPU evaluator. The matrix path uses hardware perspective division,
 so exceptional W values and rounding can differ from software RCC.
 The cumulative matrix_draws and matrix_vertices fields in runtime_progress
 count successful matrix submissions in presented frames.
@@ -1496,3 +1496,41 @@ palette changes and CPU updates across epochs retain byte verification.
 A two-lane 64-bit sample fingerprint filters mismatches on the render
 thread. Identical frame snapshots skip the full mip comparison. New
 snapshots still require equality because a sample can miss edits.
+
+### Projected texture coordinates and color validation
+
+The single-stage PROJECT2D path preserves oT0.w for the unblended,
+RGB-only combiner on 32-bit color targets. The vertex stream carries Q
+in the unused primary alpha varying. The fragment shader divides the
+interpolated S and T by the interpolated Q and exports zero alpha as
+required by the combiner. Unit-Q draws retain the original modulate path.
+Bake `kelvin_projected.frag` with `scene.vert` and run `embed_matrix.py`.
+`projected_draws` counts successful submissions in presented frames.
+
+The Cemu adapter contract exercises a projected triangle with varying Q
+and checks asymmetric colors on the CPU side of the GX2 upload. Swizzled
+ARGB/XRGB, linear XRGB and P8 must yield (225, 67, 21). Swizzled and
+linear RGB565 use red and blue sentinels. D3DCOLOR is a little-endian
+ARGB word, while UB_OGL already supplies RGBA bytes. A global R/B swap
+would break these checks. The probes validate input data only. Confirming
+the final road color requires a visible frame or framebuffer readback.
+
+### Cemu 2.6 race samples (159 through 161)
+
+The first complete heartbeat intervals within 30 seconds of the race
+audio marker give these results. FPS uses the change in presented frames
+divided by elapsed time. Phase means are weighted by profile_frames.
+Times are microseconds per frame and guest and presentation work overlap.
+
+| Run | Frames | Seconds | FPS | Vertex | Texture preparation | Texture binding | GX2 | Guest |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 159 baseline | 71 | 29.453 | 2.411 | 240040 | 58421 | 7675 | 120802 | 69772 |
+| 160 lighting and BC reuse | 67 | 28.714 | 2.333 | 209311 | 58105 | 5993 | 126063 | 105031 |
+| 161 projected sampling | 62 | 29.596 | 2.095 | 229267 | 63240 | 6481 | 106242 | 122686 |
+
+The last run submitted 981,560 lit vertices, 2,826,550 fog vertices
+and 372 projected draws during this interval. Binding and vertex times
+improved over baseline. Texture preparation and guest time rose and FPS
+regressed. Automated input does not guarantee identical scenes. Run 160
+also logged two frames of material probes. The contract runs passed
+8,771 and 8,786 checks respectively across all 11 suites.

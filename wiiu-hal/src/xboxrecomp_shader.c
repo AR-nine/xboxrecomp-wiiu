@@ -52,6 +52,9 @@ static bool load_basic(WHBGfxShaderGroup *s,const uint8_t *data){
 }
 void hal_xr_shader_free(WHBGfxShaderGroup *s){if(s&&hal_gx2_owner()&&hal_gx2_sync()){WHBGfxFreeShaderGroup(s);memset(s,0,sizeof *s);}}
 
+bool hal_xr_projected_load(WHBGfxShaderGroup *s){
+    return load_basic(s,kelvin_projected_matrix_data);
+}
 bool hal_xr_shader_load(WHBGfxShaderGroup *s){return load_basic(s,bridge_gsh);}
 static bool load_extended(WHBGfxShaderGroup *s,unsigned variant,bool lighting){
     if(!hal_gx2_owner()||!s)return false;

@@ -152,10 +152,10 @@ int main(int argc,char **argv){
         uint64_t now=xr_monotonic_ns();if(now>=next_beat){XrApuClock clock;if(xr_apu_clock(apu,&clock))xr_telemetry_note("telemetry=apu_clock vp_frames=%llu gp_periods=%llu ep_periods=%llu gp_reset=%08x ep_reset=%08x gp_commands=%llu",(unsigned long long)clock.vp_frames,(unsigned long long)clock.gp_periods,(unsigned long long)clock.ep_periods,clock.gp_reset,clock.ep_reset,(unsigned long long)clock.gp_commands);HalXrNvStats rs=hal_xr_nv2a_stats();extern uint32_t xr_nt_cs_yields(XrNt *);
             XrFrameProfile avg=xr_profile_interval();
             xr_telemetry_note("telemetry=runtime_progress texture_hits=%u texture_uploads=%u texture_refreshes=%u cs_poll_yields=%u texture_snapshot_hits=%u"
-                              " matrix_draws=%u matrix_vertices=%u lit_vertices=%u fog_vertices=%u profile_frames=%u guest_us=%llu nv2a_us=%llu tex_us=%llu gx2_us=%llu apu_us=%llu tex_decode_us=%llu tex_bind_us=%llu"
+                              " matrix_draws=%u matrix_vertices=%u lit_vertices=%u fog_vertices=%u projected_draws=%u profile_frames=%u guest_us=%llu nv2a_us=%llu tex_us=%llu gx2_us=%llu apu_us=%llu tex_decode_us=%llu tex_bind_us=%llu"
                               " nv2a_pb_parse_us=%llu nv2a_vertex_us=%llu nv2a_state_us=%llu nv2a_gx2_wait_us=%llu",
                               rs.texture_hits,rs.texture_uploads,rs.texture_refreshes,xr_nt_cs_yields(nt),rs.texture_snapshot_hits,
-                              rs.matrix_draws,rs.matrix_vertices,rs.lit_vertices,rs.fog_vertices,avg.frames,(unsigned long long)avg.guest,(unsigned long long)avg.nv2a,
+                              rs.matrix_draws,rs.matrix_vertices,rs.lit_vertices,rs.fog_vertices,rs.projected_draws,avg.frames,(unsigned long long)avg.guest,(unsigned long long)avg.nv2a,
                               (unsigned long long)avg.tex,(unsigned long long)avg.gx2,(unsigned long long)avg.apu,
                               (unsigned long long)avg.decode,(unsigned long long)avg.bind,
                               (unsigned long long)avg.parse,(unsigned long long)avg.vertex,

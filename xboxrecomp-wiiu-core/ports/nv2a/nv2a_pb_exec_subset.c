@@ -511,6 +511,9 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
     static uint16_t previous[65536],remap[65536];
     unsigned unique=0,enabled[16],count=0;
     const bool compact=!flat;
+    /* A single PROJECT2D stage owns the otherwise unused T1 pair.
+     * Export oT0.zw only for a program that actually supplies Q. */
+    bool projective=false;
     float input[16][4];
     memcpy(input,v.inl,sizeof input);
     unsigned inputs=xr_vsh_inputs(plan);
@@ -592,6 +595,10 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
             data[19]=nv2a_fog_factor(1,v.fog_mode,v.fog_param[0],v.fog_param[1],out.o[NV2A_VSH_O_FOG][0]);
         }
         /* T0 passthrough consumes all four lanes, including z for alpha. */
+        if(v.shader_prog==1){
+            data[10]=uv[2];data[11]=uv[3];
+            if(uv[3]!=1.f)projective=true;
+        }
         if(v.shader_prog==4){data[10]=uv[2];data[11]=uv[3];}
         /* Cube mode uses T1.xyz. Transport Z in the unused T2.x lane. */
         if(v.shader_prog==0x61)data[12]=out.o[NV2A_VSH_O_T0+1][2];
@@ -648,6 +655,7 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
     attrs[0]=(VertexAttr){0,2,4,80};attrs[3]=(VertexAttr){16,2,4,80};
     attrs[4]=(VertexAttr){64,2,4,80};
     for(unsigned t=0;t<4;t++)attrs[9+t]=(VertexAttr){32+8*t,2,2,80};
+    if(projective)attrs[9].size=4;
     if(compact)memcpy(g.idx,remap,d->idx_count*sizeof *remap);
     else for(unsigned i=0;i<d->idx_count;i++)g.idx[i]=(uint16_t)i;
     d->inline_data=1;d->inline_buf=flat?flat_vertices:program_vertices;d->inline_bytes=(compact?unique:d->idx_count)*80;

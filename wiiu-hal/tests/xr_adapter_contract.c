@@ -92,6 +92,10 @@ int main(void){
         hooks->on_clear(0xf0);hooks->on_draw(&d);hooks->on_flip(16,2560);
         HalXrNvStats s=hal_xr_nv2a_stats();CHECK(s.accepted==1&&s.frames==1&&s.rejected==0);
         HalDisplayState state=hal_display_init();CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+        /* Observe actual converted GX2 base levels, including palette
+         * lookup. Use distinct channels so a double swap cannot pass. */
+        float rgba[4];nv2a_rc_unpack(0x7fe14315u,rgba);
+        CHECK(rgba[0]==225/255.f&&rgba[1]==67/255.f&&rgba[2]==21/255.f&&rgba[3]==127/255.f);
         /* One general stage multiplies V0 by T0, including alpha. */
         attrs[9]=(VertexAttr){64,2,2,8};guest[128]=64;guest[129]=128;guest[130]=255;guest[131]=128;
         g.tex=(Texture){.offset=128,.width=1,.height=1,.pitch=4,.color=0x12,.valid=1,.addr_u=3,.addr_v=2};
@@ -116,6 +120,30 @@ int main(void){
         CHECK(s.texture_hits==tex_before.texture_hits+2&&s.texture_refreshes==tex_before.texture_refreshes+1);CHECK(s.texture_snapshot_hits==tex_before.texture_snapshot_hits+2);
         CHECK(s.draws_presented==tex_before.draws_presented+4&&!s.render_errors);
         g.tex.width=g.tex.height=1;g.tex.pitch=4;
+        {
+            Texture saved=g.tex;
+            const unsigned formats[]={0x06,0x07,0x1e,0x0b,0x05,0x11};
+            for(unsigned j=0;j<6;j++){
+                unsigned addr=0x4000+j*64;
+                const uint8_t bytes[]={21,67,225,127};
+                memcpy(guest+addr,bytes,4);
+                g.tex=(Texture){.offset=addr,.width=1,.height=1,.color=formats[j],
+                      .addr_u=3,.addr_v=3,.valid=1,.pitch=4};
+                if(j==3){
+                    guest[addr]=1;g.tex.palette=0x6000;g.tex.pal_len=32;
+                    memcpy(guest+0x6004,bytes,4);
+                }else if(j>=4){
+                    guest[addr]=j==4?0:31;guest[addr+1]=j==4?248:0;
+                    g.tex.pitch=2;
+                }
+                unsigned seen=probe_count;
+                hooks->on_draw(&d);hooks->on_flip(16,2560);
+                CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+                CHECK(probe_count==seen+1&&strstr(probes[seen],j<4?"r=225 g=67 b=21":
+                      j==4?"r=255 g=0 b=0":"r=0 g=0 b=255"));
+            }
+            g.tex=saved;s=hal_xr_nv2a_stats();
+        }
         /* A glyph edge with the same atlas and opposite MAG filters must
          * produce independent sampler bindings, even on a snapshot hit. */
         HalXrNvStats hud_before=s;
@@ -168,6 +196,33 @@ int main(void){
         }
         g.tex.offset=128;hooks->on_flip(16,2560);
         CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+        /* Q varies across the triangle. Preserve it for the fragment
+         * stage instead of treating pre-multiplied ST as ordinary UVs. */
+        {
+            struct nv2a_pb_vsh prior=v;
+            struct nv2a_pb_gpu prior_gpu=g;
+            VertexAttr prior_tex=attrs[9];
+            HalXrNvStats old=hal_xr_nv2a_stats();
+            v=(struct nv2a_pb_vsh){0};v.rc_set=v.shader_set=1;
+            v.shader_prog=1;v.rc_ctl=0x11101;v.rc_fcw0=0xc00;v.rc_fcw1=0x80;
+            v.rc_cicw[0]=0xc8200000;v.rc_aicw[0]=0xd8301010;
+            v.rc_cocw[0]=v.rc_aocw[0]=0xc0;
+            g.format=0x128;g.pitch=2560;
+            g.tex=(Texture){.offset=0x7000,.width=2,.height=2,.color=5,
+                             .addr_u=3,.addr_v=3,.valid=1,.pitch=4};
+            for(unsigned k=0;k<4;k++){guest[0x7000+2*k]=0;guest[0x7001+2*k]=248;}
+            attrs[9]=(VertexAttr){0x7100,2,4,16};
+            for(unsigned k=0;k<3;k++){
+                float q=1u<<k;
+                putf(0x7100+16*k,k==1?q:0);putf(0x7104+16*k,k==2?q:0);
+                putf(0x710c+16*k,q);
+            }
+            hooks->on_draw(&d);hooks->on_flip(16,2560);
+            CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+            s=hal_xr_nv2a_stats();
+            CHECK(s.projected_draws==old.projected_draws+1&&!s.render_errors&&!s.rejected);
+            attrs[9]=prior_tex;v=prior;g=prior_gpu;
+        }
         /* Real GX2 offscreen clear/draw then borrowed texture in the same
          * frame. Use synthetic guest ranges, not title resources. */
         const Texture saved_tex=g.tex;const struct nv2a_pb_vsh saved_v=v;

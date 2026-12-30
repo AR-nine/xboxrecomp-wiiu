@@ -20,7 +20,7 @@ extern uint64_t nv2a_pb_ram_epoch(void) __attribute__((weak));
 /* All pushbuffer data is copied on the ack thread. Only the presenter calls GX2. */
 enum { BUDGET=48*1024*1024, MAX_COMMANDS=4096, MAX_PENDING=96, QUEUE_BUDGET=128*1024*1024 };
 typedef enum { COLOR, DEPTH, DRAW } Kind;
-typedef struct Cmd {struct Cmd *next,*tex_next,*surface_next;uint64_t validated_epoch,tex_epoch;bool matrix,lighting;float mvp[16],effects[12][4];Kind kind;uint32_t surface,target_w,target_h,target_pitch,target_format,target_zeta;struct Cmd *rt_owner,*rt_source,*extra[6];unsigned four;float factors[19][4];uint8_t *rt_initial;bool rt_needed,rt_seed;float rgba[4],depth;HalNvDrawState state;uint8_t *vertices,*indices,*tex;size_t arena_v,arena_i;uint32_t vc,ic,texture_offset,texture_guest_format,texture_fail;HalTexMipLevel mip;unsigned mip_count;size_t texture_bytes;uint32_t mip_filter,mip_control;bool filtered,guest_draw,yuv,shared_tex,force_alpha;GX2TexBorderType border;GX2TexClampMode clamp_u,clamp_v;} Cmd;
+typedef struct Cmd {struct Cmd *next,*tex_next,*surface_next;uint64_t validated_epoch,tex_epoch;bool matrix,lighting,projected;float mvp[16],effects[12][4];Kind kind;uint32_t surface,target_w,target_h,target_pitch,target_format,target_zeta;struct Cmd *rt_owner,*rt_source,*extra[6];unsigned four;float factors[19][4];uint8_t *rt_initial;bool rt_needed,rt_seed;float rgba[4],depth;HalNvDrawState state;uint8_t *vertices,*indices,*tex;size_t arena_v,arena_i;uint32_t vc,ic,texture_offset,texture_guest_format,texture_fail;HalTexMipLevel mip;unsigned mip_count;size_t texture_bytes;uint32_t mip_filter,mip_control;bool filtered,guest_draw,yuv,shared_tex,force_alpha;GX2TexBorderType border;GX2TexClampMode clamp_u,clamp_v;} Cmd;
 typedef struct {Cmd *head,*tail;size_t bytes;unsigned count;bool bad,video;uint32_t surface;
     uint64_t guest_ticks,dma_ticks,decode_ticks,phases[3];
 } Frame;
@@ -62,7 +62,8 @@ static uint32_t le32(const uint8_t *b){return (uint32_t)b[0]|(uint32_t)b[1]<<8|(
 static void put32(uint8_t *b,uint32_t v){for(unsigned i=0;i<4;i++)b[i]=(uint8_t)(v>>(8*i));}
 static void putf(uint8_t *b,float f){uint32_t v;memcpy(&v,&f,4);put32(b,v);}
 static float readf(const uint8_t *b){uint32_t v=le32(b);float f;memcpy(&f,&v,4);return f;}
-static void color(uint32_t v,float out[4]){out[0]=((v>>16)&255)/255.f;out[1]=((v>>8)&255)/255.f;out[2]=(v&255)/255.f;out[3]=(v>>24)/255.f;}
+/* D3DCOLOR and combiner constants are both numeric ARGB. Read the
+ * guest DWORD once before unpacking. UB_OGL is already bytewise RGBA. */
 static bool read_guest(uint32_t p,void *dst,size_t n){return n<=UINT32_MAX&&p<=UINT32_MAX-(uint32_t)(n?n-1:0)&&a.cfg.read(a.cfg.context,p,dst,n);}
 /* Program outputs are tightly packed in index order by program_batch.
  * Verify the full layout before skipping generic sparse attribute decode. */
@@ -91,7 +92,7 @@ static bool attr(const struct nv2a_pb_draw *d,unsigned slot,unsigned index,float
         for(unsigned i=0;i<n;i++){uint64_t pos=off+i;b[i]=(uint8_t)(d->inline_buf[pos/4]>>(8*(pos%4)));}
     }else if(off>UINT32_MAX||!read_guest((uint32_t)off,b,n))return false;
     if(v->type==6){nv2a_cmp_decode(le32(b),out);return true;}
-    if(v->type==0){color(le32(b),out);return true;}
+    if(v->type==0){nv2a_rc_unpack(le32(b),out);return true;}
     for(unsigned i=0;i<v->size;i++){
         if(v->type==2)out[i]=readf(b+4*i);
         else if(v->type==4)out[i]=b[i]/255.f;
@@ -459,7 +460,8 @@ static bool full_quad_target(const struct nv2a_pb_draw *d,unsigned w,unsigned h)
 enum { KELVIN_RESOLVE=10, KELVIN_DIFFUSE=12, KELVIN_OPAQUE_RGB=19 };
 static WHBGfxShaderGroup matrix_groups[2];
 static bool matrix_ready,lighting_ready;
-static WHBGfxShaderGroup lighting_group;
+static WHBGfxShaderGroup lighting_group,projected_group;
+static bool projected_ready;
 static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
                         const float *scale,const float *offset,const float effects[12][4]){
     if(a.build.bad)return;
@@ -513,6 +515,10 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
     }
     unsigned lo=65535,hi=0;for(unsigned i=0;i<d->idx_count;i++){unsigned x=d->idx[i];if(x<lo)lo=x;if(x>hi)hi=x;}
     Cmd *c=calloc(1,sizeof *c);if(!c){reject(REJECT_ALLOC,0);return;}c->kind=DRAW;c->guest_draw=true;c->four=four;c->surface=g->color_offset;capture_target(c,g,v);c->vc=hi-lo+1;c->ic=d->idx_count;
+    /* RGB-only T0 has no vertex-color dependency. Pass Q in the unused
+     * alpha varying and divide in the fragment shader, after interpolation. */
+    c->projected=direct==KELVIN_OPAQUE_RGB&&d->attr[9].size==4&&!rows;
+    if(c->projected&&!projected_ready){free_cmd(c);reject(REJECT_SHADER,v->shader_prog);return;}
     unsigned stride=four?80:40;size_t bytes=(size_t)c->vc*stride+(size_t)c->ic*2;
     /* First draw may establish the native display or a cube face without a clear. */
     if(four&&g->pitch==c->target_w*4u)bytes+=mark_primary(c);
@@ -586,7 +592,7 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
         }
         if(twice||direct==KELVIN_DIFFUSE)for(unsigned k=0;k<3;k++)col[k]*=2.f;
         if(direct==KELVIN_DIFFUSE)col[3]=1.f;
-        if(direct==KELVIN_OPAQUE_RGB){col[0]=col[1]=col[2]=1.f;col[3]=0.f;}
+        if(direct==KELVIN_OPAQUE_RGB){col[0]=col[1]=col[2]=1.f;col[3]=c->projected?uv[3]:0.f;}
         float w=1;if(!rows&&d->attr[0].size==4){if(p[3]==0||!isfinite(1/p[3])){free(seen);goto fail;}w=1/p[3];}
         float zmax=nv2a_zmax(g->format);
         /* The executor stores screen-space Z in depth units. */
@@ -705,7 +711,7 @@ static void queue_clear(bool depth,uint32_t mask){
     }
     marker_bytes+=mark_primary(c);
     uint32_t box[4];if(!nv2a_clear_box(g,c->target_w,c->target_h,box)){free_cmd(c);return;}
-    if(bpp==2){uint32_t raw=g->clear_color;c->rgba[0]=((raw>>11)&31)/31.f;c->rgba[1]=((raw>>5)&63)/63.f;c->rgba[2]=(raw&31)/31.f;c->rgba[3]=1.f;}else color(g->clear_color,c->rgba);c->depth=nv2a_zclear_depth(g->format,v->zclear);
+    if(bpp==2){uint32_t raw=g->clear_color;c->rgba[0]=((raw>>11)&31)/31.f;c->rgba[1]=((raw>>5)&63)/63.f;c->rgba[2]=(raw&31)/31.f;c->rgba[3]=1.f;}else nv2a_rc_unpack(g->clear_color,c->rgba);c->depth=nv2a_zclear_depth(g->format,v->zclear);
     if(!box[0]&&!box[1]&&box[2]==c->target_w&&box[3]==c->target_h&&(depth||full_color)){
         c->kind=depth?DEPTH:COLOR;append(c,marker_bytes);return;
     }
@@ -798,6 +804,7 @@ bool hal_xr_lighting_ready(void){
     return lighting_ready&&four&&a.four_loaded[four-1];
 }
 static void init_matrix_groups(void){
+    projected_ready=hal_xr_projected_load(&projected_group);
     if(!hal_xr_matrix_load(&matrix_groups[0],false))return;
     if(!hal_xr_matrix_load(&matrix_groups[1],true)){hal_xr_shader_free(&matrix_groups[0]);return;}
     for(unsigned i=0;i<NV2A_GSH_COUNT;i++)if(a.four_loaded[i]&&
@@ -814,9 +821,9 @@ bool hal_xr_nv2a_register(const HalXrNvConfig *cfg){if(a.registered||!cfg||!cfg-
 static void release_textures(void);
 static GX2RBuffer arena;
 static bool arena_pending;
-void hal_xr_nv2a_unregister(void){if(!a.registered)return;release_textures();if(lighting_ready){hal_xr_shader_free(&lighting_group);lighting_ready=false;}if(matrix_ready){matrix_ready=false;hal_xr_shader_free(&matrix_groups[0]);hal_xr_shader_free(&matrix_groups[1]);}nv2a_pb_set_backend(a.previous);for(unsigned i=0;i<MAX_PENDING;i++)free_frame(&a.pending[i]);free_frame(&a.build);for(unsigned i=0;i<NV2A_GSH_COUNT;i++)if(a.four_loaded[i])hal_xr_shader_free(&a.four_shader[i]);a.registered=false;}
+void hal_xr_nv2a_unregister(void){if(!a.registered)return;release_textures();if(projected_ready){hal_xr_shader_free(&projected_group);projected_ready=false;}if(lighting_ready){hal_xr_shader_free(&lighting_group);lighting_ready=false;}if(matrix_ready){matrix_ready=false;hal_xr_shader_free(&matrix_groups[0]);hal_xr_shader_free(&matrix_groups[1]);}nv2a_pb_set_backend(a.previous);for(unsigned i=0;i<MAX_PENDING;i++)free_frame(&a.pending[i]);free_frame(&a.build);for(unsigned i=0;i<NV2A_GSH_COUNT;i++)if(a.four_loaded[i])hal_xr_shader_free(&a.four_shader[i]);a.registered=false;}
 HalXrNvStats hal_xr_nv2a_stats(void){if(!a.registered)return (HalXrNvStats){0};OSLockMutex(&a.lock);HalXrNvStats r=a.stats;OSUnlockMutex(&a.lock);return r;}
-typedef struct {Frame frame;uint64_t bind_ticks;HalDrawView extra;HalDrawOverlay overlay;void *context;unsigned errors,draws,yuv_draws,offscreen_passes,offscreen_samples,four,matrix_draws,matrix_vertices,lit_vertices,fog_vertices;} Present;
+typedef struct {Frame frame;uint64_t bind_ticks;HalDrawView extra;HalDrawOverlay overlay;void *context;unsigned errors,draws,yuv_draws,offscreen_passes,offscreen_samples,four,matrix_draws,matrix_vertices,lit_vertices,fog_vertices,projected_draws;} Present;
 enum { DRAW_TEXTURE_SLOTS=256, RETAIN_BYTES=48*1024*1024 };
 /* Only the GX2 owner touches these entries. Snapshot identities expire
  * at frame retirement. Across frames compare every byte, including mips. */
@@ -1012,7 +1019,7 @@ static bool seed_color(const Cmd *c,const float m[16]){
         }
         const uint8_t *src=c->rt_initial+offset;
         uint8_t *dst=rgba+((size_t)y*w+x)*4;
-        if(bpp==2){unsigned p=src[0]|(unsigned)src[1]<<8;dst[0]=((p>>11)*255+15)/31;dst[1]=(((p>>5)&63)*255+31)/63;dst[2]=((p&31)*255+15)/31;dst[3]=255;}
+        if(bpp==2){if(!hal_kelvin_unpack(0x11,src,dst)){free(rgba);return false;}}
         else{dst[0]=src[2];dst[1]=src[1];dst[2]=src[0];dst[3]=src[3];}
     }
     HalGX2Texture tex={0};HalTexImage image={HAL_TEX_RGBA8,w,h,rgba,n,w*4};
@@ -1228,7 +1235,10 @@ static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIM
         if(packed)mesh=arena_mesh(c);
         bool uploaded=packed||(c->four?hal_nv2a_mesh_upload_extended(&mesh,c->vertices,(size_t)c->vc*80,c->vc,c->indices,(size_t)c->ic*2,c->ic,2):hal_nv2a_mesh_upload(&mesh,c->vertices,(size_t)c->vc*40,c->vc,c->indices,(size_t)c->ic*2,c->ic,2));
         bool ok=uploaded&&t==count;
-        if(ok&&c->matrix){
+        if(ok&&c->projected){
+            ok=hal_nv2a_draw(&mesh,&projected_group,&c->state,m);
+            if(ok)p->projected_draws++;
+        }else if(ok&&c->matrix){
             WHBGfxShaderGroup variant=c->lighting?lighting_group:matrix_groups[c->four!=0];
             if(c->lighting)c->state.lighting=&c->effects[0][0];
             if(c->four)variant.pixelShader=a.four_shader[c->four-1].pixelShader;
@@ -1275,4 +1285,4 @@ bool hal_xr_nv2a_present(HalFramePlan plan,HalDrawView extra,HalDrawOverlay ov,v
     if(!p.errors&&xr_profile_present)
         xr_profile_present(p.frame.guest_ticks,p.frame.dma_ticks,p.frame.decode_ticks,
                            OSGetSystemTime()-begin,p.bind_ticks,p.frame.phases);
-    free_frame(&p.frame);OSLockMutex(&a.lock);a.stats.render_errors+=p.errors;if(!p.errors){a.stats.draws_presented+=p.draws;a.stats.offscreen_passes+=p.offscreen_passes;a.stats.offscreen_samples+=p.offscreen_samples;a.stats.four_presented+=p.four;a.stats.matrix_draws+=p.matrix_draws;a.stats.matrix_vertices+=p.matrix_vertices;a.stats.lit_vertices+=p.lit_vertices;a.stats.fog_vertices+=p.fog_vertices;a.stats.yuv_draws_presented+=p.yuv_draws;if(video)a.video_frames++;}OSUnlockMutex(&a.lock);return !p.errors;}
+    free_frame(&p.frame);OSLockMutex(&a.lock);a.stats.render_errors+=p.errors;if(!p.errors){a.stats.draws_presented+=p.draws;a.stats.offscreen_passes+=p.offscreen_passes;a.stats.offscreen_samples+=p.offscreen_samples;a.stats.four_presented+=p.four;a.stats.matrix_draws+=p.matrix_draws;a.stats.matrix_vertices+=p.matrix_vertices;a.stats.lit_vertices+=p.lit_vertices;a.stats.fog_vertices+=p.fog_vertices;a.stats.projected_draws+=p.projected_draws;a.stats.yuv_draws_presented+=p.yuv_draws;if(video)a.video_frames++;}OSUnlockMutex(&a.lock);return !p.errors;}
