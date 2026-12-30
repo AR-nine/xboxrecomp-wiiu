@@ -46,7 +46,7 @@ void xr_profile_batch(uint64_t total,uint64_t interp){
     producer.batch+=total;
     producer.interp+=interp;
 }
-void xr_profile_flip(uint64_t *guest,uint64_t *dma,uint64_t phases[5]){
+void xr_profile_flip(uint64_t *guest,uint64_t *dma,uint64_t phases[9]){
     if(!producer.start)return;
     uint64_t now=OSGetSystemTime();
     uint64_t elapsed=now-producer.flip;
@@ -66,7 +66,7 @@ void xr_profile_flip(uint64_t *guest,uint64_t *dma,uint64_t phases[5]){
 }
 void xr_profile_audio(uint64_t ticks){audio_ticks+=ticks;}
 void xr_profile_present(uint64_t guest,uint64_t dma,uint64_t decode,
-                        uint64_t submit,uint64_t bind,const uint64_t phases[5]){
+                        uint64_t submit,uint64_t bind,const uint64_t phases[9]){
     uint64_t audio=audio_ticks;
     audio_ticks=0;
     if(!guest&&!dma)return;
@@ -96,6 +96,12 @@ void xr_profile_present(uint64_t guest,uint64_t dma,uint64_t decode,
     interval.decode+=decode;
     interval.bind+=bind;
     interval.gx2+=submit-bind;
+    interval.pack+=phases[5];
+    interval.target+=phases[6];
+    interval.draw+=phases[7];
+    interval.fence+=phases[8];
+    uint64_t measured=phases[5]+phases[6]+phases[7]+phases[8];
+    if(measured<submit-bind)interval.other+=submit-bind-measured;
     interval.apu+=audio;
 }
 static uint64_t average_us(uint64_t ticks,unsigned frames){
@@ -110,7 +116,9 @@ XrFrameProfile xr_profile_interval(void){
         .apu=average_us(t.apu,t.frames),.frames=t.frames,
         .interp=average_us(t.interp,t.frames),.unpack=average_us(t.unpack,t.frames),
         .submit=average_us(t.submit,t.frames),
-        .parse=average_us(t.parse,t.frames),.vertex=average_us(t.vertex,t.frames),
+        .pack=average_us(t.pack,t.frames),.target=average_us(t.target,t.frames),
+        .draw=average_us(t.draw,t.frames),.fence=average_us(t.fence,t.frames),
+        .other=average_us(t.other,t.frames),.parse=average_us(t.parse,t.frames),.vertex=average_us(t.vertex,t.frames),
         .state=average_us(t.state,t.frames),.wait=average_us(t.wait,t.frames),
         .decode=average_us(t.decode,t.frames),.bind=average_us(t.bind,t.frames)};
 }

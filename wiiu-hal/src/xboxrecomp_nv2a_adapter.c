@@ -23,7 +23,7 @@ enum { BUDGET=48*1024*1024, MAX_COMMANDS=4096, MAX_PENDING=96, QUEUE_BUDGET=128*
 typedef enum { COLOR, DEPTH, DRAW } Kind;
 typedef struct Cmd {struct Cmd *next,*tex_next,*surface_next;uint64_t validated_epoch,tex_epoch;bool matrix,lighting,projected;float mvp[16],effects[12][4];Kind kind;uint32_t surface,target_w,target_h,target_pitch,target_format,target_zeta;struct Cmd *rt_owner,*rt_source,*extra[6];unsigned four;float factors[19][4];uint8_t *rt_initial;bool rt_needed,rt_seed;float rgba[4],depth;HalNvDrawState state;uint8_t *vertices,*indices,*tex;size_t arena_v,arena_i;uint32_t vc,ic,texture_offset,texture_guest_format,texture_fail;HalTexMipLevel mip;unsigned mip_count;size_t texture_bytes;uint32_t mip_filter,mip_control;bool filtered,guest_draw,yuv,shared_tex,force_alpha;GX2TexBorderType border;GX2TexClampMode clamp_u,clamp_v;} Cmd;
 typedef struct {Cmd *head,*tail;size_t bytes;unsigned count;bool bad,video;uint32_t surface;
-    uint64_t guest_ticks,dma_ticks,decode_ticks,phases[5];
+    uint64_t guest_ticks,dma_ticks,decode_ticks,phases[9];
 } Frame;
 /* The standalone adapter contract does not require a core telemetry sink. */
 extern void xr_profile_flip(uint64_t *,uint64_t *,uint64_t *) __attribute__((weak));
@@ -1163,7 +1163,10 @@ static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIM
     unsigned hits=0,uploads=0,refreshes=0;
     RenderSlot rt[RT_SLOTS]={0};
     MeshBatch batch={0};
+    uint64_t *phase=p->frame.phases;
+    OSTime start=OSGetSystemTime();
     const bool packed=pack_frame(&p->frame);
+    phase[5]+=OSGetSystemTime()-start;
     HalGX2Offscreen *active=NULL,*output=NULL;
     for(Cmd *c=p->frame.head;c;c=c->next){
         HalGX2Offscreen *dest=NULL;
@@ -1187,13 +1190,15 @@ static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIM
             dest=&rt[i].target;
         }
         if(display)output=dest;
+        OSTime target_start=OSGetSystemTime();
         if(dest!=active){
             if(!(dest?hal_gx2_offscreen_bind(dest):hal_gx2_offscreen_restore())){p->errors++;continue;}
             active=dest;
         }
         if(dest&&c->rt_owner==c)hal_nv2a_clear(view,false,true,c->rgba,1.f);
         if(dest&&c->rt_owner==c&&c->rt_seed&&!seed_color(c,m)){p->errors++;continue;}
-        if(c->kind!=DRAW){hal_nv2a_clear(view,c->kind==COLOR,c->kind==DEPTH,c->rgba,c->depth);if(!display)p->offscreen_passes++;continue;}
+        if(c->kind!=DRAW){hal_nv2a_clear(view,c->kind==COLOR,c->kind==DEPTH,c->rgba,c->depth);if(!display)p->offscreen_passes++;phase[6]+=OSGetSystemTime()-target_start;continue;}
+        phase[6]+=OSGetSystemTime()-target_start;
         HalGX2Offscreen snapshot={0};HalGX2Texture borrowed={0};++draw_id;
         HalGX2Texture more[6]={0};
         unsigned count=c->four?nv2a_wiiu_units(c->four):1,t;
@@ -1238,6 +1243,7 @@ static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIM
             hal_gx2_offscreen_destroy(&snapshot);
             continue;
         }
+        OSTime draw_start=OSGetSystemTime();
         HalNvMesh mesh={0};
         if(packed)mesh=arena_mesh(c);
         bool uploaded=packed||(c->four?hal_nv2a_mesh_upload_extended(&mesh,c->vertices,(size_t)c->vc*80,c->vc,c->indices,(size_t)c->ic*2,c->ic,2):hal_nv2a_mesh_upload(&mesh,c->vertices,(size_t)c->vc*40,c->vc,c->indices,(size_t)c->ic*2,c->ic,2));
@@ -1255,6 +1261,7 @@ static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIM
                 if(c->lighting&&c->effects[11][3]>=0)p->fog_vertices+=c->vc;
             }
         }else if(ok)ok=hal_nv2a_draw(&mesh,c->four?&a.four_shader[c->four-1]:a.cfg.shader,&c->state,m);
+        phase[7]+=OSGetSystemTime()-draw_start;
         if(ok&&count==4)p->four++;
         if(!ok)p->errors++;else if(!display)p->offscreen_passes++;else if(c->guest_draw){p->draws++;if(c->yuv)p->yuv_draws++;}
         if(uploaded&&!packed){
@@ -1274,7 +1281,9 @@ static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIM
            !blit_color(&resolved,output->color.surface.width,output->color.surface.height,m,true))p->errors++;
     }
     for(unsigned i=0;i<RT_SLOTS;i++)hal_gx2_offscreen_destroy(&rt[i].target);
+    start=OSGetSystemTime();
     bool synced=hal_gx2_sync();
+    phase[8]+=OSGetSystemTime()-start;
     if(synced){arena_pending=false;retire_textures(RETAIN_BYTES);}
     OSLockMutex(&a.lock);a.stats.texture_hits+=hits;a.stats.texture_uploads+=uploads;a.stats.texture_refreshes+=refreshes;OSUnlockMutex(&a.lock);
     if(!synced){p->errors++;hal_gx2_texture_destroy(&white_tex);return;}

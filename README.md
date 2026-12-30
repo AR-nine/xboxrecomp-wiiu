@@ -1574,3 +1574,13 @@ From that marker through the final heartbeat, FPS rose from 1.821 to
 recorded a single queue overflow while streaming track data, zero render
 errors and zero rejected NV2A methods. The hidden run reported unreadable
 framebuffer data, so these measurements cannot establish visual parity.
+
+### GX2 presenter timing
+
+The runtime_progress line splits gx2_us into arena upload (gx2_pack_us),
+target binding, initialization, seeding and clears (gx2_target_us),
+ordinary draw submission (gx2_draw_us), the final HAL completion fence
+(gx2_fence_us) and remaining work (gx2_other_us). The remainder includes
+resolves, resource retirement, scanout and frame pacing. Texture binding
+stays in tex_bind_us. These are wall-clock costs on the presenter thread,
+including any nested stalls. They do not measure GPU execution in isolation.
