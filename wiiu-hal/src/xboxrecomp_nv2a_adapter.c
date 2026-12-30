@@ -1,4 +1,5 @@
 #include <gx2/utils.h>
+#include <coreinit/cache.h>
 #include <gx2r/surface.h>
 #include "hal/xboxrecomp_adapter.h"
 #include "hal/xr_pool_limits.h"
@@ -47,6 +48,10 @@ typedef struct {uint32_t offset,format,w,h;} ProbeKey;
 static struct {Cmd *tex_head[256],*surface_head[256],*surface_tail[256];ProbeKey seen[10];unsigned probes,initial_draws;
     /* Display-owner resources, independent of the pending frame lock. */
     HalGX2Texture white;
+    WHBGfxShaderGroup native_owner,native_scene;
+    GX2VertexShader native_vs;
+    GX2PixelShader native_ps;
+    bool native_loaded;
     unsigned prepared,probe_draw_frames;
     bool geometry_seen;
     OSMutex lock;bool registered;HalXrNvConfig cfg;Frame pending[MAX_PENDING],build;unsigned pending_head,pending_count,video_frames;size_t pending_bytes;unsigned arena_hint;HalXrPoolLimits limits;HalXrNvStats stats;WHBGfxShaderGroup four_shader[NV2A_GSH_COUNT];bool four_loaded[NV2A_GSH_COUNT];const struct nv2a_pb_backend *previous;} a;
@@ -1108,7 +1113,9 @@ bool hal_xr_nv2a_register(const HalXrNvConfig *cfg){
 }
 static void release_textures(void);
 static MeshRun *unfenced;
-void hal_xr_nv2a_unregister(void){if(!a.registered)return;hal_nv2a_identity_override(NULL,NULL);hal_gx2_matrix_swap_shader(NULL);release_textures();if(projected_ready){hal_xr_shader_free(&projected_group);projected_ready=false;}if(matrix_ready){matrix_ready=false;hal_xr_shader_free(&matrix_groups[0]);hal_xr_shader_free(&matrix_groups[1]);}nv2a_pb_set_backend(a.previous);for(unsigned i=0;i<MAX_PENDING;i++)free_frame(&a.pending[i]);free_frame(&a.build);for(unsigned i=0;i<NV2A_GSH_COUNT;i++)if(a.four_loaded[i])hal_xr_shader_free(&a.four_shader[i]);a.registered=false;}
+void hal_xr_nv2a_unregister(void){if(!a.registered)return;hal_nv2a_identity_override(NULL,NULL);hal_gx2_matrix_swap_shader(NULL);
+    if(a.native_loaded&&hal_gx2_sync())WHBGfxFreeShaderGroup(&a.native_owner);
+    release_textures();if(projected_ready){hal_xr_shader_free(&projected_group);projected_ready=false;}if(matrix_ready){matrix_ready=false;hal_xr_shader_free(&matrix_groups[0]);hal_xr_shader_free(&matrix_groups[1]);}nv2a_pb_set_backend(a.previous);for(unsigned i=0;i<MAX_PENDING;i++)free_frame(&a.pending[i]);free_frame(&a.build);for(unsigned i=0;i<NV2A_GSH_COUNT;i++)if(a.four_loaded[i])hal_xr_shader_free(&a.four_shader[i]);a.registered=false;}
 HalXrNvStats hal_xr_nv2a_stats(void){if(!a.registered)return (HalXrNvStats){0};OSLockMutex(&a.lock);HalXrNvStats r=a.stats;OSUnlockMutex(&a.lock);return r;}
 typedef struct {Frame frame;uint64_t bind_ticks;HalDrawView extra;HalDrawOverlay overlay;void *context;unsigned errors,draws,yuv_draws,offscreen_passes,offscreen_samples,four,matrix_draws,matrix_vertices,lit_vertices,fog_vertices,projected_draws,reused,preserved,reseeds,feedback,cube_groups,cube_rebinds,cube_deferred,cube_hits;} Present;
 enum { DRAW_TEXTURE_SLOTS=256 };
@@ -1648,10 +1655,34 @@ static bool probe_solid(const HalGX2Probe *p,uint32_t rgb){
     for(unsigned i=0;i<p->samples;i++)hash=(hash^rgb)*16777619u;
     return p->hash==hash;
 }
+/* Keep WHB metadata alive and submit only padded, cache-published code.
+ * There is one owner thread and this probe runs once per registration. */
+static bool native_scene_init(void){
+    static uint8_t code[3][256] __attribute__((aligned(GX2_SHADER_PROGRAM_ALIGNMENT)));
+    WHBGfxShaderGroup *src=&a.native_owner,*dst=&a.native_scene;
+    if(!hal_xr_whb_scene(src))return false;
+    a.native_loaded=true;
+    if(src->vertexShader->size!=192||src->pixelShader->size!=80||src->fetchShader.size!=64)return false;
+    memset(code,0,sizeof code);
+    memcpy(code[0],src->vertexShader->program,192);
+    memcpy(code[1],src->pixelShader->program,80);
+    memcpy(code[2],src->fetchShader.program,64);
+    DCFlushRange(code,sizeof code);
+    GX2Invalidate(GX2_INVALIDATE_MODE_SHADER,code,sizeof code);
+    *dst=*src;a.native_vs=*src->vertexShader;a.native_ps=*src->pixelShader;
+    dst->vertexShader=&a.native_vs;dst->pixelShader=&a.native_ps;
+    a.native_vs.program=code[0];a.native_ps.program=code[1];
+    memset(&a.native_vs.gx2rBuffer,0,sizeof a.native_vs.gx2rBuffer);
+    memset(&a.native_ps.gx2rBuffer,0,sizeof a.native_ps.gx2rBuffer);
+    dst->fetchShader.program=dst->fetchShaderProgram=code[2];
+    return true;
+}
 static void probe_quad(void){
     HalGX2Offscreen target={0};
     HalGX2Probe clear={0},bright={0},quad={0},plain={0},alt[2]={{0}};
     bool tried=false,selected=false;
+    HalGX2Probe center={0},native[2]={{0}};
+    bool center_valid=false,native_ready=false,native_ok[2]={false,false},use_native=false;
     HalGX2Probe direct[2]={{0}};
     bool direct_ok[2]={false,false},enabled=false,attempted=false;
     HalGX2Probe checks[2]={{0}};
@@ -1725,6 +1756,42 @@ static void probe_quad(void){
                     enabled=tried&&direct_ok[0]&&direct_ok[1];
                     if(!enabled)hal_nv2a_identity_override(NULL,NULL);
                 }
+                if(variant&&!enabled&&!selected&&hal_gx2_healthy()){
+                    const GX2VertexShader *point=hal_xr_center_variant(vs);
+                    HalGX2Probe reset={0};
+                    hal_gx2_clear_active(true,true,black,1.f);
+                    if(point&&hal_gx2_probe(&reset)){
+                        HalNvMesh mesh={0};
+                        uint8_t v[40]={0};
+                        putf(v+12,1.f);
+                        for(unsigned j=6;j<10;j++)putf(v+4*j,1.f);
+                        HalNvDrawState state={.texture=white,.primitive=HAL_NV_POINTS,
+                            .point_size=32.f,.probe_coverage=true,.guest_clip=true,
+                            .clip_w=64,.clip_h=64,.source_w=64,.source_h=64};
+                        hal_nv2a_identity_override(vs,point);
+                        center_valid=hal_nv2a_mesh_upload(&mesh,v,sizeof v,1,NULL,0,0,0)&&
+                            hal_nv2a_draw(&mesh,a.cfg.shader,&state,identity)&&hal_gx2_probe(&center)&&
+                            bright_ok&&reset.samples==bright.samples&&probe_solid(&reset,0)&&
+                            center.samples==reset.samples&&center.changed==reset.samples;
+                        hal_nv2a_identity_override(NULL,NULL);
+                        hal_nv2a_mesh_destroy(&mesh);
+                    }
+                    native_ready=hal_gx2_healthy()&&native_scene_init();
+                    if(native_ready){
+                        const WHBGfxShaderGroup *saved=a.cfg.shader;
+                        a.cfg.shader=&a.native_scene;
+                        for(unsigned i=0;i<2&&hal_gx2_healthy();i++){
+                            hal_gx2_clear_active(true,true,black,1.f);
+                            if(!hal_gx2_probe(&reset))break;
+                            native_ok[i]=draw_quad(white,64,64,identity,false,i==0,false)&&
+                                hal_gx2_probe(&native[i])&&bright_ok&&reset.samples==bright.samples&&
+                                probe_solid(&reset,0)&&native[i].samples==reset.samples&&
+                                probe_solid(&native[i],0xffffffu);
+                        }
+                        use_native=tried&&native_ok[0]&&native_ok[1];
+                        if(!use_native)a.cfg.shader=saved;
+                    }
+                }
             }
         }
         hal_gx2_offscreen_restore();
@@ -1735,6 +1802,8 @@ static void probe_quad(void){
     bool valid=control&&drawn&&readable&&quad.samples==clear.samples&&quad.changed==quad.samples;
     bool linear=control&&plain_ok&&plain.samples==clear.samples&&plain.changed==plain.samples;
     if(xr_telemetry_note){
+        xr_telemetry_note("telemetry=gx2_native_probe center_valid=%u center_lit=%u loaded=%u indexed_lit=%u linear_lit=%u enabled=%u",
+            (unsigned)center_valid,center.nonblack,(unsigned)native_ready,native[0].nonblack,native[1].nonblack,(unsigned)use_native);
         xr_telemetry_note("telemetry=gx2_quad_position tried=%u indexed_lit=%u linear_lit=%u indexed_white=%u linear_white=%u enabled=%u",
             (unsigned)attempted,direct[0].nonblack,direct[1].nonblack,(unsigned)direct_ok[0],
             (unsigned)direct_ok[1],(unsigned)enabled);

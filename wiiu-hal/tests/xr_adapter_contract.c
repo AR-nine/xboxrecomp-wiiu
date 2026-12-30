@@ -31,9 +31,10 @@ void xr_boot_event(const char *tag,const void *p,size_t bytes){
     if(!strncmp(tag,"GX2SwapScanBuffers.",19))swap_events++;
 }
 static char probes[10][144];
-static unsigned probe_count,draw_starts,draw_completions,present_results,quad_probes,quad_controls,quad_variants,quad_coverage,quad_position;
+static unsigned probe_count,draw_starts,draw_completions,present_results,quad_probes,quad_controls,quad_variants,quad_coverage,quad_position,native_probes;
 void xr_telemetry_note(const char *fmt,...){
     if(!strcmp(fmt,"telemetry=gx2_state_retired frame=%u"))state_fences++;
+    if(!strncmp(fmt,"telemetry=gx2_native_probe ",27))native_probes++;
     if(!strncmp(fmt,"telemetry=gx2_quad_position ",28))quad_position++;
     if(!strncmp(fmt,"telemetry=gx2_quad_coverage ",28))quad_coverage++;
     if(!strncmp(fmt,"telemetry=gx2_quad_variant ",27))quad_variants++;
@@ -119,7 +120,20 @@ int main(void){
     const GX2VertexShader *direct=loaded?hal_xr_identity_variant(shader.vertexShader):NULL;
     CHECK(direct&&direct->program!=shader.vertexShader->program&&direct->size==192&&
           direct->mode==shader.vertexShader->mode);
+    WHBGfxShaderGroup reference={0};
+    bool ref_ok=gx&&hal_xr_whb_scene(&reference);
+    CHECK(ref_ok);
+    if(ref_ok){
+        CHECK(reference.vertexShader->size==192&&reference.pixelShader->size==80&&reference.fetchShader.size==64);
+        WHBGfxFreeShaderGroup(&reference);
+    }
     if(direct){
+        const GX2VertexShader *point=hal_xr_center_variant(shader.vertexShader);
+        CHECK(point&&point->program!=direct->program&&point->size==192);
+        if(point){
+            const uint8_t *v=point->program,*orig=shader.vertexShader->program;
+            CHECK(!memcmp(v,orig,20)&&v[20]==0x24&&v[21]==0x0b&&!memcmp(v+22,orig+22,170));
+        }
         const uint8_t *base=shader.vertexShader->program,*alt=direct->program;
         CHECK(base[17]==0x20&&alt[17]==0xa0&&!memcmp(base,alt,17)&&!memcmp(base+18,alt+18,174));
         GX2VertexShader invalid=*shader.vertexShader;invalid.size=32;
@@ -887,6 +901,7 @@ int main(void){
         stress_ms=OSTicksToMilliseconds(OSGetSystemTime()-start);
         CHECK(quad_coverage==1);
         CHECK(quad_position==1);
+        CHECK(native_probes==1);
         CHECK(quad_probes==1&&quad_controls==1&&quad_variants==1);
         CHECK(stress_ms>=6000);CHECK(stress_frames>=100);CHECK(hal_gx2_frames()-start_frames==stress_frames);
         s=hal_xr_nv2a_stats();CHECK(!s.rejected&&!s.render_errors&&!s.dropped);

@@ -22,6 +22,8 @@ bool hal_xr_matrix_load(WHBGfxShaderGroup *,bool extended);
 /* Borrowed scene descriptor. Its program is static and its metadata
  * remains owned by the original group. */
 const GX2VertexShader *hal_xr_identity_variant(const GX2VertexShader *source);
+const GX2VertexShader *hal_xr_center_variant(const GX2VertexShader *source);
+bool hal_xr_whb_scene(WHBGfxShaderGroup *out);
 bool hal_xr_shader_load(WHBGfxShaderGroup *out);
 bool hal_xr_four_shader_load(WHBGfxShaderGroup *out,unsigned variant);
 void hal_xr_shader_free(WHBGfxShaderGroup *group);

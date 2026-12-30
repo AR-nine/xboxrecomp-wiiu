@@ -186,6 +186,39 @@ const GX2VertexShader *hal_xr_identity_variant(const GX2VertexShader *source){
     memset(&variant.gx2rBuffer,0,sizeof variant.gx2rBuffer);
     return &variant;
 }
+/* Private coverage control. Export (0,0,0,1) independently of the
+ * fetched position and the matrix. Keep the scene CF and both varyings. */
+const GX2VertexShader *hal_xr_center_variant(const GX2VertexShader *source){
+    static GX2VertexShader point;
+    static uint8_t code[256] __attribute__((aligned(GX2_SHADER_PROGRAM_ALIGNMENT)));
+    if(!hal_xr_identity_variant(source))return NULL;
+    if(!code[16]){
+        memcpy(code,source->program,source->size);
+        /* SQ_CF_ALLOC_EXPORT_WORD1 selectors 4,4,4,5 in bits 0..11. */
+        code[20]=0x24;code[21]=(code[21]&0xf0)|0x0b;
+        DCFlushRange(code,sizeof code);
+        GX2Invalidate(GX2_INVALIDATE_MODE_SHADER,code,sizeof code);
+    }
+    point=*source;point.program=code;
+    memset(&point.gx2rBuffer,0,sizeof point.gx2rBuffer);
+    return &point;
+}
+
+/* Use WHB's GFD metadata and fetch generator without the custom semantic
+ * mask or endian overrides. Only WHBGfxFreeShaderGroup owns these stages. */
+bool hal_xr_whb_scene(WHBGfxShaderGroup *s){
+    if(!s||!hal_gx2_owner())return false;
+    memset(s,0,sizeof *s);
+    if(!WHBGfxLoadGFDShaderGroup(s,0,scene_matrix_data))return false;
+    if(!WHBGfxInitShaderAttribute(s,"aPosition",0,offsetof(HalNvVertex,pos),GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32)||
+       !WHBGfxInitShaderAttribute(s,"aUV",0,offsetof(HalNvVertex,uv),GX2_ATTRIB_FORMAT_FLOAT_32_32)||
+       !WHBGfxInitShaderAttribute(s,"aColor",0,offsetof(HalNvVertex,color),GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32)||
+       !WHBGfxInitFetchShader(s)||!aligned_program(s->vertexShader->program)||
+       !aligned_program(s->pixelShader->program)||!aligned_program(s->fetchShader.program)){
+        WHBGfxFreeShaderGroup(s);memset(s,0,sizeof *s);return false;
+    }
+    return true;
+}
 bool hal_xr_shader_load(WHBGfxShaderGroup *s){return load_basic(s,bridge_gsh);}
 static bool load_extended(WHBGfxShaderGroup *s,unsigned variant,bool lighting){
     if(!hal_gx2_owner()||!s)return false;

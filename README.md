@@ -505,6 +505,18 @@ directory, SD write access and free space first.
   The override applies only to identity matrices on this shader.
   Invalid readback leaves the original program active. Check the
   subsequent game probes at frames 32, 64 and 128 separately.
+* The subsequent Aroma run had no lit samples with R1 either. The
+  private `gx2_native_probe` now exports a constant center point with
+  POS0=(0,0,0,1), point size 32 and SET color logic. This isolates position
+  data while still executing fetch and the shader pair. Treat `center_lit`
+  as meaningful only if `center_valid=1`. The renderer also explicitly
+  disables stencil for this non-stenciled path.
+  A second test loads the same embedded scene program with WHB's GFD
+  metadata and fetch generator, then publishes padded copies of its
+  three programs. `loaded=1` means it was available. Only two complete
+  white results after verified black baselines enable that group
+  (`enabled=1`) for subsequent base draws. This leaves other shader
+  groups untouched. Confirm game output separately at frames 32 and 64.
 * The first diagnostic draw fences the state setup once before issuing
   the draw. A timeout in `phase=geometry_state` precedes the draw command.
   If `gx2_state_retired frame=3` appears followed by a timeout in

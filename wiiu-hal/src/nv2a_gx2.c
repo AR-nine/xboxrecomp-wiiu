@@ -209,8 +209,11 @@ bool hal_nv2a_draw_stream(const HalNvMesh *m,const WHBGfxShaderGroup *shader,
     GX2SetRasterizerClipControlEx(TRUE,TRUE,FALSE);
     GX2SetPolygonControl(s->front_face,s->cull_front,s->cull_back,FALSE,
         GX2_POLYGON_MODE_TRIANGLE,GX2_POLYGON_MODE_TRIANGLE,FALSE,FALSE,FALSE);
-    GX2SetDepthOnlyControl(s->depth_test,s->depth_write,
-        s->depth_test?s->depth_compare:GX2_COMPARE_FUNC_ALWAYS);
+    /* Utility passes may leave stencil state in the restored context. */
+    const GX2StencilFunction keep=GX2_STENCIL_FUNCTION_KEEP;
+    GX2SetDepthStencilControl(s->depth_test,s->depth_write,
+        s->depth_test?s->depth_compare:GX2_COMPARE_FUNC_ALWAYS,FALSE,FALSE,
+        GX2_COMPARE_FUNC_ALWAYS,keep,keep,keep,GX2_COMPARE_FUNC_ALWAYS,keep,keep,keep);
     GX2SetAlphaTest(s->alpha_test,s->alpha_test?s->alpha_compare:GX2_COMPARE_FUNC_ALWAYS,
         s->alpha_test?s->alpha_ref:0.f);
     if(s->guest_blend)guest_blend(s);else hal_gx2_blend(s->blend);
