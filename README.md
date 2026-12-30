@@ -112,8 +112,8 @@ values and preserves the distinct alpha rules for doubled diffuse colors.
 
 The producer writes native vertices and indices to a frame-owned MEM2
 arena. Its first allocation uses the previous frame's size plus headroom.
-Growth adds a run without moving already queued geometry. The 48 MiB
-arena limit and 128 MiB pending queue limit include reserved space.
+Growth adds a run without moving already queued geometry. The adaptive
+arena limit (up to 48 MiB) and 128 MiB pending queue limit include reserved space.
 The GX2 owner invalidates each populated run once. Small draws share
 a 32 KiB attribute view. The producer rebases their indices during the
 snapshot. A larger mesh gets a dedicated view with a zero base, retaining
@@ -375,7 +375,93 @@ Without external paths it builds the included independent default-main smoke pro
 
 Optional `-DevkitPro` overrides the default `C:\devkitPro`. `-SkipCompilerProbe` is a workaround for the local MSYS2 probe issue only. The UTF-8 `build_port.log` captures native output and exit status; warnings do not abort the build. A nonzero native exit status does. The script does not generate source or copy XBE/game assets.
 
+## Running on a Wii U with Aroma
+
+The default entry point uses the application directory in
+`xr_default_program.app_relative`. The following layout matches the
+external `takedown_weewoou` build. Other programs supply their own
+directory and XBE path.
+
+1. Back up the existing saves and log. Copy the release WUHB into
+   `sd:/wiiu/apps/takedown_weewoou/` on a writable SD card. Aroma launches
+   the WUHB directly. The separate RPX is optional.
+2. Place the complete, matching, authorized data tree under `game/`.
+   Keep all original filenames and subdirectories. The build packages
+   the application only.
+3. Launch the application from the Wii U Menu under Aroma. Before
+   retrying a failed launch, copy `xr-default-main.log` off the card.
+   The next launch opens it for writing and truncates the previous log.
+
+| Path relative to the app directory | Purpose |
+| --- | --- |
+| `takedown_weewoou.wuhb` | Aroma application |
+| `game/default.xbe` | Guest executable at the root of drive D |
+| `game/Data/`, `game/Graphics/`, `game/ovid/`, `game/pveh/`, `game/sound/`, `game/Tracks/` | Examples from the original data tree |
+| `keys.bin` | Optional XRK1 file, if supplied for this application |
+| `T/`, `U/`, `Z/` | Writable guest storage. Preserve existing files, especially profiles in `U/`. |
+| `xr-default-main.log` | Generated startup and runtime diagnostics |
+
+### Reading a black-screen startup log
+
+The SD mount must succeed before the runtime can write a file. The
+initial entry and mount attempts also go to `OSReport`. A missing or
+empty file alone cannot identify an allocation failure. Check the app
+directory, SD write access and free space first.
+
+* `main.enter`, `log.open unbuffered=1` and `sd.mounted` confirm that the
+  log opened. The mount line gives the actual CafeOS path. Startup
+  checkpoints flush stdio and request filesystem sync where supported.
+* `boot_heap` records each base heap before guest RAM, around WHB graphics
+  setup and before pool selection. Frame heaps report the remaining
+  interval. Expanded heaps report total free bytes and the largest
+  4 KiB-aligned allocation. MEM1 can be fully assigned to WHB after
+  display setup. `known=0` means the allocator did not expose reliable
+  figures. In that case `gx2_pool heap_bytes=0` selects the low tier.
+* `boot_alloc` records instrumented startup allocations with their byte
+  counts, addresses and results. Check the last stage, any `ok=0`
+  retries and the first `error=` record together. The guest still needs
+  **64 MiB of contiguous MEM2**. A smaller guest address space would
+  break address translation.
+* `GX2Init.begin` and `GX2Init.returned` bracket WHB graphics setup.
+  `GX2SwapScanBuffers.ready` confirms the first WHB swap and completion
+  fence. Check the subsequent `heartbeat` for rising `presented` counts
+  to confirm guest frame delivery.
+
+### GPU memory budgets
+
+The adapter selects a tier once at registration using the smaller of
+reported free MEM2 and its largest aligned block. Values are ceilings
+for optional storage, allocated on demand.
+
+| Effective MEM2 | Retained textures | Vertex and index arena | Seed snapshots | Display slots | Cube faces |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| At least 512 MiB | 48 MiB | 48 MiB | 8 MiB | 4 | 12 |
+| 256 to under 512 MiB | 24 MiB | 24 MiB | 4 MiB | 4 | 6 |
+| Under 256 MiB or unknown | 12 MiB | 12 MiB | 2 MiB | 3 | 6 |
+
+Arena allocation retries with less spare capacity down to the aligned
+payload, then falls back to individual mesh uploads. Texture and
+offscreen allocation can retry after the GPU retires unused cache
+entries. Active targets keep their guest dimensions. CPU-written
+geometry, texture levels and shaders are flushed before GPU consumption.
+GPU-only surfaces use the GX2 color-to-texture barrier.
+
+The Cemu 2.6 adapter contract holds up to 512 MiB in the default heap
+while exercising the renderer. It first reserves and then releases a
+contiguous 256 MiB safety margin. The report records `mem2_held_mib`.
+This stress fixture is excluded from release builds. Emulation does
+not validate physical SD persistence or Espresso cache behavior.
+
 ## Verification
+
+The Aroma startup regression passed 9,352 checks across 11 Cemu 2.6 suites.
+The adapter fixture held 512 MiB and completed 433 frames with no GX2 fault.
+An ordinary WUHB reached the first swap. A separate instrumented game run
+held the same 512 MiB before pool selection, loaded `crash1.rws` and
+presented 1,098 frames in total with zero dropped frames or rejected NV2A
+methods. Both runs selected the low tier because MEM2 accounting was
+unavailable. This verifies startup under pressure in Cemu. Physical
+console startup still needs validation.
 
 Previous independent Cemu regression: 575/575 core/NT/device/services/XBE/vector checks; a separate actual generated-C contract passed 15/15. These are historical results from the source modules, not a claim of arbitrary program compatibility. See `TESTING.md` for this cleaned repository's separate build and runtime results.
 
@@ -1617,7 +1703,6 @@ measure host-side elapsed time and do not isolate GPU execution.
 The audio worker runs concurrently with both graphics threads. Compare
 `apu_us` over similar presentation rates or divide accumulated worker time
 by elapsed time to measure its share of a second.
-The Cemu contract run passed 9,329 checks across 11 suites.
 
 #### Guest dispatch and vertex streaming measurements
 
@@ -1686,7 +1771,7 @@ The adapter checks a known asymmetric BGRA texel against RGB (255,128,64).
 ### Retained texture cache
 
 The presenter keeps up to 256 guest textures and trims their combined
-snapshot and GPU storage to 48 MiB at frame retirement. Lookup checks
+snapshot and GPU storage to the selected tier at frame retirement. Lookup checks
 offset, layout, sampler state and a sampled fingerprint. A hit across
 frames also requires byte equality of the full snapshot including mips.
 Only immutable, same-frame snapshots can skip that comparison. Borrowed
