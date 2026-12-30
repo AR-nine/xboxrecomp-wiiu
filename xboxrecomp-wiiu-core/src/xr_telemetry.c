@@ -486,9 +486,13 @@ void xr_boot_scanout(const char *phase,unsigned presented,bool ticked){
     if(!xr_boot_sd_log())return;
     OSLockMutex(&lock);
     line("telemetry=boot_scanout phase=%s presented=%u ticked=%u put=%08x get=%08x pending=%u words=%u blocked=%08x"
-         " pb_accepted=%" PRIu64 " pb_rejected=%" PRIu64 " guest_last_va=%08x",
+         " pb_accepted=%" PRIu64 " pb_rejected=%" PRIu64 " guest_last_va=%08x"
+         " elapsed_ms=%" PRIu64 " kernel_calls=%" PRIu64 " kernel_returns=%" PRIu64
+         " kernel_last=%u kernel_return=%u vfs_calls=%" PRIu64 " vfs_returns=%" PRIu64,
          phase,presented,(unsigned)ticked,s.put,s.get,(unsigned)s.submitted,s.words,s.blocked,
-         s.pb_ok,s.pb_fail,atomic_load_explicit(&last_guest_va,memory_order_relaxed));
+         s.pb_ok,s.pb_fail,atomic_load_explicit(&last_guest_va,memory_order_relaxed),
+         (xr_monotonic_ns()-s.start)/UINT64_C(1000000),s.kernel_calls,s.kernel_returns,
+         s.kernel_last,s.kernel_return,s.vfs_calls,s.vfs_returns);
     sync_log(s.log);
     OSUnlockMutex(&lock);
 }

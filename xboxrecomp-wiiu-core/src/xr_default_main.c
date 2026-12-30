@@ -210,6 +210,7 @@ int main(int argc,char **argv){
     if(!worker){note(log,"error=thread_create");goto cleanup;}
     note(log,"guest_thread=started");HalDisplayState state=hal_display_init();uint64_t next_beat=xr_monotonic_ns()+UINT64_C(1000000000);
     bool first_tick_after_present=false;
+    unsigned startup_polls=0;
     xr_boot_stage("frame_loop.begin");
     for(;;){
         xr_kernel_data_update_clock(&memory);
@@ -218,6 +219,10 @@ int main(int argc,char **argv){
             xr_boot_scanout("next_tick",presented,ticked);
             first_tick_after_present=false;
         }
+        /* A clear-only pair can precede the first textured push buffer.
+         * Track progress even when no third presentation is queued. */
+        unsigned poll=presented==2&&startup_polls<64?++startup_polls:0;
+        if(poll==1)xr_boot_scanout("next_tick",presented,ticked);
         xr_ohci_tick(ohci);
         bool running=WHBProcIsRunning()!=0;
         if(!running||xr_nt_shutdown_pending(nt)){atomic_store_explicit(&stop_requested,true,memory_order_release);}
@@ -243,6 +248,8 @@ int main(int argc,char **argv){
                 atomic_store_explicit(&stop_requested,true,memory_order_release);
                 xr_nt_request_shutdown(nt);
             }
+            if(presented==2&&(poll==4||poll==16||poll==64))
+                xr_boot_scanout("waiting_for_geometry",presented,ticked);
             frames++;
         }
         bool done=atomic_load_explicit(&guest_done,memory_order_acquire);

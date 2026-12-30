@@ -438,11 +438,14 @@ directory, SD write access and free space first.
   and the first frame with geometry get a checkpoint. Clear-only frames
   allocate no fallback texture. Untextured draws share one immutable
   white pixel until adapter shutdown.
-* `boot_scanout` captures the latest DMA PUT, GET and completed walk
-  counters on the tick after the first guest frame and after frames two
-  and three. `ticked=0` means the owner skipped a busy PFIFO lock.
-  `pending=1` means the last submission has no recorded result yet.
-  Check the following doorbell and walk counters for progress.
+* `boot_scanout` records the first two post-presentation ticks and the
+  completions of guest frames two and three. If two clears are followed
+  by a wait, `phase=waiting_for_geometry` records polls 4, 16 and 64
+  while the presentation count remains at two. Compare `elapsed_ms`,
+  kernel calls and returns, VFS counts, DMA PUT and GET, and push-buffer
+  counters. `ticked=0` means a busy PFIFO mutex skipped one poll.
+  Equal PUT and GET with `pending=0` can occur while the guest loads data.
+  `guest_last_va` is a sampled address and cannot identify a crash alone.
 * Check the first three pairs of `gx2_first_draw` and `gx2_draw_retired`
   records for actual geometry. The extra per-draw waits and SD
   checkpoints stop after those three draws. Compare the executable lengths
@@ -549,6 +552,15 @@ the console after `gx2_state_retired frame=3`. Timestamp 22 did not
 retire and execution never reached the reference quad. The build now
 restores the 192/80 shader and fetch configuration used in the earlier
 hardware test. Pixel visibility still requires console verification.
+
+A later console log ended at the second clear with eight completed
+push buffers, no rejection and no third-frame submission. The additional
+startup samples distinguish progress between presentations. In Cemu,
+kernel calls rose from 590 to 1,355 while DMA PUT and GET both stayed
+at `026bf120`. The release build subsequently presented 229 frames in
+20.353 seconds and opened `cri_rw30.xmv` with no dropped frames or
+renderer errors. The control readbacks remained invalid in Cemu.
+All 9,522 checks passed in 11 suites, including the post-clear snapshots.
 
 The restored configuration passed 9,520 checks across 11 Cemu suites.
 The WUHB presented 230 frames in 20.302 seconds and reached

@@ -516,17 +516,18 @@ end:
 int main(void){WHBProcInit();if(!WHBMountSdCard()){WHBProcShutdown();return 2;}
     char path[512];const char *root=WHBGetSdCardMountPath();snprintf(path,sizeof path,"%s/xr-runtime-subset.txt",root);report=fopen(path,"w");
     {
-        char boot_path[512],line[256];
+        char boot_path[512],line[1024];
         snprintf(boot_path,sizeof boot_path,"%s/xr-startup-test.log",root);
         FILE *out=fopen(boot_path,"w");
         CHECK(out&&xr_boot_log_start(out));
         if(out){
             CHECK(xr_telemetry_begin(out));
             xr_boot_stage("before_allocation");
-            xr_boot_event("sample",line,sizeof line);
+            char sample[256]={0};
+            xr_boot_event("sample",sample,sizeof sample);
             xr_boot_event("unavailable",NULL,4096);
             xr_boot_stage("GX2SwapScanBuffers.ready");
-            xr_boot_event("late",line,sizeof line);
+            xr_boot_event("late",sample,sizeof sample);
             /* The empty WHB swap must not end guest-start diagnostics. */
             xr_telemetry_kernel_begin(255);
             xr_boot_stage("child.attached");
@@ -542,6 +543,8 @@ int main(void){WHBProcInit();if(!WHBMountSdCard()){WHBProcShutdown();return 2;}
             xr_boot_scanout("next_tick",1,false);
             xr_telemetry_nv_doorbell(0x10c,0x10c,0x11c,"done","physical",15,0);
             xr_boot_scanout("presented",2,true);
+            xr_boot_scanout("next_tick",2,false);
+            xr_boot_scanout("waiting_for_geometry",2,true);
             xr_telemetry_end();fclose(out);
             CHECK(xr_boot_trace_write(47,48)&&!xr_boot_trace_write(48,48));
             FILE *in=fopen(boot_path,"r");CHECK(in!=NULL);
@@ -565,6 +568,11 @@ int main(void){WHBProcInit();if(!WHBMountSdCard()){WHBProcShutdown();return 2;}
                 CHECK(fgets(line,sizeof line,in)&&strstr(line,"status=done"));
                 CHECK(fgets(line,sizeof line,in)&&strstr(line,"phase=presented presented=2 ticked=1")&&
                       strstr(line,"put=0000010c get=0000010c pending=0 words=15"));
+                CHECK(fgets(line,sizeof line,in)&&strstr(line,"phase=next_tick presented=2 ticked=0")&&
+                      strstr(line,"pending=0")&&strstr(line,"kernel_calls=1 kernel_returns=1"));
+                CHECK(fgets(line,sizeof line,in)&&strstr(line,"phase=waiting_for_geometry presented=2")&&
+                      strstr(line,"elapsed_ms=")&&strstr(line,"kernel_last=255 kernel_return=255")&&
+                      strstr(line,"vfs_calls=1 vfs_returns=0"));
                 CHECK(!fgets(line,sizeof line,in));fclose(in);
             }
         }
