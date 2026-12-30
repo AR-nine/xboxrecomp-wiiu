@@ -2301,3 +2301,5 @@ Banks of at least four segments qualify for bounded overlap at 48 ms. Single pac
 A 16-segment SSL bank can reserve up to 368 ms of coverage before learned margin. Contracts check a refill at 340 ms, prompt release of pacing and bank notification order. A failed core test now records its first source line.
 
 Run `python tools/xr_scene_check.py TRACE MARKER [MARKER ...]` to check ordered scene markers, presentation progress and draw error counters. A particle event can mark a collision test. Verify the exit status and inspect the rendered image separately.
+
+Run `python tools/xr_check_release.py BUILD.rpx PRESSURE.log` with the adjacent ELF and WUHB and a separate RGBA8 test trace. It checks packaging, test markers, a 512 MiB reservation, first-draw alignment and shader storage. Cemu passed 9,628 checks and an 851-frame race on native BC. Forced RGBA8 completed one 852-frame race but other extended emulator runs exited early with an access violation. Hardware validation and visual inspection remain open.
