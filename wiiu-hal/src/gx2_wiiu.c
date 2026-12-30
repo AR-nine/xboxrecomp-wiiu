@@ -6,6 +6,7 @@
 #include <coreinit/memdefaultheap.h>
 #include <coreinit/memfrmheap.h>
 #include <gx2/clear.h>
+#include <gx2/context.h>
 #include <gx2/event.h>
 #include <gx2/mem.h>
 #include <gx2/state.h>
@@ -159,6 +160,14 @@ static bool copy_color(HalGX2Offscreen *t,const GX2ColorBuffer *color){
 }
 bool hal_gx2_view_snapshot(HalGX2Offscreen *t){return copy_color(t,view_color);}
 bool hal_gx2_active_snapshot(HalGX2Offscreen *t){return copy_color(t,target_color);}
+/* Utility draws can leave inherited register state in a shadow context.
+ * Reset before rebinding the target, never between ordinary draw calls. */
+static void restore_view(GX2ContextState *context){
+    GX2SetContextState(context);
+    GX2SetDefaultState();
+    GX2SetStreamOutEnable(FALSE);
+    hal_gx2_reset_texture_bindings();
+}
 static void bind_target(GX2ColorBuffer *c,GX2DepthBuffer *d){
     GX2SetColorBuffer(c,GX2_RENDER_TARGET_0);GX2SetDepthBuffer(d);
     /* Restore full coverage for single-sample targets after context loads. */
@@ -173,7 +182,7 @@ bool hal_gx2_offscreen_bind(HalGX2Offscreen *t){
 }
 bool hal_gx2_offscreen_restore(void){
     if(!hal_gx2_healthy()||!in_frame||!view_color||!view_depth)return false;
-    hal_gx2_reset_texture_bindings();GX2SetContextState(view_context);bind_target(view_color,view_depth);return true;
+    restore_view(view_context);bind_target(view_color,view_depth);return true;
 }
 bool hal_gx2_offscreen_sample(HalGX2Offscreen *t){
     if(!hal_gx2_healthy()||!in_frame||!t||!t->valid||target_color==&t->color)return false;
@@ -191,7 +200,7 @@ void hal_gx2_clear_active(bool color,bool depth,const float c[4],float z){
     GX2ColorBuffer *saved_color=target_color;GX2DepthBuffer *saved_depth=target_depth;
     if(color&&c)GX2ClearColor(saved_color,c[0],c[1],c[2],c[3]);
     if(depth)GX2ClearDepthStencilEx(saved_depth,z,0,GX2_CLEAR_FLAGS_DEPTH);
-    if(color||depth){hal_gx2_reset_texture_bindings();GX2SetContextState(view_context);bind_target(saved_color,saved_depth);}
+    if(color||depth){restore_view(view_context);bind_target(saved_color,saved_depth);}
 }
 typedef struct { GX2ContextState *state; uint32_t size, hash; } ContextSeal;
 static ContextSeal tv,drc;
@@ -317,7 +326,7 @@ bool hal_gx2_frame(HalFramePlan plan,HalDrawView draw,HalDrawOverlay overlay,voi
     WHBGfxBeginRenderTV();
     clear_target(WHBGfxGetTVColourBuffer(),WHBGfxGetTVDepthBuffer());
     if(!hal_gx2_healthy())goto failed;
-    hal_gx2_reset_texture_bindings();GX2SetContextState(tv.state);
+    restore_view(tv.state);
     view_color=WHBGfxGetTVColourBuffer();view_depth=WHBGfxGetTVDepthBuffer();view_context=tv.state;
     bind_target(view_color,view_depth);
     if(draw)draw(plan.tv_view,ctx);
@@ -327,7 +336,7 @@ bool hal_gx2_frame(HalFramePlan plan,HalDrawView draw,HalDrawOverlay overlay,voi
     WHBGfxBeginRenderDRC();
     clear_target(WHBGfxGetDRCColourBuffer(),WHBGfxGetDRCDepthBuffer());
     if(!hal_gx2_healthy())goto failed;
-    hal_gx2_reset_texture_bindings();GX2SetContextState(drc.state);
+    restore_view(drc.state);
     view_color=WHBGfxGetDRCColourBuffer();view_depth=WHBGfxGetDRCDepthBuffer();view_context=drc.state;
     bind_target(view_color,view_depth);
     if(draw)draw(plan.drc_view,ctx);

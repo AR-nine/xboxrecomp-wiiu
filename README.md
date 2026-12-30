@@ -493,6 +493,18 @@ directory, SD write access and free space first.
   White in both tests with a black baseline implicates texture sampling.
   No coverage points upstream of sampled color or to disabled writes.
   Neither test changes the guest texture or the scanout image.
+* The next hardware capture returned zero lit samples even with SET
+  and constant-one texture channels. The HAL now restores default GX2
+  state and disables stream-out when restoring a view after utility
+  passes. It rebinds color, depth, viewport and scissor afterwards.
+  `gx2_quad_position` tests the same 192-byte scene vertex program
+  with only POS0 redirected from the matrix result R0 to input R1.
+  This keeps the original shader mode, fetch, ALU and termination.
+  Only the exact bundled program qualifies. Two verified black baseline
+  draws and two verified white retries are needed for `enabled=1`.
+  The override applies only to identity matrices on this shader.
+  Invalid readback leaves the original program active. Check the
+  subsequent game probes at frames 32, 64 and 128 separately.
 * The first diagnostic draw fences the state setup once before issuing
   the draw. A timeout in `phase=geometry_state` precedes the draw command.
   If `gx2_state_retired frame=3` appears followed by a timeout in

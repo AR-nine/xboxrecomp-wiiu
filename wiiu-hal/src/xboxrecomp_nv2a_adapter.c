@@ -1093,6 +1093,7 @@ bool hal_xr_nv2a_register(const HalXrNvConfig *cfg){
     memset(&a,0,sizeof a);OSInitMutex(&a.lock);
     for(unsigned i=0;i<256;i++)factor_channel[i]=(float)i/255.f;
     a.cfg=*cfg;
+    hal_nv2a_identity_override(NULL,NULL);
     hal_gx2_matrix_swap_shader(NULL);
     for(unsigned i=0;i<NV2A_GSH_COUNT;i++)a.four_loaded[i]=hal_xr_four_shader_load(&a.four_shader[i],i+1);
     init_matrix_groups();
@@ -1107,7 +1108,7 @@ bool hal_xr_nv2a_register(const HalXrNvConfig *cfg){
 }
 static void release_textures(void);
 static MeshRun *unfenced;
-void hal_xr_nv2a_unregister(void){if(!a.registered)return;release_textures();if(projected_ready){hal_xr_shader_free(&projected_group);projected_ready=false;}if(matrix_ready){matrix_ready=false;hal_xr_shader_free(&matrix_groups[0]);hal_xr_shader_free(&matrix_groups[1]);}nv2a_pb_set_backend(a.previous);for(unsigned i=0;i<MAX_PENDING;i++)free_frame(&a.pending[i]);free_frame(&a.build);for(unsigned i=0;i<NV2A_GSH_COUNT;i++)if(a.four_loaded[i])hal_xr_shader_free(&a.four_shader[i]);a.registered=false;}
+void hal_xr_nv2a_unregister(void){if(!a.registered)return;hal_nv2a_identity_override(NULL,NULL);hal_gx2_matrix_swap_shader(NULL);release_textures();if(projected_ready){hal_xr_shader_free(&projected_group);projected_ready=false;}if(matrix_ready){matrix_ready=false;hal_xr_shader_free(&matrix_groups[0]);hal_xr_shader_free(&matrix_groups[1]);}nv2a_pb_set_backend(a.previous);for(unsigned i=0;i<MAX_PENDING;i++)free_frame(&a.pending[i]);free_frame(&a.build);for(unsigned i=0;i<NV2A_GSH_COUNT;i++)if(a.four_loaded[i])hal_xr_shader_free(&a.four_shader[i]);a.registered=false;}
 HalXrNvStats hal_xr_nv2a_stats(void){if(!a.registered)return (HalXrNvStats){0};OSLockMutex(&a.lock);HalXrNvStats r=a.stats;OSUnlockMutex(&a.lock);return r;}
 typedef struct {Frame frame;uint64_t bind_ticks;HalDrawView extra;HalDrawOverlay overlay;void *context;unsigned errors,draws,yuv_draws,offscreen_passes,offscreen_samples,four,matrix_draws,matrix_vertices,lit_vertices,fog_vertices,projected_draws,reused,preserved,reseeds,feedback,cube_groups,cube_rebinds,cube_deferred,cube_hits;} Present;
 enum { DRAW_TEXTURE_SLOTS=256 };
@@ -1651,6 +1652,8 @@ static void probe_quad(void){
     HalGX2Offscreen target={0};
     HalGX2Probe clear={0},bright={0},quad={0},plain={0},alt[2]={{0}};
     bool tried=false,selected=false;
+    HalGX2Probe direct[2]={{0}};
+    bool direct_ok[2]={false,false},enabled=false,attempted=false;
     HalGX2Probe checks[2]={{0}};
     bool complete[2]={false,false};
     bool cleared=false,drawn=false,readable=false,plain_ok=false,bright_ok=false;
@@ -1704,6 +1707,24 @@ static void probe_quad(void){
                         probe_solid(&reset,0)&&checks[i].samples==reset.samples&&
                         checks[i].changed==reset.samples;
                 }
+                const GX2VertexShader *vs=a.cfg.shader->vertexShader;
+                const GX2VertexShader *variant=hal_xr_identity_variant(vs);
+                if(variant&&!selected&&hal_gx2_healthy()){
+                    attempted=true;
+                    hal_nv2a_identity_override(vs,variant);
+                    for(unsigned i=0;i<2&&hal_gx2_healthy();i++){
+                        HalGX2Probe reset={0};
+                        hal_gx2_clear_active(true,true,black,1.f);
+                        if(!hal_gx2_probe(&reset))break;
+                        direct_ok[i]=draw_quad(white,64,64,identity,false,i==0,false)&&
+                            hal_gx2_probe(&direct[i])&&bright_ok&&reset.samples==bright.samples&&
+                            probe_solid(&reset,0)&&direct[i].samples==reset.samples&&
+                            probe_solid(&direct[i],0xffffffu);
+                    }
+                    /* tried implies two independent, verified black baseline draws. */
+                    enabled=tried&&direct_ok[0]&&direct_ok[1];
+                    if(!enabled)hal_nv2a_identity_override(NULL,NULL);
+                }
             }
         }
         hal_gx2_offscreen_restore();
@@ -1714,6 +1735,9 @@ static void probe_quad(void){
     bool valid=control&&drawn&&readable&&quad.samples==clear.samples&&quad.changed==quad.samples;
     bool linear=control&&plain_ok&&plain.samples==clear.samples&&plain.changed==plain.samples;
     if(xr_telemetry_note){
+        xr_telemetry_note("telemetry=gx2_quad_position tried=%u indexed_lit=%u linear_lit=%u indexed_white=%u linear_white=%u enabled=%u",
+            (unsigned)attempted,direct[0].nonblack,direct[1].nonblack,(unsigned)direct_ok[0],
+            (unsigned)direct_ok[1],(unsigned)enabled);
         xr_telemetry_note("telemetry=gx2_quad_coverage valid=%u lit=%u white=%u ones_valid=%u ones_lit=%u ones_white=%u",
             (unsigned)complete[0],checks[0].nonblack,(unsigned)(complete[0]&&probe_solid(&checks[0],0xffffffu)),
             (unsigned)complete[1],checks[1].nonblack,(unsigned)(complete[1]&&probe_solid(&checks[1],0xffffffu)));

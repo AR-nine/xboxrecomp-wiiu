@@ -31,9 +31,10 @@ void xr_boot_event(const char *tag,const void *p,size_t bytes){
     if(!strncmp(tag,"GX2SwapScanBuffers.",19))swap_events++;
 }
 static char probes[10][144];
-static unsigned probe_count,draw_starts,draw_completions,present_results,quad_probes,quad_controls,quad_variants,quad_coverage;
+static unsigned probe_count,draw_starts,draw_completions,present_results,quad_probes,quad_controls,quad_variants,quad_coverage,quad_position;
 void xr_telemetry_note(const char *fmt,...){
     if(!strcmp(fmt,"telemetry=gx2_state_retired frame=%u"))state_fences++;
+    if(!strncmp(fmt,"telemetry=gx2_quad_position ",28))quad_position++;
     if(!strncmp(fmt,"telemetry=gx2_quad_coverage ",28))quad_coverage++;
     if(!strncmp(fmt,"telemetry=gx2_quad_variant ",27))quad_variants++;
     if(!strncmp(fmt,"telemetry=gx2_quad_control ",27))quad_controls++;
@@ -115,6 +116,15 @@ int main(void){
 #define CHECK(x) do{checks++;if(!(x)){fail++;if(flen<sizeof failures-1)flen+=snprintf(failures+flen,sizeof failures-flen,"%u:%s\n",__LINE__,#x);}}while(0)
     CHECK(loaded);
     CHECK(loaded&&group_ok(&shader));
+    const GX2VertexShader *direct=loaded?hal_xr_identity_variant(shader.vertexShader):NULL;
+    CHECK(direct&&direct->program!=shader.vertexShader->program&&direct->size==192&&
+          direct->mode==shader.vertexShader->mode);
+    if(direct){
+        const uint8_t *base=shader.vertexShader->program,*alt=direct->program;
+        CHECK(base[17]==0x20&&alt[17]==0xa0&&!memcmp(base,alt,17)&&!memcmp(base+18,alt+18,174));
+        GX2VertexShader invalid=*shader.vertexShader;invalid.size=32;
+        CHECK(!hal_xr_identity_variant(&invalid));
+    }
     CHECK(loaded&&shader.vertexShader->size==192&&shader.pixelShader->size==80&&
           shader.vertexShader->uniformBlockCount==1&&shader.numAttributes==3);
     CHECK(loaded&&shader.vertexShader->mode==GX2_SHADER_MODE_UNIFORM_BLOCK&&
@@ -876,6 +886,7 @@ int main(void){
         }
         stress_ms=OSTicksToMilliseconds(OSGetSystemTime()-start);
         CHECK(quad_coverage==1);
+        CHECK(quad_position==1);
         CHECK(quad_probes==1&&quad_controls==1&&quad_variants==1);
         CHECK(stress_ms>=6000);CHECK(stress_frames>=100);CHECK(hal_gx2_frames()-start_frames==stress_frames);
         s=hal_xr_nv2a_stats();CHECK(!s.rejected&&!s.render_errors&&!s.dropped);

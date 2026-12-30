@@ -17,6 +17,7 @@ static inline void hal_nv2a_pixel_constants(uint32_t *dst,const float *src,unsig
         dst[i]=x;
     }
 }
+void hal_nv2a_identity_override(const GX2VertexShader *source,const GX2VertexShader *variant);
 typedef struct { unsigned x,y,w,h; } HalNvRect;
 static inline HalNvRect hal_nv2a_fit_480(unsigned w,unsigned h){
     unsigned unit=w/4<h/3?w/4:h/3;

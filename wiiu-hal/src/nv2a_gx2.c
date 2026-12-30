@@ -9,6 +9,10 @@
 #include <coreinit/cache.h>
 #include <string.h>
 #include <math.h>
+static const GX2VertexShader *identity_source,*identity_variant;
+void hal_nv2a_identity_override(const GX2VertexShader *source,const GX2VertexShader *variant){
+    identity_source=source;identity_variant=variant;
+}
 static uint32_t le32(const uint8_t *p){return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;}
 static uint16_t le16(const uint8_t *p){return (uint16_t)(p[0]|(uint16_t)p[1]<<8);}
 static bool buffer_create(GX2RBuffer *b,uint32_t count,uint32_t size,GX2RResourceFlags bind){
@@ -169,7 +173,6 @@ bool hal_nv2a_draw_stream(const HalNvMesh *m,const WHBGfxShaderGroup *shader,
     if(s->primitive==HAL_NV_POINTS?(!count||!isfinite(s->point_size)||s->point_size<0):s->primitive==HAL_NV_LINES?(count<2||count%2):(count<3||(s->primitive==HAL_NV_TRIANGLES&&count%3)))return false;
     if(shader->vertexShader->mode!=shader->pixelShader->mode)return false;
     GX2SetShaderMode(shader->vertexShader->mode);
-    GX2SetFetchShader(&shader->fetchShader);GX2SetVertexShader(shader->vertexShader);GX2SetPixelShader(shader->pixelShader);
     GX2RBuffer transformed={0};bool clip=hal_gx2_clip_shader(shader->vertexShader);
     /* Kelvin vertices are already homogeneous clip coordinates. A baked
      * seven-attribute shader has no MatrixBlock. Do not silently discard
@@ -180,6 +183,9 @@ bool hal_nv2a_draw_stream(const HalNvMesh *m,const WHBGfxShaderGroup *shader,
     for(unsigned i=0;i<16;i++)if(mvp[i]!=(i%5==0?1.f:0.f)){identity=false;break;}
     /* The input is already an uploaded HalNvVertex. Reuse it for the
      * identity case rather than allocating and fencing a second copy. */
+    const GX2VertexShader *vs=shader->vertexShader;
+    if(identity&&vs==identity_source&&identity_variant)vs=identity_variant;
+    GX2SetFetchShader(&shader->fetchShader);GX2SetVertexShader(vs);GX2SetPixelShader(shader->pixelShader);
     bool transform=clip&&!identity;
     if(kelvin&&!identity)return false;
     if(stride){
