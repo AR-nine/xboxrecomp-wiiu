@@ -518,12 +518,15 @@ static bool ssl_guard(XrApuMmio *a,PcmStream *s,uint32_t cfg,unsigned frames,uin
     /* Sustained multi-segment streams can switch to shorter banks
      * between movies. Keep single packets and short tails unmodified. */
     unsigned minimum=count>=4?48u*48:SSL_MIN_FRAMES;
-    if(duration<minimum||duration>=320u*48+s->margin)return false;
+    /* A full 16-segment bank can itself span 320 ms. Allow one
+     * additional disk scheduling interval on the final owned bank. */
+    unsigned ceiling=(count>=16?368u:320u)*48;
+    if(duration<minimum||duration>=ceiling+s->margin)return false;
     /* Longer banks can bridge a slower presentation without stretching
      * short clips further. Cap extra coverage at 104 ms for these banks. */
     unsigned target=(unsigned)duration+104*48;
     if(target<SSL_COVER)target=SSL_COVER;
-    if(target>320*48)target=320*48;
+    if(target>ceiling)target=ceiling;
     target+=s->margin;
     if(target>duration*3)target=(unsigned)duration*3;
     if(duration+96>=target)return false;

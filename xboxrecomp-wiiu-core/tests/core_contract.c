@@ -49,8 +49,8 @@ static bool control(XrMemory *m,XrOhci *o,unsigned address,const uint8_t setup[8
        !xr_guest_load(m,0x4084,4,&v)||v!=td||!xr_guest_load(m,td,4,&v)||(v>>28)!=0)return false;
     return xr_guest_store(m,base+0xc,4,2)&&xr_guest_load(m,0x4084,4,&v)&&v==0;
 }
-int main(void){WHBProcInit();unsigned checks=0,fail=0;
-#define CHECK(x) do{checks++;if(!(x))fail++;}while(0)
+int main(void){WHBProcInit();unsigned checks=0,fail=0,first_fail=0;
+#define CHECK(x) do{checks++;if(!(x)){if(!fail)first_fail=__LINE__;fail++;}}while(0)
     XrMemory m={0};bool ready=xr_memory_init(&m);CHECK(ready);
     if(ready){uint64_t v=0;CHECK(((uintptr_t)m.ram&4095)==0);CHECK(xr_guest_load(&m,0,8,&v)&&v==0);CHECK(xr_guest_store(&m,3,8,UINT64_C(0x1122334455667788)));CHECK(xr_guest_load(&m,0x80000003,8,&v)&&v==UINT64_C(0x1122334455667788));uint8_t b[8];CHECK(xr_memory_read(&m,3,b,8)&&b[0]==0x88&&b[7]==0x11);CHECK(xr_guest_store(&m,XR_RAM_BYTES-2,4,0xaabbccdd));CHECK(xr_guest_load(&m,XR_RAM_BYTES-2,4,&v)&&v==0xaabbccdd);CHECK(xr_ram_span(&m,XR_RAM_BYTES-2,4)==NULL);CHECK(!xr_guest_load(&m,0x74000000,4,&v));CHECK(!xr_guest_load(&m,0xf3fffffe,4,&v)&&!xr_guest_load(&m,0xf4000000,1,&v)&&!xr_guest_load(&m,0xefffffff,1,&v));CHECK(!xr_guest_store(&m,XR_NV2A_BASE,4,1));xr_memory_bind(&m,(XrMmioDevice){&reg,rd,wr},(XrMmioDevice){&reg,rd,wr});CHECK(xr_guest_store(&m,XR_NV2A_BASE+0x100,4,0x12345678)&&reg.off==0x100);CHECK(xr_guest_load(&m,XR_NV2A_BASE+0x100,4,&v)&&v==0x12345678);CHECK(xr_guest_store(&m,XR_APU_BASE+4,4,0x9876)&&reg.off==4);CHECK(!xr_guest_store(&m,XR_APU_BASE+1,4,0));CHECK(!xr_guest_store(&m,0xfe880000,4,0));/* Fast scalar and bus paths agree, and no fast span bypasses rights. */
         const uint32_t a=0x10000;uint8_t *p=m.ram+a;
@@ -335,6 +335,27 @@ int main(void){WHBProcInit();unsigned checks=0,fail=0;
             while(short_bank<420&&xr_apu_stream_step(apu)==32)short_bank++;
             CHECK(short_bank>225&&short_bank<420&&xr_apu_clock(apu,&c1)&&
                   c1.ssl_guarded_banks==c0.ssl_guarded_banks+1&&c1.ssl_packets==c0.ssl_packets+2);
+            /* 320 ms + a late disk handoff. Refill after 338 ms and
+             * check that pacing stops immediately on the owned bank. */
+            for(unsigned i=8;i<16;i++){
+                CHECK(xr_guest_store(&m,0x9008+8*i,4,0xe000)&&
+                      xr_guest_store(&m,0x900c+8*i,4,0x8503c0));
+            }
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x2035c,4,1)&&
+                  xr_guest_store(&m,XR_APU_BASE+0x20320,4,0x110)&&xr_apu_clock(apu,&c0));
+            continuous=true;
+            for(unsigned k=0;k<510;k++)if(xr_apu_stream_step(apu)!=32)continuous=false;
+            CHECK(continuous&&xr_apu_clock(apu,&c1)&&c1.ssl_packets==c0.ssl_packets+1);
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x2035c,4,1));
+            unsigned tail_periods=0;
+            while(tail_periods<500&&xr_apu_stream_step(apu)==32)tail_periods++;
+            CHECK(tail_periods&&tail_periods<500&&xr_apu_clock(apu,&c0)&&
+                  c1.ssl_paced_periods==c0.ssl_paced_periods&&c0.ssl_packets==c1.ssl_packets+2);
+            /* Finish the opposite bank too. The notifier test below
+             * assumes the same A/B phase as before this fixture. */
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x20320,4,1));
+            CHECK(xr_apu_stream_step(apu)==32&&xr_apu_stream_step(apu)==32&&
+                  xr_apu_stream_step(apu)==32&&!xr_apu_stream_step(apu));
             CHECK(xr_guest_store(&m,XR_APU_BASE+0x1000,4,0x61)&&!xr_apu_irq_pending(&m));
             CHECK(xr_guest_store(&m,0x987e,2,0x8000));
             pcm_frames=0;pcm_first=0;
@@ -543,6 +564,6 @@ int main(void){WHBProcInit();unsigned checks=0,fail=0;
         xr_memory_shutdown(&m);CHECK(!m.ram);}
     xr_mutex_init(&mutex);int n=5,code=0;XrThread *t=xr_thread_start(worker,&n,65536,16);CHECK(t!=NULL);if(t)CHECK(xr_thread_join(&t,&code)&&code==17&&counter==5&&!t);
     uint64_t before=xr_monotonic_ns();xr_sleep_ns(2000000);CHECK(xr_monotonic_ns()>=before+1000000);
-    if(WHBMountSdCard()){char path[256];snprintf(path,sizeof path,"%s/xr-core-file.bin",WHBGetSdCardMountPath());FILE *f=xr_file_open(path,"wb+");CHECK(f!=NULL);if(f){uint8_t a[4]={1,2,3,4},b[4]={0};size_t done=0;CHECK(xr_file_write(f,a,4,&done)&&done==4);CHECK(xr_file_seek(f,0,SEEK_SET));CHECK(xr_file_read(f,b,4,&done)&&done==4&&!memcmp(a,b,4));CHECK(xr_file_close(f));}snprintf(path,sizeof path,"%s/xr-core-report.txt",WHBGetSdCardMountPath());f=fopen(path,"w");if(f){fprintf(f,"checks=%u\nfail=%u\nram_ready=%d\n",checks,fail,ready);fclose(f);}WHBUnmountSdCard();}
+    if(WHBMountSdCard()){char path[256];snprintf(path,sizeof path,"%s/xr-core-file.bin",WHBGetSdCardMountPath());FILE *f=xr_file_open(path,"wb+");CHECK(f!=NULL);if(f){uint8_t a[4]={1,2,3,4},b[4]={0};size_t done=0;CHECK(xr_file_write(f,a,4,&done)&&done==4);CHECK(xr_file_seek(f,0,SEEK_SET));CHECK(xr_file_read(f,b,4,&done)&&done==4&&!memcmp(a,b,4));CHECK(xr_file_close(f));}snprintf(path,sizeof path,"%s/xr-core-report.txt",WHBGetSdCardMountPath());f=fopen(path,"w");if(f){fprintf(f,"checks=%u\nfail=%u\nram_ready=%d\n",checks,fail,ready);if(fail)fprintf(f,"first_failure_line=%u\n",first_fail);fclose(f);}WHBUnmountSdCard();}
     WHBProcShutdown();return fail?1:0;
 }

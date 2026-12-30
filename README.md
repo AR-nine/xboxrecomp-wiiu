@@ -2297,3 +2297,5 @@ Vertex unpacking shares signed CMP11/10 and normalized byte tables across array 
 Streamed draws reuse shader, blend, alpha, depth and culling state only within a GX2 binding epoch. Context restores, probes, non-stream draws and failed submissions invalidate reuse. Texture slots, uniform uploads, target clipping and hardware cache maintenance remain independent.
 
 Banks of at least four segments qualify for bounded overlap at 48 ms. Single packets keep the original minimum. The first eight late refills report voice, elapsed VP periods, descriptor counts and margin after AX accepts the mix.
+
+A 16-segment SSL bank can reserve up to 368 ms of coverage before learned margin. Contracts check a refill at 340 ms, prompt release of pacing and bank notification order. A failed core test now records its first source line.
