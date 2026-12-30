@@ -2291,3 +2291,5 @@ The BC1/2/3 compatibility decoder expands four native RGBA words per row, includ
 Canonical and mirrored RAM share a range test. Word-aligned vector transfers copy the guest register layout directly within a checked page. Dispatch samples record the most frequent sampled target of the busiest guest thread per poll during active polls. This estimates target frequency and does not measure exclusive CPU time.
 
 The CafeOS MMX pass combines six adjacent register operations into a two-lane butterfly while preserving all three outputs. Aliased registers, different shifts and branch labels keep the original operations.
+
+Vertex unpacking shares signed CMP11/10 and normalized byte tables across array and inline paths. Sampling follows work dispatched after the bootstrap thread hands off execution.

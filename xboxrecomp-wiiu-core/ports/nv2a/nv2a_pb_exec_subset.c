@@ -556,6 +556,22 @@ static inline bool stream_float(const uint8_t *p,float *out){
     return true;
 }
 static float unorm8[256];
+/* Built once when the channel opens. Keep the asymmetric signed extrema
+ * of the scalar decoder. CMP11 is shared by X and Y. */
+static float cmp11[2048],cmp10[1024];
+static inline void stream_normal(uint32_t w,float o[4]){
+    o[0]=cmp11[w&2047];o[1]=cmp11[(w>>11)&2047];
+    o[2]=cmp10[w>>22];o[3]=1.f;
+}
+static void prepare_components(void){
+    for(unsigned k=0;k<256;k++)unorm8[k]=k/255.f;
+    for(unsigned k=0;k<2048;k++){
+        float v[4];
+        nv2a_cmp_decode(k|(k<<22),v);
+        cmp11[k]=v[0];
+        if(k<1024)cmp10[k]=v[2];
+    }
+}
 static bool program_input(const VertexAttr *a,unsigned idx,const uint32_t *inl,const uint8_t *base,float o[4]){
     if(base&&!inl){
         const uint8_t *src=base+(idx-stream_first)*a->stride;
@@ -576,7 +592,7 @@ static bool program_input(const VertexAttr *a,unsigned idx,const uint32_t *inl,c
         }
         if(a->type==6){
             o[3]=1.f;
-            nv2a_cmp_decode(stream_word(src),o);
+            stream_normal(stream_word(src),o);
             return true;
         }
     }
@@ -591,11 +607,11 @@ static bool program_input(const VertexAttr *a,unsigned idx,const uint32_t *inl,c
         if(!src)return false;
         unpack_words(src,n,w);
     }
-    if(a->type==6){nv2a_cmp_decode(w[0],o);return true;}
-    if(a->type==0){o[0]=((w[0]>>16)&255)/255.f;o[1]=((w[0]>>8)&255)/255.f;o[2]=(w[0]&255)/255.f;o[3]=(w[0]>>24)/255.f;}
+    if(a->type==6){stream_normal(w[0],o);return true;}
+    if(a->type==0){o[0]=unorm8[(w[0]>>16)&255];o[1]=unorm8[(w[0]>>8)&255];o[2]=unorm8[w[0]&255];o[3]=unorm8[w[0]>>24];}
     else for(unsigned k=0;k<a->size;k++){
         if(a->type==2)o[k]=as_float(w[k]);
-        else if(a->type==4)o[k]=((w[0]>>(k*8))&255)/255.f;
+        else if(a->type==4)o[k]=unorm8[(w[0]>>(k*8))&255];
         else{int16_t t=(int16_t)(w[k/2]>>(16*(k%2)));o[k]=a->type==1?fmaxf(-1.f,t/32767.f):t;}
         if(!isfinite(o[k]))return false;
     }
@@ -703,7 +719,7 @@ static __attribute__((noinline)) unsigned matrix_stream_batch(
             input[3][0]=unorm8[c[red]];input[3][1]=unorm8[c[1]];
             input[3][2]=unorm8[c[2-red]];input[3][3]=unorm8[c[3]];
         }
-        if(normal)nv2a_cmp_decode(stream_word(normal+j*ns),input[2]);
+        if(normal)stream_normal(stream_word(normal+j*ns),input[2]);
         if(uv){
             const uint8_t *t=uv+j*ts;
             if(!stream_float(t,input[9])||!stream_float(t+4,input[9]+1))return 0;
@@ -1382,7 +1398,7 @@ static XrPbResult dma_execute(void *ctx,uint32_t lo,uint32_t hi,uint32_t get,uin
     if(r==XR_PB_LIMIT)xr_telemetry_note("telemetry=nv2a_walk_limit lo=%08x hi=%08x get=%08x put=%08x budget=%u relative=%u",lo,hi,get,put,(uint32_t)budget,relative);
     return r;
 }
-bool xr_pb_init(XrMemory *m,NV2AState *gpu){if(mem||!m||!m->ram||!gpu)return false;mem=m;device=gpu;immediate=false;imm_high_water=NV_MAX_INLINE/IMM_WORDS;for(unsigned k=0;k<256;k++)unorm8[k]=k/255.f;memset(depth_probes,0,sizeof depth_probes);memset(texture_seen,0,sizeof texture_seen);memset(blend_seen,0,sizeof blend_seen);line_smooth_noted=false;memset(&g,0,sizeof g);memset(&v,0,sizeof v);for(unsigned i=0;i<16;i++)v.inl[i][3]=1.f;memset(subs,0,sizeof subs);channel=xr_nv2a_channel(gpu);kelvin_bound=false;kelvin_instance=kelvin_sub=dma_bind_logs=0;memset(matrix,0,sizeof matrix);for(unsigned i=0;i<4;i++)matrix[i][i]=1;matrix_mask=inline_attr_mask=0;fault=texture_enabled=texture_offset_set=texture_format_supported=flip_armed=false;xr_nv2a_set_method_sink(gpu,method,NULL);xr_nv2a_set_dma_sink(gpu,dma_execute,NULL);return true;}
+bool xr_pb_init(XrMemory *m,NV2AState *gpu){if(mem||!m||!m->ram||!gpu)return false;mem=m;device=gpu;immediate=false;imm_high_water=NV_MAX_INLINE/IMM_WORDS;prepare_components();memset(depth_probes,0,sizeof depth_probes);memset(texture_seen,0,sizeof texture_seen);memset(blend_seen,0,sizeof blend_seen);line_smooth_noted=false;memset(&g,0,sizeof g);memset(&v,0,sizeof v);for(unsigned i=0;i<16;i++)v.inl[i][3]=1.f;memset(subs,0,sizeof subs);channel=xr_nv2a_channel(gpu);kelvin_bound=false;kelvin_instance=kelvin_sub=dma_bind_logs=0;memset(matrix,0,sizeof matrix);for(unsigned i=0;i<4;i++)matrix[i][i]=1;matrix_mask=inline_attr_mask=0;fault=texture_enabled=texture_offset_set=texture_format_supported=flip_armed=false;xr_nv2a_set_method_sink(gpu,method,NULL);xr_nv2a_set_dma_sink(gpu,dma_execute,NULL);return true;}
 void xr_pb_shutdown(void){if(device){xr_nv2a_set_dma_sink(device,NULL,NULL);xr_nv2a_set_method_sink(device,NULL,NULL);}stencil_reset();free(imm_storage);imm_storage=NULL;imm_capacity=0;immediate=false;free(transform_vertices);transform_vertices=NULL;transform_capacity=0;free(program_vertices);free(flat_vertices);program_vertices=flat_vertices=NULL;program_capacity=flat_capacity=0;device=NULL;mem=NULL;backend=NULL;}
 bool xr_pb_faulted(void){return fault;}
 XrPbResult xr_pb_execute(uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words){uint32_t n=0;XrPbResult r=execute(lo,hi,get,put,budget,&n,false);if(words)*words=n;xr_telemetry_nv_walk(r,n);return r;}

@@ -344,19 +344,19 @@ void xr_telemetry_guest_target(uint32_t va){
 }
 /* Owner-side sampling. A target is a dispatch breadcrumb, not a PC or
  * an inclusive duration. Do not count a sleeping thread repeatedly. */
-uint32_t xr_sample_thread_target(uint32_t thread,uint32_t *previous){
-    if(!thread)return 0;
-    for(unsigned i=0;i<THREAD_TRACE_SLOTS;i++){
-        unsigned slot=(((thread>>4)^(thread>>12))+i)&(THREAD_TRACE_SLOTS-1);
-        uint32_t key=atomic_load_explicit(&thread_trace[slot].thread,memory_order_relaxed);
-        if(!key)break;
-        if(key!=thread)continue;
+uint32_t xr_sample_thread_target(void){
+    static uint32_t previous[THREAD_TRACE_SLOTS];
+    unsigned best=0;
+    uint32_t target=0;
+    for(unsigned slot=0;slot<THREAD_TRACE_SLOTS;slot++){
         uint32_t n=atomic_load_explicit(&thread_trace[slot].calls,memory_order_acquire);
-        if(n==*previous)break;
-        *previous=n;
-        return atomic_load_explicit(&thread_trace[slot].va,memory_order_relaxed);
+        unsigned delta=n-previous[slot];
+        previous[slot]=n;
+        if(delta<=best||!n)continue;
+        best=delta;
+        target=atomic_load_explicit(&thread_trace[slot].va,memory_order_relaxed);
     }
-    return 0;
+    return target;
 }
 void xr_telemetry_thread_target(uint32_t thread,uint32_t va,uint32_t esp){
     if(!xr_telemetry_active())return;

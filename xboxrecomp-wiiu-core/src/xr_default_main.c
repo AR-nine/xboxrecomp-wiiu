@@ -109,11 +109,11 @@ static bool relative(const char *p){
     while(*p){size_t n=strcspn(p,"/");if(!n||(n==1&&p[0]=='.')||(n==2&&p[0]=='.'&&p[1]=='.'))return false;p+=n;if(*p)p++;}
     return true;
 }
-extern uint32_t xr_sample_thread_target(uint32_t thread,uint32_t *previous);
-static void sample_primary(uint32_t thread,bool publish){
-    static uint32_t previous,target[64];
+extern uint32_t xr_sample_thread_target(void);
+static void sample_busy(bool publish){
+    static uint32_t target[64];
     static unsigned count;
-    uint32_t va=xr_sample_thread_target(thread,&previous);
+    uint32_t va=count<64?xr_sample_thread_target():0;
     if(va&&count<64)target[count++]=va;
     if(!publish||!count)return;
     unsigned best=0;
@@ -292,7 +292,7 @@ int main(int argc,char **argv){
         bool done=atomic_load_explicit(&guest_done,memory_order_acquire);
         xr_lan_frame(presented,"apu_clock");
         uint64_t now=xr_monotonic_ns();
-        sample_primary(image.initial_thread.kthread,now>=next_beat);
+        sample_busy(now>=next_beat);
         if(now>=next_beat){XrApuClock clock;bool clock_ok=xr_apu_clock(apu,&clock);
             xr_lan_frame(presented,"apu_log");
             if(clock_ok)xr_telemetry_note("telemetry=apu_clock vp_frames=%llu gp_periods=%llu ep_periods=%llu gp_reset=%08x ep_reset=%08x gp_commands=%llu ssl_packets=%u ssl_starvations=%u ssl_paced_periods=%u ssl_guarded_banks=%u ssl_burst_periods=%u",(unsigned long long)clock.vp_frames,(unsigned long long)clock.gp_periods,(unsigned long long)clock.ep_periods,clock.gp_reset,clock.ep_reset,(unsigned long long)clock.gp_commands,clock.ssl_packets,clock.ssl_starvations,clock.ssl_paced_periods,clock.ssl_guarded_banks,clock.ssl_burst_periods);
