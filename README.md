@@ -35,17 +35,26 @@ Ordinary 2D bindings keep their own samplers. A separate pool retains up
 to twelve rendered Morton faces up to 512 by 512 pixels across flips.
 A clear replaces the old contents. A partial update can reuse the previous
 color when the complete guest image matches. A known face stays live
-when a flip writes it without sampling it. Each cube draw resolves all
-six views before binding. Rewriting a face in place invalidates the
-descriptor and sampler cache for all six slots, even when their addresses
-are unchanged. Rendered faces use the ordered color-to-texture transition.
+when a flip writes it without sampling it. The reflection, gloss and
+lacquer shaders reserve GX2 units 4 through 9 for the faces. Material and
+post-processing passes use units 0 through 3. Changing the base paint
+texture therefore leaves all six face descriptors intact.
+
+Within a frame, a complete set of GPU-backed views can be reused while
+the ordered source attachments and alpha interpretation match. A write
+to a cube target invalidates the set, including in-place rewrites. The
+next reader makes the ordered color-to-texture transition for all faces.
+Previous-frame views, guest RAM and feedback copies use the normal
+per-draw validation path.
 
 The adapter contract rewrites all six faces between draws in the same
-frame, repeats an unchanged draw, updates one face in a separate flip
-without a consumer, clears depth and changes a final texel in RAM.
-`gx2_frames` reports cube draws (`cube_groups`), group rebinds
-(`cube_rebinds`) and writes retained for a future flip (`cube_deferred`).
-A rebind also occurs after a context reset or a different sampler set.
+frame, changes T0 independently, updates one face in a separate flip
+without a consumer, clears depth and changes a final texel in RAM. It
+also checks sampler locations in all three compiled shader containers.
+`gx2_frames` reports cumulative cube draws (`cube_groups`), view reuse
+(`cube_hits`), group rebinds (`cube_rebinds`) and writes retained for a
+future flip (`cube_deferred`). Compare deltas over the same interval.
+Context resets can require rebinding even when the views are reused.
 
 ### Points and particle sprites
 
@@ -54,10 +63,12 @@ The native GX2 point path uses the guest size in eighths of a pixel,
 scaled for the host viewport. Points ignore polygon culling. The fixed
 function T3 × primary color path also supports sprites with no UV array.
 It builds two triangles per sprite with full image coordinates and the
-original center depth, reciprocal W and blend state. T0 may be disabled.
+original center depth, reciprocal W and blend state. The T3 combiner
+can run with T0 off (0x8000) or an unused T0 enabled (0x8001).
 Distance attenuation and smooth point coverage are not emulated.
-The connected Cemu contract draws all three cases in a single flip and
-logs the first occurrence of each as `gx2_points`.
+The connected Cemu contract draws all four cases in a single flip,
+including 58 inline particles with T0 and T3 active. The first draw of
+each point type is logged as `gx2_points`.
 
 ### Vertex and DMA submission
 
@@ -83,6 +94,16 @@ a signed binary64 bias. Truncation, unordered inputs and overflow have separate
 contract cases. A word-aligned MMX or XMM transfer within a normal page
 checks access once and transfers little-endian lanes. Cross-page accesses
 and devices use the original bus operations.
+
+After generating split CafeOS C with cached contexts, run
+`python tools/recomp-cafeos/fold_mmx.py <generated-directory>` before
+building. This optional pass fuses a register-only CVTPS2PI, PSRAD,
+PACKSSDW, PACKUSWB, PUNPCKLBW and PUNPCKLWD sequence into a two-lane
+conversion. It preserves both filler fields and skips aliased registers,
+variable shifts and intervening labels. Running it twice leaves the
+second output unchanged. The vector contract compares the fused result
+with all six reference operations, including half ties, nonfinite inputs,
+nonzero fillers and shifts at and above the lane width.
 
 For linear BGRA textures GX2 selects R and B through the texture view.
 An exact, tightly packed texture image can serve as the retained cache
@@ -133,8 +154,10 @@ accepts the mix. At a bank handoff the mixer estimates the remaining
 duration from the segment lengths and pitch. For a last bank of at least
 96 ms it can stretch short stereo windows from the currently owned
 segment to target 264 to 320 ms of coverage, depending on the bank length.
-Previous late refills can add up to
-36 ms to that target. A new bank cancels stretching. If the reserve runs
+A late refill can add up to 36 ms. After repeated reserve exhaustion
+the mixer uses measured gaps to add up to 192 ms, capped at 512 ms
+total and three times the source duration. Early refills reduce the
+margin. A new bank cancels stretching. If the reserve runs
 out, the guarded voice fades over 2 ms and ramps back up on refill.
 Long gaps in guest delivery can still be audible.
 
@@ -148,7 +171,9 @@ Some guests submit short banks in bursts and stop and restart the voice
 on each menu update. After two similar slow restart intervals on the same
 voice and format, the mixer can distribute stereo overlaps across the burst.
 The extension is bounded by the observed interval and three times the
-source duration. VOICE_OFF still stops the voice immediately. Only timing
+source duration. A trained voice retains its estimate through one
+interrupted two-bank burst, then retrains if another is cut short.
+VOICE_OFF still stops the voice immediately. Only timing
 information survives a restart. `ssl_burst_periods` counts extended periods
 on this path. Use changes in `nonzero` and `delivered` to check for silence
 between restarts even when AX never underruns.

@@ -528,7 +528,7 @@ static void render_test(void){
         CHECK(s.texture_snapshot_hits>=pre.texture_snapshot_hits+2);
         CHECK(s.offscreen_samples==pre.offscreen_samples+11&&s.offscreen_passes==pre.offscreen_passes+1);
         /* Single point, indexed T0 point, then T3 point sprites without
-         * texture coordinates. All three use the same outstanding flip. */
+         * texture coordinates. All four draws share one flip. */
         {
             HalXrNvStats old=hal_xr_nv2a_stats();
             for(unsigned i=0;i<8;i++)CHECK(xr_guest_store(&mem,0x9800+8*i,8,
@@ -560,14 +560,23 @@ static void render_test(void){
             for(unsigned i=0;i<2;i++){
                 push(word(300.f+20.f*i));push(word(200.f));push(word(1.f));push(0xc0ff8040);
             }
-            cmd(0x17fc,0);cmd(0x31c,0);cmd(0x1bcc,0);cmd(0x308,0);cmd(0x304,0);cmd(0x30c,0);
+            cmd(0x17fc,0);
+            /* Enabling a separate, unused T0 must not suppress T3 or
+             * require a UV0 array. Replay a 232-word particle batch. */
+            cmd(0x1b00,0x10000);cmd(0x1b04,0x06610f29);cmd(0x1b0c,0x4003ffc0);
+            cmd(0x1b14,0x02042000);cmd(0x1e70,0x8001);
+            cmd(0x17fc,1);push(0x40000000u|(232u<<18)|0x1818);
+            for(unsigned i=0;i<58;i++){
+                push(word(30.f+10.f*i));push(word(210.f));push(word(1.f));push(0x80ffe080);
+            }
+            cmd(0x17fc,0);cmd(0x31c,0);cmd(0x1b0c,0);cmd(0x1bcc,0);cmd(0x308,0);cmd(0x304,0);cmd(0x30c,0);
             cmd(0x12c,0);cmd(0x130,0);
             CHECK(run()&&!xr_pb_faulted());
             CHECK(xr_pb_method_state(0,0x43c,&retained)&&retained==64);
             CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
             s=hal_xr_nv2a_stats();
-            CHECK(s.accepted==old.accepted+3&&s.frames==old.frames+1);
-            CHECK(s.draws_presented==old.draws_presented+3&&!s.render_errors&&!s.rejected&&!s.dropped);
+            CHECK(s.accepted==old.accepted+4&&s.frames==old.frames+1);
+            CHECK(s.draws_presented==old.draws_presented+4&&!s.render_errors&&!s.rejected&&!s.dropped);
         }
         /* Full Kelvin packet path: 52 inline dwords, ordered quad, packed
          * pitch 0x0a000280, actual uploaded vertex program and four samplers.
@@ -808,7 +817,7 @@ static void render_test(void){
         xr_telemetry_end();bool logged=false;
         if(report&&log_start>=0&&fseek(report,log_start,SEEK_SET)==0){char line[1024];while(fgets(line,sizeof line,report))if(strstr(line,"telemetry=nv2a_draw_rejected phase=end")&&strstr(line,"pos_type=")&&strstr(line,"tex_format="))logged=true;fseek(report,0,SEEK_END);}
         CHECK(logged);
-        CHECK(hal_xr_nv2a_stats().frames==38&&hal_xr_nv2a_stats().draws_presented==82);
+        CHECK(hal_xr_nv2a_stats().frames==38&&hal_xr_nv2a_stats().draws_presented==83);
         s=hal_xr_nv2a_stats();CHECK(s.probe_attempts>0&&s.probe_attempts<=4);if(report)fprintf(report,"probe_readable=%u probe_samples=%u probe_changed=%u probe_nonblack=%u probe_nonuniform=%u probe_hash=%08x\n",s.probe_ok,s.probe.samples,s.probe.changed,s.probe.nonblack,s.probe.nonuniform,s.probe.hash);
         /* Synthetic YUY2: two rows, padded stride; base and offset distinct.
          * 0x8900 is BASE0, 0x8700 is the hardware buffer doorbell. */

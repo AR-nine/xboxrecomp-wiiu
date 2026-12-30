@@ -301,6 +301,26 @@ int main(void){WHBProcInit();unsigned checks=0,fail=0;
             CHECK(xr_apu_stream_step(apu)==32&&xr_apu_stream_step(apu)==32);
             CHECK(xr_apu_stream_step(apu)==32&&pcm_pair[0]==0x2000&&pcm_pair[1]==-0x2000);
             CHECK(xr_apu_stream_step(apu)==32&&xr_apu_stream_step(apu)==32&&!xr_apu_stream_step(apu));
+            /* A decoder consistently takes longer than the first-bank
+             * reserve. Each pass has a short lead and a 160 ms tail.
+             * Rejected mixes must not train the late-refill estimator. */
+            unsigned prior_periods=0;
+            for(unsigned pass=0;pass<3;pass++){
+                if(pass)xr_sleep_ns(80000000);
+                CHECK(xr_guest_store(&m,XR_APU_BASE+0x2035c,4,1)&&
+                      xr_guest_store(&m,XR_APU_BASE+0x20320,4,0x108)&&xr_apu_clock(apu,&c0));
+                xr_apu_stream_set_sink(apu,pcm_reject);
+                CHECK(!xr_apu_stream_step(apu)&&xr_apu_clock(apu,&c1)&&
+                      c0.ssl_starvations==c1.ssl_starvations&&c0.ssl_packets==c1.ssl_packets);
+                xr_apu_stream_set_sink(apu,pcm_submit);
+                unsigned periods=0;
+                while(periods<800&&xr_apu_stream_step(apu)==32)periods++;
+                CHECK(periods>380&&periods<800&&xr_apu_clock(apu,&c1)&&
+                      c1.ssl_packets==c0.ssl_packets+2&&c1.ssl_guarded_banks==c0.ssl_guarded_banks+1);
+                if(pass)CHECK(c1.ssl_starvations==c0.ssl_starvations+1);
+                if(pass==2)CHECK(periods>prior_periods+64);
+                prior_periods=periods;
+            }
             CHECK(xr_guest_store(&m,XR_APU_BASE+0x1000,4,0x61)&&!xr_apu_irq_pending(&m));
             CHECK(xr_guest_store(&m,0x987e,2,0x8000));
             pcm_frames=0;pcm_first=0;
@@ -322,10 +342,11 @@ int main(void){WHBProcInit();unsigned checks=0,fail=0;
             xr_apu_tick(apu);CHECK(!xr_apu_irq_pending(&m));
             /* A persistent stream restarted by the guest at a slow cadence.
              * Four 40 ms banks per burst, each split over two SG entries.
-             * Train with two complete cycles, then interrupt during a splice.
+             * Train with two complete cycles, interrupt after two banks
+             * during a splice and verify the next restart remains paced.
              * Neither a rejected sink nor an explicit stop may advance audio. */
             CHECK(xr_guest_store(&m,0x7084,4,0x5981e0e6));
-            for(unsigned pass=0;pass<3;pass++){
+            for(unsigned pass=0;pass<4;pass++){
                 CHECK(xr_guest_store(&m,XR_APU_BASE+0x2054,4,0xffff)&&
                       xr_guest_store(&m,XR_APU_BASE+0x202f8,4,1)&&
                       xr_guest_store(&m,XR_APU_BASE+0x20124,4,0x22000001));
@@ -349,14 +370,14 @@ int main(void){WHBProcInit();unsigned checks=0,fail=0;
                 if(pass<2){
                     CHECK(banks==4&&c1.ssl_burst_periods==c0.ssl_burst_periods);
                 }else{
-                    CHECK(banks<4&&c1.ssl_burst_periods>c0.ssl_burst_periods);
+                    CHECK(banks==2&&c1.ssl_burst_periods>c0.ssl_burst_periods);
                     xr_apu_stream_set_sink(apu,pcm_reject);
                     CHECK(!xr_apu_stream_step(apu)&&xr_apu_clock(apu,&c0)&&
                           c1.ssl_packets==c0.ssl_packets&&c1.ssl_burst_periods==c0.ssl_burst_periods);
                     xr_apu_stream_set_sink(apu,pcm_submit);
                 }
                 CHECK(xr_guest_store(&m,XR_APU_BASE+0x20128,4,1)&&!xr_apu_stream_step(apu));
-                if(pass<2)xr_sleep_ns(440000000);
+                if(pass<3)xr_sleep_ns(440000000);
             }
             CHECK(xr_guest_store(&m,XR_APU_BASE+0x20320,4,0)&&
                   xr_guest_store(&m,XR_APU_BASE+0x2035c,4,0)&&

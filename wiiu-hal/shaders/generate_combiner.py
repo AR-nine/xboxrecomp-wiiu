@@ -20,12 +20,14 @@ def generate(p):
           "layout(location=0) out vec4 fragColor;"]
     for i in range(4):
         vert += [f"layout(location={3+i}) in vec2 aUV{i};",f"layout(location={2+i}) out vec2 vUV{i};"]
-        frag += [f"layout(location={2+i}) in vec2 vUV{i};",f"layout(binding={i}) uniform sampler2D t{i};"]
+        # Keep the reflection bank separate from ordinary draws on units 0..3.
+        binding=i+3 if modes==0x61 and i else i
+        frag += [f"layout(location={2+i}) in vec2 vUV{i};",f"layout(binding={binding}) uniform sampler2D t{i};"]
     vert += ["layout(location=0) out vec4 vColor;","layout(location=1) out vec4 vSecondary;",
              "void main(){ gl_Position=aPosition; vColor=aColor; vSecondary=aSecondary;"]
     vert += [f"vUV{i}=aUV{i};" for i in range(4)]+["}"]
     if modes==0x61:
-        frag += [f"layout(binding={i}) uniform sampler2D t{i};" for i in range(4,7)]
+        frag += [f"layout(binding={i+3}) uniform sampler2D t{i};" for i in range(4,7)]
     frag += ["void main(){"]+[f"vec4 r{i}=vec4(0.0);" for i in range(16)]
     frag += ["r4=vColor; r5=vSecondary;"]  # fog unsupported unless input zero
     frag += [f"r{8+i}=texture(t{i},vUV{i});" for i in range(4) if (modes>>(5*i)&31)==1]

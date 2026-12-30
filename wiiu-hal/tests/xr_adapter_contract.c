@@ -484,6 +484,26 @@ int main(void){
          * initialize all faces, then touch only +X depth. A CPU write to
          * the last byte of -Z must invalidate just that face. */
         {
+            /* Check compiled GFD sampler metadata, not just GLSL text. */
+            const unsigned cube_programs[]={11,13,23};
+            for(unsigned i=0;i<3;i++){
+                WHBGfxShaderGroup ps={0};
+                bool loaded_cube=hal_xr_four_shader_load(&ps,cube_programs[i]);
+                CHECK(loaded_cube);
+                if(loaded_cube){
+                    unsigned mask=0;
+                    for(unsigned j=0;j<ps.pixelShader->samplerVarCount;j++){
+                        const GX2SamplerVar *sampler=&ps.pixelShader->samplerVars[j];
+                        if(sampler->name&&sampler->name[0]=='t'&&sampler->name[1]>='1'&&
+                           sampler->name[1]<='6'&&!sampler->name[2]){
+                            unsigned face=sampler->name[1]-'1';
+                            if(sampler->location==HAL_GX2_FACE_FIRST+face)mask|=1u<<face;
+                        }
+                    }
+                    CHECK(mask==0x3f);
+                    hal_xr_shader_free(&ps);
+                }
+            }
             GX2Sampler face={0},edge={0};
             hal_kelvin_face_sampler(&face);
             GX2InitSampler(&edge,GX2_TEX_CLAMP_MODE_CLAMP,GX2_TEX_XY_FILTER_MODE_LINEAR);
@@ -543,15 +563,22 @@ int main(void){
                         hooks->on_clear(0xf0);
                     }
                     g.color_offset=16;g.pitch=2560;g.format=0x128;g.clip_w=640;g.clip_h=480;
-                    hooks->on_draw(&draw);hooks->on_draw(&draw);
+                    hooks->on_draw(&draw);
+                    /* A new T0 image must not invalidate the reflection bank. */
+                    g.tex.offset=0xa1f0;
+                    guest[g.tex.offset]=0x77;
+                    hooks->on_draw(&draw);
+                    g.tex.offset=128;
+                    hooks->on_draw(&draw);
                 }
                 hooks->on_flip(16,2560);
                 CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
                 s=hal_xr_nv2a_stats();
-                CHECK(!s.rejected&&!s.dropped&&!s.render_errors&&s.draws_presented==before.draws_presented+(pass?1:3));
-                CHECK(s.cube_groups==before.cube_groups+(pass?1:3));
+                CHECK(!s.rejected&&!s.dropped&&!s.render_errors&&s.draws_presented==before.draws_presented+(pass?1:4));
+                CHECK(s.cube_groups==before.cube_groups+(pass?1:4));
+                CHECK(s.cube_hits==before.cube_hits+(pass?0:2));
                 CHECK(s.cube_rebinds==before.cube_rebinds+(pass?1:2));
-                CHECK(s.offscreen_samples==before.offscreen_samples+(pass==0?18:pass==1?1:0));
+                CHECK(s.offscreen_samples==before.offscreen_samples+(pass==0?24:pass==1?1:0));
                 CHECK(s.rt_feedback==before.rt_feedback+(pass?5:0));
                 if(pass==1)CHECK(s.rt_preserved>=before.rt_preserved+1);
                 if(pass==2)CHECK(s.texture_uploads==before.texture_uploads+1);

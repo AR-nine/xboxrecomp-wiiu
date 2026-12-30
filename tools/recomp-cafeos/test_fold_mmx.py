@@ -1,0 +1,35 @@
+import unittest
+
+from fold_mmx import fold
+
+CODE = """#define XR_RECOMP_CACHED_CONTEXT 1
+#include "recomp_funcs.h"
+    mm1 = MMX_FROM_PS(xmm3.f[0], xmm3.f[1], 0); /* cvtps2pi */
+    mm1 = MMX_PSRAD(mm1, 15u); /* psrad */
+    mm1 = MMX_PACKSSDW(mm1, mm4); /* packssdw */
+    mm1 = MMX_PACKUSWB(mm1, mm4); /* packuswb */
+    mm1 = MMX_PUNPCKLBW(mm1, mm4); /* punpcklbw */
+    mm1 = MMX_PUNPCKLWD(mm1, mm4); /* punpcklwd */
+"""
+
+
+class PackTests(unittest.TestCase):
+    def test_pair(self):
+        result = fold(CODE)
+        self.assertIn('mm1 = xr_mmx_expand_u8(xmm3.f[0], xmm3.f[1], 15u, mm4);', result)
+        self.assertNotIn('MMX_PSRAD', result)
+        self.assertEqual(result.count('#include <xr_mmx_pack.h>'), 1)
+        self.assertEqual(fold(result), result)
+
+    def test_unsafe_variants(self):
+        for old, new in [('mm4', 'mm1'), ('xmm3.f[1]', 'xmm4.f[1]'),
+                         ('15u', 'ecx'), ('/* psrad */', '/* psrad */\nloc_1: ;'),
+                         ('MMX_PACKUSWB(mm1, mm4)', 'MMX_PACKUSWB(mm1, mm0)'),
+                         ('XR_RECOMP_CACHED_CONTEXT 1', 'NORMAL_CODE 1')]:
+            with self.subTest(change=new):
+                changed = CODE.replace(old, new)
+                self.assertEqual(fold(changed), changed)
+
+
+if __name__ == '__main__':
+    unittest.main()

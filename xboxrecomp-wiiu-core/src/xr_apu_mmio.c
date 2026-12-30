@@ -10,7 +10,7 @@ typedef struct {
     unsigned bank,seg,high,budget,cooldown,spacing;
     uint64_t cursor,drained;
     uint16_t margin,fade_in;
-    bool live,handoff,guarded;
+    bool live,handoff,guarded,expired,missed;
 } PcmStream;
 /* Some persistent streams are submitted as a burst of short banks,
  * followed by VOICE_OFF and a restart on the next guest update. The
@@ -19,7 +19,8 @@ typedef struct {
 typedef struct {
     uint64_t start;
     uint32_t format;
-    unsigned played,held,packets,interval,source;
+    unsigned played,held,packets,observed,interval,source;
+    bool carried;
 } SslCadence;
 enum { MIX_PERIODS=64 };
 typedef struct {uint64_t period;int32_t pcm[64];} PeriodMix;
@@ -390,7 +391,7 @@ static inline int ssl_interp(const uint8_t *pcm,unsigned frames,unsigned ch,unsi
  * cover the guest's next scheduling interval. Plan in 48 kHz output
  * frames, independent of the AX callback size and the source pitch.
  * A short packet (UI, decoder tail) never gets a speculative delay. */
-enum { SSL_MIN_FRAMES=96*48, SSL_COVER=264*48, SSL_EXTRA=36*48, SSL_RAMP=96 };
+enum { SSL_MIN_FRAMES=96*48, SSL_COVER=264*48, SSL_EXTRA=36*48, SSL_MAX_EXTRA=192*48, SSL_RAMP=96 };
 static bool ssl_guard(XrApuMmio *a,PcmStream *s,uint32_t cfg,unsigned frames,uint32_t step){
     uint64_t first=(uint64_t)a->reg[NV_PAPU_VPSSLADDR/4]+8ull*(cfg>>8);
     unsigned count=cfg&255;
@@ -412,13 +413,14 @@ static bool ssl_guard(XrApuMmio *a,PcmStream *s,uint32_t cfg,unsigned frames,uin
     if(target<SSL_COVER)target=SSL_COVER;
     if(target>320*48)target=320*48;
     target+=s->margin;
+    if(target>duration*3)target=(unsigned)duration*3;
     if(duration+96>=target)return false;
-    /* Play the first third unmodified. Distribute the remaining
+    /* Protect the attack. Distribute the remaining
      * extension across the packet and stop as soon as a refill lands.
      * Bound the work even if the guest stops delivering altogether. */
     s->guarded=true;
     s->budget=target-(unsigned)duration;
-    s->cooldown=(unsigned)duration/3;
+    s->cooldown=(unsigned)duration/(s->budget>duration?6:3);
     s->spacing=((unsigned)duration-s->cooldown)*128/s->budget;
     if(s->spacing<64)s->spacing=64;
     if(s->spacing>1024)s->spacing=1024;
@@ -452,17 +454,25 @@ enum { BURST_MAX=1250*48, BURST_ATTACK=24*48 };
 static void ssl_restart(SslCadence *c,uint32_t fmt,uint64_t now){
     uint64_t periods=now-c->start;
     SslCadence next={.start=now,.format=fmt};
+    /* Track the guest update interval separately from playback limits.
+     * The source duration cap must never shift the next estimate. */
     if(fmt&&c->format==fmt&&periods>=600&&periods<=BURST_MAX/32&&
-       c->packets>=3&&c->played>=c->held&&c->played<BURST_MAX){
+       c->played>=c->held&&c->played<BURST_MAX){
         unsigned span=(unsigned)periods*32,source=c->played-c->held;
-        if(source>=SSL_MIN_FRAMES&&source+96*48<span){
-            next.interval=span;
-            if(c->interval&&span*2>=c->interval&&span<=2*c->interval){
-                /* Bound even a misclassified stream to three times the
-                 * original duration, with no extra latency at its onset. */
-                next.interval=(span+c->interval)/2;
+        /* A guest may cut a paced burst off after just two completed
+         * banks. Bridge one such early stop using the last full estimate.
+         * Two short bursts, a long gap or a changed format must retrain. */
+        bool partial=c->source&&!c->carried&&c->packets==2&&c->held&&
+                     2*c->played>=c->interval&&c->played<c->interval;
+        if(partial)source=c->source;
+        if((c->packets>=3||partial)&&source>=SSL_MIN_FRAMES&&source+96*48<span){
+            next.observed=span;
+            if(c->observed&&span*2>=c->observed&&span<=2*c->observed){
+                next.observed=(span+c->observed)/2;
+                next.interval=next.observed;
                 if(next.interval>3*source)next.interval=3*source;
                 if(next.interval>source+SSL_RAMP)next.source=source;
+                next.carried=partial;
             }
         }
     }
@@ -520,6 +530,7 @@ static unsigned stream_locked(XrApuMmio *a,const PeriodMix *slot){
             if(!last){
                 /* A ready alternate bank is a better reserve than a
                  * synthesized extension. Never delay the next notifier. */
+                if(s->guarded){s->margin/=2;s->missed=false;}
                 s->guarded=false;
                 s->budget=s->cooldown=0;
             }
@@ -530,17 +541,27 @@ static unsigned stream_locked(XrApuMmio *a,const PeriodMix *slot){
                 if(gap>=6&&gap<=1500){
                     unsigned late=gap>375?12000:(unsigned)gap*32;
                     if(last&&!burst){s->budget=late;s->spacing=256;s->handoff=true;}
-                    /* Extra tolerance for repeatedly late producers. */
-                    if(late>SSL_EXTRA)late=SSL_EXTRA;
-                    if(late>s->margin)s->margin=(uint16_t)late;
+                    /* A second late refill *after* consuming the guard
+                     * measures the missing coverage, not the whole gap.
+                     * Only the next still-owned long bank can use it. */
+                    if(s->expired&&s->missed){
+                        unsigned extra=s->margin+late;
+                        s->margin=(uint16_t)(extra>SSL_MAX_EXTRA?SSL_MAX_EXTRA:extra);
+                    }else{
+                        if(late>SSL_EXTRA)late=SSL_EXTRA;
+                        if(late>s->margin)s->margin=(uint16_t)late;
+                    }
+                    s->missed=s->expired;
                     p.resumed=true;
+                }else{
+                    s->margin=0;s->missed=false;
                 }
-                s->drained=0;
+                s->expired=false;s->drained=0;
             }
             if(s->handoff){
                 s->handoff=false;
                 if(last&&!burst&&ssl_guard(a,s,cfg,frames,step))p.guard_started=true;
-                if(!last)s->margin/=2;
+                if(!last){s->margin/=2;s->missed=false;}
             }
             unsigned lag=0;
             if(!j&&s->cursor+32u*step<=end){
@@ -583,6 +604,7 @@ static unsigned stream_locked(XrApuMmio *a,const PeriodMix *slot){
             s->cursor-=end;s->seg++;s->high=0;
             if(notify){
                 p.notify[bank]=notify;s->bank^=1;s->seg=0;
+                s->expired=last&&s->guarded;
                 s->guarded=false;s->handoff=!last;
                 s->budget=s->cooldown=0;
                 if(last)s->drained=a->clock.vp_frames+1;

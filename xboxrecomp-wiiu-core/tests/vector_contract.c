@@ -1,4 +1,5 @@
 #include "recomp_types.h"
+#include "xr_mmx_pack.h"
 #include <whb/proc.h>
 #include <whb/sdcard.h>
 static FILE *report;static unsigned checks,fail;
@@ -79,8 +80,34 @@ static void test(XrMemory *m,const char *root){
     CHECK(MEM32(0x2000)==2000);CHECK(g_mm0.q==0x12345678);CHECK(xr_recomp_detach(&c));
 done:xr_thread_guest_destroy(&worker);xr_thread_guest_destroy(&t);xr_nt_destroy(nt);xr_pages_destroy(pages);
 }
+static __attribute__((noinline)) void test_mmx_pair(void){
+    /* Compare against the individual guest operations, including
+     * half ties, integer-indefinite, saturation and nonzero fillers. */
+    static const float inputs[]={-INFINITY,NAN,-0x1p31f,-1.5f,0,0.5f,1.5f,2.5f,
+        254.5f,255.5f,32767.5f,32768.f,0x1.fep22f,0x1.fffffep30f,0x1p31f,INFINITY};
+    static const unsigned shifts[]={0,1,15,23,31,32,255};
+    RecompMmx fill=MMX_ZERO();
+    for(unsigned k=0;k<2;k++){
+        if(k)fill.q=UINT64_C(0x7a59f37a89abcdef);
+        for(unsigned j=0;j<sizeof shifts/sizeof *shifts;j++){
+            bool equal=true;
+            for(unsigned i=0;i<sizeof inputs/sizeof *inputs;i++){
+                volatile float low=inputs[i],high=inputs[sizeof inputs/sizeof *inputs-i-1];
+                RecompMmx slow=MMX_FROM_PS(low,high,0);
+                slow=MMX_PSRAD(slow,shifts[j]);
+                slow=MMX_PACKSSDW(slow,fill);
+                slow=MMX_PACKUSWB(slow,fill);
+                slow=MMX_PUNPCKLBW(slow,fill);
+                slow=MMX_PUNPCKLWD(slow,fill);
+                equal&=slow.q==xr_mmx_expand_u8(low,high,shifts[j],fill).q;
+            }
+            CHECK(equal);
+        }
+    }
+}
 int main(void){WHBProcInit();if(!WHBMountSdCard()){WHBProcShutdown();return 2;}
     const char *root=WHBGetSdCardMountPath();char path[512];snprintf(path,sizeof path,"%s/xr-vector-contract.txt",root);
     report=fopen(path,"w");XrMemory mem={0};CHECK(xr_memory_init(&mem));if(mem.ram){test(&mem,root);xr_memory_shutdown(&mem);}
+    test_mmx_pair();
     if(report){fprintf(report,"checks=%u\nfail=%u\n",checks,fail);fclose(report);}WHBUnmountSdCard();WHBProcShutdown();return fail?1:0;
 }

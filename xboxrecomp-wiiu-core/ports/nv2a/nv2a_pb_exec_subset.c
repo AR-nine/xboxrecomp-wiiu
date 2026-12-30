@@ -308,9 +308,9 @@ static bool surface_context_supported(const Subchannel *s){
 static bool texture_address_supported(unsigned mode){return mode>=1&&mode<=4;}
 static bool render_state_supported(const Subchannel *s){
     unsigned four=nv2a_wiiu_four_variant(&v);
-    /* A point sprite may use T3 while T0 is disabled. Validate its
+    /* A point sprite can use T3 with or without an active T0. Validate its
      * independent descriptor here and let the HAL select the UV source. */
-    bool point3=g.prim==NV_PRIM_POINTS&&v.shader_set&&v.shader_prog==0x8000;
+    bool point3=g.prim==NV_PRIM_POINTS&&v.shader_set&&(v.shader_prog&~1u)==0x8000;
     if(point3){
         const uint32_t *r=s->value+(NV_TEX_FIRST+0xc0)/4;
         Texture t;

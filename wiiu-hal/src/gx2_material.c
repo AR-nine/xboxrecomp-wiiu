@@ -90,16 +90,16 @@ bool hal_gx2_offscreen_texture(HalGX2Offscreen *target,HalGX2Texture *view,bool 
 }
 /* Cache descriptors, not stack addresses. Borrowed views and samplers
  * may be rewritten in place. Context restores invalidate every slot. */
-static struct {bool valid;GX2Texture image;GX2Sampler sampler;} last_bound_tex[8];
+static struct {bool valid;GX2Texture image;GX2Sampler sampler;} last_bound_tex[HAL_GX2_FACE_FIRST+HAL_GX2_FACE_COUNT];
 void hal_gx2_reset_texture_bindings(void){
-    for(unsigned i=0;i<8;i++)last_bound_tex[i].valid=false;
+    for(unsigned i=0;i<HAL_GX2_FACE_FIRST+HAL_GX2_FACE_COUNT;i++)last_bound_tex[i].valid=false;
 }
 /* Six 2D resources implement one cube. A write to an existing MEM2
  * address leaves the descriptor byte-identical. In that case force the
  * entire group to bind again before the next draw, including samplers. */
 bool hal_gx2_prepare_cube(const HalGX2Texture faces[6],bool rewritten){
     for(unsigned i=0;i<6&&!rewritten;i++){
-        unsigned slot=i+1;
+        unsigned slot=HAL_GX2_FACE_FIRST+i;
         rewritten=!last_bound_tex[slot].valid||
             memcmp(&last_bound_tex[slot].image,&faces[i].texture,sizeof(GX2Texture))||
             memcmp(&last_bound_tex[slot].sampler,&faces[i].sampler,sizeof(GX2Sampler));
@@ -110,13 +110,13 @@ bool hal_gx2_prepare_cube(const HalGX2Texture faces[6],bool rewritten){
          * via hal_gx2_offscreen_sample in this draw's ordered stream. */
         const GX2Surface *s=&faces[i].texture.surface;
         if(!faces[i].borrowed)GX2Invalidate(GX2_INVALIDATE_MODE_TEXTURE,s->image,s->imageSize);
-        last_bound_tex[i+1].valid=false;
+        last_bound_tex[HAL_GX2_FACE_FIRST+i].valid=false;
     }
     return true;
 }
 void hal_gx2_texture_bind(const HalGX2Texture *t,unsigned unit){
     if(!hal_gx2_owner()||!t||!t->valid)return;
-    if(unit>=8){GX2SetPixelTexture(&t->texture,unit);GX2SetPixelSampler(&t->sampler,unit);return;}
+    if(unit>=HAL_GX2_FACE_FIRST+HAL_GX2_FACE_COUNT){GX2SetPixelTexture(&t->texture,unit);GX2SetPixelSampler(&t->sampler,unit);return;}
     if(!last_bound_tex[unit].valid||memcmp(&last_bound_tex[unit].image,&t->texture,sizeof t->texture)){
         GX2SetPixelTexture(&t->texture,unit);
         last_bound_tex[unit].image=t->texture;
