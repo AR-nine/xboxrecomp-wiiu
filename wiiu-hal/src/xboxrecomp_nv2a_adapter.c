@@ -1093,6 +1093,7 @@ bool hal_xr_nv2a_register(const HalXrNvConfig *cfg){
     memset(&a,0,sizeof a);OSInitMutex(&a.lock);
     for(unsigned i=0;i<256;i++)factor_channel[i]=(float)i/255.f;
     a.cfg=*cfg;
+    hal_gx2_matrix_swap_shader(NULL);
     for(unsigned i=0;i<NV2A_GSH_COUNT;i++)a.four_loaded[i]=hal_xr_four_shader_load(&a.four_shader[i],i+1);
     init_matrix_groups();
     /* Sample after the mandatory guest and WHB allocations. Keep this
@@ -1648,7 +1649,8 @@ static bool probe_solid(const HalGX2Probe *p,uint32_t rgb){
 }
 static void probe_quad(void){
     HalGX2Offscreen target={0};
-    HalGX2Probe clear={0},bright={0},quad={0},plain={0};
+    HalGX2Probe clear={0},bright={0},quad={0},plain={0},alt[2]={{0}};
+    bool tried=false,selected=false;
     bool cleared=false,drawn=false,readable=false,plain_ok=false,bright_ok=false;
     if(hal_gx2_offscreen_create(&target,64,64,GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8)&&
        hal_gx2_offscreen_bind(&target)){
@@ -1667,6 +1669,25 @@ static void probe_quad(void){
             if(white&&hal_gx2_healthy()){
                 hal_gx2_clear_active(true,true,black,1.f);
                 plain_ok=draw_quad(white,64,64,identity,false,false)&&hal_gx2_probe(&plain);
+                /* Try changing only MatrixBlock byte order when both paths
+                 * produced verified black. Never calibrate on stale copies. */
+                if(bright_ok&&cleared&&readable&&plain_ok&&hal_gx2_healthy()&&
+                   bright.samples==clear.samples&&quad.samples==clear.samples&&
+                   plain.samples==clear.samples&&probe_solid(&clear,0)&&
+                   probe_solid(&quad,0)&&probe_solid(&plain,0)&&
+                   a.cfg.shader->vertexShader->mode==GX2_SHADER_MODE_UNIFORM_BLOCK){
+                    tried=true;
+                    hal_gx2_matrix_swap_shader(a.cfg.shader->vertexShader);
+                    for(unsigned i=0;i<2;i++){
+                        HalGX2Probe reset={0};
+                        hal_gx2_clear_active(true,true,black,1.f);
+                        if(!hal_gx2_probe(&reset)||reset.samples!=clear.samples||!probe_solid(&reset,0)||
+                           !draw_quad(white,64,64,identity,false,i==0)||!hal_gx2_probe(&alt[i])||
+                           alt[i].samples!=clear.samples||!probe_solid(&alt[i],0xffffffu))break;
+                        selected=i==1;
+                    }
+                    if(!selected)hal_gx2_matrix_swap_shader(NULL);
+                }
             }
         }
         hal_gx2_offscreen_restore();
@@ -1677,6 +1698,8 @@ static void probe_quad(void){
     bool valid=control&&drawn&&readable&&quad.samples==clear.samples&&quad.changed==quad.samples;
     bool linear=control&&plain_ok&&plain.samples==clear.samples&&plain.changed==plain.samples;
     if(xr_telemetry_note){
+        xr_telemetry_note("telemetry=gx2_quad_variant linear_lit=%u tried=%u indexed_lit=%u linear_alt_lit=%u matrix_swap=%u",
+            plain.nonblack,(unsigned)tried,alt[0].nonblack,alt[1].nonblack,(unsigned)selected);
         xr_telemetry_note("telemetry=gx2_quad_control clear_white=%u clear_black=%u linear_valid=%u linear_white=%u",
             (unsigned)bright_ok,(unsigned)black_ok,(unsigned)linear,(unsigned)(linear&&probe_solid(&plain,0xffffffu)));
         xr_telemetry_note(

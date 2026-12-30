@@ -198,9 +198,15 @@ bool hal_nv2a_draw_stream(const HalNvMesh *m,const WHBGfxShaderGroup *shader,
     }else if(s->lighting){
         if(!lighting_block(shader->vertexShader,mvp,s->lighting))return false;
     }else if(!kelvin&&!clip&&!hal_gx2_mvp_bind(shader->vertexShader,"uModelViewProj",mvp))return false;
-    GX2SetCullOnlyControl(s->front_face,s->cull_front,s->cull_back);
-    GX2SetDepthOnlyControl(s->depth_test,s->depth_write,s->depth_compare);
-    GX2SetAlphaTest(s->alpha_test,s->alpha_compare,s->alpha_ref);
+    /* Re-establish triangle rasterization after utility clears and copies.
+     * Keep the full clip volume used by the scene vertex program. */
+    GX2SetRasterizerClipControlEx(TRUE,TRUE,FALSE);
+    GX2SetPolygonControl(s->front_face,s->cull_front,s->cull_back,FALSE,
+        GX2_POLYGON_MODE_TRIANGLE,GX2_POLYGON_MODE_TRIANGLE,FALSE,FALSE,FALSE);
+    GX2SetDepthOnlyControl(s->depth_test,s->depth_write,
+        s->depth_test?s->depth_compare:GX2_COMPARE_FUNC_ALWAYS);
+    GX2SetAlphaTest(s->alpha_test,s->alpha_test?s->alpha_compare:GX2_COMPARE_FUNC_ALWAYS,
+        s->alpha_test?s->alpha_ref:0.f);
     if(s->guest_blend)guest_blend(s);else hal_gx2_blend(s->blend);
     float point_w=s->point_size>0?s->point_size:1.f,point_h=point_w;
     if(s->guest_clip){

@@ -469,6 +469,19 @@ directory, SD write access and free space first.
   `valid` are 1. Both controls must match and each read must return a
   full sample grid. Otherwise a failed copy could resemble a black draw.
   No diagnostic pixels reach scanout.
+* The Aroma trace with 576 black samples on geometry frames 8, 32,
+  64 and 128 passed both clear controls and retired the first draw.
+  A retired fence confirms command completion only. Draws now set
+  rasterizer, clip and polygon state explicitly after utility passes.
+  If both draw paths return solid black on a verified target, the
+  diagnostic retries with reversed 32-bit words in the base shader's
+  MatrixBlock. Each retry starts with a verified black clear.
+  `gx2_quad_variant matrix_swap=1` means both draws then produced solid
+  white and the adapter kept that byte order for this shader. A failed
+  retry or unreadable target leaves native order intact. The original
+  `gx2_quad_probe` values describe the baseline. Check the later
+  `gx2_probe_result` samples and the TV for actual game output.
+  Lighting blocks and pixel constants are unchanged.
 * The first diagnostic draw fences the state setup once before issuing
   the draw. A timeout in `phase=geometry_state` precedes the draw command.
   If `gx2_state_retired frame=3` appears followed by a timeout in

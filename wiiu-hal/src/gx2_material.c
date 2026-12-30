@@ -175,6 +175,8 @@ void hal_mvp_camera(float m[16],SceneCamera c,float aspect){
         m[i*4+3]=forward[i];
     }
 }
+static const GX2VertexShader *swap_matrix;
+void hal_gx2_matrix_swap_shader(const GX2VertexShader *shader){swap_matrix=shader;}
 bool hal_gx2_mvp_bind(const GX2VertexShader *s,const char *name,const float m[16]){
     if(!hal_gx2_owner()||!s||!name||!m)return false;
     if(s->mode==GX2_SHADER_MODE_UNIFORM_BLOCK){
@@ -187,7 +189,13 @@ bool hal_gx2_mvp_bind(const GX2VertexShader *s,const char *name,const float m[16
             const GX2UniformBlock *b=&s->uniformBlocks[i];
             if(!b->name||strcmp(b->name,"MatrixBlock")||b->size!=64)continue;
             if(next==2048){if(!hal_gx2_sync())return false;next=0;}
-            float *dst=slots[next++];memcpy(dst,m,64);
+            float *dst=slots[next++];
+            if(s==swap_matrix){
+                for(unsigned j=0;j<16;j++){
+                    uint32_t bits;memcpy(&bits,m+j,4);
+                    bits=__builtin_bswap32(bits);memcpy(dst+j,&bits,4);
+                }
+            }else memcpy(dst,m,64);
             DCFlushRange(dst,64);GX2Invalidate(GX2_INVALIDATE_MODE_UNIFORM_BLOCK,dst,64);
             GX2SetVertexUniformBlock(b->offset,b->size,dst);return true;
         }
