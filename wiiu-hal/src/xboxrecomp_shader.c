@@ -32,6 +32,7 @@
 #include <string.h>
 #include <gx2/event.h>
 #include <gx2/mem.h>
+#include <gx2/utils.h>
 #include <coreinit/cache.h>
 #include <coreinit/memdefaultheap.h>
 #include <gfd.h>
@@ -105,6 +106,36 @@ static void release_group(WHBGfxShaderGroup *s){
     memset(s,0,sizeof *s);
 }
 
+/* Specialize the bundled scene pair only. Inputs r1/r2/r3 are already
+ * clip XYZW, UV and RGBA. Keep the scene PS parameter slots and pass W
+ * unchanged. Standalone matrix and lighting groups retain their ALU. */
+static bool direct_scene(WHBGfxShaderGroup *s){
+    GX2VertexShader *vs=s->vertexShader;
+    GX2PixelShader *ps=s->pixelShader;
+    static const uint32_t cf[]={
+        0,0x89800000,                 /* CALL_FS */
+        0xc001c001,0x93800688,        /* PARAM1 = r3.xyzw */
+        0xc0014000,0x94000fc8,        /* PARAM0 = r2.xy__ */
+        0xc000a03c,0x94200688         /* POS0 = r1.xyzw, DONE + EOP */
+    };
+    if(vs->size!=192||ps->size!=80||vs->attribVarCount!=3||
+       vs->uniformBlockCount!=1||ps->uniformBlockCount)return false;
+    GX2RBuffer *b=&vs->gx2rBuffer;
+    uint32_t *code=GX2RLockBufferEx(b,GX2R_RESOURCE_BIND_NONE);
+    if(!code)return false;
+    memset(code,0,b->elemSize);
+    for(unsigned i=0;i<sizeof cf/sizeof *cf;i++)code[i]=__builtin_bswap32(cf[i]);
+    DCFlushRange(code,b->elemSize);
+    GX2RUnlockBufferEx(b,GX2R_RESOURCE_DISABLE_CPU_INVALIDATE|GX2R_RESOURCE_DISABLE_GPU_INVALIDATE);
+    GX2Invalidate(GX2_INVALIDATE_MODE_SHADER,b->buffer,b->elemSize);
+    vs->size=sizeof cf;
+    vs->uniformBlockCount=vs->uniformVarCount=0;
+    vs->uniformBlocks=NULL;vs->uniformVars=NULL;
+    vs->mode=ps->mode=GX2_SHADER_MODE_UNIFORM_REGISTER;
+    hal_gx2_stage("shader.scene_direct_xyzw");
+    return true;
+}
+
 static bool load_programs(WHBGfxShaderGroup *s,const uint8_t *data){
     bool legacy_vs,legacy_ps;
     s->vertexShader=load_stage(data,true,&legacy_vs);
@@ -112,12 +143,17 @@ static bool load_programs(WHBGfxShaderGroup *s,const uint8_t *data){
     s->pixelShader=load_stage(data,false,&legacy_ps);
     if(!s->pixelShader){release_group(s);return false;}
     /* The legacy pair can stall Latte even after CF normalization. Replace
-     * both stages before creating the fetch layout. The normal matrix
-     * binding supplies identity for vertices already in clip space. */
+     * both stages before creating the fetch layout. */
     if(data==bridge_gsh&&legacy_vs&&legacy_ps){
         release_group(s);
         hal_gx2_stage("shader.clip_replaced_by_scene");
-        return load_programs(s,scene_matrix_data);
+        if(!load_programs(s,scene_matrix_data))return false;
+        if(direct_scene(s))return true;
+        release_group(s);return false;
+    }
+    if(data==bridge_gsh&&sizeof bridge_gsh==sizeof scene_matrix_data&&
+       !memcmp(data,scene_matrix_data,sizeof scene_matrix_data)&&!direct_scene(s)){
+        release_group(s);return false;
     }
     if(legacy_vs)hal_gx2_stage("shader.clip_exports_normalized");
     if(legacy_ps)hal_gx2_stage("shader.clip_pixel_normalized");
@@ -136,6 +172,13 @@ static bool init_fetch(WHBGfxShaderGroup *s){
     hal_gx2_alloc_note("shader_fetch",code,capacity);
     if(!aligned_program(code))return false;
     memset(code,0,capacity);
+    /* The adapter stores native Espresso float words for all streams. */
+    for(unsigned i=0;i<s->numAttributes;i++){
+        GX2AttribStream *v=&s->attributes[i];
+        v->endianSwap=GX2_ENDIAN_SWAP_8_IN_32;
+        v->mask=v->format==GX2_ATTRIB_FORMAT_FLOAT_32_32?
+            GX2_COMP_MAP(0,1,4,5):GX2_COMP_MAP(0,1,2,3);
+    }
     GX2InitFetchShaderEx(&s->fetchShader,code,s->numAttributes,s->attributes,type,mode);
     if(s->fetchShader.program!=code||s->fetchShader.size!=bytes)return false;
     DCFlushRange(code,capacity);
@@ -146,7 +189,11 @@ static bool load_basic(WHBGfxShaderGroup *s,const uint8_t *data){
     if(!hal_gx2_owner()||!s)return false;
     memset(s,0,sizeof *s);
     if(!load_programs(s,data))return false;
-    bool clip=hal_gx2_clip_shader(s->vertexShader);
+    bool clip=false;
+    for(unsigned i=0;i<s->vertexShader->attribVarCount;i++){
+        const char *name=s->vertexShader->attribVars[i].name;
+        if(name&&!strcmp(name,"aTexCoord"))clip=true;
+    }
     if(s->vertexShader->mode!=s->pixelShader->mode||
        !WHBGfxInitShaderAttribute(s,"aPosition",0,offsetof(HalNvVertex,pos),GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32)||
        !WHBGfxInitShaderAttribute(s,clip?"aTexCoord":"aUV",0,offsetof(HalNvVertex,uv),GX2_ATTRIB_FORMAT_FLOAT_32_32)||

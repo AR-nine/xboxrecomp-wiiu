@@ -1629,6 +1629,37 @@ static HalGX2Texture *white_texture(void){
     }
     return &a.white;
 }
+/* Compare a hardware clear and an indexed white quad on a private
+ * target. Neither the diagnostic pixels nor its depth reach scanout. */
+static void probe_quad(void){
+    HalGX2Offscreen target={0};
+    HalGX2Probe clear={0},quad={0};
+    bool cleared=false,drawn=false,readable=false;
+    if(hal_gx2_offscreen_create(&target,64,64,GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8)&&
+       hal_gx2_offscreen_bind(&target)){
+        const float black[]={0,0,0,1};
+        float identity[16];hal_mvp_identity(identity);
+        hal_gx2_clear_active(true,true,black,1.f);
+        cleared=hal_gx2_probe(&clear);
+        if(hal_gx2_healthy()){
+            HalGX2Texture *white=white_texture();
+            drawn=white&&blit_color(white,64,64,identity,false);
+            if(drawn)readable=hal_gx2_probe(&quad);
+        }
+        hal_gx2_offscreen_restore();
+    }
+    hal_gx2_offscreen_destroy(&target);
+    /* Some backends return stale memory even for a black clear. Reject
+     * incomplete transfers and require the exact white RGB sample hash. */
+    bool valid=cleared&&clear.samples&&clear.changed==clear.samples&&!clear.nonblack&&
+        drawn&&readable&&quad.samples==clear.samples&&quad.changed==quad.samples;
+    uint32_t white_hash=2166136261u;
+    for(unsigned i=0;i<quad.samples;i++)white_hash=(white_hash^0xffffffu)*16777619u;
+    if(xr_telemetry_note)xr_telemetry_note(
+        "telemetry=gx2_quad_probe clear_read=%u clear_rgb=%u drawn=%u quad_read=%u lit=%u samples=%u valid=%u white=%u",
+        (unsigned)cleared,clear.nonblack,(unsigned)drawn,(unsigned)readable,quad.nonblack,quad.samples,
+        (unsigned)valid,(unsigned)(valid&&quad.hash==white_hash));
+}
 static void render(HalView view,void *ctx){
     Present *p=ctx;
     if(view!=HAL_VIEW_PRIMARY){if(p->extra)p->extra(view,p->context);return;}
@@ -1935,6 +1966,7 @@ static void render(HalView view,void *ctx){
             a.stats.probe=result;
             OSUnlockMutex(&a.lock);
             if(readable&&result.nonuniform)a.probe_draw_frames=128;
+            if(n==8&&hal_gx2_healthy())probe_quad();
             if(xr_telemetry_note)xr_telemetry_note(
                 "telemetry=gx2_probe_result draw_frame=%u readable=%u samples=%u nonblack=%u nonuniform=%u",
                 n,(unsigned)readable,result.samples,result.nonblack,result.nonuniform);

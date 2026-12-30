@@ -31,9 +31,10 @@ void xr_boot_event(const char *tag,const void *p,size_t bytes){
     if(!strncmp(tag,"GX2SwapScanBuffers.",19))swap_events++;
 }
 static char probes[10][144];
-static unsigned probe_count,draw_starts,draw_completions,present_results;
+static unsigned probe_count,draw_starts,draw_completions,present_results,quad_probes;
 void xr_telemetry_note(const char *fmt,...){
     if(!strcmp(fmt,"telemetry=gx2_state_retired frame=%u"))state_fences++;
+    if(!strncmp(fmt,"telemetry=gx2_quad_probe ",25))quad_probes++;
     if(!strncmp(fmt,"telemetry=gx2_prepare ",22))preparations++;
     if(!strncmp(fmt,"telemetry=gx2_present_result ",29))present_results++;
     if(!strncmp(fmt,"telemetry=gx2_first_draw ",25))draw_starts++;
@@ -109,8 +110,13 @@ int main(void){
 #define CHECK(x) do{checks++;if(!(x)){fail++;if(flen<sizeof failures-1)flen+=snprintf(failures+flen,sizeof failures-flen,"%u:%s\n",__LINE__,#x);}}while(0)
     CHECK(loaded);
     CHECK(loaded&&group_ok(&shader));
-    CHECK(loaded&&shader.vertexShader->size==192&&shader.pixelShader->size==80&&
-          shader.vertexShader->uniformBlockCount==1&&shader.numAttributes==3);
+    CHECK(loaded&&shader.vertexShader->size==32&&shader.pixelShader->size==80&&
+          hal_gx2_clip_shader(shader.vertexShader)&&shader.numAttributes==3);
+    if(loaded){
+        const uint32_t *cf=shader.vertexShader->program;
+        CHECK(__builtin_bswap32(cf[6])==0xc000a03c&&__builtin_bswap32(cf[7])==0x94200688);
+        for(unsigned i=0;i<3;i++)CHECK(shader.attributes[i].endianSwap==GX2_ENDIAN_SWAP_8_IN_32);
+    }
     CHECK(!hal_gx2_program_capacity(0)&&!hal_gx2_program_capacity(UINT32_MAX));
     CHECK(hal_gx2_program_capacity(32)==256&&hal_gx2_program_capacity(64)==256);
     CHECK(hal_gx2_program_capacity(256)==256&&hal_gx2_program_capacity(400)==512);
@@ -867,6 +873,7 @@ int main(void){
             stress_frames++;
         }
         stress_ms=OSTicksToMilliseconds(OSGetSystemTime()-start);
+        CHECK(quad_probes==1);
         CHECK(stress_ms>=6000);CHECK(stress_frames>=100);CHECK(hal_gx2_frames()-start_frames==stress_frames);
         s=hal_xr_nv2a_stats();CHECK(!s.rejected&&!s.render_errors&&!s.dropped);
         /* A CPU byte write into a GPU-produced surface is a mixed hazard:

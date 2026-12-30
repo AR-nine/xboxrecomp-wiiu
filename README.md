@@ -447,7 +447,7 @@ directory, SD write access and free space first.
   records for actual geometry. The extra per-draw waits and SD
   checkpoints stop after those three draws. Compare the executable lengths
   (`vs`, `ps`, `fetch`) with their `*_alloc` storage sizes and `*_addr`
-  addresses. The scene VS, PS and fetch program use 192, 80 and 64
+  addresses. The direct VS, PS and fetch program use 32, 80 and 64
   bytes respectively. Each occupies a zero-padded 256-byte allocation.
   The loader flushes and invalidates the full ranges before binding.
   Draws require 64-byte vertex and 32-byte index bases and the alignment
@@ -455,8 +455,18 @@ directory, SD write access and free space first.
 * A console log showed that the legacy 32/400 pair still stalled at
   frame 3 after alignment and export fixes. `shader.clip_replaced_by_scene`
   means both legacy signatures matched and the loader selected the
-  compiled scene pair before building the fetch layout. Clip coordinates
-  use the identity matrix. Custom shader pairs retain their own layout.
+  scene pair before building the fetch layout. The subsequent marker
+  `shader.scene_direct_xyzw` identifies a direct clip-space vertex
+  program with no matrix block. It exports the vertex position including
+  W and keeps the scene pixel shader's UV and color slots. Float fetch
+  uses explicit 8-in-32 byte swapping for native Espresso data. Separate
+  matrix, lighting and combiner groups retain their original programs.
+* On geometry frame 8, `gx2_quad_probe` checks a private 64 × 64 target.
+  The test clears it to black and draws an indexed white quad. It restores
+  the display target before scanout. `valid=0` means the control or copy
+  failed, so the result is inconclusive. With `valid=1`, `white=1` means
+  the sampled RGB hash matched a solid white image. Compare that result
+  with `gx2_probe_result` for actual guest content.
 * The first diagnostic draw fences the state setup once before issuing
   the draw. A timeout in `phase=geometry_state` precedes the draw command.
   If `gx2_state_retired frame=3` appears followed by a timeout in
@@ -530,16 +540,17 @@ not validate physical SD persistence or Espresso cache behavior.
 
 ## Verification
 
-A physical Wii U log confirmed the replacement shader retired all three
-draws on frame 3 and presented that frame. The first readback returned
-576 black samples. At the last heartbeat (3.260 s) five more frames were
-queued. No later result was recorded. The revised sampling schedule
-and per-frame checkpoints still require hardware verification.
+A physical Wii U with the 192/80 shader pair completed all 12 startup
+checkpoints through submission 128. Each of the four TV readbacks
+returned 576 black samples. The log ended after geometry frame 128
+without a reported fence timeout.
 
-The updated Cemu 2.6 run passed 9,518 checks in 11 suites. The WUHB
-presented 228 frames in 20.311 seconds with all 12 checkpoint pairs,
-zero dropped frames and zero render errors. All four emulator readbacks
-reported `readable=0`, so the test verifies submission only.
+With direct XYZW export, Cemu 2.6 passed 9,523 checks in 11 suites.
+The WUHB presented 229 frames in 20.278 seconds and reached
+`cri_rw30.xmv` with 119,612 accepted NV2A methods, zero rejections,
+zero dropped frames and zero render errors. The emulator returned
+nonblack samples even for the black control clear (`valid=0`). Pixel
+visibility on the physical console remains unverified.
 
 ### Earlier shader replacement tests
 
