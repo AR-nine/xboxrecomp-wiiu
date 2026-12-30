@@ -17,6 +17,30 @@
 #include <stdlib.h>
 #include <string.h>
 static struct nv2a_pb_gpu g;
+/* Immediate vertices snapshot all 16 float4 registers. Small batches use
+ * the ABI inline payload. Grow only this stream, leaving INLINE_ARRAY
+ * and the layout shared with other backends unchanged. */
+enum { IMM_WORDS=16*4, IMM_MAX=65536 };
+static bool immediate;
+static uint32_t *imm_storage;
+static unsigned imm_capacity,imm_high_water;
+static uint32_t *vertex_words(void){
+    return immediate&&imm_storage?imm_storage:g.inline_buf;
+}
+static bool reserve_immediate(void){
+    if(g.idx_count||(!immediate&&g.inline_count)||g.inline_count>=IMM_MAX*IMM_WORDS)return false;
+    unsigned capacity=imm_storage?imm_capacity:NV_MAX_INLINE;
+    if(g.inline_count+IMM_WORDS>capacity){
+        const unsigned next=capacity>IMM_MAX*IMM_WORDS/2?IMM_MAX*IMM_WORDS:capacity*2;
+        const bool spill=!imm_storage;
+        uint32_t *p=realloc(imm_storage,(size_t)next*sizeof *p);
+        if(!p)return false;
+        if(spill)memcpy(p,g.inline_buf,g.inline_count*sizeof *p);
+        imm_storage=p;imm_capacity=next;
+    }
+    immediate=true;
+    return true;
+}
 static uint16_t quad_indices[NV_MAX_INDICES];
 static uint32_t *program_vertices,*flat_vertices;
 static size_t program_capacity,flat_capacity;
@@ -518,7 +542,7 @@ static inline bool stream_float(const uint8_t *p,float *out){
     return true;
 }
 static float unorm8[256];
-static bool program_input(const VertexAttr *a,unsigned idx,bool inl,const uint8_t *base,float o[4]){
+static bool program_input(const VertexAttr *a,unsigned idx,const uint32_t *inl,const uint8_t *base,float o[4]){
     if(base&&!inl){
         const uint8_t *src=base+(idx-stream_first)*a->stride;
         if(a->type==2){
@@ -547,7 +571,7 @@ static bool program_input(const VertexAttr *a,unsigned idx,bool inl,const uint8_
     uint32_t w[4]={0};
     o[0]=o[1]=o[2]=0;o[3]=1;
     if(!n||off>UINT32_MAX)return false;
-    if(inl){if(off+n>4ull*g.inline_count||(off&3))return false;memcpy(w,g.inline_buf+off/4,(n+3)&~3u);}
+    if(inl){if(off+n>4ull*g.inline_count||(off&3))return false;memcpy(w,inl+off/4,(n+3)&~3u);}
     else{
         const uint8_t *src=base?base+(idx-stream_first)*a->stride:stream_element(a,idx,n);
         if(!src)return false;
@@ -608,7 +632,7 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
         Nv2aVshOut out;
         for(unsigned slot=0;slot<count;slot++){
             unsigned k=enabled[slot];
-            if(!program_input(&d->attr[k],index,d->inline_data,streams[k],input[k])){
+            if(!program_input(&d->attr[k],index,d->inline_data?d->inline_buf:NULL,streams[k],input[k])){
                 xr_telemetry_note("telemetry=nv2a_vsh_failure reason=input vertex=%u attr=%u",i,k);
                 return false;
             }
@@ -782,7 +806,7 @@ static bool emit(const Subchannel *s){
         for(unsigned i=0;i<16;i++)if(attrs[i].size)attrs[i].stride=stride;
     }
     if(!inl&&!prepare_streams(g.attr))return false;
-    unsigned source_vertices=0;uint32_t *batch_buf=g.inline_buf;
+    unsigned source_vertices=0;uint32_t *batch_buf=vertex_words();
     if(inl){if((g.inline_count*4)%stride)return false;source_vertices=g.inline_count*4/stride;
         if(!source_vertices||source_vertices>65536)return false;
         if(g.idx_count){for(unsigned i=0;i<g.idx_count;i++)if(g.idx[i]>=source_vertices)return false;}
@@ -879,7 +903,6 @@ static bool inline_attr(uint32_t m,uint32_t p){
 /* Commit current attributes only on the last component of position.
  * Use the existing bounded inline storage and restore array descriptors
  * after END so following indexed draws keep their original layout. */
-static bool immediate;
 static bool immediate_attr(uint32_t m,uint32_t p){
     if(m<0x1880){
         bool three=m<=0x1508;
@@ -887,10 +910,14 @@ static bool immediate_attr(uint32_t m,uint32_t p){
         if(three)v.inl[0][3]=1;
     }else if(!inline_attr(m,p))return false;
     if(m!=0x1508&&m!=0x1524&&m!=0x1884&&m!=0x1900&&m!=0x1940&&m!=0x1984&&m!=0x1a0c)return true;
-    if(g.idx_count||(!immediate&&g.inline_count)||g.inline_count>NV_MAX_INLINE-64)return false;
-    immediate=true;
-    for(unsigned i=0;i<16;i++)for(unsigned k=0;k<4;k++)
-        g.inline_buf[g.inline_count++]=as_word(v.inl[i][k]);
+    if(!reserve_immediate()){
+        xr_telemetry_note("telemetry=nv2a_immediate_rejected prim=%u indices=%u words=%u immediate=%u",
+                          g.prim,g.idx_count,g.inline_count,(unsigned)immediate);
+        return false;
+    }
+    _Static_assert(sizeof v.inl==IMM_WORDS*sizeof(uint32_t),"Kelvin immediate layout");
+    memcpy(vertex_words()+g.inline_count,v.inl,sizeof v.inl);
+    g.inline_count+=IMM_WORDS;
     return true;
 }
 static bool finish_primitive(const Subchannel *s){
@@ -903,7 +930,15 @@ static bool finish_primitive(const Subchannel *s){
         for(unsigned i=0;i<16;i++)g.attr[i]=(VertexAttr){i*16,2,4,256};
     }
     bool ok=render_state_supported(s)&&emit(s);
-    if(immediate)memcpy(g.attr,saved,sizeof saved);
+    if(immediate){
+        memcpy(g.attr,saved,sizeof saved);
+        unsigned vertices=g.inline_count/IMM_WORDS;
+        if(ok&&vertices>imm_high_water){
+            imm_high_water=vertices;
+            xr_telemetry_note("telemetry=nv2a_immediate prim=%u vertices=%u capacity=%u",
+                              g.prim,vertices,imm_capacity/IMM_WORDS);
+        }
+    }
     return ok;
 }
 static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
@@ -1187,7 +1222,7 @@ static XrPbResult dma_execute(void *ctx,uint32_t lo,uint32_t hi,uint32_t get,uin
     if(r==XR_PB_LIMIT)xr_telemetry_note("telemetry=nv2a_walk_limit lo=%08x hi=%08x get=%08x put=%08x budget=%u relative=%u",lo,hi,get,put,(uint32_t)budget,relative);
     return r;
 }
-bool xr_pb_init(XrMemory *m,NV2AState *gpu){if(mem||!m||!m->ram||!gpu)return false;mem=m;device=gpu;for(unsigned k=0;k<256;k++)unorm8[k]=k/255.f;memset(depth_probes,0,sizeof depth_probes);memset(texture_seen,0,sizeof texture_seen);memset(blend_seen,0,sizeof blend_seen);line_smooth_noted=false;memset(&g,0,sizeof g);memset(&v,0,sizeof v);for(unsigned i=0;i<16;i++)v.inl[i][3]=1.f;memset(subs,0,sizeof subs);channel=xr_nv2a_channel(gpu);kelvin_bound=false;kelvin_instance=kelvin_sub=dma_bind_logs=0;memset(matrix,0,sizeof matrix);for(unsigned i=0;i<4;i++)matrix[i][i]=1;matrix_mask=inline_attr_mask=0;fault=texture_enabled=texture_offset_set=texture_format_supported=flip_armed=false;xr_nv2a_set_method_sink(gpu,method,NULL);xr_nv2a_set_dma_sink(gpu,dma_execute,NULL);return true;}
-void xr_pb_shutdown(void){if(device){xr_nv2a_set_dma_sink(device,NULL,NULL);xr_nv2a_set_method_sink(device,NULL,NULL);}stencil_reset();free(transform_vertices);transform_vertices=NULL;transform_capacity=0;free(program_vertices);free(flat_vertices);program_vertices=flat_vertices=NULL;program_capacity=flat_capacity=0;device=NULL;mem=NULL;backend=NULL;}
+bool xr_pb_init(XrMemory *m,NV2AState *gpu){if(mem||!m||!m->ram||!gpu)return false;mem=m;device=gpu;immediate=false;imm_high_water=NV_MAX_INLINE/IMM_WORDS;for(unsigned k=0;k<256;k++)unorm8[k]=k/255.f;memset(depth_probes,0,sizeof depth_probes);memset(texture_seen,0,sizeof texture_seen);memset(blend_seen,0,sizeof blend_seen);line_smooth_noted=false;memset(&g,0,sizeof g);memset(&v,0,sizeof v);for(unsigned i=0;i<16;i++)v.inl[i][3]=1.f;memset(subs,0,sizeof subs);channel=xr_nv2a_channel(gpu);kelvin_bound=false;kelvin_instance=kelvin_sub=dma_bind_logs=0;memset(matrix,0,sizeof matrix);for(unsigned i=0;i<4;i++)matrix[i][i]=1;matrix_mask=inline_attr_mask=0;fault=texture_enabled=texture_offset_set=texture_format_supported=flip_armed=false;xr_nv2a_set_method_sink(gpu,method,NULL);xr_nv2a_set_dma_sink(gpu,dma_execute,NULL);return true;}
+void xr_pb_shutdown(void){if(device){xr_nv2a_set_dma_sink(device,NULL,NULL);xr_nv2a_set_method_sink(device,NULL,NULL);}stencil_reset();free(imm_storage);imm_storage=NULL;imm_capacity=0;immediate=false;free(transform_vertices);transform_vertices=NULL;transform_capacity=0;free(program_vertices);free(flat_vertices);program_vertices=flat_vertices=NULL;program_capacity=flat_capacity=0;device=NULL;mem=NULL;backend=NULL;}
 bool xr_pb_faulted(void){return fault;}
 XrPbResult xr_pb_execute(uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words){uint32_t n=0;XrPbResult r=execute(lo,hi,get,put,budget,&n,false);if(words)*words=n;xr_telemetry_nv_walk(r,n);return r;}

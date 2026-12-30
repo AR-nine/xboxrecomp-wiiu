@@ -66,9 +66,17 @@ It builds two triangles per sprite with full image coordinates and the
 original center depth, reciprocal W and blend state. The T3 combiner
 can run with T0 off (0x8000) or an unused T0 enabled (0x8001).
 Distance attenuation and smooth point coverage are not emulated.
-The connected Cemu contract draws all four cases in a single flip,
+The connected Cemu contract draws five cases in a single flip,
 including 58 inline particles with T0 and T3 active. The first draw of
 each point type is logged as `gx2_points`.
+
+Each SET_VERTEX_DATA position commit snapshots all 16 float4 attributes.
+The first 1,024 vertices fit in the original inline storage. Larger batches
+grow geometrically to 65,536 vertices (16 MiB) and reuse the allocation
+until shutdown. The connected contract submits 65,536 XYZW positions
+across 256 DMA submissions of 256 vertices each, then draws an indexed T0
+point using the restored array state. The original INLINE_ARRAY payload
+limit is unchanged. `nv2a_immediate` logs new high-water marks above 1,024.
 
 ### Vertex and DMA submission
 
