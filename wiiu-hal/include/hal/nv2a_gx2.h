@@ -52,6 +52,7 @@ typedef struct {
     const float *lighting; /* 12 vec4 following the clip matrix */
     const float *combiner_factors; /* 19 vec4, native floats */
     bool guest_clip,fit_display;
+    bool probe_state; /* first diagnostic draw only */
     uint32_t clip_x,clip_y,clip_w,clip_h,source_w,source_h,color_keep;
 } HalNvDrawState;
 /* Canonical decoded packet: 10 little-endian IEEE float32 values per vertex

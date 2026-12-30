@@ -447,18 +447,21 @@ directory, SD write access and free space first.
   records for actual geometry. The extra per-draw waits and SD
   checkpoints stop after those three draws. Compare the executable lengths
   (`vs`, `ps`, `fetch`) with their `*_alloc` storage sizes and `*_addr`
-  addresses. The 32/400/64-byte set occupies 256/512/256 bytes. The
-  loader zeroes the tails and flushes and invalidates the full ranges
-  before binding. Each program starts on a 256-byte boundary. The draw
-  path checks 64-byte vertex and 32-byte index bases and the alignment
+  addresses. The scene VS, PS and fetch program use 192, 80 and 64
+  bytes respectively. Each occupies a zero-padded 256-byte allocation.
+  The loader flushes and invalidates the full ranges before binding.
+  Draws require 64-byte vertex and 32-byte index bases and the alignment
   GX2 reports for each texture surface (`tex_align`).
-* `shader.clip_exports_normalized` identifies an older 32-byte vertex
-  shader that marked both parameter exports as final. The loader fixes
-  only the matching program in memory before flushing it to GX2.
-  `shader.clip_pixel_normalized` indicates that the companion legacy
-  pixel shader now exports four components from PIX0. The WHB contexts
-  retain their original setup. Both views rebind color, depth, viewport
-  and scissor after the clear and context restore.
+* A console log showed that the legacy 32/400 pair still stalled at
+  frame 3 after alignment and export fixes. `shader.clip_replaced_by_scene`
+  means both legacy signatures matched and the loader selected the
+  compiled scene pair before building the fetch layout. Clip coordinates
+  use the identity matrix. Custom shader pairs retain their own layout.
+* The first diagnostic draw fences the state setup once before issuing
+  the draw. A timeout in `phase=geometry_state` precedes the draw command.
+  If `gx2_state_retired frame=3` appears followed by a timeout in
+  `phase=geometry`, the GPU processed the state submission but did not
+  retire the draw. Keep the complete SD log for diagnosis.
 * On a delayed fence, `gx2_fence_wait` records the phase and the submitted
   and retired timestamps before one extra wait for the same submission.
   `gx2_fence` reports the result. If `recovered=0`, the owner stops
@@ -518,22 +521,18 @@ not validate physical SD persistence or Espresso cache behavior.
 
 ## Verification
 
-Two independent Cemu 2.6 configurations passed the same 11 suites.
-The adapter fixture held 512 MiB during rendering in both runs. It
-checked the base shader and 30 additional groups, including all 26
-combiner variants. The checks cover program addresses, zero padding,
-fetch sizes, surface alignment and the first three geometry fences.
+Cemu 2.6 passed 9,517 checks in 11 suites with the external clip
+shader input. The repository's native scene input also passed the
+428-check adapter contract. Both fixtures reserved 512 MiB. They
+check the loaded shader pair, zero padding, surface alignment,
+30 additional shader groups and the single pre-draw state fence.
 
-| Base VS / PS lengths | Checks passed | Adapter frames | GX2 faults |
-| --- | ---: | ---: | ---: |
-| 192 / 80 bytes (repository default) | 9,516 / 9,516 | 438 | 0 |
-| 32 / 400 bytes (external clip shader) | 9,516 / 9,516 | 437 | 0 |
+The release WUHB reached the opening video with 166 presentations
+in 10.146 seconds. Frame 3 submitted 42 vertices and 42 indices with
+a 256 × 256 BC3 texture. Cemu retired the state setup and the first
+three draws. Hardware confirmation of the replacement is pending.
 
-The release WUHB reached the opening video with 168 presentations in
-10.218 seconds. Frame 3 submitted 42 vertices and 42 indices with a
-256 × 256 BC3 texture. The VS, PS and fetch program allocations were
-256, 512 and 256 bytes, respectively. All three addresses were aligned
-to 256 bytes. Cemu retired this draw and both following draws.
+### Earlier race test before the shader replacement
 
 A separate instrumented game run reserved 512 MiB before pool selection.
 Cemu reported no reliable MEM2 budget, so the adapter used the low tier

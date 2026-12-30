@@ -243,6 +243,8 @@ bool hal_nv2a_draw_stream(const HalNvMesh *m,const WHBGfxShaderGroup *shader,
         mode=GX2_PRIMITIVE_MODE_POINTS;
         GX2SetPointSize(fmaxf(1.f,point_w),fmaxf(1.f,point_h));
     }
+    /* On timeout the GPU still owns every bound allocation. */
+    if(s->probe_state&&!hal_gx2_probe_draw_state())return false;
     if(m->index_count)GX2DrawIndexedEx(mode,count,m->index_size==2?GX2_INDEX_TYPE_U16:GX2_INDEX_TYPE_U32,m->indices.buffer,0,1);
     else GX2DrawEx(mode,count,0,1);
     if(s->guest_clip){

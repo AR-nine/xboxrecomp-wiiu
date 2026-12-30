@@ -1847,6 +1847,7 @@ static void render(HalView view,void *ctx){
                     (unsigned)GX2_VERTEX_BUFFER_ALIGNMENT,(unsigned)GX2_INDEX_BUFFER_ALIGNMENT,tex?tex->alignment:0);
                 if(xr_telemetry_checkpoint)xr_telemetry_checkpoint();
                 if(!a.initial_draws&&!hal_gx2_sync_at("before_geometry"))break;
+                c->state.probe_state=!a.initial_draws;
             }
             if(packed){
                 bool rebound=false;

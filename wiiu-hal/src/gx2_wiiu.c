@@ -232,6 +232,13 @@ bool hal_gx2_sync_at(const char *phase){
     return complete;
 }
 bool hal_gx2_sync(void){return hal_gx2_sync_at("resource");}
+bool hal_gx2_probe_draw_state(void){
+    if(!hal_gx2_sync_at("geometry_state"))return false;
+    /* The boot log stops at the first swap, which may be clear-only. */
+    if(xr_telemetry_note)xr_telemetry_note("telemetry=gx2_state_retired frame=%u",frames);
+    if(xr_telemetry_checkpoint)xr_telemetry_checkpoint();
+    return true;
+}
 static bool seal(ContextSeal *s,GX2ContextState *p){
     if(!p||((uintptr_t)p&(GX2_CONTEXT_STATE_ALIGNMENT-1)))return false;
     uint32_t n=p->shadowDisplayListSize;

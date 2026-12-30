@@ -44,7 +44,8 @@ static bool aligned_program(const void *p){
 /* Preserve the GFD header's relocated data and the logical program size.
  * Decode into a separate, zero-filled GX2R allocation. GFD overwrites
  * the descriptor, so install its buffer only after relocation. */
-static void *load_stage(const uint8_t *data,bool vertex){
+static void *load_stage(const uint8_t *data,bool vertex,bool *legacy){
+    *legacy=false;
     uint32_t header=vertex?GFDGetVertexShaderHeaderSize(0,data):GFDGetPixelShaderHeaderSize(0,data);
     uint32_t bytes=vertex?GFDGetVertexShaderProgramSize(0,data):GFDGetPixelShaderProgramSize(0,data);
     uint32_t capacity=hal_gx2_program_capacity(bytes);
@@ -66,14 +67,12 @@ static void *load_stage(const uint8_t *data,bool vertex){
         ok=GFDGetVertexShader(vs,code,0,data)&&vs->size==bytes;
         if(ok){
             hal_gx2_fix_vertex_semantics(vs);
-            if(hal_gx2_clip_shader(vs)&&hal_gx2_normalize_clip_exports(code,bytes))
-                hal_gx2_stage("shader.clip_exports_normalized");
+            *legacy=hal_gx2_clip_shader(vs)&&hal_gx2_normalize_clip_exports(code,bytes);
         }
     }else{
         GX2PixelShader *ps=desc;
         ok=GFDGetPixelShader(ps,code,0,data)&&ps->size==bytes;
-        if(ok&&hal_gx2_normalize_clip_pixel(code,bytes))
-            hal_gx2_stage("shader.clip_pixel_normalized");
+        *legacy=ok&&hal_gx2_normalize_clip_pixel(code,bytes);
     }
     DCFlushRange(code,capacity);
     GX2RUnlockBufferEx(&b,GX2R_RESOURCE_DISABLE_CPU_INVALIDATE|GX2R_RESOURCE_DISABLE_GPU_INVALIDATE);
@@ -107,10 +106,21 @@ static void release_group(WHBGfxShaderGroup *s){
 }
 
 static bool load_programs(WHBGfxShaderGroup *s,const uint8_t *data){
-    s->vertexShader=load_stage(data,true);
+    bool legacy_vs,legacy_ps;
+    s->vertexShader=load_stage(data,true,&legacy_vs);
     if(!s->vertexShader)return false;
-    s->pixelShader=load_stage(data,false);
+    s->pixelShader=load_stage(data,false,&legacy_ps);
     if(!s->pixelShader){release_group(s);return false;}
+    /* The legacy pair can stall Latte even after CF normalization. Replace
+     * both stages before creating the fetch layout. The normal matrix
+     * binding supplies identity for vertices already in clip space. */
+    if(data==bridge_gsh&&legacy_vs&&legacy_ps){
+        release_group(s);
+        hal_gx2_stage("shader.clip_replaced_by_scene");
+        return load_programs(s,scene_matrix_data);
+    }
+    if(legacy_vs)hal_gx2_stage("shader.clip_exports_normalized");
+    if(legacy_ps)hal_gx2_stage("shader.clip_pixel_normalized");
     return true;
 }
 

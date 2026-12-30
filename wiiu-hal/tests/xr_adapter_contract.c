@@ -20,7 +20,7 @@
 #include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
-static unsigned init_events,swap_events,boot_allocations,texture_allocations,preparations;
+static unsigned init_events,swap_events,boot_allocations,texture_allocations,preparations,state_fences;
 void xr_boot_event(const char *tag,const void *p,size_t bytes){
     if(bytes){
         if(p)boot_allocations++;
@@ -33,6 +33,7 @@ void xr_boot_event(const char *tag,const void *p,size_t bytes){
 static char probes[10][144];
 static unsigned probe_count,draw_starts,draw_completions;
 void xr_telemetry_note(const char *fmt,...){
+    if(!strcmp(fmt,"telemetry=gx2_state_retired frame=%u"))state_fences++;
     if(!strncmp(fmt,"telemetry=gx2_prepare ",22))preparations++;
     if(!strncmp(fmt,"telemetry=gx2_first_draw ",25))draw_starts++;
     if(!strncmp(fmt,"telemetry=gx2_draw_retired ",27))draw_completions++;
@@ -107,6 +108,8 @@ int main(void){
 #define CHECK(x) do{checks++;if(!(x)){fail++;if(flen<sizeof failures-1)flen+=snprintf(failures+flen,sizeof failures-flen,"%u:%s\n",__LINE__,#x);}}while(0)
     CHECK(loaded);
     CHECK(loaded&&group_ok(&shader));
+    CHECK(loaded&&shader.vertexShader->size==192&&shader.pixelShader->size==80&&
+          shader.vertexShader->uniformBlockCount==1&&shader.numAttributes==3);
     CHECK(!hal_gx2_program_capacity(0)&&!hal_gx2_program_capacity(UINT32_MAX));
     CHECK(hal_gx2_program_capacity(32)==256&&hal_gx2_program_capacity(64)==256);
     CHECK(hal_gx2_program_capacity(256)==256&&hal_gx2_program_capacity(400)==512);
@@ -523,7 +526,7 @@ int main(void){
             CHECK(s.draws_presented==initial.draws_presented+3&&!s.render_errors&&!s.rejected);
             CHECK(s.arena_draws==initial.arena_draws+3&&s.attrib_binds==initial.attrib_binds+1);
             CHECK(s.texture_uploads==initial.texture_uploads+1);
-            CHECK(draw_starts==3&&draw_completions==3);
+            CHECK(draw_starts==3&&draw_completions==3&&state_fences==1);
             CHECK(hal_gx2_healthy()&&!hal_gx2_fault_code());
             g=saved;tex_regs[1]=tex_regs[3]=0;
         }
