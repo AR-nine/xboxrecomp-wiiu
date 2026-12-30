@@ -527,6 +527,48 @@ static void render_test(void){
         CHECK(s.draws_presented==pre.draws_presented+23&&s.frames==pre.frames+1);
         CHECK(s.texture_snapshot_hits>=pre.texture_snapshot_hits+2);
         CHECK(s.offscreen_samples==pre.offscreen_samples+11&&s.offscreen_passes==pre.offscreen_passes+1);
+        /* Single point, indexed T0 point, then T3 point sprites without
+         * texture coordinates. All three use the same outstanding flip. */
+        {
+            HalXrNvStats old=hal_xr_nv2a_stats();
+            for(unsigned i=0;i<8;i++)CHECK(xr_guest_store(&mem,0x9800+8*i,8,
+                i&1?UINT64_C(0x00000000ffffffff):UINT64_C(0x000000000000ffff)));
+            pos=0x4000;
+            cmd(0x200,640u<<16);cmd(0x204,480u<<16);cmd(0x208,0x128);
+            cmd(0x20c,0x0a000a00);cmd(0x210,0x02c44000);cmd(0x214,0x02b18000);
+            cmd(0x1e94,4);cmd(0x30c,1);cmd(0x35c,0);cmd(0x290,0x100001);cmd(0x308,1);
+            cmd(0x304,1);cmd(0x344,0x302);cmd(0x348,1);cmd(0x350,0x8006);
+            cmd(0x358,0x01010101);cmd(0x310,0);cmd(0x300,0);cmd(0x2a4,0);
+            for(unsigned i=0;i<16;i++)cmd(0x1760+4*i,0);
+            cmd(0x1760,0x32);cmd(0x176c,0x40);
+            cmd(0x1b0c,0);cmd(0x1e70,0);cmd(0x1e60,0);cmd(0x288,4);cmd(0x28c,0x1400);
+            cmd(0x43c,20);cmd(0x17fc,1);push(0x40000000u|(4u<<18)|0x1818);
+            push(word(100.f));push(word(200.f));push(word(1.f));push(0x80ff8040);
+            cmd(0x17fc,0);
+            cmd(0x1b00,0x9800);cmd(0x1b04,0x03310f29);cmd(0x1b08,0x10101);
+            cmd(0x1b0c,0x4003ffc0);cmd(0x1784,0x22);cmd(0x1e70,1);
+            cmd(0x1e60,1);cmd(0x288,0xc);cmd(0x28c,0x1c80);cmd(0x1e40,0xc00);cmd(0xaa0,0xc00);
+            cmd(0xac0,0x08040000);cmd(0x260,0x14180000);
+            cmd(0x43c,32);cmd(0x17fc,1);cmd(0x1808,0);push(0x40000000u|(6u<<18)|0x1818);
+            push(word(200.f));push(word(200.f));push(word(1.f));push(0x80ffffff);
+            push(word(.5f));push(word(.5f));cmd(0x17fc,0);
+            cmd(0x1784,0);cmd(0x1b0c,0x3ffc0);cmd(0x1e70,0x8000);
+            cmd(0x1bc0,0x9800);cmd(0x1bc4,0x03310f29);cmd(0x1bc8,0x10101);
+            cmd(0x1bcc,0x4003ffc4);cmd(0x1bd0,0x0a000000);cmd(0x1bd4,0x02042000);cmd(0x1bdc,0x028001e0);
+            cmd(0xac0,0x0b040000);cmd(0x260,0x141b0000);
+            cmd(0x43c,64);cmd(0x31c,1);cmd(0x17fc,1);push(0x40000000u|(8u<<18)|0x1818);
+            for(unsigned i=0;i<2;i++){
+                push(word(300.f+20.f*i));push(word(200.f));push(word(1.f));push(0xc0ff8040);
+            }
+            cmd(0x17fc,0);cmd(0x31c,0);cmd(0x1bcc,0);cmd(0x308,0);cmd(0x304,0);cmd(0x30c,0);
+            cmd(0x12c,0);cmd(0x130,0);
+            CHECK(run()&&!xr_pb_faulted());
+            CHECK(xr_pb_method_state(0,0x43c,&retained)&&retained==64);
+            CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+            s=hal_xr_nv2a_stats();
+            CHECK(s.accepted==old.accepted+3&&s.frames==old.frames+1);
+            CHECK(s.draws_presented==old.draws_presented+3&&!s.render_errors&&!s.rejected&&!s.dropped);
+        }
         /* Full Kelvin packet path: 52 inline dwords, ordered quad, packed
          * pitch 0x0a000280, actual uploaded vertex program and four samplers.
          * Synthetic textures only; no title data. */
@@ -766,7 +808,7 @@ static void render_test(void){
         xr_telemetry_end();bool logged=false;
         if(report&&log_start>=0&&fseek(report,log_start,SEEK_SET)==0){char line[1024];while(fgets(line,sizeof line,report))if(strstr(line,"telemetry=nv2a_draw_rejected phase=end")&&strstr(line,"pos_type=")&&strstr(line,"tex_format="))logged=true;fseek(report,0,SEEK_END);}
         CHECK(logged);
-        CHECK(hal_xr_nv2a_stats().frames==37&&hal_xr_nv2a_stats().draws_presented==79);
+        CHECK(hal_xr_nv2a_stats().frames==38&&hal_xr_nv2a_stats().draws_presented==82);
         s=hal_xr_nv2a_stats();CHECK(s.probe_attempts>0&&s.probe_attempts<=4);if(report)fprintf(report,"probe_readable=%u probe_samples=%u probe_changed=%u probe_nonblack=%u probe_nonuniform=%u probe_hash=%08x\n",s.probe_ok,s.probe.samples,s.probe.changed,s.probe.nonblack,s.probe.nonuniform,s.probe.hash);
         /* Synthetic YUY2: two rows, padded stride; base and offset distinct.
          * 0x8900 is BASE0, 0x8700 is the hardware buffer doorbell. */

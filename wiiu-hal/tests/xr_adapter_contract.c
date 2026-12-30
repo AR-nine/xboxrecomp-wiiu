@@ -32,6 +32,7 @@ static struct nv2a_pb_gpu g;
 static uint32_t tex_regs[NV_TEX_REGS];
 const uint32_t *nv2a_pb_tex_regs(void){return tex_regs;}
 static struct nv2a_pb_vsh v;
+float nv2a_pb_point_size(void){return 4.f;}
 int nv2a_pb_dither_enabled(void){return 1;}
 static const struct nv2a_pb_backend *hooks;
 const struct nv2a_pb_gpu *nv2a_pb_gpu_state(void){return &g;}

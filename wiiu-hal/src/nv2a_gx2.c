@@ -134,7 +134,7 @@ static bool lighting_block(const GX2VertexShader *vs,const float *matrix,const f
 }
 bool hal_nv2a_draw(const HalNvMesh *m,const WHBGfxShaderGroup *shader,const HalNvDrawState *s,const float mvp[16]){
     if(!hal_gx2_owner()||!m||!m->vertices.buffer||!shader||!shader->vertexShader||!shader->pixelShader||!s||!mvp||
-       s->primitive>HAL_NV_LINES||(unsigned)s->depth_compare>7||(unsigned)s->alpha_compare>7||
+       (unsigned)s->primitive>HAL_NV_POINTS||(unsigned)s->depth_compare>7||(unsigned)s->alpha_compare>7||
        (s->texture&&!s->texture->valid)||s->sampler_slot>15)return false;
     unsigned target_w=0,target_h=0;
     if(s->guest_clip&&(!s->source_w||!s->source_h||!s->clip_w||!s->clip_h||
@@ -142,7 +142,7 @@ bool hal_nv2a_draw(const HalNvMesh *m,const WHBGfxShaderGroup *shader,const HalN
        s->clip_y>s->source_h||s->clip_h>s->source_h-s->clip_y||
        !hal_gx2_target_size(&target_w,&target_h)))return false;
     uint32_t count=m->index_count?m->index_count:m->vertex_count;
-    if(s->primitive==HAL_NV_LINES?(count<2||count%2):(count<3||(s->primitive==HAL_NV_TRIANGLES&&count%3)))return false;
+    if(s->primitive==HAL_NV_POINTS?(!count||!isfinite(s->point_size)||s->point_size<0):s->primitive==HAL_NV_LINES?(count<2||count%2):(count<3||(s->primitive==HAL_NV_TRIANGLES&&count%3)))return false;
     if(shader->vertexShader->mode!=shader->pixelShader->mode)return false;
     GX2SetShaderMode(shader->vertexShader->mode);
     GX2SetFetchShader(&shader->fetchShader);GX2SetVertexShader(shader->vertexShader);GX2SetPixelShader(shader->pixelShader);
@@ -173,6 +173,7 @@ bool hal_nv2a_draw(const HalNvMesh *m,const WHBGfxShaderGroup *shader,const HalN
     GX2SetDepthOnlyControl(s->depth_test,s->depth_write,s->depth_compare);
     GX2SetAlphaTest(s->alpha_test,s->alpha_compare,s->alpha_ref);
     if(s->guest_blend)guest_blend(s);else hal_gx2_blend(s->blend);
+    float point_w=s->point_size>0?s->point_size:1.f,point_h=point_w;
     if(s->guest_clip){
         /* Vertices already use full-target NDC. Clip in physical output
          * pixels instead of applying the guest viewport a second time. */
@@ -182,6 +183,10 @@ bool hal_nv2a_draw(const HalNvMesh *m,const WHBGfxShaderGroup *shader,const HalN
         unsigned x=(uint64_t)s->clip_x*rect.w/s->source_w,y=(uint64_t)s->clip_y*rect.h/s->source_h;
         unsigned r=((uint64_t)(s->clip_x+s->clip_w)*rect.w+s->source_w-1)/s->source_w;
         unsigned b=((uint64_t)(s->clip_y+s->clip_h)*rect.h+s->source_h-1)/s->source_h;
+        if(s->primitive==HAL_NV_POINTS){
+            point_w=point_w*rect.w/s->source_w;
+            point_h=point_h*rect.h/s->source_h;
+        }
         GX2SetViewport(rect.x,rect.y,rect.w,rect.h,0,1);
         GX2SetScissor(rect.x+x,rect.y+y,r-x,b-y);
         unsigned mask=0;
@@ -199,6 +204,10 @@ bool hal_nv2a_draw(const HalNvMesh *m,const WHBGfxShaderGroup *shader,const HalN
     }
     GX2RSetAttributeBuffer(transform?&transformed:(GX2RBuffer *)&m->vertices,0,sizeof(HalNvVertex),0);
     GX2PrimitiveMode mode=s->primitive==HAL_NV_LINES?GX2_PRIMITIVE_MODE_LINES:s->primitive==HAL_NV_TRIANGLE_STRIP?GX2_PRIMITIVE_MODE_TRIANGLE_STRIP:GX2_PRIMITIVE_MODE_TRIANGLES;
+    if(s->primitive==HAL_NV_POINTS){
+        mode=GX2_PRIMITIVE_MODE_POINTS;
+        GX2SetPointSize(fmaxf(1.f,point_w),fmaxf(1.f,point_h));
+    }
     if(m->index_count)GX2DrawIndexedEx(mode,count,m->index_size==2?GX2_INDEX_TYPE_U16:GX2_INDEX_TYPE_U32,m->indices.buffer,0,1);
     else GX2DrawEx(mode,count,0,1);
     if(s->guest_clip){

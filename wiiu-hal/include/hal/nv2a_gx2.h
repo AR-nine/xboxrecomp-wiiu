@@ -22,7 +22,7 @@ static inline HalNvRect hal_nv2a_fit_480(unsigned w,unsigned h){
     unsigned unit=w/4<h/3?w/4:h/3;
     return (HalNvRect){(w-4*unit)/2,(h-3*unit)/2,4*unit,3*unit};
 }
-typedef enum { HAL_NV_TRIANGLES, HAL_NV_TRIANGLE_STRIP, HAL_NV_LINES } HalNvPrimitive;
+typedef enum { HAL_NV_TRIANGLES, HAL_NV_TRIANGLE_STRIP, HAL_NV_LINES, HAL_NV_POINTS } HalNvPrimitive;
 typedef struct { float pos[4],uv[2],color[4],uv_extra[3][2],secondary[4]; } HalNvVertex;
 typedef struct {
     GX2RBuffer vertices,indices;
@@ -42,6 +42,7 @@ typedef struct {
     bool guest_blend;
     HalNvBlend blend_state;
     HalNvPrimitive primitive;
+    float point_size; /* in guest pixels */
     GX2FrontFace front_face;
     bool cull_front,cull_back;
     const HalGX2Texture *texture;

@@ -6,6 +6,8 @@
 #include "nv2a_combiner.h"
 #include "nv2a_wiiu_combiner_variant.h"
 extern int nv2a_pb_dither_enabled(void);
+extern float nv2a_pb_point_size(void);
+extern void xr_telemetry_note(const char *,...) __attribute__((weak));
 extern uint64_t nv2a_pb_ram_epoch(void) __attribute__((weak));
 #include "hal/kelvin_texel.h"
 #include "hal/kelvin_clip.h"
@@ -553,13 +555,35 @@ static WHBGfxShaderGroup matrix_groups[2];
 static bool matrix_ready;
 static WHBGfxShaderGroup projected_group;
 static bool projected_ready;
+/* Fixed-function point sprites carry a center and a color. The clip
+ * shader has no PointCoord varying. Generate a screen-aligned footprint
+ * with the center's Z/W, using the normal GX2 modulate path for T3. */
+static bool sprite_vertices(Cmd *c,const struct nv2a_pb_draw *d,float size,float zmax){
+    static const unsigned corner[]={0,1,2,0,2,3};
+    uint16_t *idx=(uint16_t *)c->indices;
+    c->native=true;
+    for(unsigned i=0;i<d->idx_count;i++){
+        float p[4],q[10]={0,0,0,0,0,0,1,1,1,1};
+        if(!attr(d,0,d->idx[i],p)||(d->attr[3].size&&!attr(d,3,d->idx[i],q+6))||!p[3])return false;
+        float w=1.f/p[3];
+        q[2]=p[2]/zmax*w;q[3]=w;
+        for(unsigned k=0;k<4;k++){
+            q[4]=(k==1||k==2);q[5]=(k>=2);
+            q[0]=((2*p[0]+(2*q[4]-1)*size)/c->target_w-1)*w;
+            q[1]=(1-(2*p[1]+(2*q[5]-1)*size)/c->target_h)*w;
+            if(!hal_kelvin_store_vertex(c->vertices+(4*i+k)*40,q,10))return false;
+        }
+        for(unsigned k=0;k<6;k++)idx[6*i+k]=(uint16_t)(4*i+corner[k]);
+    }
+    return true;
+}
 static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
                         const float *scale,const float *offset,bool lit,bool fogged){
     if(a.build.bad)return;
     const struct nv2a_pb_gpu *g=nv2a_pb_gpu_state();const struct nv2a_pb_vsh *v=nv2a_pb_vsh_state();
     HalNvBlend blend={0};
     if(!d||!d->attr||!d->idx||!d->idx_count||d->idx_count>NV_MAX_INDICES||d->program||d->attr[0].type!=2||d->attr[0].size<2||
-       (d->prim!=NV_PRIM_LINES&&d->prim!=NV_PRIM_TRIANGLES&&d->prim!=NV_PRIM_TRIANGLE_STRIP)||v->stencil_enable||(v->fog_enable&&!nv2a_wiiu_four_variant(v))||v->poly_offset||
+       (d->prim!=NV_PRIM_POINTS&&d->prim!=NV_PRIM_LINES&&d->prim!=NV_PRIM_TRIANGLES&&d->prim!=NV_PRIM_TRIANGLE_STRIP)||v->stencil_enable||(v->fog_enable&&!nv2a_wiiu_four_variant(v))||v->poly_offset||
        (g->blend_enable&&!hal_nv2a_blend_decode(g->blend_sfactor,g->blend_dfactor,g->blend_equation,g->blend_color,&blend))){reject(REJECT_DRAW_STATE,0);return;}
     unsigned four=nv2a_wiiu_four_variant(v);if(four&&!a.four_loaded[four-1])four=0;
     if(v->fog_enable&&!four){reject(REJECT_SHADER,v->shader_prog);return;}
@@ -581,19 +605,41 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
          (v->rc_aicw[0]==0xd8d11010&&v->rc_aocw[0]==0xc0&&v->rc_fcw1==0x1c80))&&!v->fog_enable&&
         !g->blend_enable&&!v->atest_enable&&(g->color_keep&0xff000000u)==0xff000000u&&
         g->tex.valid&&d->attr[3].size;
-    Rc rc=four&&!units?RC_COLOR:(four||twice||direct)?RC_MODULATE:classify(v,g->tex.valid);if(rc==RC_UNKNOWN||(rc!=RC_COLOR&&(!g->tex.valid||!d->attr[9].size))){OSLockMutex(&a.lock);a.stats.rc_words[0]=v->rc_fcw0;a.stats.rc_words[1]=v->rc_fcw1;a.stats.rc_words[2]=v->rc_cicw[0];a.stats.rc_words[3]=v->rc_aicw[0];a.stats.rc_words[4]=v->rc_cocw[0];a.stats.rc_words[5]=v->rc_aocw[0];
+    bool points=d->prim==NV_PRIM_POINTS;
+    float point_size=points?nv2a_pb_point_size():0.f;
+    bool point3=points&&v->shader_set&&v->shader_prog==0x8000&&v->rc_set&&
+        NV2A_RC_CTL_STAGES(v->rc_ctl)==1&&v->rc_fcw0==0xc&&v->rc_fcw1==0x1c80&&
+        v->rc_cocw[0]==0xc00&&v->rc_aocw[0]==0xc00&&
+        pair(v->rc_cicw[0],4,11)&&pair(v->rc_aicw[0],0x14,0x1b);
+    unsigned uv_slot=point3?12:9;
+    bool sprite=point3&&!d->attr[uv_slot].size&&!rows;
+    if(sprite&&d->idx_count>16384){
+        /* Keep each generated quad fully addressable by a 16-bit index. */
+        struct nv2a_pb_draw part=*d;
+        for(unsigned i=0;i<d->idx_count&&!a.build.bad;i+=16384){
+            part.idx=d->idx+i;part.idx_count=d->idx_count-i;
+            if(part.idx_count>16384)part.idx_count=16384;
+            submit_draw(&part,rows,scale,offset,lit,fogged);
+        }
+        return;
+    }
+    Rc rc=point3?RC_MODULATE:four&&!units?RC_COLOR:(four||twice||direct)?RC_MODULATE:classify(v,g->tex.valid);if(rc==RC_UNKNOWN||(rc!=RC_COLOR&&!point3&&(!g->tex.valid||!d->attr[9].size))){OSLockMutex(&a.lock);a.stats.rc_words[0]=v->rc_fcw0;a.stats.rc_words[1]=v->rc_fcw1;a.stats.rc_words[2]=v->rc_cicw[0];a.stats.rc_words[3]=v->rc_aicw[0];a.stats.rc_words[4]=v->rc_cocw[0];a.stats.rc_words[5]=v->rc_aocw[0];
         a.stats.rc_words[6]=v->rc_cicw[1];a.stats.rc_words[7]=v->rc_aicw[1];
         a.stats.rc_words[8]=v->rc_cocw[1];a.stats.rc_words[9]=v->rc_aocw[1];
         a.stats.rc_words[10]=v->shader_prog;a.stats.rc_words[11]=g->color_keep;
         a.stats.rc_words[12]=g->blend_enable;a.stats.rc_words[13]=v->atest_enable;
         a.stats.rc_words[14]=v->rc_ctl;
         OSUnlockMutex(&a.lock);reject(REJECT_COMBINER,v->rc_ctl);return;}
-    if(!four&&v->shader_set&&(v->shader_prog&~31u)){reject(REJECT_SHADER,v->shader_prog);return;}
-    if(!four&&rc!=RC_COLOR&&v->shader_set&&(v->shader_prog&31u)!=1){reject(REJECT_SHADER,v->shader_prog);return;}
+    if(!four&&!point3&&v->shader_set&&(v->shader_prog&~31u)){reject(REJECT_SHADER,v->shader_prog);return;}
+    if(!four&&!point3&&rc!=RC_COLOR&&v->shader_set&&(v->shader_prog&31u)!=1){reject(REJECT_SHADER,v->shader_prog);return;}
     if(!g->clip_w||!g->clip_h||g->clip_x>a.cfg.width||g->clip_w>a.cfg.width-g->clip_x||g->clip_y>a.cfg.height||g->clip_h>a.cfg.height-g->clip_y){reject(REJECT_CLIP,g->clip_h);return;}
     bool cube=four&&v->shader_prog==0x61;
     Texture stages[7]={g->tex};
     const uint32_t *regs=nv2a_pb_tex_regs();
+    if(point3){
+        regs+=3*16;
+        if(!nv2a_wiiu_four_texture(regs,stages,0)){reject(REJECT_TEXTURE,3);return;}
+    }
     if(four)for(unsigned i=1;i<units;i++){
         if(!nv2a_wiiu_four_texture(regs+16*i,&stages[i],cube&&i==1)||!d->attr[9+i].size){reject(REJECT_TEXTURE,i);return;}
     }
@@ -613,6 +659,7 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
      * alpha varying and divide in the fragment shader, after interpolation. */
     c->projected=direct==KELVIN_OPAQUE_RGB&&d->attr[9].size==4&&!rows;
     if(c->projected&&!projected_ready){free_cmd(c);reject(REJECT_SHADER,v->shader_prog);return;}
+    if(sprite){c->vc=d->idx_count*4;c->ic=d->idx_count*6;}
     unsigned stride=four?80:40;size_t bytes=(size_t)c->vc*stride+(size_t)c->ic*2;
     /* First draw may establish the native display or a cube face without a clear. */
     if((four||morton_target(c))&&g->pitch==c->target_w*4u)bytes+=mark_primary(c);
@@ -646,6 +693,10 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
     if((four||morton_target(c))&&c->rt_owner&&c->target_w<a.cfg.width)c->rt_owner->rt_needed=true;
     if(bytes>BUDGET-a.build.bytes)goto fail;
     c->vertices=malloc((size_t)c->vc*stride);c->indices=malloc((size_t)c->ic*2);if(!c->vertices||!c->indices)goto fail;
+    if(sprite){
+        if(!sprite_vertices(c,d,point_size,nv2a_zmax(g->format)))goto fail;
+        goto vertices_ready;
+    }
     /* Decode only indexed vertices, including sparse buffers. Position 0 is
      * already screen-space; reconstruct clip w from D3D RHW when present. */
     const bool packed=packed_program(d,lo,hi);
@@ -677,7 +728,7 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
         }else{
             if(seen[j])continue;
             seen[j]=1;
-            if(!attr(d,0,j+lo,p)||!attr(d,9,j+lo,uv)||(d->attr[3].size&&!attr(d,3,j+lo,col))){free(seen);goto fail;}
+            if(!attr(d,0,j+lo,p)||!attr(d,uv_slot,j+lo,uv)||(d->attr[3].size&&!attr(d,3,j+lo,col))){free(seen);goto fail;}
         }
         if(rc==RC_TEXTURE||rc==RC_TEXTURE_CONSTANT_ALPHA){
             col[0]=col[1]=col[2]=1.f;
@@ -738,6 +789,7 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
             memcpy(vertex+4*k,&bits,4);
         }
     }free(seen);
+vertices_ready:
     if(rc!=RC_COLOR){if(!texture(c,&stages[0],!four&&!g->blend_enable&&!v->atest_enable&&(g->color_keep&0xff000000u)==0xff000000u,regs)){OSLockMutex(&a.lock);a.stats.texture_fail_reason=c->texture_fail;a.stats.texture_fail_format=g->tex.color;a.stats.texture_fail_width=g->tex.width;a.stats.texture_fail_height=g->tex.height;a.stats.texture_fail_offset=g->tex.offset;a.stats.texture_fail_frame_bytes=a.build.bytes;OSUnlockMutex(&a.lock);free_cmd(c);reject(REJECT_TEXTURE,g->tex.filter);return;}if(!c->shared_tex)bytes+=c->p8_bytes+(c->texture_bytes?c->texture_bytes:c->mip.image.length);}
     /* A8 scene storage sometimes doubles as an opaque scan image. Only
      * reinterpret the zero-cleared, RGB-only scene during a separate
@@ -784,13 +836,22 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
         c->factors[18][0]=(g->format&15)==3&&nv2a_pb_dither_enabled()?1.f:0.f;
     }
     c->state=(HalNvDrawState){.guest_clip=true,.clip_x=g->clip_x,.clip_y=g->clip_y,.clip_w=g->clip_w,.clip_h=g->clip_h,.source_w=c->target_w,.source_h=c->target_h,.color_keep=g->color_keep,.depth_test=v->depth_enable,.depth_write=v->depth_mask,.blend=g->blend_enable,.guest_blend=true,.blend_state=blend,.alpha_test=v->atest_enable,
-      .depth_compare=(GX2CompareFunction)(v->depth_func>=0x200&&v->depth_func<=0x207?v->depth_func-0x200:7),.alpha_compare=(GX2CompareFunction)(v->atest_func>=0x200&&v->atest_func<=0x207?v->atest_func-0x200:7),.alpha_ref=(v->atest_ref&255)/255.f,.primitive=d->prim==NV_PRIM_LINES?HAL_NV_LINES:d->prim==NV_PRIM_TRIANGLES?HAL_NV_TRIANGLES:HAL_NV_TRIANGLE_STRIP};
+      .depth_compare=(GX2CompareFunction)(v->depth_func>=0x200&&v->depth_func<=0x207?v->depth_func-0x200:7),.alpha_compare=(GX2CompareFunction)(v->atest_func>=0x200&&v->atest_func<=0x207?v->atest_func-0x200:7),.alpha_ref=(v->atest_ref&255)/255.f,.point_size=point_size,.primitive=points?(sprite?HAL_NV_TRIANGLES:HAL_NV_POINTS):d->prim==NV_PRIM_LINES?HAL_NV_LINES:d->prim==NV_PRIM_TRIANGLES?HAL_NV_TRIANGLES:HAL_NV_TRIANGLE_STRIP};
     /* NV097 winding is screen-space (Y down), as is GX2's front-face
      * selector. Cull state is per draw; lines have no polygon faces. */
     c->state.front_face=v->front_face==0x900?GX2_FRONT_FACE_CW:GX2_FRONT_FACE_CCW;
-    if(v->cull_enable&&d->prim!=NV_PRIM_LINES){
+    if(v->cull_enable&&!points&&d->prim!=NV_PRIM_LINES){
         c->state.cull_front=v->cull_face==0x404||v->cull_face==0x408;
         c->state.cull_back=v->cull_face==0||v->cull_face==0x405||v->cull_face==0x408;
+    }
+    if(points&&xr_telemetry_note){
+        static unsigned noted;
+        unsigned bit=sprite?4u:rc==RC_COLOR?1u:2u;
+        if(!(noted&bit)){
+            noted|=bit;
+            xr_telemetry_note("telemetry=gx2_points count=%u size_eighths=%u texture=%u unit=%u sprite=%u",
+                d->idx_count,(unsigned)(point_size*8),rc!=RC_COLOR,point3?3u:0u,(unsigned)sprite);
+        }
     }
     if(append(c,bytes)){OSLockMutex(&a.lock);a.stats.accepted++;if(direct==KELVIN_DIFFUSE)a.stats.clip_diffuse++;if(four&&units==4)a.stats.four_submitted++;OSUnlockMutex(&a.lock);}return;
 fail:free_cmd(c);reject(REJECT_VERTEX,0);

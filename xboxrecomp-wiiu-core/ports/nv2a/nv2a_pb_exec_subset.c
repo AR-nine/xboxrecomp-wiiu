@@ -308,6 +308,16 @@ static bool surface_context_supported(const Subchannel *s){
 static bool texture_address_supported(unsigned mode){return mode>=1&&mode<=4;}
 static bool render_state_supported(const Subchannel *s){
     unsigned four=nv2a_wiiu_four_variant(&v);
+    /* A point sprite may use T3 while T0 is disabled. Validate its
+     * independent descriptor here and let the HAL select the UV source. */
+    bool point3=g.prim==NV_PRIM_POINTS&&v.shader_set&&v.shader_prog==0x8000;
+    if(point3){
+        const uint32_t *r=s->value+(NV_TEX_FIRST+0xc0)/4;
+        Texture t;
+        if(!nv2a_wiiu_four_texture(r,&t,0)||!addr(t.offset)||
+           !xr_memory_access(mem,t.offset,(size_t)t.pitch*((t.color==0xc||t.color==0xe||t.color==0xf)?
+              (t.height+3)/4:t.height),XR_ACCESS_READ))return false;
+    }
     if(four){
         /* Stage zero is validated by emit/texture_span, including every mip. */
         for(unsigned stage=1;stage<nv2a_wiiu_units(four);stage++){
@@ -341,7 +351,7 @@ static bool render_state_supported(const Subchannel *s){
             unsigned stage=(m-0x1b00)/0x40;
             /* Binding a texture alone does not activate its shader stage. */
             if(v.shader_set&&!(v.shader_prog&(31u<<(stage*5))))continue;
-            if(four){
+            if(four||(point3&&stage==3)){
                 unsigned reg=(m-0x1b00)%0x40;
                 /* Independent project2D: offset/format/address/control/filter/rect and
                  * unused border color with wrap/mirror/clamp-edge. */
@@ -360,7 +370,10 @@ static bool render_state_supported(const Subchannel *s){
          * does not affect polygons. GX2's single-sample line rasterizer provides
          * a coverage approximation for smooth lines (no fractional edge alpha).
          * Preserve the guest selector and explicitly diagnose the approximation. */
-        if(m==0x324&&g.prim==NV_PRIM_LINES&&s->value[i]<=1)continue;
+        if(m==0x324&&(g.prim==NV_PRIM_LINES||g.prim==NV_PRIM_POINTS)&&s->value[i]<=1)continue;
+        if(m==NV097_SET_POINT_SIZE||m==NV097_SET_POINT_SMOOTH_ENABLE||
+           m==NV097_SET_POINT_PARAMS_ENABLE||(m>=0xa30&&m<0xa50))continue;
+        if(g.prim==NV_PRIM_POINTS&&(m==0x37c||m==0x9fc))continue;
         if(m==0x320&&s->value[i]<=1){
             if(g.prim==NV_PRIM_LINES&&!line_smooth_noted){
                 line_smooth_noted=true;
@@ -378,7 +391,7 @@ static bool render_state_supported(const Subchannel *s){
         if(m==0x1d84&&!v.stencil_enable)continue;
         /* Shadow/dot stage selectors do not affect ordinary stage-0 sample. */
         if((m==0x1e68||m==0x1e6c||m==0x1e74||m==0x1e78)&&
-           (!(v.shader_prog&~1u)||four))continue;
+           (!(v.shader_prog&~1u)||four||point3))continue;
         /* An inclusive window enclosing the surface clip imposes no extra restriction. */
         if((m==0x2c0||m==0x2e0)&&!s->value[0x2b4/4]){
             uint32_t word=s->value[i],start=m==0x2c0?g.clip_x:g.clip_y,extent=m==0x2c0?g.clip_w:g.clip_h;
@@ -403,6 +416,11 @@ static bool render_state_supported(const Subchannel *s){
 }
 const struct nv2a_pb_gpu *nv2a_pb_gpu_state(void){return &g;}
 const struct nv2a_pb_vsh *nv2a_pb_vsh_state(void){return &v;}
+float nv2a_pb_point_size(void){
+    /* NV097 uses unsigned 6.3 fixed point, with a one-pixel default. */
+    unsigned raw=subs[kelvin_sub].value[NV097_SET_POINT_SIZE/4]&NV097_SET_POINT_SIZE_V_MAX;
+    return raw<8?1.f:raw*(1.f/8.f);
+}
 int nv2a_pb_dither_enabled(void){return subs[kelvin_sub].value[0x310/4]!=0;}
 const struct nv2a_pb_backend *nv2a_pb_get_backend(void){return backend;}
 void nv2a_pb_set_backend(const struct nv2a_pb_backend *b){backend=b;}
@@ -685,6 +703,7 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
     }
     /* Replicate the provoking color on each triangle without modifying
      * position/UV or the strip's alternating winding. */
+    if(d->prim==NV_PRIM_POINTS)flat=false; /* one provoking vertex per point */
     if(flat&&d->prim==NV_PRIM_LINES){
         for(unsigned i=0;i<d->idx_count;i+=2)memcpy(program_vertices+(i+(first?1:0))*20+4,program_vertices+(i+(first?0:1))*20+4,16);
         flat=false; /* no triangle expansion for independent lines */
@@ -787,7 +806,7 @@ static bool emit(const Subchannel *s){
         for(unsigned i=0;i<g.idx_count;i++)g.idx[i]=(uint16_t)i;
         g.inline_count=g.idx_count*(stride/4);source_vertices=g.idx_count;inl=true;
     }
-    if(g.prim==NV_PRIM_LINES?(g.idx_count<2||g.idx_count%2):(g.idx_count<3||(g.prim==NV_PRIM_TRIANGLES&&g.idx_count%3)))return false;
+    if(g.prim==NV_PRIM_POINTS?!g.idx_count:g.prim==NV_PRIM_LINES?(g.idx_count<2||g.idx_count%2):(g.idx_count<3||(g.prim==NV_PRIM_TRIANGLES&&g.idx_count%3)))return false;
     bool quads=g.prim==8;
     if(quads&&(g.idx_count%4||g.idx_count/4>NV_MAX_INDICES/6))return false;
     if(xf){
@@ -952,8 +971,8 @@ static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
     case 0x368:v.stencil_ref=p&0xffu;return true;
     case 0x36c:v.stencil_rmask=p&0xffu;return true;
     case 0x370:case 0x374:case 0x378:v.stencil_op[(m-0x370)/4]=p;return true;
-    /* LINE_WIDTH belongs to line rasterization; no line primitives or
-     * polygon-line mode are rendered by this triangle-only backend. */
+    case NV097_SET_POINT_SIZE:return true; /* latched in Subchannel.value */
+    case NV097_SET_POINT_PARAMS_ENABLE:case NV097_SET_POINT_SMOOTH_ENABLE:return p<=1;
     case 0x380:return true;
     case 0x37c:if(p!=0x1d00&&p!=0x1d01)return false;s->deferred[m/4]=p==0x1d00;return true;
     case 0x38c:case 0x390:if(p<0x1b00||p>0x1b02)return false;s->deferred[m/4]=p!=0x1b02;return true;
@@ -1009,7 +1028,7 @@ static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
         if(backend->on_zclear)backend->on_zclear(p&~2u);
         if(backend->on_clear)backend->on_clear(p);
         return true;
-    case 0x17fc:if(p){if(g.prim||(p!=NV_PRIM_LINES&&p!=NV_PRIM_TRIANGLES&&p!=NV_PRIM_TRIANGLE_STRIP&&p!=7&&p!=8))return false;immediate=false;g.prim=p;g.idx_count=g.inline_count=0;return true;}
+    case 0x17fc:if(p){if(g.prim||(p!=NV_PRIM_POINTS&&p!=NV_PRIM_LINES&&p!=NV_PRIM_TRIANGLES&&p!=NV_PRIM_TRIANGLE_STRIP&&p!=7&&p!=8))return false;immediate=false;g.prim=p;g.idx_count=g.inline_count=0;return true;}
         if(!g.prim)return true;
         if(!finish_primitive(s)){
             return false;

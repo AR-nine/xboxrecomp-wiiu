@@ -47,6 +47,18 @@ without a consumer, clears depth and changes a final texel in RAM.
 (`cube_rebinds`) and writes retained for a future flip (`cube_deferred`).
 A rebind also occurs after a context reset or a different sampler set.
 
+### Points and particle sprites
+
+NV097 POINTS accepts individual vertices, indices and inline packets.
+The native GX2 point path uses the guest size in eighths of a pixel,
+scaled for the host viewport. Points ignore polygon culling. The fixed
+function T3 × primary color path also supports sprites with no UV array.
+It builds two triangles per sprite with full image coordinates and the
+original center depth, reciprocal W and blend state. T0 may be disabled.
+Distance attenuation and smooth point coverage are not emulated.
+The connected Cemu contract draws all three cases in a single flip and
+logs the first occurrence of each as `gx2_points`.
+
 ### Vertex and DMA submission
 
 The synchronous Kelvin walker validates the DMA aperture before reading
