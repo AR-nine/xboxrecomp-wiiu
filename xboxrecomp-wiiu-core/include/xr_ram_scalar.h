@@ -13,8 +13,13 @@ static inline unsigned xr_ram_protection_rights(uint8_t p){
 }
 static inline uint8_t *xr_ram_scalar_ptr(XrMemory *m,uint32_t a,unsigned n,unsigned access){
     if(!m||!m->ram||(n!=1&&n!=2&&n!=4&&n!=8)||(a&(n-1)))return NULL;
-    uint32_t aperture=a&~(XR_RAM_BYTES-1),off=a&(XR_RAM_BYTES-1);
-    if((aperture&&aperture!=0x80000000u&&aperture!=0xf0000000u)||off>=XR_KERNEL_DATA_BASE)return NULL;
+    /* One mask and range comparison for canonical RAM and its mirror.
+     * Only the WC aperture may pass the second unsigned range check. */
+    uint32_t off=a&0x7fffffffu;
+    if(__builtin_expect(off>=XR_KERNEL_DATA_BASE,0)){
+        off=a-0xf0000000u;
+        if(off>=XR_KERNEL_DATA_BASE)return NULL;
+    }
     if(m->page_protect){
         uint8_t p=__atomic_load_n(m->page_protect+(off>>12),__ATOMIC_ACQUIRE);
         if(p!=0&&p!=4&&p!=0x40&&(xr_ram_protection_rights(p)&access)!=access)return NULL;

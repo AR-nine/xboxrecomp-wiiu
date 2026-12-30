@@ -134,7 +134,7 @@ static OSMutex lock;
 static atomic_bool enabled,full_trace,icall_quiet;
 static _Atomic uint32_t last_guest_va;
 enum { THREAD_TRACE_SLOTS=64 };
-static struct { _Atomic uint32_t thread,va,esp,calls; } thread_trace[THREAD_TRACE_SLOTS];
+static struct __attribute__((aligned(32))) { _Atomic uint32_t thread,va,esp,calls; } thread_trace[THREAD_TRACE_SLOTS];
 enum { PROFILE_SLOTS=64 };
 static struct { _Atomic uint32_t va,calls;uint32_t samples;uint64_t ns; } profile[PROFILE_SLOTS];
 XrProfileScope xr_profile_enter(uint32_t va){
@@ -341,6 +341,22 @@ void xr_telemetry_icall(uint32_t a,uint32_t esp,uint32_t kthread,uint32_t host_s
 }
 void xr_telemetry_guest_target(uint32_t va){
     if(xr_telemetry_active())atomic_store_explicit(&last_guest_va,va,memory_order_relaxed);
+}
+/* Owner-side sampling. A target is a dispatch breadcrumb, not a PC or
+ * an inclusive duration. Do not count a sleeping thread repeatedly. */
+uint32_t xr_sample_thread_target(uint32_t thread,uint32_t *previous){
+    if(!thread)return 0;
+    for(unsigned i=0;i<THREAD_TRACE_SLOTS;i++){
+        unsigned slot=(((thread>>4)^(thread>>12))+i)&(THREAD_TRACE_SLOTS-1);
+        uint32_t key=atomic_load_explicit(&thread_trace[slot].thread,memory_order_relaxed);
+        if(!key)break;
+        if(key!=thread)continue;
+        uint32_t n=atomic_load_explicit(&thread_trace[slot].calls,memory_order_acquire);
+        if(n==*previous)break;
+        *previous=n;
+        return atomic_load_explicit(&thread_trace[slot].va,memory_order_relaxed);
+    }
+    return 0;
 }
 void xr_telemetry_thread_target(uint32_t thread,uint32_t va,uint32_t esp){
     if(!xr_telemetry_active())return;

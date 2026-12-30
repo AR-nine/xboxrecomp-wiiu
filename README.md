@@ -2287,3 +2287,5 @@ seconds. A separate emulator session was running at the same time.
 The decoded texture LRU has 512 entries. RGBA8 expansions may retain already allocated storage up to 64 MiB. Allocation pressure restores the original tier. A 64-bit fingerprint rejects mismatches early and matching entries still require exact source bytes, including mip levels.
 
 The BC1/2/3 compatibility decoder expands four native RGBA words per row, including clipped mip tails. Contract tests cover unaligned output, adjacent blocks and untouched row padding.
+
+Canonical and mirrored RAM share a range test. Word-aligned vector transfers copy the guest register layout directly within a checked page. Dispatch samples record the busiest recent primary thread target during active polls. This estimates target frequency and does not measure exclusive CPU time.

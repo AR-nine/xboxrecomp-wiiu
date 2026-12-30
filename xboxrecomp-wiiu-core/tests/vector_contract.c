@@ -34,6 +34,13 @@ static void test(XrMemory *m,const char *root){
     g_mm1=MMX_MEM(0x1033);CHECK(g_mm1.q==UINT64_C(0x400000003f800000));
     RecompMmx k=MMX_ZERO();k.q=UINT64_C(0xffffffffffffffff);CHECK(MMX_PADDUSB(k,k).q==k.q&&MMX_PADDB(k,k).ub[0]==254);
     k=MMX_ZERO();for(unsigned j=0;j<4;j++)k.w[j]=-32768;CHECK(MMX_PMADDWD(k,k).ud[0]==0x80000000u);
+    xr_xmm_store_ctx(&c,0x80001064u,g_xmm1);
+    CHECK(MEM32(0x1064)==0x3f800000&&MEM32(0x1070)==0x40800000);
+    CHECK(xr_mmx_load_ctx(&c,0xf0001064u).q==UINT64_C(0x400000003f800000));
+    xr_mmx_store_ctx(&c,0x106c,g_mm0);
+    CHECK(xr_xmm_load_ctx(&c,0x80001064u).q[1]==0x12345678);
+    CHECK(xr_vector_span(&c,0x1ffc,8,XR_ACCESS_READ)==NULL);
+    CHECK(xr_vector_span(&c,0x84001000u,8,XR_ACCESS_READ)==NULL);
     MMX_STORE(0x1051,g_mm0);CHECK(MEM64(0x1051)==g_mm0.q);
     CHECK(MMX_PSHUFW(g_mm0,0x55).uw[3]==0x1234);
     {

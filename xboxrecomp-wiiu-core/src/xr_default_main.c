@@ -109,6 +109,23 @@ static bool relative(const char *p){
     while(*p){size_t n=strcspn(p,"/");if(!n||(n==1&&p[0]=='.')||(n==2&&p[0]=='.'&&p[1]=='.'))return false;p+=n;if(*p)p++;}
     return true;
 }
+extern uint32_t xr_sample_thread_target(uint32_t thread,uint32_t *previous);
+static void sample_primary(uint32_t thread,bool publish){
+    static uint32_t previous,target[64];
+    static unsigned count;
+    uint32_t va=xr_sample_thread_target(thread,&previous);
+    if(va&&count<64)target[count++]=va;
+    if(!publish||!count)return;
+    unsigned best=0;
+    uint32_t top=0;
+    for(unsigned i=0;i<count;i++){
+        unsigned n=1;
+        for(unsigned j=i+1;j<count;j++)n+=target[i]==target[j];
+        if(n>best){best=n;top=target[i];}
+    }
+    xr_telemetry_note("telemetry=dispatch_sample va=%08x hits=%u active=%u",top,best,count);
+    count=0;
+}
 int main(int argc,char **argv){
     (void)argc;(void)argv;const XrDefaultProgram *p=&xr_default_program;
     XrMemory memory={0};XrXbeImage image={0};XrNt *nt=NULL;XrIcallTable *calls=NULL;NV2AState *gpu=NULL;XrOhci *ohci=NULL;XrNvNet *nic=NULL;XrApuMmio *apu=NULL;XrAc97 *ac97=NULL;XrThread *worker=NULL,*audio_worker=NULL;AudioJob audio={0};
@@ -274,7 +291,9 @@ int main(int argc,char **argv){
         }
         bool done=atomic_load_explicit(&guest_done,memory_order_acquire);
         xr_lan_frame(presented,"apu_clock");
-        uint64_t now=xr_monotonic_ns();if(now>=next_beat){XrApuClock clock;bool clock_ok=xr_apu_clock(apu,&clock);
+        uint64_t now=xr_monotonic_ns();
+        sample_primary(image.initial_thread.kthread,now>=next_beat);
+        if(now>=next_beat){XrApuClock clock;bool clock_ok=xr_apu_clock(apu,&clock);
             xr_lan_frame(presented,"apu_log");
             if(clock_ok)xr_telemetry_note("telemetry=apu_clock vp_frames=%llu gp_periods=%llu ep_periods=%llu gp_reset=%08x ep_reset=%08x gp_commands=%llu ssl_packets=%u ssl_starvations=%u ssl_paced_periods=%u ssl_guarded_banks=%u ssl_burst_periods=%u",(unsigned long long)clock.vp_frames,(unsigned long long)clock.gp_periods,(unsigned long long)clock.ep_periods,clock.gp_reset,clock.ep_reset,(unsigned long long)clock.gp_commands,clock.ssl_packets,clock.ssl_starvations,clock.ssl_paced_periods,clock.ssl_guarded_banks,clock.ssl_burst_periods);
             xr_lan_frame(presented,"gx2_stats");

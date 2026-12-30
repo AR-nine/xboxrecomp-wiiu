@@ -197,24 +197,25 @@ static inline RecompMmx xr_mmx_load_ctx(CPUContext *ctx,uint32_t a){
     const uint8_t *p=xr_vector_span(ctx,a,8,XR_ACCESS_READ);
     if(!p)return MMX_MEM(a);
     RecompMmx v;
-    v.ud[0]=xr_ram_scalar_read(p,4);v.ud[1]=xr_ram_scalar_read(p+4,4);
+    /* The vector object representation already has guest byte order. */
+    memcpy(&v,__builtin_assume_aligned(p,4),sizeof v);
     return v;
 }
 static inline void xr_mmx_store_ctx(CPUContext *ctx,uint32_t a,RecompMmx v){
     uint8_t *p=xr_vector_span(ctx,a,8,XR_ACCESS_WRITE);
-    if(p){xr_ram_scalar_write(p,4,v.ud[0]);xr_ram_scalar_write(p+4,4,v.ud[1]);}
+    if(p)memcpy(__builtin_assume_aligned(p,4),&v,sizeof v);
     else MMX_STORE(a,v);
 }
 static inline RecompXmm xr_xmm_load_ctx(CPUContext *ctx,uint32_t a){
     const uint8_t *p=xr_vector_span(ctx,a,16,XR_ACCESS_READ);
     if(!p)return XMM_MEM(a);
     RecompXmm v;
-    for(unsigned i=0;i<4;i++)v.u[i]=xr_ram_scalar_read(p+i*4,4);
+    memcpy(&v,__builtin_assume_aligned(p,4),sizeof v);
     return v;
 }
 static inline void xr_xmm_store_ctx(CPUContext *ctx,uint32_t a,RecompXmm v){
     uint8_t *p=xr_vector_span(ctx,a,16,XR_ACCESS_WRITE);
-    if(p){for(unsigned i=0;i<4;i++)xr_ram_scalar_write(p+i*4,4,v.u[i]);}
+    if(p)memcpy(__builtin_assume_aligned(p,4),&v,sizeof v);
     else XMM_STORE(a,v);
 }
 #include "xr_recomp_intrinsics.h"
