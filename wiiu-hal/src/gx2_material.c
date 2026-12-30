@@ -94,6 +94,26 @@ static struct {bool valid;GX2Texture image;GX2Sampler sampler;} last_bound_tex[8
 void hal_gx2_reset_texture_bindings(void){
     for(unsigned i=0;i<8;i++)last_bound_tex[i].valid=false;
 }
+/* Six 2D resources implement one cube. A write to an existing MEM2
+ * address leaves the descriptor byte-identical. In that case force the
+ * entire group to bind again before the next draw, including samplers. */
+bool hal_gx2_prepare_cube(const HalGX2Texture faces[6],bool rewritten){
+    for(unsigned i=0;i<6&&!rewritten;i++){
+        unsigned slot=i+1;
+        rewritten=!last_bound_tex[slot].valid||
+            memcmp(&last_bound_tex[slot].image,&faces[i].texture,sizeof(GX2Texture))||
+            memcmp(&last_bound_tex[slot].sampler,&faces[i].sampler,sizeof(GX2Sampler));
+    }
+    if(!rewritten)return false;
+    for(unsigned i=0;i<6;i++){
+        /* Borrowed faces have already crossed COLOR_BUFFER -> TEXTURE
+         * via hal_gx2_offscreen_sample in this draw's ordered stream. */
+        const GX2Surface *s=&faces[i].texture.surface;
+        if(!faces[i].borrowed)GX2Invalidate(GX2_INVALIDATE_MODE_TEXTURE,s->image,s->imageSize);
+        last_bound_tex[i+1].valid=false;
+    }
+    return true;
+}
 void hal_gx2_texture_bind(const HalGX2Texture *t,unsigned unit){
     if(!hal_gx2_owner()||!t||!t->valid)return;
     if(unit>=8){GX2SetPixelTexture(&t->texture,unit);GX2SetPixelSampler(&t->sampler,unit);return;}

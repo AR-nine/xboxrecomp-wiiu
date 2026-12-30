@@ -501,6 +501,20 @@ int main(void){
             const float directions[3][3]={{1,1,1},{-1,-1,-1},{0,0,0}};
             for(unsigned i=0;i<3;i++)for(unsigned k=0;k<3;k++)putf(0x7300+i*12+k*4,directions[i][k]);
             for(unsigned pass=0;pass<3;pass++){
+                if(pass==1){
+                    /* No cube consumer on this flip. Repaint only -Z.
+                     * The next draw must still find its GPU color. */
+                    HalXrNvStats prior=hal_xr_nv2a_stats();
+                    g.format=0x05050228;g.pitch=128;g.clip_w=g.clip_h=32;
+                    g.color_offset=base+5*4096;g.tex.valid=0;v=(struct nv2a_pb_vsh){0};
+                    g.clear_color=0xff804020;hooks->on_clear(0xf0);
+                    g.color_offset=16;g.pitch=2560;g.format=0x128;g.clip_w=640;g.clip_h=480;
+                    hooks->on_draw(&d);hooks->on_flip(16,2560);
+                    CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+                    s=hal_xr_nv2a_stats();
+                    CHECK(s.cube_deferred==prior.cube_deferred+1&&s.cube_groups==prior.cube_groups);
+                    CHECK(s.offscreen_passes==prior.offscreen_passes+1);
+                }
                 HalXrNvStats before=hal_xr_nv2a_stats();
                 g.format=0x05050228;g.pitch=128;g.clip_w=g.clip_h=32;
                 g.color_offset=base;g.tex.valid=0;v=(struct nv2a_pb_vsh){0};
@@ -518,11 +532,25 @@ int main(void){
                 v.rc_cicw[1]=0xc8c40000;v.rc_aicw[1]=0xd8301010;
                 v.rc_cocw[1]=0x100c0;v.rc_aocw[1]=0xc0;
                 v.rc_cicw[2]=0x14cdcc34;v.rc_cocw[2]=0xc00;
-                hooks->on_draw(&draw);hooks->on_flip(16,2560);
+                hooks->on_draw(&draw);
+                if(!pass){
+                    /* Same descriptors, same addresses. Write new colors to
+                     * all faces in reverse order, then sample twice. */
+                    g.format=0x05050228;g.pitch=128;g.clip_w=g.clip_h=32;
+                    for(unsigned j=6;j--;){
+                        g.color_offset=base+4096*j;g.clear_color=colors[(j+1)%6];
+                        hooks->on_clear(0xf0);
+                    }
+                    g.color_offset=16;g.pitch=2560;g.format=0x128;g.clip_w=640;g.clip_h=480;
+                    hooks->on_draw(&draw);hooks->on_draw(&draw);
+                }
+                hooks->on_flip(16,2560);
                 CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
                 s=hal_xr_nv2a_stats();
-                CHECK(!s.rejected&&!s.dropped&&!s.render_errors&&s.draws_presented==before.draws_presented+1);
-                CHECK(s.offscreen_samples==before.offscreen_samples+(pass==0?6:pass==1?1:0));
+                CHECK(!s.rejected&&!s.dropped&&!s.render_errors&&s.draws_presented==before.draws_presented+(pass?1:3));
+                CHECK(s.cube_groups==before.cube_groups+(pass?1:3));
+                CHECK(s.cube_rebinds==before.cube_rebinds+(pass?1:2));
+                CHECK(s.offscreen_samples==before.offscreen_samples+(pass==0?18:pass==1?1:0));
                 CHECK(s.rt_feedback==before.rt_feedback+(pass?5:0));
                 if(pass==1)CHECK(s.rt_preserved>=before.rt_preserved+1);
                 if(pass==2)CHECK(s.texture_uploads==before.texture_uploads+1);

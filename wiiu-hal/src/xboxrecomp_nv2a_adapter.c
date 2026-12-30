@@ -615,7 +615,7 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
     if(c->projected&&!projected_ready){free_cmd(c);reject(REJECT_SHADER,v->shader_prog);return;}
     unsigned stride=four?80:40;size_t bytes=(size_t)c->vc*stride+(size_t)c->ic*2;
     /* First draw may establish the native display or a cube face without a clear. */
-    if(four&&g->pitch==c->target_w*4u)bytes+=mark_primary(c);
+    if((four||morton_target(c))&&g->pitch==c->target_w*4u)bytes+=mark_primary(c);
     if(four&&!c->rt_owner&&(g->clip_w<a.cfg.width||g->clip_h<a.cfg.height)){
         unsigned bpp=target_bpp(g->format);
         if(!bpp||g->clip_x||g->clip_y||g->pitch!=g->clip_w*bpp||v->depth_enable){
@@ -929,7 +929,7 @@ static GX2RBuffer arena;
 static bool arena_pending;
 void hal_xr_nv2a_unregister(void){if(!a.registered)return;release_textures();if(projected_ready){hal_xr_shader_free(&projected_group);projected_ready=false;}if(matrix_ready){matrix_ready=false;hal_xr_shader_free(&matrix_groups[0]);hal_xr_shader_free(&matrix_groups[1]);}nv2a_pb_set_backend(a.previous);for(unsigned i=0;i<MAX_PENDING;i++)free_frame(&a.pending[i]);free_frame(&a.build);for(unsigned i=0;i<NV2A_GSH_COUNT;i++)if(a.four_loaded[i])hal_xr_shader_free(&a.four_shader[i]);a.registered=false;}
 HalXrNvStats hal_xr_nv2a_stats(void){if(!a.registered)return (HalXrNvStats){0};OSLockMutex(&a.lock);HalXrNvStats r=a.stats;OSUnlockMutex(&a.lock);return r;}
-typedef struct {Frame frame;uint64_t bind_ticks;HalDrawView extra;HalDrawOverlay overlay;void *context;unsigned errors,draws,yuv_draws,offscreen_passes,offscreen_samples,four,matrix_draws,matrix_vertices,lit_vertices,fog_vertices,projected_draws,reused,preserved,reseeds,feedback;} Present;
+typedef struct {Frame frame;uint64_t bind_ticks;HalDrawView extra;HalDrawOverlay overlay;void *context;unsigned errors,draws,yuv_draws,offscreen_passes,offscreen_samples,four,matrix_draws,matrix_vertices,lit_vertices,fog_vertices,projected_draws,reused,preserved,reseeds,feedback,cube_groups,cube_rebinds,cube_deferred;} Present;
 enum { DRAW_TEXTURE_SLOTS=256, RETAIN_BYTES=48*1024*1024 };
 /* Only the GX2 owner touches these entries. Snapshot identities expire
  * at frame retirement. Across frames compare every byte, including mips. */
@@ -1036,6 +1036,15 @@ static History *previous_color(uint32_t address){
     for(unsigned i=0;i<HISTORY_COUNT;i++)
         if(history[i].marker&&history[i].addr==address)return &history[i];
     return NULL;
+}
+/* A previously sampled face can be written one flip before its next
+ * reader. Keep the render target live on an update-only flip too. */
+static bool known_face(const Cmd *c){
+    if(!c->rt_initial||!morton_target(c)||c->target_w!=c->target_h||
+       c->target_w>512||c->target_pitch!=4u*c->target_w)return false;
+    History *s=previous_color(c->surface);
+    return s&&s->format==c->target_format&&s->pitch==c->target_pitch&&
+           s->bytes==c->target_pitch*c->target_h;
 }
 static bool overlap(uint32_t x,size_t nx,uint32_t y,size_t ny){
     return x<(uint64_t)y+ny&&y<(uint64_t)x+nx;
@@ -1459,7 +1468,7 @@ static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIM
     const bool packed=pack_frame(&p->frame);
     phase[5]+=OSGetSystemTime()-start;
     HalGX2Offscreen *active=NULL,*output=NULL;
-    bool scene_frame=false;
+    bool scene_frame=false,cube_written=true;
     for(Cmd *q=p->frame.head;q;q=q->next)
         if(full_attachment(q)&&q->rt_needed){scene_frame=true;break;}
     for(Cmd *c=p->frame.head;c;c=c->next){
@@ -1467,6 +1476,10 @@ static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIM
         bool display=c->surface==p->frame.surface;
         bool preserve=false;
         if(display&&full_attachment(c)&&(scene_frame||previous_color(c->surface)))c->rt_needed=true;
+        if(c==c->rt_owner&&!c->cube_target&&known_face(c)){
+            if(!c->rt_needed)p->cube_deferred++;
+            c->cube_target=c->rt_needed=true;
+        }
         if(c->rt_owner==c||!c->rt_owner){
             /* Invalidate any stale view before its storage is repurposed. */
             for(unsigned i=0;i<HISTORY_COUNT;i++){
@@ -1495,6 +1508,7 @@ static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIM
             dest=&rt[i].target;preserve=rt[i].preserve;
         }
         if(display)output=dest;
+        if(dest&&c->rt_owner->cube_target)cube_written=true;
         OSTime target_start=OSGetSystemTime();
         if(dest!=active){
             if(!(dest?hal_gx2_offscreen_bind(dest):hal_gx2_offscreen_restore())){p->errors++;continue;}
@@ -1516,6 +1530,7 @@ static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIM
         if(c->extra[5])count=7;
         c->state.extra_count=count==7?6:3;
         OSTime bind_start=OSGetSystemTime();
+        unsigned uploads_before=uploads;
         for(t=0;t<count;t++){
             Cmd *x=t?c->extra[t-1]:c;
             if(!x)break;
@@ -1544,12 +1559,20 @@ static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIM
             else c->state.texture=tex;
         }
         if(count==7&&t==count){
+            /* Do not publish a partial set. Reuploads can recycle the
+             * address of a retired texture with the same dimensions. */
+            bool changed=hal_gx2_prepare_cube(more,cube_written||uploads!=uploads_before);
+            cube_written=dest&&c->rt_owner->cube_target;
+            p->cube_groups++;
+            if(changed)p->cube_rebinds++;
             static unsigned logged_faces;
             if(xr_telemetry_note&&logged_faces<3){
                 unsigned rendered=0;
                 for(unsigned i=0;i<6;i++)if(c->extra[i]->rt_source)rendered|=1u<<i;
-                xr_telemetry_note("telemetry=gx2_cube base=%08x size=%u rendered_mask=%02x lod=0",
-                    c->extra[0]->texture_offset,more[0].texture.surface.width,rendered);
+                Cmd *face=c->extra[0]->rt_source;
+                xr_telemetry_note("telemetry=gx2_cube base=%08x size=%u rendered_mask=%02x lod=0 rebind=%u fmt=%08x pitch=%u",
+                    c->extra[0]->texture_offset,more[0].texture.surface.width,rendered,(unsigned)changed,
+                    face?face->target_format:0,face?face->target_pitch:0);
                 logged_faces++;
             }
         }
@@ -1634,6 +1657,8 @@ static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIM
     if(synced){arena_pending=false;retire_textures(RETAIN_BYTES);}
     OSLockMutex(&a.lock);a.stats.rt_reused+=p->reused;a.stats.rt_preserved+=p->preserved;
     a.stats.rt_reseeds+=p->reseeds;a.stats.rt_feedback+=p->feedback;
+    a.stats.cube_groups+=p->cube_groups;a.stats.cube_rebinds+=p->cube_rebinds;
+    a.stats.cube_deferred+=p->cube_deferred;
     a.stats.texture_hits+=hits;a.stats.texture_uploads+=uploads;a.stats.texture_refreshes+=refreshes;OSUnlockMutex(&a.lock);
     if(!synced){p->errors++;hal_gx2_texture_destroy(&white_tex);return;}
     if(a.cfg.probe_frames&&p->draws){

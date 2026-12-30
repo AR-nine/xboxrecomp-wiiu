@@ -34,8 +34,18 @@ face. The six separate 2D views use linear edge clamping and only LOD 0.
 Ordinary 2D bindings keep their own samplers. A separate pool retains up
 to twelve rendered Morton faces up to 512 by 512 pixels across flips.
 A clear replaces the old contents. A partial update can reuse the previous
-color when the complete guest image matches. The adapter contract renders
-six different clears, updates one depth buffer and changes one face in RAM.
+color when the complete guest image matches. A known face stays live
+when a flip writes it without sampling it. Each cube draw resolves all
+six views before binding. Rewriting a face in place invalidates the
+descriptor and sampler cache for all six slots, even when their addresses
+are unchanged. Rendered faces use the ordered color-to-texture transition.
+
+The adapter contract rewrites all six faces between draws in the same
+frame, repeats an unchanged draw, updates one face in a separate flip
+without a consumer, clears depth and changes a final texel in RAM.
+`gx2_frames` reports cube draws (`cube_groups`), group rebinds
+(`cube_rebinds`) and writes retained for a future flip (`cube_deferred`).
+A rebind also occurs after a context reset or a different sampler set.
 
 ### Vertex and DMA submission
 
