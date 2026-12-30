@@ -224,7 +224,9 @@ int main(int argc,char **argv){
             if(p->input)p->input(&snapshot,plan,touch,p->context);
             if(!audio_worker)audio_tick(&audio);
             xr_profile_audio(atomic_exchange_explicit(&audio.ticks,0,memory_order_relaxed));
-            if(hal_xr_nv2a_present(plan,p->draw_extra,p->overlay,p->context))presented++;
+            if(hal_xr_nv2a_present(plan,p->draw_extra,p->overlay,p->context)){
+                if(++presented==1)xr_boot_stage("guest_frame.presented");
+            }
             else if(!frames&&!hal_gx2_frame(plan,p->draw_extra,p->overlay,p->context))note(log,"error=gx2_initial_frame");
             if(!hal_gx2_healthy()){
                 if(!xr_default_stop_requested())note(log,"error=gx2_context_or_fence frames=%u reason=%u tv_first=%08x drc_first=%08x",hal_gx2_frames(),hal_gx2_fault_code(),tv->shadowDisplayList[0],drc->shadowDisplayList[0]);

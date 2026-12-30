@@ -527,6 +527,16 @@ int main(void){WHBProcInit();if(!WHBMountSdCard()){WHBProcShutdown();return 2;}
             xr_boot_event("unavailable",NULL,4096);
             xr_boot_stage("GX2SwapScanBuffers.ready");
             xr_boot_event("late",line,sizeof line);
+            /* The empty WHB swap must not end guest-start diagnostics. */
+            xr_telemetry_kernel_begin(255);
+            xr_boot_stage("child.attached");
+            xr_telemetry_kernel_end(255,true,0);
+            xr_telemetry_partition0_opened();
+            CHECK(!xr_telemetry_full_trace());
+            for(unsigned i=0;i<8192;i++)xr_telemetry_icall(0x123456,0x30000,0x1000,0);
+            xr_telemetry_vfs(false,190,"D:\\test\"\n",0);
+            xr_boot_stage("guest_frame.presented");
+            xr_boot_stage("too_late");
             xr_telemetry_end();fclose(out);
             FILE *in=fopen(boot_path,"r");CHECK(in!=NULL);
             if(in){
@@ -536,6 +546,13 @@ int main(void){WHBProcInit();if(!WHBMountSdCard()){WHBProcShutdown();return 2;}
                 CHECK(fgets(line,sizeof line,in)&&strstr(line,"sample bytes=256")&&strstr(line,"ok=1"));
                 CHECK(fgets(line,sizeof line,in)&&strstr(line,"unavailable bytes=4096")&&strstr(line,"ok=0"));
                 CHECK(fgets(line,sizeof line,in)&&strstr(line,"GX2SwapScanBuffers.ready"));
+                CHECK(fgets(line,sizeof line,in)&&strstr(line,"kernel_enter ordinal=255"));
+                CHECK(fgets(line,sizeof line,in)&&strstr(line,"stage=child.attached"));
+                CHECK(fgets(line,sizeof line,in)&&strstr(line,"kernel_return ordinal=255 dispatched=1 eax=00000000"));
+                CHECK(fgets(line,sizeof line,in)&&strstr(line,"partition0 mode=bounded"));
+                CHECK(fgets(line,sizeof line,in)&&strstr(line,"icall target=00123456"));
+                CHECK(fgets(line,sizeof line,in)&&strstr(line,"path=\"D:\\\\test\\\"\\x0a\""));
+                CHECK(fgets(line,sizeof line,in)&&strstr(line,"stage=guest_frame.presented"));
                 CHECK(!fgets(line,sizeof line,in));fclose(in);
             }
         }

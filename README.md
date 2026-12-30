@@ -424,8 +424,22 @@ directory, SD write access and free space first.
   break address translation.
 * `GX2Init.begin` and `GX2Init.returned` bracket WHB graphics setup.
   `GX2SwapScanBuffers.ready` confirms the first WHB swap and completion
-  fence. Check the subsequent `heartbeat` for rising `presented` counts
-  to confirm guest frame delivery.
+  fence. The owner can swap an empty display while the guest starts.
+  Look for `guest_frame.presented` and rising `presented` counts in
+  subsequent heartbeats to confirm guest frame delivery.
+* For the first `PsCreateSystemThreadEx` (ordinal 255), `child.group.begin`
+  follows argument validation. `child.stack_tls.begin`, `child.host.begin`
+  and `child.wait_ready` mark guest stack setup, host thread creation and
+  the wait for attachment. `child.attached` and a successful
+  `kernel_return ordinal=255 dispatched=1 eax=00000000` confirm completion.
+  These records can appear on either side of the initial display swap.
+
+The default SD log keeps bounded tracing on a partition0 open. It writes
+ordinary records one line at a time, including escaped paths. Allocation
+tracing ends at the initial swap. Startup stage checkpoints continue
+through the first guest presentation. The runtime requests filesystem
+sync at each startup heartbeat and about every five seconds afterwards.
+A hard reset may still lose the tail of the log.
 
 ### GPU memory budgets
 
@@ -454,7 +468,12 @@ not validate physical SD persistence or Espresso cache behavior.
 
 ## Verification
 
-The Aroma startup regression passed 9,352 checks across 11 Cemu 2.6 suites.
+The guest startup regression passed 9,360 checks across 11 Cemu 2.6 suites.
+The release WUHB reached the opening video and presented 167 frames
+in a 10.3-second smoke test. The SD log before the first heartbeat
+shrank from 750,118 to 96,085 bytes in two comparable launches.
+
+In the earlier 9,352-check run, the following pressure test also passed.
 The adapter fixture held 512 MiB and completed 433 frames with no GX2 fault.
 An ordinary WUHB reached the first swap. A separate instrumented game run
 held the same 512 MiB before pool selection, loaded `crash1.rws` and
@@ -563,8 +582,8 @@ exited normally. See the core README for diagnostic limitations.
 
 Guest stacks now use dedicated allocations with software-enforced guard
 pages; native worker stacks have separate canary red zones and SP checks.
-Successful native partition0 opens enable flushed unfiltered ICALL/kernel
-traces and detailed file IO counts. Cemu 2.6 independent regression:
+Standalone diagnostics can trace ICALL, kernel and file I/O activity
+after opening partition0. The default SD entry keeps bounded tracing. Cemu 2.6 independent regression:
 **4957/4957**. The synthetic smoke read 512/512 bytes, recorded all 26
 repeated thunk entries/returns, advanced 138 frames during guest spin and
 exited normally. See the core README for protection and trace limitations.

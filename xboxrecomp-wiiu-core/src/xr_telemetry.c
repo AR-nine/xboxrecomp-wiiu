@@ -12,7 +12,8 @@
 enum { ICALL,KBEGIN,KEND,VBEGIN,VEND,UNIMPL,NV_OK,NV_FAIL,WALK_FAIL,WALK_OBJECT_FAIL,DOORBELL,WBC,SPIN,CS_LEAVE,FILE_INFO,KINDS,LIMIT=20 };
 typedef struct { unsigned count;uint64_t values[LIMIT]; } Seen;
 typedef struct {
-    FILE *log;uint64_t start,last_beat;
+    FILE *log;uint64_t start,last_beat,last_sync;
+    bool sd_log,first_create;
     uint64_t kernel_calls,kernel_returns,vfs_calls,vfs_returns,unimpl,nv_ok,nv_fail,pb_ok,pb_fail;
     uint32_t kernel_last,kernel_return,eax,unimpl_last,first_rejected,first_unknown,first_sub,first_data,walk_result;
     bool dispatched,has_rejected,has_unknown;
@@ -150,8 +151,9 @@ void xr_profile_leave(XrProfileScope *scope){
 }
 bool xr_telemetry_active(void){return atomic_load_explicit(&enabled,memory_order_acquire);}
 /* A zero-length SD file must be diagnosable even if telemetry setup
- * fails. Flush the file descriptor at startup checkpoints only. */
-static atomic_bool boot_active;
+ * fails. The initial WHB swap can precede the first guest command. Stop
+ * logging allocations there, but keep checkpoints through presentation. */
+static atomic_bool boot_active,boot_allocations;
 static void sync_log(FILE *log){
     if(!fflush(log)){
         int fd=fileno(log);
@@ -167,6 +169,7 @@ bool xr_boot_log_start(FILE *log){
     fprintf(log,"telemetry=boot stage=log.open unbuffered=%u\n",(unsigned)unbuffered);
     sync_log(log);
     if(ferror(log))return false;
+    atomic_store(&boot_allocations,true);
     atomic_store(&boot_active,true);
     return true;
 }
@@ -179,6 +182,7 @@ void xr_boot_checkpoint(void){
 void xr_boot_event(const char *tag,const void *address,size_t bytes){
     if(!atomic_load_explicit(&boot_active,memory_order_relaxed)||!xr_telemetry_active())return;
     if(bytes){
+        if(!atomic_load_explicit(&boot_allocations,memory_order_relaxed))return;
         /* Format locally so an unbuffered SD stream receives one write
          * per allocation, including the many small ICALL slot tables. */
         char line[176];
@@ -195,7 +199,8 @@ void xr_boot_event(const char *tag,const void *address,size_t bytes){
     }else{
         xr_telemetry_note("telemetry=boot stage=%s",tag);
         xr_boot_checkpoint();
-        if(!strcmp(tag,"GX2SwapScanBuffers.ready"))atomic_store(&boot_active,false);
+        if(!strcmp(tag,"GX2SwapScanBuffers.ready"))atomic_store(&boot_allocations,false);
+        if(!strcmp(tag,"guest_frame.presented"))atomic_store(&boot_active,false);
     }
 }
 bool xr_telemetry_begin(FILE *log){
@@ -203,21 +208,41 @@ bool xr_telemetry_begin(FILE *log){
     atomic_store(&nv_quiet,false);atomic_store(&nv_pending,0);
     memset(&producer,0,sizeof producer);interval=(XrFrameProfile){0};audio_ticks=0;
     memset(&s,0,sizeof s);for(unsigned i=0;i<PROFILE_SLOTS;i++){atomic_store(&profile[i].va,0);atomic_store(&profile[i].calls,0);profile[i].samples=0;profile[i].ns=0;}for(unsigned i=0;i<THREAD_TRACE_SLOTS;i++){atomic_store(&thread_trace[i].thread,0);atomic_store(&thread_trace[i].va,0);atomic_store(&thread_trace[i].esp,0);atomic_store(&thread_trace[i].calls,0);}atomic_store_explicit(&full_trace,false,memory_order_relaxed);atomic_store_explicit(&icall_quiet,false,memory_order_relaxed);atomic_store_explicit(&last_guest_va,0,memory_order_relaxed);OSInitMutex(&lock);s.log=log;s.start=xr_monotonic_ns();s.last_beat=s.start;
+    s.last_sync=s.start;s.sd_log=atomic_load(&boot_active);
     atomic_store_explicit(&enabled,true,memory_order_release);return true;
 }
 void xr_telemetry_end(void){
     if(!xr_telemetry_active())return;
     atomic_store(&boot_active,false);
+    atomic_store(&boot_allocations,false);
     OSLockMutex(&lock);sync_log(s.log);s.log=NULL;
     atomic_store_explicit(&enabled,false,memory_order_release);OSUnlockMutex(&lock);
 }
+/* Serialized by lock. Assemble a whole line before touching an
+ * unbuffered FILE. Keep the scratch space off guest worker stacks. */
+static char record[10240],escaped[2][4096];
+static void vline(const char *fmt,va_list args){
+    va_list copy;
+    va_copy(copy,args);
+    int n=vsnprintf(record,sizeof record,fmt,copy);
+    va_end(copy);
+    if(n>=0&&(size_t)n<sizeof record){
+        record[n]='\n';
+        fwrite(record,1,(size_t)n+1,s.log);
+    }else{
+        vfprintf(s.log,fmt,args);
+        fputc('\n',s.log);
+    }
+    fflush(s.log);
+}
 static void line(const char *fmt,...){
-    va_list args;va_start(args,fmt);vfprintf(s.log,fmt,args);va_end(args);fputc('\n',s.log);fflush(s.log);
+    va_list args;va_start(args,fmt);vline(fmt,args);va_end(args);
 }
 void xr_telemetry_note(const char *fmt,...){
     if(!xr_telemetry_active())return;
-    OSLockMutex(&lock);va_list args;va_start(args,fmt);vfprintf(s.log,fmt,args);va_end(args);
-    fputc('\n',s.log);fflush(s.log);OSUnlockMutex(&lock);
+    OSLockMutex(&lock);
+    va_list args;va_start(args,fmt);vline(fmt,args);va_end(args);
+    OSUnlockMutex(&lock);
 }
 void xr_telemetry_mem_fault(XrMemory *m,uint32_t va,size_t size,bool write,uint32_t guest_va,uint32_t esp,uint32_t kthread,uint32_t stack_base,uint32_t stack_end,const char *kind){
     if(!xr_telemetry_active())return;
@@ -234,15 +259,18 @@ static bool first(unsigned kind,uint64_t key){
 }
 /* Guest paths/text are not log syntax or format strings. Escape controls,
  * quotes and backslash, and retain bounded original ANSI bytes. */
-static void quote(const char *text){
-    fputc('"',s.log);
+static const char *quote(char out[4096],const char *text){
+    static const char hex[]="0123456789abcdef";
+    char *p=out;
+    *p++='"';
     for(unsigned i=0;text&&text[i]&&i<1023;i++){
         unsigned c=(unsigned char)text[i];
-        if(c=='"'||c=='\\')fprintf(s.log,"\\%c",c);
-        else if(c<32||c>=127)fprintf(s.log,"\\x%02x",c);
-        else fputc((int)c,s.log);
+        if(c=='"'||c=='\\'){*p++='\\';*p++=(char)c;}
+        else if(c<32||c>=127){*p++='\\';*p++='x';*p++=hex[c>>4];*p++=hex[c&15];}
+        else *p++=(char)c;
     }
-    fputc('"',s.log);
+    *p++='"';*p=0;
+    return out;
 }
 static uint64_t path_key(unsigned ordinal,const char *path){
     uint64_t h=UINT64_C(14695981039346656037)^ordinal;
@@ -256,7 +284,17 @@ void xr_telemetry_partition0_opened(void){
     if(!xr_telemetry_active())return;
     OSLockMutex(&lock);
     if(!s.trace_started){
-        s.trace_started=true;s.trace_remaining=8192;
+        s.trace_started=true;
+        /* The unbuffered default SD log must not issue thousands of
+         * synchronous writes on the first disk read. Standalone diagnostic
+         * sessions still have the original detailed trace budget. */
+        if(s.sd_log){
+            line("telemetry=trace_mode reason=partition0 mode=bounded");
+            sync_log(s.log);
+            OSUnlockMutex(&lock);
+            return;
+        }
+        s.trace_remaining=8192;
         atomic_store_explicit(&icall_quiet,false,memory_order_release);
         memset(s.seen,0,DOORBELL*sizeof s.seen[0]);s.kernel_error_lines=0;
         atomic_store_explicit(&full_trace,true,memory_order_release);
@@ -308,8 +346,10 @@ void xr_telemetry_kernel_end(unsigned o,bool dispatched,uint32_t eax){
     /* Ke event operations return the prior LONG state. The runtime
      * preserves diagnostic NTSTATUS on invalid arguments. */
     bool event_state=(o==123||o==138||o==145)&&dispatched&&eax<=1;
-    if(xr_telemetry_full_trace()||first(KEND,((uint64_t)o<<3)|((unsigned)dispatched<<2)|((unsigned)event_state<<1)|(event_state&&eax==1)))
+    bool child=s.sd_log&&o==255&&!s.first_create;
+    if(xr_telemetry_full_trace()||first(KEND,((uint64_t)o<<3)|((unsigned)dispatched<<2)|((unsigned)event_state<<1)|(event_state&&eax==1))||child)
         line("telemetry=kernel_return ordinal=%u dispatched=%u eax=%08" PRIx32 "%s",o,(unsigned)dispatched,eax,event_state?" return_kind=long":"");
+    if(child){s.first_create=true;sync_log(s.log);}
     OSUnlockMutex(&lock);
 }
 void xr_telemetry_kernel_error(unsigned o,bool dispatched,uint32_t eax,const XrKernelArgs *a){
@@ -343,16 +383,19 @@ void xr_telemetry_vfs(bool returned,unsigned o,const char *path,uint32_t status)
     char *dest=returned?s.vfs_return_path:s.vfs_path;snprintf(dest,1024,"%s",path);
     if(returned){s.vfs_returns++;s.vfs_status=status;}else s.vfs_calls++;
     if(vfs_first(returned,path_key(o,path)^((uint64_t)status<<32))){
-        fprintf(s.log,"telemetry=vfs_%s ordinal=%u path=",returned?"return":"open",o);quote(dest);
-        if(returned)fprintf(s.log," status=%08" PRIx32,status);
-        fputc('\n',s.log);fflush(s.log);
+        const char *quoted=quote(escaped[0],dest);
+        if(returned)line("telemetry=vfs_return ordinal=%u path=%s status=%08" PRIx32,o,quoted,status);
+        else line("telemetry=vfs_open ordinal=%u path=%s",o,quoted);
     }
     OSUnlockMutex(&lock);
 }
 void xr_telemetry_unimpl(uint32_t va,const char *text){
     if(!xr_telemetry_active())return;
     OSLockMutex(&lock);s.unimpl++;s.unimpl_last=va;
-    if(first(UNIMPL,va)){fprintf(s.log,"telemetry=unimpl va=%08" PRIx32 " text=",va);char b[161];snprintf(b,sizeof b,"%.160s",text?text:"(unknown)");quote(b);fputc('\n',s.log);fflush(s.log);}
+    if(first(UNIMPL,va)){
+        char b[161];snprintf(b,sizeof b,"%.160s",text?text:"(unknown)");
+        line("telemetry=unimpl va=%08" PRIx32 " text=%s",va,quote(escaped[0],b));
+    }
     OSUnlockMutex(&lock);
 }
 void xr_telemetry_file_info(unsigned ordinal,uint32_t klass,uint32_t status,uint32_t information,uint64_t first_value,uint64_t second_value){
@@ -434,22 +477,29 @@ void xr_telemetry_heartbeat(uint64_t pcm,unsigned frames,unsigned presented,bool
     OSLockMutex(&lock);s.last_beat=now;
     s.nv_ok+=atomic_exchange_explicit(&nv_pending,0,memory_order_relaxed);
     uint32_t last=trace.count?trace.targets[(trace.index-1)&(ICALL_TRACE_SIZE-1)]:0;
-    fprintf(s.log,"telemetry=%s elapsed_ms=%" PRIu64 " guest_done=%u frames=%u presented=%u g_icall_count=%" PRIu64 " icall_last=%08" PRIx32 " guest_last_va=%08" PRIx32
+    line("telemetry=%s elapsed_ms=%" PRIu64 " guest_done=%u frames=%u presented=%u g_icall_count=%" PRIu64 " icall_last=%08" PRIx32 " guest_last_va=%08" PRIx32
         " kernel_calls=%" PRIu64 " kernel_returns=%" PRIu64 " kernel_last=%u kernel_return_ordinal=%u kernel_dispatched=%u kernel_eax=%08" PRIx32
-        " vfs_calls=%" PRIu64 " vfs_returns=%" PRIu64 " vfs_last=",final?"final":"heartbeat",(now-s.start)/1000000,(unsigned)done,frames,presented,
-        trace.count,last,atomic_load_explicit(&last_guest_va,memory_order_relaxed),s.kernel_calls,s.kernel_returns,s.kernel_last,s.kernel_return,(unsigned)s.dispatched,s.eax,s.vfs_calls,s.vfs_returns);
-    quote(s.vfs_path);fputs(" vfs_return_path=",s.log);quote(s.vfs_return_path);
-    fprintf(s.log," vfs_status=%08" PRIx32 " unimpl_count=%" PRIu64 " unimpl_last=%08" PRIx32
+        " vfs_calls=%" PRIu64 " vfs_returns=%" PRIu64 " vfs_last=%s vfs_return_path=%s"
+        " vfs_status=%08" PRIx32 " unimpl_count=%" PRIu64 " unimpl_last=%08" PRIx32
         " nv2a_accepted=%" PRIu64 " nv2a_rejected=%" PRIu64 " nv2a_has_rejected=%u nv2a_first_rejected=%04" PRIx32
         " nv2a_first_sub=%u nv2a_first_data=%08" PRIx32 " nv2a_has_unsupported=%u nv2a_first_unsupported=%04" PRIx32
-        " cs_leave_guarded=%" PRIu64 " pb_accepted=%" PRIu64 " pb_rejected=%" PRIu64 " pb_last_result=%u xa2_samples_played=%" PRIu64 "\n",
+        " cs_leave_guarded=%" PRIu64 " pb_accepted=%" PRIu64 " pb_rejected=%" PRIu64 " pb_last_result=%u xa2_samples_played=%" PRIu64,
+        final?"final":"heartbeat",(now-s.start)/1000000,(unsigned)done,frames,presented,
+        trace.count,last,atomic_load_explicit(&last_guest_va,memory_order_relaxed),s.kernel_calls,s.kernel_returns,s.kernel_last,s.kernel_return,(unsigned)s.dispatched,s.eax,s.vfs_calls,s.vfs_returns,
+        quote(escaped[0],s.vfs_path),quote(escaped[1],s.vfs_return_path),
         s.vfs_status,s.unimpl,s.unimpl_last,s.nv_ok,s.nv_fail,(unsigned)s.has_rejected,s.first_rejected,s.first_sub,s.first_data,
-        (unsigned)s.has_unknown,s.first_unknown,s.cs_leave_guarded,s.pb_ok,s.pb_fail,s.walk_result,pcm);fflush(s.log);
+        (unsigned)s.has_unknown,s.first_unknown,s.cs_leave_guarded,s.pb_ok,s.pb_fail,s.walk_result,pcm);
     for(unsigned i=0;i<THREAD_TRACE_SLOTS;i++){
         uint32_t calls=atomic_load_explicit(&thread_trace[i].calls,memory_order_acquire);
         if(calls)line("telemetry=thread_progress kthread=%08x va=%08x esp=%08x targets=%u",atomic_load(&thread_trace[i].thread),atomic_load(&thread_trace[i].va),atomic_load(&thread_trace[i].esp),calls);
     }
     for(unsigned i=0;i<PROFILE_SLOTS;i++)if(profile[i].samples)
         line("telemetry=profile va=%08x calls=%u samples=%u inclusive_ns=%" PRIu64,atomic_load(&profile[i].va),atomic_load(&profile[i].calls),profile[i].samples,profile[i].ns);
+    /* fflush pushes stdio bytes, fsync also asks CafeOS to commit file
+     * length. Preserve progress after a reset without syncing each draw. */
+    if(s.sd_log&&(final||atomic_load(&boot_active)||now-s.last_sync>=UINT64_C(5000000000))){
+        sync_log(s.log);
+        s.last_sync=now;
+    }
     OSUnlockMutex(&lock);
 }

@@ -1,4 +1,5 @@
 #include "xr_worker_lifecycle.h"
+#include "xr_boot.h"
 #include "recomp_types.h"
 #include "xr_nt_guest.h"
 #include "xr_telemetry.h"
@@ -466,8 +467,10 @@ uint32_t xr_recomp_system_thread_create(XrImports *r,const uint32_t *a){
     XrGuestThread *parent=c->thread;
     if(a[3]>65536||(parent->tls_xbe&&a[3]&&((a[3]&3)||a[3]<parent->tls_bytes+parent->tls_zero+4)))return XR_NT_INVALID_PARAMETER;
     uint32_t stack=a[2]?a[2]:65536;if(stack<32768||stack>8*1024*1024)return XR_NT_INVALID_PARAMETER;
-    if(!c->workers){
-        c->workers=calloc(1,sizeof *c->workers);if(!c->workers)return XR_NT_NO_MEMORY;OSInitMutex(&c->workers->lock);
+    const bool first_child=!c->workers;
+    if(first_child){
+        xr_boot_stage("child.group.begin");
+        c->workers=xr_boot_calloc("worker_group",1,sizeof *c->workers);if(!c->workers)return XR_NT_NO_MEMORY;OSInitMutex(&c->workers->lock);
     }
     struct XrWorkerGroup *g=c->workers;OSLockMutex(&g->lock);
     if(g->closing){OSUnlockMutex(&g->lock);return XR_NT_NOT_SUPPORTED;}
@@ -478,16 +481,21 @@ uint32_t xr_recomp_system_thread_create(XrImports *r,const uint32_t *a){
         if(!g->jobs[i]&&slot==XR_WORKERS)slot=i;
     }
     if(slot==XR_WORKERS){OSUnlockMutex(&g->lock);return XR_NT_NO_MEMORY;}
-    XrWorkerJob *j=calloc(1,sizeof *j);if(!j){OSUnlockMutex(&g->lock);return XR_NT_NO_MEMORY;}
+    XrWorkerJob *j=xr_boot_calloc("worker_job",1,sizeof *j);if(!j){OSUnlockMutex(&g->lock);return XR_NT_NO_MEMORY;}
     j->group=g;j->imports=r;j->calls=c->calls;j->routine=a[9];j->args[0]=a[5];j->args[1]=a[6];
+    if(first_child)xr_boot_stage("child.stack_tls.begin");
     bool init=xr_thread_guest_init_child(&j->guest,parent,stack,a[3]);
     if(!init){free(j);OSUnlockMutex(&g->lock);return XR_NT_NO_MEMORY;}
     xr_telemetry_note("guest_tls=child kthread=%08x fs=%08x tls=%08x block_bytes=%u requested=%u",j->guest.kthread,j->guest.fs,j->guest.tls,j->guest.tls_block_bytes,a[3]);
     j->key=j->guest.kthread;OSInitEvent(&j->ready,false,OS_EVENT_MODE_MANUAL);OSInitEvent(&j->go,false,OS_EVENT_MODE_MANUAL);
     /* Guest-created workers must not consume the renderer's CPU1 either. */
+    if(first_child)xr_boot_stage("child.host.begin");
     j->host=xr_thread_start_affinity(managed_worker,j,2*1024*1024,16,OS_THREAD_ATTRIB_AFFINITY_CPU2);
     if(!j->host){xr_thread_guest_destroy(&j->guest);free(j);OSUnlockMutex(&g->lock);return XR_NT_NO_MEMORY;}
-    g->jobs[slot]=j;OSWaitEvent(&j->ready);
+    g->jobs[slot]=j;
+    if(first_child)xr_boot_stage("child.wait_ready");
+    OSWaitEvent(&j->ready);
+    if(first_child)xr_boot_stage(j->attached?"child.attached":"child.attach_failed");
     XrHandle h=0;XrNtStatus st=j->attached?xr_nt_thread_open(r->nt,j->guest.kthread,&h):XR_NT_NO_MEMORY;
     if(!st&&a[7]){st=xr_nt_thread_hold_start(r->nt,j->key,&j->go,&j->canceled);if(st)xr_nt_close(r->nt,h);}
     if(!st){

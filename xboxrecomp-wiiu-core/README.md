@@ -677,11 +677,11 @@ canaries on each end, checked after join, and ICALL entry checks native SP
 and 16 KiB headroom. Canaries are diagnostic, not native hardware guards.
 NV2A registers the RAM backing directly; actual DMA spans remain checked.
 
-A successful native partition0 open switches telemetry to unfiltered
-ICALL/kernel entry/return records, flushed immediately, until session end.
-File IO records include buffer, requested length, offset and actual transfer.
-This can generate large logs and affect performance; direct C calls and
-individual instructions are not traced. Checked spans and bounded transfers
+Opening partition0 in the default SD session retains bounded logging.
+Standalone diagnostic sessions started directly with xr_telemetry_begin
+enable detailed ICALL, kernel and file I/O records for up to 8192 ICALLs.
+Direct C calls and individual instructions are outside that trace.
+Checked spans and bounded transfers
 prevent crossing inaccessible pages or writing more than Length, but cannot
 infer the size of a caller's individual stack object within a valid page.
 
