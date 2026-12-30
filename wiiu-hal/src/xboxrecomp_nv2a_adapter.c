@@ -10,6 +10,7 @@
 extern int nv2a_pb_dither_enabled(void);
 extern float nv2a_pb_point_size(void);
 extern void xr_telemetry_note(const char *,...) __attribute__((weak));
+extern void xr_telemetry_checkpoint(void) __attribute__((weak));
 extern uint64_t nv2a_pb_ram_epoch(void) __attribute__((weak));
 #include "hal/kelvin_texel.h"
 #include "hal/kelvin_clip.h"
@@ -43,7 +44,7 @@ typedef struct {Cmd *head,*tail;MeshRun *runs;unsigned reserved,payload,used;siz
 extern void xr_profile_flip(uint64_t *,uint64_t *,uint64_t *) __attribute__((weak));
 extern void xr_profile_present(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,const uint64_t *) __attribute__((weak));
 typedef struct {uint32_t offset,format,w,h;} ProbeKey;
-static struct {Cmd *tex_head[256],*surface_head[256],*surface_tail[256];ProbeKey seen[10];unsigned probes;OSMutex lock;bool registered;HalXrNvConfig cfg;Frame pending[MAX_PENDING],build;unsigned pending_head,pending_count,video_frames;size_t pending_bytes;unsigned arena_hint;HalXrPoolLimits limits;HalXrNvStats stats;WHBGfxShaderGroup four_shader[NV2A_GSH_COUNT];bool four_loaded[NV2A_GSH_COUNT];const struct nv2a_pb_backend *previous;} a;
+static struct {Cmd *tex_head[256],*surface_head[256],*surface_tail[256];ProbeKey seen[10];unsigned probes,initial_draws;OSMutex lock;bool registered;HalXrNvConfig cfg;Frame pending[MAX_PENDING],build;unsigned pending_head,pending_count,video_frames;size_t pending_bytes;unsigned arena_hint;HalXrPoolLimits limits;HalXrNvStats stats;WHBGfxShaderGroup four_shader[NV2A_GSH_COUNT];bool four_loaded[NV2A_GSH_COUNT];const struct nv2a_pb_backend *previous;} a;
 /* The immutable vertex and index snapshots have the same lifetime.
  * Both strides are word aligned, including at the 65536 vertex limit. */
 static bool alloc_mesh(Cmd *c){
@@ -1556,7 +1557,7 @@ static void unpack_for_upload(Cmd *c){
 typedef struct {HalNvMesh mesh[16];unsigned count;size_t bytes;} MeshBatch;
 static bool retire_meshes(MeshBatch *batch){
     if(!batch->count)return true;
-    if(!hal_gx2_sync())return false;
+    if(!hal_gx2_sync_at("mesh_retire"))return false;
     for(unsigned i=0;i<batch->count;i++){
         HalNvMesh *m=&batch->mesh[i];
         if(m->vertices.buffer)GX2RDestroyBufferEx(&m->vertices,GX2R_RESOURCE_BIND_NONE);
@@ -1801,11 +1802,31 @@ static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIM
         if(ok){
             const WHBGfxShaderGroup *shader=c->projected?&projected_group:
                 c->four?&a.four_shader[c->four-1]:a.cfg.shader;
+            /* Clear-only frames do not exercise the fetch/texture path.
+             * Separate the first few submissions once, never in steady state. */
+            bool probe=a.cfg.probe_frames&&a.initial_draws<3;
+            if(probe){
+                const GX2Surface *tex=c->state.texture?&c->state.texture->texture.surface:NULL;
+                if(xr_telemetry_note)xr_telemetry_note(
+                    "telemetry=gx2_first_draw n=%u frame=%u vs=%u ps=%u variant=%u stride=%u vertices=%u indices=%u vb=%p ib=%p tex=%p fmt=%x size=%ux%u pitch=%u",
+                    a.initial_draws+1,hal_gx2_frames(),shader->vertexShader->size,shader->pixelShader->size,
+                    c->four,packed?(c->four?80u:40u):(unsigned)sizeof(HalNvVertex),c->vc,c->ic,
+                    mesh.vertices.buffer,mesh.indices.buffer,tex?tex->image:NULL,tex?tex->format:0,
+                    tex?tex->width:0,tex?tex->height:0,tex?tex->pitch:0);
+                if(xr_telemetry_checkpoint)xr_telemetry_checkpoint();
+                if(!a.initial_draws&&!hal_gx2_sync_at("before_geometry"))break;
+            }
             if(packed){
                 bool rebound=false;
                 ok=hal_nv2a_draw_stream(&mesh,shader,&c->state,m,c->four?80:40,&rebound);
                 if(ok){streamed++;binds+=rebound;}
             }else ok=hal_nv2a_draw(&mesh,shader,&c->state,m);
+            if(probe&&ok){
+                if(!hal_gx2_sync_at("geometry"))break;
+                if(xr_telemetry_note)xr_telemetry_note("telemetry=gx2_draw_retired n=%u frame=%u",a.initial_draws+1,hal_gx2_frames());
+                a.initial_draws++;
+                if(xr_telemetry_checkpoint)xr_telemetry_checkpoint();
+            }
             if(ok&&c->projected)p->projected_draws++;
             else if(ok&&c->matrix){
                 p->matrix_draws++;p->matrix_vertices+=c->vc;
@@ -1825,29 +1846,31 @@ static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIM
             p->errors++;break;
         }
     }
-    if(!retire_meshes(&batch))p->errors++;
-    if(active&&!hal_gx2_offscreen_restore())p->errors++;
-    if(output&&!p->errors){
-        HalGX2Texture resolved={0};
-        if(!hal_gx2_offscreen_texture(output,&resolved,true)||
-           !blit_color(&resolved,output->color.surface.width,output->color.surface.height,m,true))p->errors++;
-    }
-    /* Final display blit precedes retirement. A subsequent overlapping
-     * write in the same frame supersedes the earlier attachment. */
-    for(unsigned i=0;i<RT_SLOTS&&rt[i].owner;i++){
-        Cmd *owner=rt[i].owner;
-        bool keep=!p->errors&&retainable(owner);
-        if(keep)for(Cmd *q=owner->next;q;q=q->next){
-            if(q->rt_owner!=owner&&overlap(owner->surface,owner->target_pitch*owner->target_h,
-                                         q->surface,(size_t)q->target_pitch*q->target_h)){
-                keep=false;break;
-            }
+    if(hal_gx2_fault_code()!=3){
+        if(!retire_meshes(&batch))p->errors++;
+        if(active&&!hal_gx2_offscreen_restore())p->errors++;
+        if(output&&!p->errors){
+            HalGX2Texture resolved={0};
+            if(!hal_gx2_offscreen_texture(output,&resolved,true)||
+               !blit_color(&resolved,output->color.surface.width,output->color.surface.height,m,true))p->errors++;
         }
-        if(keep)retain_color(owner,&rt[i].target);
-        else hal_gx2_offscreen_destroy(&rt[i].target);
+        /* Final display blit precedes retirement. A subsequent overlapping
+         * write in the same frame supersedes the earlier attachment. */
+        for(unsigned i=0;i<RT_SLOTS&&rt[i].owner;i++){
+            Cmd *owner=rt[i].owner;
+            bool keep=!p->errors&&retainable(owner);
+            if(keep)for(Cmd *q=owner->next;q;q=q->next){
+                if(q->rt_owner!=owner&&overlap(owner->surface,owner->target_pitch*owner->target_h,
+                                             q->surface,(size_t)q->target_pitch*q->target_h)){
+                    keep=false;break;
+                }
+            }
+            if(keep)retain_color(owner,&rt[i].target);
+            else hal_gx2_offscreen_destroy(&rt[i].target);
+        }
     }
     start=OSGetSystemTime();
-    bool synced=hal_gx2_sync();
+    bool synced=hal_gx2_sync_at("render");
     phase[8]+=OSGetSystemTime()-start;
     if(synced){
         release_runs(unfenced);unfenced=NULL;retire_textures(a.limits.texture_bytes);
@@ -1865,7 +1888,7 @@ static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIM
     a.stats.cube_groups+=p->cube_groups;a.stats.cube_rebinds+=p->cube_rebinds;
     a.stats.cube_deferred+=p->cube_deferred;a.stats.cube_hits+=p->cube_hits;
     a.stats.texture_hits+=hits;a.stats.texture_uploads+=uploads;a.stats.texture_refreshes+=refreshes;OSUnlockMutex(&a.lock);
-    if(!synced){p->errors++;hal_gx2_texture_destroy(&white_tex);return;}
+    if(!synced){p->errors++;return;}
     if(a.cfg.probe_frames&&p->draws){
         OSLockMutex(&a.lock);bool probe=a.stats.probe_attempts<4&&!a.stats.probe.nonuniform;if(probe)a.stats.probe_attempts++;OSUnlockMutex(&a.lock);
         if(probe){HalGX2Probe result={0};bool readable=hal_gx2_probe(&result);OSLockMutex(&a.lock);a.stats.probe_ok=readable;a.stats.probe=result;OSUnlockMutex(&a.lock);}

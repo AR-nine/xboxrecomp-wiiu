@@ -8,6 +8,8 @@ extern "C" {
  * Disabled by default; FILE stays owned by caller. Every emitted line flushes. */
 bool xr_telemetry_begin(FILE *log);
 void xr_telemetry_end(void);
+/* Commit a rare, high-value diagnostic even after the first guest frame. */
+void xr_telemetry_checkpoint(void);
 bool xr_telemetry_active(void);
 void xr_telemetry_note(const char *format,...);
 /* Capture only checked RAM within the current stack; never recurse into a fault. */

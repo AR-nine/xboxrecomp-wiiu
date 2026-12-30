@@ -174,7 +174,10 @@ bool xr_boot_log_start(FILE *log){
     return true;
 }
 void xr_boot_checkpoint(void){
-    if(!atomic_load(&boot_active)||!xr_telemetry_active())return;
+    if(atomic_load(&boot_active))xr_telemetry_checkpoint();
+}
+void xr_telemetry_checkpoint(void){
+    if(!xr_telemetry_active())return;
     OSLockMutex(&lock);
     if(s.log)sync_log(s.log);
     OSUnlockMutex(&lock);

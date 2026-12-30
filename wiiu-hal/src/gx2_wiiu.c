@@ -21,7 +21,9 @@ extern void xr_boot_event(const char *,const void *,size_t) __attribute__((weak)
 void hal_gx2_alloc_note(const char *tag,const void *ptr,size_t bytes){
     if(xr_boot_event)xr_boot_event(tag,ptr,bytes);
 }
-static void stage(const char *name){
+extern void xr_telemetry_note(const char *,...) __attribute__((weak));
+extern void xr_telemetry_checkpoint(void) __attribute__((weak));
+void hal_gx2_stage(const char *name){
     if(xr_boot_event)xr_boot_event(name,NULL,0);
 }
 static HalGX2HeapInfo measure_heap(MEMHeapHandle heap){
@@ -90,7 +92,8 @@ bool hal_gx2_probe(HalGX2Probe *p){
     if(data){
         memset(data,0x5a,dst.imageSize);DCFlushRange(data,dst.imageSize);GX2RUnlockSurfaceEx(&dst,0,GX2R_RESOURCE_USAGE_CPU_WRITE);
         GX2CopySurface(src,0,0,&dst,0,0);
-        if(hal_gx2_sync()){
+        if(!hal_gx2_sync_at("readback"))return false; /* Keep in-flight destination alive. */
+        {
             data=GX2RLockSurfaceEx(&dst,0,GX2R_RESOURCE_USAGE_CPU_READ);
             if(data){
                 p->width=dst.width;p->height=dst.height;p->hash=2166136261u;
@@ -191,15 +194,37 @@ bool hal_gx2_owner(void){
 unsigned hal_gx2_rejected_calls(void){return atomic_load(&rejected);}
 unsigned hal_gx2_frames(void){return frames;}
 unsigned hal_gx2_fault_code(void){return fault_code;} /* owner only */
-/* Some Cemu GX2DrawDone calls return FALSE when no new work was
- * submitted (e.g. immediately after WHB's own fence). Check the
- * retired/submitted timestamps before treating that as a fault. */
-bool hal_gx2_sync(void){
-    if(!hal_gx2_owner())return false;
+/* Pin this submission before waiting. The most recent timestamp can
+ * change while DrawDone is waiting. A timeout only permits reuse after
+ * the GPU actually retires this batch. Never resubmit a failed draw. */
+bool hal_gx2_sync_at(const char *phase){
+    if(!hal_gx2_owner()||fault_code==3)return false;
     GX2Flush();
-    if(GX2DrawDone()||GX2GetRetiredTimeStamp()>=GX2GetLastSubmittedTimeStamp())return true;
-    fault_code=3;fault=true;return false;
+    OSTime target=GX2GetLastSubmittedTimeStamp();
+    if(GX2DrawDone())return true;
+    OSTime retired=GX2GetRetiredTimeStamp();
+    if(target>0&&retired>=target)return true;
+    /* Allow one wait for a delayed completion, not another global flush. */
+    if(target>0){
+        /* Preserve the phase on SD even if the OS wait never returns. */
+        if(xr_telemetry_note){
+            xr_telemetry_note("telemetry=gx2_fence_wait phase=%s frame=%u target=%lld retired=%lld",
+                phase,frames,(long long)target,(long long)retired);
+            if(xr_telemetry_checkpoint)xr_telemetry_checkpoint();
+        }
+        GX2WaitTimeStamp(target);
+    }
+    OSTime after=GX2GetRetiredTimeStamp();
+    bool complete=target>0&&after>=target;
+    if(!complete){fault_code=3;fault=true;}
+    if(xr_telemetry_note){
+        xr_telemetry_note("telemetry=gx2_fence phase=%s frame=%u target=%lld retired=%lld after=%lld recovered=%u",
+            phase,frames,(long long)target,(long long)retired,(long long)after,(unsigned)complete);
+        if(xr_telemetry_checkpoint)xr_telemetry_checkpoint();
+    }
+    return complete;
 }
+bool hal_gx2_sync(void){return hal_gx2_sync_at("resource");}
 static bool seal(ContextSeal *s,GX2ContextState *p){
     if(!p||((uintptr_t)p&(GX2_CONTEXT_STATE_ALIGNMENT-1)))return false;
     uint32_t n=p->shadowDisplayListSize;
@@ -225,9 +250,9 @@ bool hal_gx2_init(void){
         atomic_store(&owner,NULL);return false;
     }
     atomic_store(&rejected,0);frames=0;fault_code=0;in_frame=fault=false;
-    stage("GX2Init.begin");
-    if(!WHBGfxInit()){stage("GX2Init.failed");atomic_store(&owner,NULL);return false;}
-    stage("GX2Init.returned");
+    hal_gx2_stage("GX2Init.begin");
+    if(!WHBGfxInit()){hal_gx2_stage("GX2Init.failed");atomic_store(&owner,NULL);return false;}
+    hal_gx2_stage("GX2Init.returned");
     GX2ColorBuffer *color[]={WHBGfxGetTVColourBuffer(),WHBGfxGetDRCColourBuffer()};
     GX2DepthBuffer *depth[]={WHBGfxGetTVDepthBuffer(),WHBGfxGetDRCDepthBuffer()};
     for(unsigned i=0;i<2;i++){
@@ -236,19 +261,23 @@ bool hal_gx2_init(void){
         hal_gx2_alloc_note(i?"drc_color":"tv_color",c?c->image:NULL,c?c->imageSize:0);
         hal_gx2_alloc_note(i?"drc_depth":"tv_depth",z?z->image:NULL,z?z->imageSize:0);
         if(!c||!z||!c->image||!z->image||!c->imageSize||!z->imageSize){
-            stage("GX2Init.invalid_target");
+            hal_gx2_stage("GX2Init.invalid_target");
             WHBGfxShutdown();atomic_store(&owner,NULL);return false;
         }
     }
-    stage("GX2Init.fence");
-    if(!hal_gx2_sync()||!seal(&tv,WHBGfxGetTVContextState())||!seal(&drc,WHBGfxGetDRCContextState())){
+    hal_gx2_stage("GX2Init.fence");
+    /* A timed-out GPU still owns WHB storage. Keep ownership until
+     * process exit so neither shutdown nor reinit recycles it. */
+    if(!hal_gx2_sync_at("whb_init"))return false;
+    if(!seal(&tv,WHBGfxGetTVContextState())||!seal(&drc,WHBGfxGetDRCContextState())){
         WHBGfxShutdown();atomic_store(&owner,NULL);return false;
     }
     return true;
 }
 void hal_gx2_shutdown(void){
     if(!hal_gx2_owner()||in_frame)return;
-    hal_gx2_sync();WHBGfxShutdown();atomic_store_explicit(&owner,NULL,memory_order_release);
+    if(!hal_gx2_sync())return;
+    WHBGfxShutdown();atomic_store_explicit(&owner,NULL,memory_order_release);
 }
 static void clear_target(GX2ColorBuffer *c,GX2DepthBuffer *d){
     GX2ClearColor(c,0,0,0,1);
@@ -269,6 +298,7 @@ bool hal_gx2_frame(HalFramePlan plan,HalDrawView draw,HalDrawOverlay overlay,voi
     view_color=WHBGfxGetTVColourBuffer();view_depth=WHBGfxGetTVDepthBuffer();view_context=tv.state;
     target_color=view_color;target_depth=view_depth;target_w=view_color->surface.width;target_h=view_color->surface.height;
     if(draw)draw(plan.tv_view,ctx);
+    if(fault)goto failed;
     WHBGfxFinishRenderTV();
     if(!hal_gx2_healthy())goto failed;
     WHBGfxBeginRenderDRC();
@@ -281,12 +311,12 @@ bool hal_gx2_frame(HalFramePlan plan,HalDrawView draw,HalDrawOverlay overlay,voi
     if(plan.drc_view==HAL_VIEW_AUXILIARY&&plan.overlay&&overlay)overlay(ctx);
     if(!hal_gx2_healthy())goto failed;
     WHBGfxFinishRenderDRC();
-    if(!frames)stage("GX2SwapScanBuffers.begin");
+    if(!frames)hal_gx2_stage("GX2SwapScanBuffers.begin");
     WHBGfxFinishRender(); /* swap, flush and fence in WHB */
-    if(!frames)stage("GX2SwapScanBuffers.returned");
-    bool ok=hal_gx2_sync();
+    if(!frames)hal_gx2_stage("GX2SwapScanBuffers.returned");
+    bool ok=hal_gx2_sync_at("whb_swap");
     in_frame=false;target_color=view_color=NULL;target_depth=view_depth=NULL;view_context=NULL;
-    if(!frames)stage(ok?"GX2SwapScanBuffers.ready":"GX2SwapScanBuffers.failed");
+    if(!frames)hal_gx2_stage(ok?"GX2SwapScanBuffers.ready":"GX2SwapScanBuffers.failed");
     if(ok)frames++;else {fault_code=3;fault=true;}
     return ok;
 failed:

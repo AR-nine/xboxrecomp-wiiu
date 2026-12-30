@@ -216,7 +216,7 @@ int main(int argc,char **argv){
         bool running=WHBProcIsRunning()!=0;
         if(!running||xr_nt_shutdown_pending(nt)){atomic_store_explicit(&stop_requested,true,memory_order_release);}
         uint64_t start=xr_monotonic_ns();
-        if(running){
+        if(running&&!xr_default_stop_requested()){
             HalMode mode=p->mode?p->mode(p->context):HAL_SINGLE;
             hal_display_mode(&state,mode==HAL_TWO_PLAYER?HAL_TWO_PLAYER:HAL_SINGLE);
             HalInputSnapshot snapshot=hal_input_poll(0);
@@ -230,7 +230,9 @@ int main(int argc,char **argv){
             else if(!frames&&!hal_gx2_frame(plan,p->draw_extra,p->overlay,p->context))note(log,"error=gx2_initial_frame");
             if(!hal_gx2_healthy()){
                 if(!xr_default_stop_requested())note(log,"error=gx2_context_or_fence frames=%u reason=%u tv_first=%08x drc_first=%08x",hal_gx2_frames(),hal_gx2_fault_code(),tv->shadowDisplayList[0],drc->shadowDisplayList[0]);
+                xr_telemetry_checkpoint();
                 atomic_store_explicit(&stop_requested,true,memory_order_release);
+                xr_nt_request_shutdown(nt);
             }
             frames++;
         }

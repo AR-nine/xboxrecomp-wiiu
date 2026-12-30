@@ -4,6 +4,8 @@
 #include "hal/kelvin_texel.h"
 #include "hal/kelvin_clip.h"
 #include "hal/xr_pool_limits.h"
+#include "hal/gx2_clip_exports.h"
+#include "hal/gx2_wiiu.h"
 #include "xr_mem2_pressure.h"
 #include "hal/nv2a_gx2.h"
 #include "nv2a_combiner.h"
@@ -24,8 +26,10 @@ void xr_boot_event(const char *tag,const void *p,size_t bytes){
     if(!strncmp(tag,"GX2SwapScanBuffers.",19))swap_events++;
 }
 static char probes[10][144];
-static unsigned probe_count;
+static unsigned probe_count,draw_starts,draw_completions;
 void xr_telemetry_note(const char *fmt,...){
+    if(!strncmp(fmt,"telemetry=gx2_first_draw ",25))draw_starts++;
+    if(!strncmp(fmt,"telemetry=gx2_draw_retired ",27))draw_completions++;
     if(probe_count>=10||strncmp(fmt,"telemetry=texture_rgb ",22))return;
     va_list args;va_start(args,fmt);
     vsnprintf(probes[probe_count++],144,fmt,args);
@@ -78,6 +82,22 @@ int main(void){
     unsigned checks=0,fail=0,stress_frames=0; char failures[1024]={0}; size_t flen=0; uint64_t stress_ms=0;
 #define CHECK(x) do{checks++;if(!(x)){fail++;if(flen<sizeof failures-1)flen+=snprintf(failures+flen,sizeof failures-flen,"%u:%s\n",__LINE__,#x);}}while(0)
     CHECK(loaded);
+    {
+        /* The embedded GFD stores little-endian Latte CF words on PPC. */
+        const uint32_t src[]={0,0x09800000,0xa03c,0x94000688,0x14000,0x14000908,0x1c001,0x14200688};
+        const uint32_t dst[]={0,0x89800000,0xc000a03c,0x94000688,0xc0014000,0x93800908,0xc001c001,0x94200688};
+        uint8_t code[32],expected[32],other[32];
+        for(unsigned i=0;i<32;i++){
+            code[i]=(uint8_t)(src[i/4]>>(8*(i%4)));
+            expected[i]=(uint8_t)(dst[i/4]>>(8*(i%4)));
+        }
+        CHECK(!hal_gx2_normalize_clip_exports(code,31));
+        code[24]=2;memcpy(other,code,sizeof code);
+        CHECK(!hal_gx2_normalize_clip_exports(code,32)&&!memcmp(code,other,32));
+        code[24]=1;
+        CHECK(hal_gx2_normalize_clip_exports(code,32)&&!memcmp(code,expected,32));
+        CHECK(!hal_gx2_normalize_clip_exports(code,32)&&!memcmp(code,expected,32));
+    }
     CHECK(init_events==2&&boot_allocations>=4);
     const unsigned mib=1024u*1024u;
     HalXrPoolLimits high=hal_xr_pool_limits(512*mib),mid=hal_xr_pool_limits(256*mib),low=hal_xr_pool_limits(192*mib);
@@ -402,6 +422,40 @@ int main(void){
             CHECK(s.texture_snapshot_hits==initial.texture_snapshot_hits+2);
             CHECK(s.draws_presented==initial.draws_presented+4&&!s.render_errors&&!s.rejected);
             test_epoch=0;g.tex=saved;tex_regs[1]=tex_regs[3]=0;
+        }
+        /* First geometry batch after clear-only swaps. Switch from BC3
+         * to the white fallback without rebinding the shared vertex arena. */
+        {
+            struct nv2a_pb_gpu saved=g;
+            HalXrNvStats initial=hal_xr_nv2a_stats();
+            VertexAttr attr[16]={0};uint16_t ids[42];
+            attr[0]=(VertexAttr){0x270000,2,4,16};attr[9]=(VertexAttr){0x271000,2,2,8};
+            for(unsigned i=0;i<42;i++){
+                ids[i]=i;
+                for(unsigned j=0;j<4;j++)putf(0x270000+i*16+j*4,xyz[i%3][j]);
+                putf(0x271000+i*8,i%3==1);putf(0x271004+i*8,i%3==2);
+            }
+            struct nv2a_pb_draw first={.prim=NV_PRIM_TRIANGLES,.attr=attr,.idx=ids,.idx_count=42};
+            g.tex=(Texture){.offset=0x260000,.width=256,.height=256,.color=0x0f,
+                            .valid=1,.addr_u=3,.addr_v=3,.filter=0x02022000};
+            memset(guest+0x260000,0xff,65536);
+            tex_regs[1]=0x08810f29;tex_regs[3]=0x4003ffc0;
+            g.blend_enable=1;g.blend_sfactor=0x302;g.blend_dfactor=0x303;g.blend_equation=0x8006;
+            hooks->on_draw(&first);
+            uint32_t ctl=v.rc_ctl,final0=v.rc_fcw0,final1=v.rc_fcw1;
+            g.tex.valid=0;v.rc_ctl=0;v.rc_fcw0=0x04200000;v.rc_fcw1=0x00001400;
+            first.idx_count=12;hooks->on_draw(&first);
+            first.prim=NV_PRIM_TRIANGLE_STRIP;first.idx_count=34;hooks->on_draw(&first);
+            v.rc_ctl=ctl;v.rc_fcw0=final0;v.rc_fcw1=final1;
+            hooks->on_flip(16,2560);
+            CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+            s=hal_xr_nv2a_stats();
+            CHECK(s.draws_presented==initial.draws_presented+3&&!s.render_errors&&!s.rejected);
+            CHECK(s.arena_draws==initial.arena_draws+3&&s.attrib_binds==initial.attrib_binds+1);
+            CHECK(s.texture_uploads==initial.texture_uploads+1);
+            CHECK(draw_starts==3&&draw_completions==3);
+            CHECK(hal_gx2_healthy()&&!hal_gx2_fault_code());
+            g=saved;tex_regs[1]=tex_regs[3]=0;
         }
         /* Packed video. Compare a padded, odd-width line to the scalar
          * Kelvin decoder for both byte orders, then present both paths. */

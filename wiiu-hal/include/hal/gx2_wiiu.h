@@ -25,6 +25,8 @@ unsigned hal_gx2_frames(void);
 unsigned hal_gx2_fault_code(void);
 bool hal_gx2_healthy(void);
 bool hal_gx2_sync(void);
+bool hal_gx2_sync_at(const char *phase);
+void hal_gx2_stage(const char *name);
 typedef struct {uint32_t width,height,samples,changed,nonblack,nonuniform,hash;} HalGX2Probe;
 /* Owner thread, active view, diagnostic only. Sample a linear GPU copy. */
 bool hal_gx2_probe(HalGX2Probe *probe);

@@ -425,8 +425,19 @@ directory, SD write access and free space first.
 * `GX2Init.begin` and `GX2Init.returned` bracket WHB graphics setup.
   `GX2SwapScanBuffers.ready` confirms the first WHB swap and completion
   fence. The owner can swap an empty display while the guest starts.
-  Look for `guest_frame.presented` and rising `presented` counts in
-  subsequent heartbeats to confirm guest frame delivery.
+  `guest_frame.presented` confirms a guest frame, which can still be a
+  clear. Check the first three pairs of `gx2_first_draw` and
+  `gx2_draw_retired` records for actual geometry. The extra per-draw
+  waits and SD checkpoints stop after those three draws.
+* `shader.clip_exports_normalized` identifies an older 32-byte vertex
+  shader that marked both parameter exports as final. The loader fixes
+  only the matching program in memory before flushing it to GX2.
+* On a delayed fence, `gx2_fence_wait` records the phase and the submitted
+  and retired timestamps before one extra wait for the same submission.
+  `gx2_fence` reports the result. If `recovered=0`, the owner stops
+  presenting and keeps in-flight buffers until process exit. For
+  `error=gx2_context_or_fence` with `reason=3`, include the last draw
+  number and fence phase when reporting a console failure.
 * For the first `PsCreateSystemThreadEx` (ordinal 255), `child.group.begin`
   follows argument validation. `child.stack_tls.begin`, `child.host.begin`
   and `child.wait_ready` mark guest stack setup, host thread creation and
@@ -443,7 +454,7 @@ guest status. A successful later asset open means execution continued.
 The default SD log keeps bounded tracing on a partition0 open. It writes
 ordinary records one line at a time, including escaped paths. Allocation
 tracing ends at the initial swap. Startup stage checkpoints continue
-through the first guest presentation. The runtime requests filesystem
+through the first guest presentation. The runtime also requests filesystem
 sync at each startup heartbeat and about every five seconds afterwards.
 A hard reset may still lose the tail of the log.
 
@@ -474,19 +485,24 @@ not validate physical SD persistence or Espresso cache behavior.
 
 ## Verification
 
-The guest startup regression passed 9,360 checks across 11 Cemu 2.6 suites.
-The release WUHB reached the opening video and presented 167 frames
-in a 10.3-second smoke test. The SD log before the first heartbeat
-shrank from 750,118 to 96,085 bytes in two comparable launches.
+All 9,407 checks in 11 Cemu 2.6 suites passed. The startup tests cover
+reopening partition0 after a write, the exact little-endian clip shader
+exports and a shared arena with draws of 42, 12 and 34 vertices. The
+adapter fixture held 512 MiB and completed 435 frames without a GX2 fault.
 
-In the earlier 9,352-check run, the following pressure test also passed.
-The adapter fixture held 512 MiB and completed 433 frames with no GX2 fault.
-An ordinary WUHB reached the first swap. A separate instrumented game run
-held the same 512 MiB before pool selection, loaded `crash1.rws` and
-presented 1,098 frames in total with zero dropped frames or rejected NV2A
-methods. Both runs selected the low tier because MEM2 accounting was
-unavailable. This verifies startup under pressure in Cemu. Physical
-console startup still needs validation.
+The release WUHB logged completion of the first three draws and reached
+the opening video with 179 frames presented in 10.1 seconds. The first
+draw used a 32-byte vertex shader and a 256 × 256 BC3 texture. The next
+two sampled the 1 × 1 fallback.
+
+A separate instrumented game run reserved 512 MiB before pool selection.
+Cemu reported no reliable MEM2 budget, so the adapter used the low tier.
+The run reached `crash1.rws` and presented 1,086 frames overall, including
+94 race frames in 18.396 seconds. It accepted 30,219,311 NV2A methods
+with zero rejections, dropped frames or renderer errors. Cemu also
+reported a host XAudio2 device enumeration error. These results cover
+emulation only. The first textured draws still need verification on
+physical hardware with Aroma.
 
 Previous independent Cemu regression: 575/575 core/NT/device/services/XBE/vector checks; a separate actual generated-C contract passed 15/15. These are historical results from the source modules, not a claim of arbitrary program compatibility. See `TESTING.md` for this cleaned repository's separate build and runtime results.
 

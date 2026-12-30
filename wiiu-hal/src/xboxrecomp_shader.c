@@ -1,4 +1,5 @@
 #include "hal/xboxrecomp_adapter.h"
+#include "hal/gx2_clip_exports.h"
 #include "bridge_gsh.h"
 #include "xr_matrix_shaders.h"
 #include "kelvin_four_gsh.h"
@@ -48,6 +49,10 @@ static bool load_basic(WHBGfxShaderGroup *s,const uint8_t *data){
     memset(s,0,sizeof *s);
     if(!WHBGfxLoadGFDShaderGroup(s,0,data))return false;
     hal_gx2_fix_vertex_semantics(s->vertexShader);bool clip=hal_gx2_clip_shader(s->vertexShader);
+    /* GFD has already allocated a private shader program. Normalize it
+     * before publish_group flushes it and invalidates the shader cache. */
+    if(clip&&hal_gx2_normalize_clip_exports(s->vertexShader->program,s->vertexShader->size))
+        hal_gx2_stage("shader.clip_exports_normalized");
     if(s->vertexShader->mode!=s->pixelShader->mode||
        !WHBGfxInitShaderAttribute(s,"aPosition",0,offsetof(HalNvVertex,pos),GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32)||
        !WHBGfxInitShaderAttribute(s,clip?"aTexCoord":"aUV",0,offsetof(HalNvVertex,uv),GX2_ATTRIB_FORMAT_FLOAT_32_32)||
