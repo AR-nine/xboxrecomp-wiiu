@@ -227,7 +227,9 @@ void xr_telemetry_guest_target(uint32_t va){
     if(xr_telemetry_active())atomic_store_explicit(&last_guest_va,va,memory_order_relaxed);
 }
 void xr_telemetry_thread_target(uint32_t thread,uint32_t va,uint32_t esp){
-    if(!thread||!xr_telemetry_active())return;
+    if(!xr_telemetry_active())return;
+    atomic_store_explicit(&last_guest_va,va,memory_order_relaxed);
+    if(!thread)return;
     for(unsigned i=0;i<THREAD_TRACE_SLOTS;i++){
         unsigned slot=(((thread>>4)^(thread>>12))+i)&(THREAD_TRACE_SLOTS-1);
         uint32_t key=atomic_load_explicit(&thread_trace[slot].thread,memory_order_relaxed);
@@ -235,7 +237,10 @@ void xr_telemetry_thread_target(uint32_t thread,uint32_t va,uint32_t esp){
         if(key!=0&&key!=thread)continue;
         atomic_store_explicit(&thread_trace[slot].va,va,memory_order_relaxed);
         atomic_store_explicit(&thread_trace[slot].esp,esp,memory_order_relaxed);
-        atomic_fetch_add_explicit(&thread_trace[slot].calls,1,memory_order_release);
+        /* One attached worker owns this kthread until detach. The
+         * heartbeat is read-only. Publish the count after VA and ESP. */
+        uint32_t calls=atomic_load_explicit(&thread_trace[slot].calls,memory_order_relaxed);
+        atomic_store_explicit(&thread_trace[slot].calls,calls+1,memory_order_release);
         return;
     }
 }

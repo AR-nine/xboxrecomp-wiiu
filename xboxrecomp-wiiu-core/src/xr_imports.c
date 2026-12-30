@@ -22,12 +22,15 @@ uint32_t xr_rtl_import(XrImports *r,unsigned ord,const uint32_t *a);
 uint32_t xr_crypto_import(XrMemory *m,unsigned ord,const uint32_t *a);
 typedef struct {unsigned ordinal,argc;const char *name;} Entry;
 static const Entry entries[]={
-#define XR_IMPORT(o,n,name) {o,n,#name},
+#define XR_IMPORT(o,n,name) [o]={o,n,#name},
 #include "xr_import_ordinals.inc"
 #undef XR_IMPORT
 };
-bool xr_import_supported(unsigned ordinal){for(unsigned i=0;i<sizeof entries/sizeof *entries;i++)if(entries[i].ordinal==ordinal)return true;return false;}
-unsigned xr_import_ordinal(const char *name){if(!name)return 0;for(unsigned i=0;i<sizeof entries/sizeof *entries;i++)if(!strcmp(entries[i].name,name))return entries[i].ordinal;return 0;}
+static inline const Entry *entry_for(unsigned o){
+    return o<sizeof entries/sizeof *entries&&entries[o].name?entries+o:NULL;
+}
+bool xr_import_supported(unsigned ordinal){return entry_for(ordinal)!=NULL;}
+unsigned xr_import_ordinal(const char *name){if(!name)return 0;for(unsigned i=0;i<sizeof entries/sizeof *entries;i++)if(entries[i].name&&!strcmp(entries[i].name,name))return entries[i].ordinal;return 0;}
 static bool ptr(XrMemory *m,uint32_t a,unsigned n){return a&&xr_ram_span(m,a,n);}
 static bool get32(XrMemory *m,uint32_t a,uint32_t *v){uint64_t x;if(!ptr(m,a,4)||!xr_guest_load(m,a,4,&x))return false;*v=(uint32_t)x;return true;}
 static void put32(XrMemory *m,uint32_t a,uint32_t v){xr_guest_store(m,a,4,v);}
@@ -375,17 +378,25 @@ static uint32_t invoke(XrImports *r,unsigned ord,const uint32_t *a){
     default:return XR_NT_NOT_SUPPORTED;
     }
 }
-static bool dispatch_ecx(XrImports *r,unsigned ordinal,XrImportFrame *f,uint32_t ecx){
+static bool dispatch_ecx(XrImports *r,unsigned ordinal,XrImportFrame *f,uint32_t ecx,const XrKernelArgs *in){
     if(!r||!r->memory||!r->nt||!f)return false;
-    const Entry *e=NULL;for(unsigned i=0;i<sizeof entries/sizeof *entries;i++)if(entries[i].ordinal==ordinal){e=&entries[i];break;}
+    const Entry *e=entry_for(ordinal);
     if(!e||(e->argc&&!ptr(r->memory,f->esp,e->argc*4))||f->esp>UINT32_MAX-e->argc*4)return false;
     if(ordinal==126||ordinal==127){uint64_t t=ordinal==126?(uint64_t)OSGetSystemTime():OSTimerClockSpeed;f->eax=(uint32_t)t;f->edx=(uint32_t)(t>>32);return true;}
     if(ordinal==8){f->eax=xr_recomp_dbgprint(r,f->esp);return true;} /* cdecl variadic: caller pops args */
     if(ordinal==160||ordinal==161){f->eax=xr_recomp_irql(r,ecx&255u,ordinal==160);return true;}
     if(ordinal==86||ordinal==87){uint32_t args[]={ecx,ordinal==87?f->edx&255u:f->edx};f->eax=xr_io_import(r,ordinal,args);return true;}
     if(ordinal==250||ordinal==251){f->eax=ordinal==250?xr_nt_dereference_object(r->nt,r->memory,ecx):xr_nt_reference_pointer(r->nt,r->memory,ecx);return true;}
-    uint32_t a[10];for(unsigned i=0;i<e->argc;i++)if(!get32(r->memory,f->esp+i*4,&a[i]))return false;
-    f->eax=invoke(r,ordinal,a);f->esp+=e->argc*4;return true;
+    uint32_t local[10];
+    if(e->argc>sizeof local/sizeof *local)return false;
+    const uint32_t *args;
+    if(in&&in->valid==((1u<<e->argc)-1))args=in->args;
+    else{
+        for(unsigned i=0;i<e->argc;i++)
+            if(!get32(r->memory,f->esp+i*4,&local[i]))return false;
+        args=local;
+    }
+    f->eax=invoke(r,ordinal,args);f->esp+=e->argc*4;return true;
 }
 /* Read the bounded guest ANSI object name without changing guest state.
  * This also covers calls rejected by the option validator before VFS. */
@@ -401,17 +412,29 @@ static void open_path(XrImports *r,XrImportFrame *f,char path[1024]){
     if(memchr(path,0,(size_t)len)){strcpy(path,"(invalid object name)");return;}path[len]=0;
 }
 bool xr_import_dispatch_ecx(XrImports *r,unsigned ordinal,XrImportFrame *f,uint32_t ecx){
-    if(!xr_telemetry_active())return dispatch_ecx(r,ordinal,f,ecx);
+    if(!xr_telemetry_active())return dispatch_ecx(r,ordinal,f,ecx,NULL);
     xr_telemetry_kernel_begin(ordinal);
     XrKernelArgs in={.ecx=ecx};if(f){in.esp=f->esp;in.edx=f->edx;}
-    unsigned count=0;for(unsigned i=0;i<sizeof entries/sizeof *entries;i++)if(entries[i].ordinal==ordinal){count=entries[i].argc;break;}
+    const Entry *e=entry_for(ordinal);unsigned count=e?e->argc:0;
     if(r&&r->memory&&f){
-        for(unsigned i=0;i<count&&i<sizeof in.args/sizeof in.args[0];i++)if(in.esp<=UINT32_MAX-4*i&&get32(r->memory,in.esp+4*i,&in.args[i]))in.valid|=1u<<i;
+        /* Share one validated snapshot with the dispatcher. Retain the
+         * partial diagnostic when the caller passes a broken stack. */
+        if(count>sizeof in.args/sizeof *in.args)count=sizeof in.args/sizeof *in.args;
+        const uint8_t *stack=count&&in.esp&&in.esp<=UINT32_MAX-count*4?
+            xr_ram_span(r->memory,in.esp,count*4):NULL;
+        if(stack){
+            for(unsigned i=0;i<count;i++){
+                uint32_t word;memcpy(&word,stack+4*i,4);
+                in.args[i]=__builtin_bswap32(word);
+            }
+            in.valid=(1u<<count)-1;
+        }else for(unsigned i=0;i<count;i++)
+            if(in.esp<=UINT32_MAX-4*i&&get32(r->memory,in.esp+4*i,&in.args[i]))in.valid|=1u<<i;
         if(ordinal==184){if((in.valid&1)&&get32(r->memory,in.args[0],&in.vm_base))in.vm_valid|=1;if((in.valid&4)&&get32(r->memory,in.args[2],&in.vm_size))in.vm_valid|=2;}
     }
     char path[1024];bool open=ordinal==190||ordinal==202;
     if(open){open_path(r,f,path);xr_telemetry_vfs(false,ordinal,path,0);}
-    bool ok=dispatch_ecx(r,ordinal,f,ecx);uint32_t eax=ok?f->eax:0;
+    bool ok=dispatch_ecx(r,ordinal,f,ecx,&in);uint32_t eax=ok?f->eax:0;
     if(open)xr_telemetry_vfs(true,ordinal,path,ok?eax:XR_NT_INVALID_PARAMETER);
     if(ok&&(ordinal==211||ordinal==218||ordinal==226)&&(in.valid&0x1fu)==0x1fu){
         uint32_t information=0;uint64_t v0=0,v1=0;

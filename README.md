@@ -78,6 +78,21 @@ across 256 DMA submissions of 256 vertices each, then draws an indexed T0
 point using the restored array state. The original INLINE_ARRAY payload
 limit is unchanged. `nv2a_immediate` logs new high-water marks above 1,024.
 
+### Guest dispatch
+
+Sealing the call table builds a two-level index. The upper address bits
+select a 4 KiB executable page and the byte offset selects an entry on
+that page. Single-target pages need no second allocation. Every lookup
+checks the exact VA and dispatch reads live execute permissions. Kernel
+tokens use a separate ordinal array. Duplicate registrations prevent sealing.
+
+Translated calls and floating-point RAM operations reuse the function's
+attached CafeOS context. Fallible host callbacks retain their own fault
+boundaries. REP MOVS and STOS batch whole elements within checked RAM
+pages and preserve directional overlap across physical aliases. Device
+accesses and split elements stay on the bus path. Timer deadlines,
+VBlank behavior and cooperative interrupt polling are unchanged.
+
 ### Vertex and DMA submission
 
 The synchronous Kelvin walker validates the DMA aperture before reading
@@ -1577,7 +1592,7 @@ measure host-side elapsed time and do not isolate GPU execution.
 The audio worker runs concurrently with both graphics threads. Compare
 `apu_us` over similar presentation rates or divide accumulated worker time
 by elapsed time to measure its share of a second.
-The Cemu contract run passed 9,239 checks across 11 suites.
+The Cemu contract run passed 9,287 checks across 11 suites.
 
 A Cemu 2.6 replay measured the opening 365 race frames before steering.
 With dynamic immediate storage alone, the audio worker averaged 46.33 ms

@@ -1,5 +1,6 @@
 #include "xr_icall.h"
 #include "xr_kernel_data.h"
+#include "xr_ram_scalar.h"
 #include "xr_telemetry.h"
 #include <stdlib.h>
 #include <string.h>
@@ -55,14 +56,60 @@ static bool fs_ok(XrGuestThread *t,uint32_t o,unsigned n){return t&&t->fs&&(n==1
 bool xr_fs_load(XrGuestThread *t,uint32_t o,unsigned n,uint64_t *v){return fs_ok(t,o,n)&&xr_guest_load(t->memory,t->fs+o,n,v);}
 bool xr_fs_store(XrGuestThread *t,uint32_t o,unsigned n,uint64_t v){return fs_ok(t,o,n)&&xr_guest_store(t->memory,t->fs+o,n,v);}
 typedef struct {uint32_t address;XrNativeGuestFn fn;void *context;XrManualGuestFn manual;} Entry;
-struct XrIcallTable{unsigned capacity,count;bool sealed;Entry *entries;};
+/* x86 entries can start at any byte. A populated page holds relative
+ * indices into the sealed entry array. A single-target page needs only
+ * its base pointer. No host targets are written to guest memory. */
+enum { PAGE_BITS=12, PAGE_SLOTS=1u<<PAGE_BITS };
+typedef struct {Entry *base;uint16_t *slots;} CallPage;
+struct XrIcallTable{
+    unsigned capacity,count;bool sealed;Entry *entries;
+    CallPage *pages;
+    uint32_t first_page,page_count;
+};
+static void free_pages(XrIcallTable *t){
+    for(unsigned i=0;i<t->page_count;i++)free(t->pages[i].slots);
+    free(t->pages);t->pages=NULL;t->page_count=0;
+}
 XrIcallTable *xr_icall_create(unsigned cap){if(!cap||cap>1000000)return NULL;XrIcallTable *t=calloc(1,sizeof *t);if(!t)return NULL;t->entries=calloc(cap,sizeof *t->entries);if(!t->entries){free(t);return NULL;}t->capacity=cap;return t;}
-void xr_icall_destroy(XrIcallTable *t){if(t){free(t->entries);free(t);}}
+void xr_icall_destroy(XrIcallTable *t){if(t){free_pages(t);free(t->entries);free(t);}}
 bool xr_icall_add(XrIcallTable *t,uint32_t a,XrNativeGuestFn f,void *ctx){if(!t||t->sealed||!f||!a||a>=TOKEN||t->count==t->capacity)return false;t->entries[t->count++]=(Entry){.address=a,.fn=f,.context=ctx};return true;}
 bool xr_icall_add_manual(XrIcallTable *t,uint32_t a,XrManualGuestFn f){if(!t||t->sealed||!f||!a||a>=TOKEN||t->count==t->capacity)return false;t->entries[t->count++]=(Entry){.address=a,.manual=f};return true;}
 static int cmp(const void *a,const void *b){uint32_t x=((const Entry *)a)->address,y=((const Entry *)b)->address;return x<y?-1:x!=y;}
-bool xr_icall_seal(XrIcallTable *t){if(!t||t->sealed)return false;qsort(t->entries,t->count,sizeof *t->entries,cmp);for(unsigned i=1;i<t->count;i++)if(t->entries[i-1].address==t->entries[i].address)return false;t->sealed=true;return true;}
-static Entry *find(XrIcallTable *t,uint32_t a){if(!t||!t->sealed)return NULL;Entry key={.address=a};return bsearch(&key,t->entries,t->count,sizeof *t->entries,cmp);}
+bool xr_icall_seal(XrIcallTable *t){
+    if(!t||t->sealed)return false;
+    if(!t->count){t->sealed=true;return true;}
+    qsort(t->entries,t->count,sizeof *t->entries,cmp);
+    for(unsigned i=1;i<t->count;i++)
+        if(t->entries[i-1].address==t->entries[i].address)return false;
+    t->first_page=t->entries[0].address>>PAGE_BITS;
+    unsigned n=(t->entries[t->count-1].address>>PAGE_BITS)-t->first_page+1;
+    t->pages=calloc(n,sizeof *t->pages);
+    if(!t->pages)return false;
+    t->page_count=n;
+    for(unsigned i=0;i<t->count;i++){
+        Entry *e=t->entries+i;
+        CallPage *p=t->pages+((e->address>>PAGE_BITS)-t->first_page);
+        if(!p->base){p->base=e;continue;}
+        if(!p->slots){
+            p->slots=calloc(PAGE_SLOTS,sizeof *p->slots);
+            if(!p->slots){free_pages(t);return false;}
+        }
+        /* Empty slots also map to the first entry. The exact address
+         * comparison below distinguishes them without a sentinel. */
+        p->slots[e->address&(PAGE_SLOTS-1)]=(uint16_t)(e-p->base);
+    }
+    t->sealed=true;
+    return true;
+}
+static inline Entry *find(XrIcallTable *t,uint32_t a){
+    if(!t||!t->sealed)return NULL;
+    uint32_t i=(a>>PAGE_BITS)-t->first_page;
+    if(i>=t->page_count)return NULL;
+    const CallPage *p=t->pages+i;
+    Entry *e=p->base;
+    if(p->slots)e+=p->slots[a&(PAGE_SLOTS-1)];
+    return e&&e->address==a?e:NULL;
+}
 bool xr_icall_has_target(XrIcallTable *t,uint32_t a){return find(t,a)!=NULL;}
 XrManualGuestFn xr_icall_lookup_manual(XrIcallTable *t,uint32_t a){Entry *e=find(t,a);return e?e->manual:NULL;}
 bool xr_thunks_bind(XrMemory *m,uint32_t a,unsigned count){if(!a||!count||count>4096||!xr_ram_span(m,a,count*4))return false;
@@ -71,7 +118,16 @@ bool xr_thunks_bind(XrMemory *m,uint32_t a,unsigned count){if(!a||!count||count>
 }
 bool xr_icall(XrIcallTable *t,XrImports *r,XrGuestThread *thread,uint32_t target){if(!thread||!r||thread->memory!=r->memory)return false;
     if(target>=TOKEN&&target<TOKEN_END&&!(target&3))return xr_import_dispatch_ecx(r,(target-TOKEN)/4,&thread->frame,thread->ecx);
-    Entry *e=find(t,target);if(!e||!xr_memory_access(thread->memory,target,1,XR_ACCESS_EXECUTE))return false;
+    Entry *e=find(t,target);if(!e)return false;
+    /* Never cache the execute permission. VirtualProtect may change it
+     * between two calls to the same translated function. */
+    XrMemory *m=thread->memory;
+    if(target<XR_KERNEL_DATA_BASE&&m&&m->ram){
+        if(m->page_protect){
+            uint8_t page=__atomic_load_n(m->page_protect+(target>>12),__ATOMIC_ACQUIRE);
+            if(!(xr_ram_protection_rights(page)&XR_ACCESS_EXECUTE))return false;
+        }
+    }else if(!xr_memory_access(m,target,1,XR_ACCESS_EXECUTE))return false;
     xr_telemetry_guest_target(target); /* before entering potentially nonreturning guest code */
     if(e->manual){e->manual();return true;}
     return e->fn(thread,e->context);

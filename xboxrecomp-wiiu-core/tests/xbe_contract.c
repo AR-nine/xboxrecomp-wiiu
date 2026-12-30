@@ -31,6 +31,51 @@ static XrXbeStatus load(const char *path,XrMemory *mem,XrXbeImage *img,XrXbeDiag
 }
 static bool callee(XrGuestThread *t,void *ctx){(void)t;(void)ctx;xr_test_generated_callee();return true;}
 static bool entry(XrGuestThread *t,void *ctx){(void)t;(void)ctx;xr_test_generated_entry();return true;}
+static unsigned manual_hits;
+static void dispatch_probe(void){manual_hits++;}
+static void dispatch_contract(XrMemory *mem,XrImports *imports,XrGuestThread *thread){
+    XrIcallTable *t=xr_icall_create(6);CHECK(t!=NULL);if(!t)return;
+    CHECK(xr_icall_add_manual(t,0x110ff,dispatch_probe));
+    CHECK(xr_icall_add_manual(t,0x11001,dispatch_probe));
+    CHECK(xr_icall_add_manual(t,0x10fff,dispatch_probe));
+    CHECK(xr_icall_add(t,0x11000,callee,NULL));
+    CHECK(xr_icall_add_manual(t,0x14001,dispatch_probe));
+    CHECK(!xr_icall_has_target(t,0x11001)&&!xr_icall_lookup_manual(t,0x11001));
+    CHECK(xr_icall_seal(t)&&!xr_icall_seal(t));
+    CHECK(!xr_icall_add_manual(t,0x11002,dispatch_probe));
+    CHECK(xr_icall_has_target(t,0x11000)&&!xr_icall_lookup_manual(t,0x11000));
+    CHECK(xr_icall_lookup_manual(t,0x11001)==dispatch_probe&&xr_icall_has_target(t,0x110ff));
+    CHECK(xr_icall_has_target(t,0x10fff)&&xr_icall_has_target(t,0x14001));
+    CHECK(!xr_icall_has_target(t,0x11002)&&!xr_icall_has_target(t,0x10ffe));
+    CHECK(!xr_icall_has_target(t,0x12001)&&!xr_icall_has_target(t,0x15001));
+    CHECK(!xr_icall_has_target(t,0xfff)&&!xr_icall_has_target(t,0xfe000004));
+    manual_hits=0;
+    CHECK(xr_icall(t,imports,thread,0x11001)&&manual_hits==1);
+    uint8_t *protect=mem->page_protect+0x11;
+    uint8_t prior=__atomic_exchange_n(protect,2,__ATOMIC_ACQ_REL);
+    CHECK(!xr_icall(t,imports,thread,0x11001)&&manual_hits==1);
+    __atomic_store_n(protect,prior,__ATOMIC_RELEASE);
+    CHECK(xr_icall(t,imports,thread,0x11001)&&manual_hits==2);
+    xr_icall_destroy(t);
+    t=xr_icall_create(2);CHECK(t!=NULL);if(!t)return;
+    CHECK(xr_icall_add_manual(t,0x11001,dispatch_probe)&&xr_icall_add(t,0x11001,callee,NULL));
+    CHECK(!xr_icall_seal(t)&&!xr_icall_has_target(t,0x11001));
+    xr_icall_destroy(t);
+
+    /* REP across a page and overlapping forward/backward copies through
+     * a RAM alias. Each new source word sees the previous store. */
+    uint32_t eax0=g_eax,ecx0=g_ecx,esi0=g_esi,edi0=g_edi;int df0=g_df;
+    g_df=0;g_ecx=4;g_edi=0x12ffb;g_eax=0xa1b2c3d4;
+    xr_recomp_rep_store(4);
+    CHECK(g_edi==0x1300b&&!g_ecx&&MEM_READ32(0x12fff)==g_eax&&MEM_READ32(0x13007)==g_eax);
+    MEM_WRITE16(0x12ff8,0x1234);g_ecx=6;g_esi=0x12ff8;g_edi=0x80012ffa;
+    xr_recomp_rep_move(2);
+    CHECK(!g_ecx&&g_esi==0x13004&&g_edi==0x80013006&&MEM_READ16(0x13004)==0x1234);
+    MEM_WRITE16(0x13004,0x5678);g_df=1;g_ecx=6;g_esi=0x13004;g_edi=0x13002;
+    xr_recomp_rep_move(2);
+    CHECK(!g_ecx&&g_esi==0x12ff8&&g_edi==0x12ff6&&MEM_READ16(0x12ff8)==0x5678);
+    g_df=df0;g_eax=eax0;g_ecx=ecx0;g_esi=esi0;g_edi=edi0;
+}
 static void good(const char *path,XrMemory *mem,const char *root,bool debug){
     build(debug);XrXbeImage img={0};XrXbeDiagnostic d={0};
     XrXbeStatus st=load(path,mem,&img,&d);CHECK(st==XR_XBE_OK);
@@ -75,6 +120,7 @@ static void good(const char *path,XrMemory *mem,const char *root,bool debug){
             CHECK(trace.count==25&&trace.index==25&&g_icall_count==25&&g_icall_trace_idx==25);
             for(unsigned i=0;i<ICALL_TRACE_SIZE;i++)CHECK(trace.targets[i]==0x11004&&g_icall_trace[i]==0x11004);
             CHECK(g_esp==sp);
+            dispatch_contract(mem,&imports,&img.initial_thread);
             uint32_t section=0x10200+56*2;
             CHECK(MEM32(section+24)==1);
             MEM32(0x13000)=0x12345678;

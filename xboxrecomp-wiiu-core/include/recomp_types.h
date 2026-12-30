@@ -47,6 +47,8 @@ void *xr_recomp_host_span(uintptr_t pointer,size_t size);
 uint64_t xr_recomp_load(uint32_t address,unsigned width);
 void xr_recomp_store(uint32_t address,unsigned width,uint64_t value);
 void xr_recomp_direct_target(uint32_t address);
+void xr_recomp_icall_ctx(CPUContext *,uint32_t);
+void xr_recomp_direct_target_ctx(CPUContext *,uint32_t);
 void xr_recomp_rep_move(unsigned width);
 void xr_recomp_rep_store(unsigned width);
 /* The generated ABI keeps the low NULL page forbidden even for the fast path.
@@ -230,6 +232,28 @@ static inline uint32_t *xr_recomp_reg_ctx(CPUContext *ctx,unsigned reg){
  * when registers are saved/restored or the CafeOS worker migrates. */
 #define XR_RECOMP_CONTEXT() CPUContext *const _xr_cpu __attribute__((unused))=(xr_recomp_current)()
 #define xr_recomp_current() (_xr_cpu)
+/* The non-generated ABI still resolves TLS. Inside a translated function
+ * the same attached context is already live, including for FP transfers. */
+#undef RECOMP_ABI_CALL
+#define RECOMP_ABI_CALL(va,fn) do {xr_recomp_direct_target_ctx(_xr_cpu,(uint32_t)(va));(fn)();}while(0)
+#undef RECOMP_ICALL
+#define RECOMP_ICALL(v) xr_recomp_icall_ctx(_xr_cpu,(uint32_t)(v))
+static inline float xr_cached_readf(CPUContext *c,uint32_t a){
+    uint32_t u=(uint32_t)xr_recomp_fast_load_ctx(c,a,4);float f;memcpy(&f,&u,4);return f;
+}
+static inline double xr_cached_readd(CPUContext *c,uint32_t a){
+    uint64_t u=xr_recomp_fast_load_ctx(c,a,8);double f;memcpy(&f,&u,8);return f;
+}
+static inline void xr_cached_writef(CPUContext *c,uint32_t a,float f){
+    uint32_t u;memcpy(&u,&f,4);xr_recomp_fast_store_ctx(c,a,4,u);
+}
+static inline void xr_cached_writed(CPUContext *c,uint32_t a,double f){
+    uint64_t u;memcpy(&u,&f,8);xr_recomp_fast_store_ctx(c,a,8,u);
+}
+#define MEM_READF(a) xr_cached_readf(_xr_cpu,(a))
+#define MEM_READD(a) xr_cached_readd(_xr_cpu,(a))
+#define MEM_WRITEF(a,v) xr_cached_writef(_xr_cpu,(a),(v))
+#define MEM_WRITED(a,v) xr_cached_writed(_xr_cpu,(a),(v))
 #define xr_recomp_fast_load(a,n) xr_recomp_fast_load_ctx(_xr_cpu,(a),(n))
 #define xr_recomp_fast_store(a,n,v) xr_recomp_fast_store_ctx(_xr_cpu,(a),(n),(v))
 #define MMX_MEM(a) xr_mmx_load_ctx(_xr_cpu,(a))

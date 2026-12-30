@@ -153,7 +153,11 @@ uint64_t xr_recomp_load(uint32_t a,unsigned n){
 void xr_recomp_store(uint32_t a,unsigned n,uint64_t v){
     if(!guest_address(a,n)||!xr_guest_store(xr_recomp_current()->thread->memory,a,n,v))memory_fault(a,n,true,access_kind(a));
 }
-void xr_recomp_direct_target(uint32_t a){CPUContext *c=xr_recomp_current();c->last_guest_va=a;xr_telemetry_guest_target(a);xr_telemetry_thread_target(c->thread->kthread,a,c->thread->frame.esp);}
+void xr_recomp_direct_target_ctx(CPUContext *c,uint32_t a){
+    c->last_guest_va=a;
+    xr_telemetry_thread_target(c->thread->kthread,a,c->thread->frame.esp);
+}
+void xr_recomp_direct_target(uint32_t a){xr_recomp_direct_target_ctx(xr_recomp_current(),a);}
 void *xr_recomp_ram(uint32_t a,size_t n){
     void *p=guest_address(a,n)?xr_ram_span(xr_recomp_current()->thread->memory,a,n):NULL;
     if(!p){memory_fault(a,n,true,"span");}return p;
@@ -165,16 +169,69 @@ void *xr_recomp_host_span(uintptr_t p,size_t n){
         memory_fault(p>=base&&p-base<XR_RAM_BYTES?(uint32_t)(p-base):UINT32_MAX,n,true,"host_span");
     return (void *)p;
 }
+/* REP can cross a page, encounter MMIO or feed its own writes back to
+ * the source. Batch only complete elements of the current RAM page.
+ * A short tail still executes one precise, faultable bus operation. */
+static unsigned rep_span(uint32_t a,unsigned width,bool back){
+    unsigned off=a&4095;
+    if(off>4096-width)return 0;
+    return back?off/width+1:(4096-off)/width;
+}
 void xr_recomp_rep_move(unsigned n){
     CPUContext *c=xr_recomp_current();if(n!=1&&n!=2&&n!=4)return;
-    while(c->thread->ecx){uint64_t v=xr_recomp_load(c->thread->esi,n);if(c->memory_fault)return;
-        xr_recomp_store(c->thread->edi,n,v);if(c->memory_fault)return;
-        c->thread->esi+=c->df?-n:n;c->thread->edi+=c->df?-n:n;c->thread->ecx--;}
+    XrGuestThread *t=c->thread;
+    while(t->ecx){
+        uint32_t src=t->esi,dst=t->edi;
+        unsigned count=rep_span(src,n,c->df),space=rep_span(dst,n,c->df);
+        if(count>space)count=space;
+        if(count>t->ecx)count=t->ecx;
+        uint8_t *p=count&&src>=4096?xr_ram_scalar_ptr(t->memory,src,1,XR_ACCESS_READ):NULL;
+        uint8_t *q=p&&dst>=4096?xr_ram_scalar_ptr(t->memory,dst,1,XR_ACCESS_WRITE):NULL;
+        if(q){
+            unsigned bytes=count*n,shift=c->df?bytes-n:0;
+            p-=shift;q-=shift;
+            /* Compare physical addresses so the cached and WC aliases
+             * observe the same directional overlap as the guest. */
+            if((!c->df&&q>p&&q<p+bytes)||(c->df&&p>q&&p<q+bytes)){
+                for(unsigned i=0;i<bytes;i+=n){
+                    unsigned j=c->df?bytes-n-i:i;
+                    uint8_t tmp[4];memcpy(tmp,p+j,n);memcpy(q+j,tmp,n);
+                }
+            }else memmove(q,p,bytes);
+        }else{
+            uint64_t v=xr_recomp_load(src,n);if(c->memory_fault)return;
+            xr_recomp_store(dst,n,v);if(c->memory_fault)return;
+            count=1;
+        }
+        unsigned delta=count*n;
+        t->esi+=c->df?-delta:delta;t->edi+=c->df?-delta:delta;t->ecx-=count;
+    }
 }
 void xr_recomp_rep_store(unsigned n){
     CPUContext *c=xr_recomp_current();if(n!=1&&n!=2&&n!=4)return;
-    while(c->thread->ecx){xr_recomp_store(c->thread->edi,n,c->thread->frame.eax);if(c->memory_fault)return;
-        c->thread->edi+=c->df?-n:n;c->thread->ecx--;}
+    XrGuestThread *t=c->thread;
+    while(t->ecx){
+        uint32_t dst=t->edi;
+        unsigned count=rep_span(dst,n,c->df);
+        if(count>t->ecx)count=t->ecx;
+        uint8_t *p=count&&dst>=4096?xr_ram_scalar_ptr(t->memory,dst,1,XR_ACCESS_WRITE):NULL;
+        if(p){
+            if(c->df)p-=(count-1)*n;
+            if(n==1||!t->frame.eax)memset(p,(uint8_t)t->frame.eax,count*n);
+            else if(n==2){
+                uint16_t v=__builtin_bswap16(t->frame.eax);
+                for(unsigned i=0;i<count;i++)memcpy(p+2*i,&v,2);
+            }else{
+                uint32_t v=__builtin_bswap32(t->frame.eax);
+                for(unsigned i=0;i<count;i++)memcpy(p+4*i,&v,4);
+            }
+        }else{
+            xr_recomp_store(dst,n,t->frame.eax);if(c->memory_fault)return;
+            count=1;
+        }
+        unsigned delta=count*n;
+        t->edi+=c->df?-delta:delta;t->ecx-=count;
+    }
 }
 /* Serialize explicit LOCK helpers including cross-word/64-bit cases.
  * Aligned, single-word operations additionally use hardware CAS, so they
@@ -210,8 +267,21 @@ uint64_t xr_recomp_atomic(uintptr_t p,unsigned n,unsigned op,uint64_t c,uint64_t
 }
 uint32_t xbox_MmioLoad(uint32_t a,int n){return (uint32_t)xr_recomp_load(a,(unsigned)n);}
 void xbox_MmioStore(uint32_t a,uint32_t v,int n){xr_recomp_store(a,(unsigned)n,v);}
-bool xr_recomp_try_icall(uint32_t a){
-    CPUContext *c=xr_recomp_current();XrGuestThread *t=c->thread;uint32_t sp=t->frame.esp;
+/* Fallible native callers need their own fault boundary, including
+ * callbacks invoked under kernel locks. A mandatory translated call
+ * already propagates a memory fault to the nearest enclosing boundary. */
+static bool dispatch_guarded(CPUContext *c,uint32_t a){
+    jmp_buf boundary;
+    void *prior=c->memory_boundary;
+    c->memory_boundary=&boundary;
+    bool ok;
+    if(setjmp(boundary)==0)ok=xr_icall(c->calls,c->imports,c->thread,a);
+    else ok=false;
+    c->memory_boundary=prior;
+    return ok;
+}
+static bool try_call(CPUContext *c,uint32_t a,bool mandatory){
+    XrGuestThread *t=c->thread;uint32_t sp=t->frame.esp;
     uint32_t host_sp=OSGetStackPointer();trace_record(a,t,host_sp);
     OSThread *host=OSGetCurrentThread();
     uintptr_t low=(uintptr_t)host->stackEnd,high=(uintptr_t)host->stackStart;
@@ -232,7 +302,8 @@ bool xr_recomp_try_icall(uint32_t a){
     }
     /* Generated caller pushes guest return VA. Kernel dispatch expects arg0;
        native translated callbacks receive the original stack and own their RET. */
-    if(top-sp<4||!xr_ram_span(t->memory,sp,4))return false;
+    if(top-sp<4||(!xr_ram_scalar_ptr(t->memory,sp,4,XR_ACCESS_READ|XR_ACCESS_WRITE)&&
+                  !xr_ram_span(t->memory,sp,4)))return false;
     bool kernel=a>=0xfe000000u&&a<0xfe004000u&&!(a&3);
     if(image_owner==t->memory&&!kernel&&(a<g_xbox_code_lo||a>=g_xbox_code_hi)){
         recomp_icall_not_code_log(a);return false;
@@ -241,11 +312,9 @@ bool xr_recomp_try_icall(uint32_t a){
     bool dispatched;
     if(kernel)dispatched=xr_icall(c->calls,c->imports,t,a);
     else{
-        jmp_buf boundary;void *prior=c->memory_boundary;c->memory_boundary=&boundary;
         c->last_guest_va=a;
-        if(setjmp(boundary)==0)dispatched=xr_icall(c->calls,c->imports,t,a);
-        else dispatched=false;
-        c->memory_boundary=prior;
+        dispatched=mandatory&&c->memory_boundary?
+            xr_icall(c->calls,c->imports,t,a):dispatch_guarded(c,a);
     }
     if(c->memory_fault){if(kernel)t->frame.esp=sp;return false;}
     if(dispatched){
@@ -627,10 +696,13 @@ uint32_t xr_recomp_dbgprint(XrImports *r,uint32_t stack){
     }
     return XR_NT_BUFFER_TOO_SMALL;
 }
-void xr_recomp_icall(uint32_t a){if(!xr_recomp_try_icall(a)){
-    CPUContext *c=xr_recomp_current();if(c->memory_fault&&c->memory_boundary)longjmp(*(jmp_buf *)c->memory_boundary,1);
+bool xr_recomp_try_icall(uint32_t a){return try_call(xr_recomp_current(),a,false);}
+void xr_recomp_icall_ctx(CPUContext *c,uint32_t a){
+    if(try_call(c,a,true))return;
+    if(c->memory_fault&&c->memory_boundary)longjmp(*(jmp_buf *)c->memory_boundary,1);
     abort();
-}}
+}
+void xr_recomp_icall(uint32_t a){xr_recomp_icall_ctx(xr_recomp_current(),a);}
 
 /* Real, stable function pointers, one wrapper for each supported ordinal.
  * No mutable pending-target slot that could be overwritten by another lookup. */
