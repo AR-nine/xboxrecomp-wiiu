@@ -1307,6 +1307,10 @@ XrNtStatus xr_nt_av_option(XrNt *nt,uint32_t option,uint32_t param,uint32_t *val
         case 9:case 14:*value=0x57;break; /* 480i/p, 720p, widescreen, 60Hz */
         case 10:case 11:case 12:*value=0;break; /* encoder-only controls, no host TV hardware */
         case 13:nt->av_mode=0;*value=0;break;
+        /* XDK reads bit 0 of the output for field parity. Our progressive
+         * display has no alternating fields. Always initialize the result,
+         * matching the upstream virtual encoder's zero response. */
+        case 0x0f:*value=0;break;
         default:st=XR_NT_NOT_SUPPORTED;break;
     }
     OSUnlockMutex(&nt->lock);return st;

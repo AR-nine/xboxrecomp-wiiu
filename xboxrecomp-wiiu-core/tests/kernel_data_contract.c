@@ -821,6 +821,12 @@ static void device_tests(XrImports *r){
     CHECK(call(r,2,4,(uint32_t[]){0,9,1,0})==0);
     CHECK(call(r,2,4,(uint32_t[]){0,9,0,0x7850})==0&&load(m,0x7850,4)==0x57);
     CHECK(call(r,2,4,(uint32_t[]){0,9,1,0xffffffff})==XR_NT_INVALID_PARAMETER);
+    /* A previous query left an odd result. The progressive field query
+     * must overwrite it without changing the programmed display mode. */
+    CHECK(call(r,2,4,(uint32_t[]){0xfd000000,0x0f,0,0x7850})==0&&load(m,0x7850,4)==0);
+    CHECK(call(r,2,4,(uint32_t[]){0xfd000000,0x0f,0,0})==0);
+    CHECK(call(r,2,4,(uint32_t[]){0xfd000000,0x0f,0,0xffffffff})==XR_NT_INVALID_PARAMETER);
+    CHECK(call(r,2,4,(uint32_t[]){0,1,0,0x7850})==0&&load(m,0x7850,4)==0x1234);
     CHECK(call(r,2,4,(uint32_t[]){0,0xff,0,0x7850})==XR_NT_NOT_SUPPORTED);
     CHECK(call(r,50,4,(uint32_t[]){0x20,0x1b,0,0x45})==0);
     CHECK(call(r,45,4,(uint32_t[]){0x20,0x1b,0,0x7850})==0&&load(m,0x7850,4)==0x45);

@@ -438,6 +438,9 @@ directory, SD write access and free space first.
   presenting and keeps in-flight buffers until process exit. For
   `error=gx2_context_or_fence` with `reason=3`, include the last draw
   number and fence phase when reporting a console failure.
+* `AvSendTVEncoderOption` (ordinal 2, option `0x0F`) returns zero in the
+  output word for progressive display field parity. It leaves the selected
+  display mode unchanged. Unknown encoder options still fail explicitly.
 * For the first `PsCreateSystemThreadEx` (ordinal 255), `child.group.begin`
   follows argument validation. `child.stack_tls.begin`, `child.host.begin`
   and `child.wait_ready` mark guest stack setup, host thread creation and
