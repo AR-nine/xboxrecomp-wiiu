@@ -189,10 +189,26 @@ static inline RecompMmx MMX_ZERO(void) { RecompMmx r; r.q = 0; return r; }
  * Non-x86 hosts use their floating-point environment for rounding instead. */
 static inline int32_t MMX_CVT_F2I(float v, int truncate)
 {
-double rounded = truncate ? trunc((double)v) : nearbyint((double)v);
+#if defined(__PPC__) || defined(__powerpc__)
+    /* Every binary32 strictly inside these limits rounds into int32.
+     * -2^31 is itself the integer-indefinite bit pattern. Handle overflow
+     * and unordered inputs before conversion. */
+    if (!(v > -0x1p31f && v < 0x1p31f)) return INT32_MIN;
+    if (truncate) return (int32_t)v;
+    /* In this binary64 binade the ULP is 1. Give the bias the same
+     * sign as the input, so directed rounding also works for negatives.
+     * Do not use fctiw here: some CafeOS emulators truncate half ties. */
+    double biased=(double)v+__builtin_copysign(0x1.8p52,(double)v);
+    uint64_t bits;
+    memcpy(&bits,&biased,sizeof bits);
+    int32_t magnitude=(int32_t)(uint32_t)bits;
+    return v<0.0f?-magnitude:magnitude;
+#else
+    double rounded = truncate ? trunc((double)v) : nearbyint((double)v);
     if (!(rounded >= -2147483648.0 && rounded <= 2147483647.0))
         return (int32_t)0x80000000u;       /* integer indefinite */
     return (int32_t)rounded;
+#endif
 }
 
 static inline RecompMmx MMX_FROM_PS(float lo, float hi, int truncate)

@@ -10,6 +10,23 @@ static inline void hal_kelvin_bump_matrix(float out[4],const uint32_t *regs){
 }
 #include "nv2a_backend_common.h"
 
+/* One BT.601 chroma calculation for both 4:2:2 pixels. The last
+ * pair occupies four source bytes even when its second luma is unused. */
+static inline void hal_kelvin_yuv422_row(uint8_t *dst,const uint8_t *src,unsigned width,bool uyvy){
+    unsigned y=uyvy?1:0;
+    for(unsigned i=0;i<width;i+=2,src+=4){
+        int u=src[1-y]-128,v=src[3-y]-128;
+        int r=409*v+128,g=-100*u-208*v+128,b=516*u+128;
+        for(unsigned k=0;k<2&&i+k<width;k++,dst+=4){
+            int l=298*(src[y+2*k]-16);
+            dst[0]=nv2a_clamp255((l+r)>>8);
+            dst[1]=nv2a_clamp255((l+g)>>8);
+            dst[2]=nv2a_clamp255((l+b)>>8);
+            dst[3]=255;
+        }
+    }
+}
+
 /* Xbox packed pixels are little-endian even on a big-endian GX2 host.
  * Morton and pitched images share the decoder, only addressing differs. */
 static inline bool hal_kelvin_unpack(uint32_t lin,const uint8_t *p,uint8_t *rgba){

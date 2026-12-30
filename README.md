@@ -54,6 +54,21 @@ for oversized frames. The native copy checks each binary32 exponent as it
 stores the word, rejecting nonfinite data once per vertex. No guest pointers
 survive submission.
 
+### Video and SIMD
+
+The generated-C path on Espresso rounds in-range CVTPS2PI lanes using
+a signed binary64 bias. Truncation, unordered inputs and overflow have separate
+contract cases. A word-aligned MMX or XMM transfer within a normal page
+checks access once and transfers little-endian lanes. Cross-page accesses
+and devices use the original bus operations.
+
+For linear BGRA textures GX2 selects R and B through the texture view.
+An exact, tightly packed texture image can serve as the retained cache
+key. A changed pixel in a reused guest buffer still forces a fresh upload.
+Packed YUY2 and UYVY use one chroma calculation per pixel pair. The last
+odd pixel, source padding and segmented reads are covered by the adapter
+contract.
+
 ### Texture snapshots
 
 The adapter can borrow a checked RAM span during capture. Within a
@@ -106,6 +121,15 @@ Long gaps in guest delivery can still be audible.
 (`ssl_paced_periods`) separately from AX underruns. The contracts exercise
 150 and 250 ms refills, a rejected submission, a longer gap, a short tail
 and a 16,512-frame burst across two device wraps.
+
+Some guests submit short banks in bursts and stop and restart the voice
+on each menu update. After two similar slow restart intervals on the same
+voice and format, the mixer can distribute stereo overlaps across the burst.
+The extension is bounded by the observed interval and three times the
+source duration. VOICE_OFF still stops the voice immediately. Only timing
+information survives a restart. `ssl_burst_periods` counts extended periods
+on this path. Use changes in `nonzero` and `delivered` to check for silence
+between restarts even when AX never underruns.
 
 ## Architecture
 

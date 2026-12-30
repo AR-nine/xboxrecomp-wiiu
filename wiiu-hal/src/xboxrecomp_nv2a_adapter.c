@@ -475,25 +475,22 @@ static bool snapshot_texture(Cmd *c,const Texture *t,bool opaque,const uint32_t 
         return true;
     }
     if(c->yuv){
-        /* Packed 4:2:2: each pair shares chroma, including an odd last pixel.
-         * Snapshot a row before decoding; the decoder may rewrite guest RAM.
-         * Both source pitch and expanded image are bounded independently. */
+        /* Borrow RAM only until conversion finishes. Queued frames own
+         * the decoded pixels. Segmented readers still snapshot one row. */
         size_t packed=((size_t)t->width+1)/2*4,pitch=t->pitch;
         if(pitch<packed||pitch>BUDGET||t->height>BUDGET/pitch||
            lay.rows>BUDGET/lay.row_bytes||lay.rows*lay.row_bytes>BUDGET-a.build.bytes)return false;
         size_t bytes=lay.rows*lay.row_bytes;
-        c->tex=malloc(bytes);uint8_t *row=malloc(packed);
-        if(!c->tex||!row){free(row);return false;}
+        const uint8_t *mapped=guest_span(t->offset,(t->height-1)*pitch+packed);
+        c->tex=malloc(bytes);
+        uint8_t *row=mapped?NULL:malloc(packed);
+        if(!c->tex||(!mapped&&!row)){free(row);return false;}
         for(unsigned y=0;y<t->height;y++){
             uint64_t address=(uint64_t)t->offset+y*(uint64_t)pitch;
-            if(address>UINT32_MAX||!read_guest((uint32_t)address,row,packed)){free(row);return false;}
-            for(unsigned x=0;x<t->width;x++){
-                uint32_t argb;
-                if(!nv2a_tex_decode_texel(t->color,row,x,NULL,0,&argb)){free(row);return false;}
-                uint8_t *out=c->tex+(size_t)y*lay.row_bytes+4*x;
-                out[0]=argb>>16;out[1]=argb>>8;out[2]=argb;out[3]=argb>>24;
-            }
-        }free(row);
+            if(!mapped&&(address>UINT32_MAX||!read_guest((uint32_t)address,row,packed))){free(row);return false;}
+            hal_kelvin_yuv422_row(c->tex+y*lay.row_bytes,mapped?mapped+y*pitch:row,t->width,t->color==0x25);
+        }
+        free(row);
         c->mip=(HalTexMipLevel){{fmt,t->width,t->height,c->tex,bytes,lay.row_bytes},false};
         return true;
     }
@@ -941,6 +938,7 @@ typedef struct DrawTexture {
     Cmd key;
     const uint8_t *snapshot;
     uint64_t fingerprint;
+    bool image_key;
     size_t bytes;
     uint64_t used;
     HalGX2Texture texture;
@@ -955,7 +953,7 @@ static void discard_texture(DrawTexture *s){
         if(*link)*link=s->next;
     }
     if(s->texture.valid)GX2RDestroySurfaceEx(&s->texture.texture.surface,GX2R_RESOURCE_BIND_NONE);
-    free(s->key.tex);
+    if(!s->image_key)free(s->key.tex);
     memset(s,0,sizeof *s);
 }
 static DrawTexture *oldest_texture(void){
@@ -1126,7 +1124,8 @@ static void opaque_view(HalGX2Texture *view){
 }
 extern void xr_telemetry_note(const char *,...) __attribute__((weak));
 /* Base level is linear here. Decode BC endpoints for diagnostics only. */
-static void probe_texture(const Cmd *c,const GX2Surface *s){
+static void probe_texture(const Cmd *c,const GX2Texture *tex){
+    const GX2Surface *s=&tex->surface;
     if(!a.cfg.probe_frames||a.probes>=10||!xr_telemetry_note)return;
     ProbeKey k={c->texture_offset,c->texture_guest_format,s->width,s->height};
     for(unsigned i=0;i<a.probes;i++)if(!memcmp(&k,&a.seen[i],sizeof k))return;
@@ -1137,7 +1136,8 @@ static void probe_texture(const Cmd *c,const GX2Surface *s){
     for(unsigned y=0;y<k.h;y++)for(unsigned x=0;x<k.w;x++){
         if(s->format==GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8){
             const uint8_t *p=base+4*(y*s->pitch+x);
-            for(unsigned j=0;j<3;j++)sum[j]+=p[j];
+            bool bgr=tex->compMap==GX2_COMP_MAP(2,1,0,3)||tex->compMap==GX2_COMP_MAP(2,1,0,5);
+            for(unsigned j=0;j<3;j++)sum[j]+=p[bgr?2-j:j];
         }else{
             const uint8_t *p=base+((y/4)*s->pitch+x/4)*(bc1?8:16)+(bc1?0:8);
             unsigned u=p[0]+256u*p[1],v=p[2]+256u*p[3],i=(p[4+y%4]>>(2*(x%4)))&3;
@@ -1174,6 +1174,8 @@ static HalGX2Texture *draw_texture(const Cmd *c,unsigned *hits,unsigned *uploads
         if(s->snapshot&&!hal_gx2_sync())return NULL;
         discard_texture(s);
     }
+    const HalTexImage *image=&c->mip.image;
+    bool bgra=!c->mip.morton&&c->mip_count<=1&&image->format==HAL_TEX_BGRA8;
     if(c->mip_count>1){
         HalTexMipLevel levels[13];size_t offset=0;
         for(unsigned i=0;i<c->mip_count;i++){
@@ -1190,23 +1192,38 @@ static HalGX2Texture *draw_texture(const Cmd *c,unsigned *hits,unsigned *uploads
         float hi=fminf((float)(c->mip_count-1),(float)((c->mip_control>>6)&0xfff)/256.f);
         float lo=fminf(hi,(float)((c->mip_control>>18)&0xfff)/256.f);
         GX2InitSamplerLOD(&s->texture.sampler,lo,hi,nv2a_tex_lod_bias(f));
-    }else if(!hal_gx2_texture_create_mips(&s->texture,&c->mip,1,c->filtered))return NULL;
-    probe_texture(c,&s->texture.texture.surface);
+    }else{
+        HalTexMipLevel level=c->mip;
+        /* The hardware component map can read guest BGRA directly.
+         * No CPU channel swap on a pitched movie or linear UI image. */
+        if(bgra)level.image.format=HAL_TEX_RGBA8;
+        if(!hal_gx2_texture_create_mips(&s->texture,&level,1,c->filtered))return NULL;
+    }
+    if(bgra){
+        s->texture.texture.compMap=c->force_alpha?GX2_COMP_MAP(2,1,0,5):GX2_COMP_MAP(2,1,0,3);
+        GX2InitTextureRegs(&s->texture.texture);
+    }else if(c->texture_guest_format==7||c->force_alpha)opaque_view(&s->texture);
+    probe_texture(c,&s->texture.texture);
     hal_kelvin_xy_filter(&s->texture.sampler,c->mip_filter);
-    if(c->texture_guest_format==7||c->force_alpha)opaque_view(&s->texture);
     GX2InitSamplerBorderType(&s->texture.sampler,c->border);
     GX2InitSamplerClamping(&s->texture.sampler,c->clamp_u,c->clamp_v,GX2_TEX_CLAMP_MODE_CLAMP);
     if(!hashed)hash=texture_fingerprint(c,bytes);
     s->key=(Cmd){.force_alpha=c->force_alpha,.texture_offset=c->texture_offset,.texture_guest_format=c->texture_guest_format,
         .mip=c->mip,.mip_count=c->mip_count,.mip_control=c->mip_control,.texture_bytes=c->texture_bytes,
         .mip_filter=c->mip_filter,.filtered=c->filtered,.border=c->border,.clamp_u=c->clamp_u,.clamp_v=c->clamp_v};
-    s->key.tex=malloc(bytes);
+    /* A tightly packed CPU-written texture is itself an immutable copy
+     * of its source. GPU render targets never enter this cache. */
+    GX2Surface *surface=&s->texture.texture.surface;
+    s->image_key=(bgra||c->yuv)&&surface->pitch==image->width&&
+        image->row_bytes==4u*image->width&&bytes==image->row_bytes*image->height&&
+        bytes<=surface->imageSize;
+    s->key.tex=s->image_key?surface->image:malloc(bytes);
     if(s->key.tex){
-        memcpy(s->key.tex,c->tex,bytes);
+        if(!s->image_key)memcpy(s->key.tex,c->tex,bytes);
         s->next=texture_bucket[h];texture_bucket[h]=s;
     }
     s->key.mip.image.data=s->key.tex;
-    s->bytes=bytes+s->texture.texture.surface.imageSize+s->texture.texture.surface.mipmapSize;
+    s->bytes=(s->image_key?0:bytes)+surface->imageSize+surface->mipmapSize;
     s->used=draw_id;s->snapshot=c->tex;s->fingerprint=hash;(*uploads)++;if(changed)(*refreshes)++;return &s->texture;
 }
 static bool blit_color(const HalGX2Texture *tex,unsigned w,unsigned h,const float m[16],bool display){

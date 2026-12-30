@@ -35,6 +35,31 @@ static void test(XrMemory *m,const char *root){
     k=MMX_ZERO();for(unsigned j=0;j<4;j++)k.w[j]=-32768;CHECK(MMX_PMADDWD(k,k).ud[0]==0x80000000u);
     MMX_STORE(0x1051,g_mm0);CHECK(MEM64(0x1051)==g_mm0.q);
     CHECK(MMX_PSHUFW(g_mm0,0x55).uw[3]==0x1234);
+    {
+        static const struct {float value;int32_t nearest,truncated;} cases[]={
+            {0.5f,0,0},{-0.5f,0,0},{1.5f,2,1},{-1.5f,-2,-1},{2.5f,2,2},{-2.5f,-2,-2},
+            {3.8f,4,3},{-3.8f,-4,-3},{0x1.fffffep30f,2147483520,2147483520},
+            {0x1p31f,INT32_MIN,INT32_MIN},{-0x1p31f,INT32_MIN,INT32_MIN},
+            {NAN,INT32_MIN,INT32_MIN},{INFINITY,INT32_MIN,INT32_MIN},{-INFINITY,INT32_MIN,INT32_MIN}
+        };
+        for(unsigned j=0;j<sizeof cases/sizeof *cases;j++){
+            volatile float value=cases[j].value;
+            CHECK(MMX_CVT_F2I(value,0)==cases[j].nearest);
+            CHECK(MMX_CVT_F2I(value,1)==cases[j].truncated);
+        }
+        RecompMmx pair=MMX_FROM_PS(-3.5f,4.5f,0);
+        xr_mmx_store_ctx(&c,0x1104,pair);
+        CHECK(MEM32(0x1104)==0xfffffffcu&&MEM32(0x1108)==4);
+        CHECK(xr_mmx_load_ctx(&c,0x80001104).q==pair.q);
+        xr_xmm_store_ctx(&c,0x1114,a);
+        b=xr_xmm_load_ctx(&c,0xf0001114);
+        CHECK(!memcmp(a.ub,b.ub,16));
+        for(unsigned j=0;j<4;j++)CHECK(MEM32(0x1114+j*4)==a.u[j]);
+        CHECK(!xr_vector_span(&c,0xffc,8,XR_ACCESS_READ));
+        CHECK(!xr_vector_span(&c,0x1ff8,16,XR_ACCESS_READ));
+        CHECK(!xr_vector_span(&c,0x1001,8,XR_ACCESS_WRITE));
+        CHECK(!xr_vector_span(&c,0xfd000000,16,XR_ACCESS_READ));
+    }
     int top=g_fp_top;xr_fld(1.5);xr_fadd(2.5);xr_fmul(3);CHECK(xr_fstp()==12&&g_fp_top==top);
     g_fp_control_word=0;xr_fld(16777216.);xr_fadd(1.0);CHECK(xr_fstp()==16777216.);
     CHECK(recomp_frndint(2.5,0)==2&&recomp_frndint(3.5,0)==4&&recomp_frndint(-1.1,0x400)==-2);

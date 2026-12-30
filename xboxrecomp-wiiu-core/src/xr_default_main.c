@@ -180,7 +180,7 @@ int main(int argc,char **argv){
             frames++;
         }
         bool done=atomic_load_explicit(&guest_done,memory_order_acquire);
-        uint64_t now=xr_monotonic_ns();if(now>=next_beat){XrApuClock clock;if(xr_apu_clock(apu,&clock))xr_telemetry_note("telemetry=apu_clock vp_frames=%llu gp_periods=%llu ep_periods=%llu gp_reset=%08x ep_reset=%08x gp_commands=%llu ssl_packets=%u ssl_starvations=%u ssl_paced_periods=%u ssl_guarded_banks=%u",(unsigned long long)clock.vp_frames,(unsigned long long)clock.gp_periods,(unsigned long long)clock.ep_periods,clock.gp_reset,clock.ep_reset,(unsigned long long)clock.gp_commands,clock.ssl_packets,clock.ssl_starvations,clock.ssl_paced_periods,clock.ssl_guarded_banks);HalXrNvStats rs=hal_xr_nv2a_stats();extern uint32_t xr_nt_cs_yields(XrNt *);
+        uint64_t now=xr_monotonic_ns();if(now>=next_beat){XrApuClock clock;if(xr_apu_clock(apu,&clock))xr_telemetry_note("telemetry=apu_clock vp_frames=%llu gp_periods=%llu ep_periods=%llu gp_reset=%08x ep_reset=%08x gp_commands=%llu ssl_packets=%u ssl_starvations=%u ssl_paced_periods=%u ssl_guarded_banks=%u ssl_burst_periods=%u",(unsigned long long)clock.vp_frames,(unsigned long long)clock.gp_periods,(unsigned long long)clock.ep_periods,clock.gp_reset,clock.ep_reset,(unsigned long long)clock.gp_commands,clock.ssl_packets,clock.ssl_starvations,clock.ssl_paced_periods,clock.ssl_guarded_banks,clock.ssl_burst_periods);HalXrNvStats rs=hal_xr_nv2a_stats();extern uint32_t xr_nt_cs_yields(XrNt *);
             HalAudioAxStats audio_stats=hal_audio_ax_stats();
             xr_telemetry_note("telemetry=ax_output callbacks=%u delivered=%llu nonzero=%llu queued=%d underruns=%u",
                   audio_stats.callbacks,(unsigned long long)audio_stats.delivered,

@@ -12,10 +12,20 @@ typedef struct {
     uint16_t margin,fade_in;
     bool live,handoff,guarded;
 } PcmStream;
+/* Some persistent streams are submitted as a burst of short banks,
+ * followed by VOICE_OFF and a restart on the next guest update. The
+ * handoff guard cannot cover that gap: both banks can be ready at once.
+ * Learn only timing and counts, never retain PCM or descriptor addresses. */
+typedef struct {
+    uint64_t start;
+    uint32_t format;
+    unsigned played,held,packets,interval,source;
+} SslCadence;
 enum { MIX_PERIODS=64 };
 typedef struct {uint64_t period;int32_t pcm[64];} PeriodMix;
 struct XrApuMmio {
     PeriodMix mix[MIX_PERIODS];
+    SslCadence cadence[MCPX_HW_MAX_VOICES];
     uint16_t pending[MCPX_HW_MAX_VOICES];
     unsigned pending_count;
     XrMemory *m;OSMutex lock;uint64_t clock_start,clock_last;XrApuClock clock;uint32_t gp_stage[4096],gp_bad_cmd,gp_bad_sge;uint32_t reg[0x80000/4];unsigned trace;uint32_t vp_seen[0x1000/4/32];bool idle_dirty,idle_pending[MCPX_HW_MAX_VOICES],releasing[MCPX_HW_MAX_VOICES];uint64_t release_frame[MCPX_HW_MAX_VOICES],sample_frame[MCPX_HW_MAX_VOICES];uint32_t sample_fraction[MCPX_HW_MAX_VOICES];struct {uint32_t address,count;} polls[128];uint32_t hrtf[HRTF_ENTRY_COUNT][16],ssl[MCPX_HW_MAX_VOICES][2];bool voice_lock[MCPX_HW_MAX_VOICES];PcmStream streams[MCPX_HW_MAX_VOICES];XrApuStreamSubmit submit;uint64_t stream_period;unsigned stream_trace;};
@@ -360,7 +370,9 @@ typedef struct {
     unsigned h;
     uint32_t va,notify[2];
     PcmStream next;
-    bool resumed,extended,guard_started;
+    uint16_t lag;
+    uint8_t played;
+    bool resumed,guard_started,burst;
 } StreamAdvance;
 
 static inline int ssl_sample(const uint8_t *p,unsigned k){
@@ -433,6 +445,39 @@ static unsigned ssl_overlap(const uint8_t *pcm,unsigned ch,uint64_t cur,uint32_t
     }
     return best;
 }
+/* Require two consecutive slow restarts of a multi-packet voice. The
+ * first interval trains the estimate. A format change, a long stop or
+ * an ordinary continuous refill returns to real-time immediately. */
+enum { BURST_MAX=1250*48, BURST_ATTACK=24*48 };
+static void ssl_restart(SslCadence *c,uint32_t fmt,uint64_t now){
+    uint64_t periods=now-c->start;
+    SslCadence next={.start=now,.format=fmt};
+    if(fmt&&c->format==fmt&&periods>=600&&periods<=BURST_MAX/32&&
+       c->packets>=3&&c->played>=c->held&&c->played<BURST_MAX){
+        unsigned span=(unsigned)periods*32,source=c->played-c->held;
+        if(source>=SSL_MIN_FRAMES&&source+96*48<span){
+            next.interval=span;
+            if(c->interval&&span*2>=c->interval&&span<=2*c->interval){
+                /* Bound even a misclassified stream to three times the
+                 * original duration, with no extra latency at its onset. */
+                next.interval=(span+c->interval)/2;
+                if(next.interval>3*source)next.interval=3*source;
+                if(next.interval>source+SSL_RAMP)next.source=source;
+            }
+        }
+    }
+    *c=next;
+}
+static unsigned ssl_burst_lag(const SslCadence *c,const uint8_t *pcm,unsigned ch,
+                              uint64_t cur,uint32_t step){
+    if(c->played<BURST_ATTACK||c->played>=c->interval)return 0;
+    unsigned budget=c->interval-c->source;
+    /* Integer feedback distributes stereo overlaps across the burst.
+     * Both factors are bounded by BURST_MAX, so the product fits u32. */
+    if(c->held>=budget||c->held*(c->interval-BURST_ATTACK)>
+       (c->played-BURST_ATTACK)*budget)return 0;
+    return ssl_overlap(pcm,ch,cur,step,budget-c->held);
+}
 static unsigned stream_locked(XrApuMmio *a,const PeriodMix *slot){
     if(!a->submit)return 0;
     StreamAdvance changes[MCPX_HW_MAX_VOICES];unsigned count=0;int32_t mix[64]={0};
@@ -448,6 +493,8 @@ static unsigned stream_locked(XrApuMmio *a,const PeriodMix *slot){
         uint32_t step=pitch?(uint32_t)(exp2f(pitch/4096.f)*65536.f):65536;
         StreamAdvance p={.h=h,.va=va,.next=a->streams[h]};
         PcmStream *s=&p.next;
+        const SslCadence *cad=&a->cadence[h];
+        bool burst=cad->source&&cad->format==fmt&&cad->played<cad->interval;
         unsigned j=0;
         /* A period can cross multiple SG entries and finish both banks.
          * Keep the fractional phase and defer all ownership changes until
@@ -482,7 +529,7 @@ static unsigned stream_locked(XrApuMmio *a,const PeriodMix *slot){
                  * Never owe more than 250 ms of catch-up for a refill. */
                 if(gap>=6&&gap<=1500){
                     unsigned late=gap>375?12000:(unsigned)gap*32;
-                    if(last){s->budget=late;s->spacing=256;s->handoff=true;}
+                    if(last&&!burst){s->budget=late;s->spacing=256;s->handoff=true;}
                     /* Extra tolerance for repeatedly late producers. */
                     if(late>SSL_EXTRA)late=SSL_EXTRA;
                     if(late>s->margin)s->margin=(uint16_t)late;
@@ -492,17 +539,21 @@ static unsigned stream_locked(XrApuMmio *a,const PeriodMix *slot){
             }
             if(s->handoff){
                 s->handoff=false;
-                if(last&&ssl_guard(a,s,cfg,frames,step))p.guard_started=true;
+                if(last&&!burst&&ssl_guard(a,s,cfg,frames,step))p.guard_started=true;
                 if(!last)s->margin/=2;
             }
             unsigned lag=0;
-            if(!j&&last&&s->budget>=96&&!s->cooldown&&s->cursor+32u*step<=end&&
-               (!s->guarded||!notify||end-s->cursor>(uint64_t)SSL_RAMP*step)){
-                lag=ssl_overlap(pcm,ch,s->cursor,step,s->budget);
-                if(lag){
-                    s->budget-=lag;s->cooldown=lag+s->spacing;p.extended=true;
-                    s->cursor-=lag*step;
+            if(!j&&s->cursor+32u*step<=end){
+                if(burst){
+                    lag=ssl_burst_lag(cad,pcm,ch,s->cursor,step);
+                    p.burst=lag!=0;
+                }else if(last&&s->budget>=96&&!s->cooldown&&
+                         (!s->guarded||!notify||end-s->cursor>(uint64_t)SSL_RAMP*step)){
+                    lag=ssl_overlap(pcm,ch,s->cursor,step,s->budget);
+                    if(lag){s->budget-=lag;s->cooldown=lag+s->spacing;}
                 }
+                p.lag=(uint16_t)lag;
+                s->cursor-=(uint64_t)lag*step;
             }
             for(;j<32&&s->cursor<end;j++,s->cursor+=step){
                 int sample[2]={0};
@@ -537,6 +588,7 @@ static unsigned stream_locked(XrApuMmio *a,const PeriodMix *slot){
                 if(last)s->drained=a->clock.vp_frames+1;
             }
         }
+        p.played=(uint8_t)j;
         if(j||p.notify[0]||p.notify[1])changes[count++]=p;
     }
     if(!count&&!slot)return 0;
@@ -547,7 +599,13 @@ static unsigned stream_locked(XrApuMmio *a,const PeriodMix *slot){
         unsigned first=s->bank;
         *s=p->next;
         if(p->resumed)a->clock.ssl_starvations++;
-        if(p->extended)a->clock.ssl_paced_periods++;
+        SslCadence *cad=&a->cadence[p->h];
+        if(cad->played<BURST_MAX){
+            cad->played+=p->played;cad->held+=p->lag;
+            cad->packets+=(p->notify[0]!=0)+(p->notify[1]!=0);
+        }
+        if(p->lag)a->clock.ssl_paced_periods++;
+        if(p->burst)a->clock.ssl_burst_periods++;
         if(p->guard_started)a->clock.ssl_guarded_banks++;
         vs(a,p->va,NV_PAVS_VOICE_PAR_OFFSET,0xffffffu,s->high);
         for(unsigned b=0;b<2;b++){
@@ -597,11 +655,12 @@ static bool voice_on(XrApuMmio *a,uint32_t arg){
         vs(a,va,NV_PAVS_VOICE_CUR_ECNT,0xffff0000u,t<<16);
     }
     /* Some drivers restart the persistent voice after a late refill.
-     * Carry only the previous drain time, never a guest address or PCM. */
+     * Keep the drain time separate from the restart cadence. */
     uint64_t drained=a->streams[h].drained;
     a->streams[h]=(PcmStream){.live=true};a->idle_pending[h]=false;a->releasing[h]=false;
     clock_locked(a);a->sample_frame[h]=a->clock.vp_frames;a->sample_fraction[h]=0;
     uint32_t fmt=vg(a,va,NV_PAVS_VOICE_CFG_FMT);
+    ssl_restart(&a->cadence[h],stream_format(fmt)?fmt:0,a->clock.vp_frames);
     if(stream_format(fmt))a->streams[h].drained=drained;
     xr_telemetry_note("telemetry=apu_voice_on handle=%04x list=%u format=%08x renderer=%s ebo=%u",h,list,fmt,timed_format(fmt)?((fmt>>30)==2?"buffer_timing":"buffer_pcm"):stream_format(fmt)?"stream_pcm":"unmodeled",vg(a,va,NV_PAVS_VOICE_PAR_NEXT)&0xffffffu);
     return true;

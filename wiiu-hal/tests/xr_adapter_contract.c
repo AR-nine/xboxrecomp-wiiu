@@ -316,6 +316,49 @@ int main(void){
             CHECK(s.draws_presented==initial.draws_presented+4&&!s.render_errors&&!s.rejected);
             test_epoch=0;g.tex=saved;tex_regs[1]=tex_regs[3]=0;
         }
+        /* Packed video. Compare a padded, odd-width line to the scalar
+         * Kelvin decoder for both byte orders, then present both paths. */
+        {
+            Texture saved=g.tex;
+            const uint8_t line[]={16,128,235,128,81,90,145,240,17,255,230,0};
+            HalXrNvStats initial=hal_xr_nv2a_stats();
+            for(unsigned order=0;order<2;order++){
+                uint8_t packed[12],rgba[21];
+                for(unsigned j=0;j<12;j++)packed[j]=line[j^order];
+                rgba[20]=0x71;
+                hal_kelvin_yuv422_row(rgba,packed,5,order!=0);
+                for(unsigned j=0;j<5;j++){
+                    uint32_t argb=0;
+                    CHECK(nv2a_tex_decode_texel(0x24+order,packed,j,NULL,0,&argb)&&
+                          rgba[4*j]==((argb>>16)&255)&&rgba[4*j+1]==((argb>>8)&255)&&
+                          rgba[4*j+2]==(argb&255)&&rgba[4*j+3]==255);
+                }
+                CHECK(rgba[20]==0x71);
+                unsigned offset=order?BC_BASE:0x74000;
+                memcpy(guest+offset,packed,12);memcpy(guest+offset+16,packed,12);
+                g.tex=(Texture){.offset=offset,.width=5,.height=2,.color=0x24+order,
+                                .pitch=16,.addr_u=3,.addr_v=3,.valid=1};
+                hooks->on_draw(&d);
+            }
+            hooks->on_flip(16,2560);
+            CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+            s=hal_xr_nv2a_stats();
+            CHECK(s.yuv_draws_presented==initial.yuv_draws_presented+2&&!s.rejected&&!s.render_errors);
+            /* CPU writes between flips must invalidate a packed GX2 key,
+             * even if the same guest address is reused for another frame. */
+            g.tex=(Texture){.offset=0x60000,.width=640,.height=352,.color=0x12,
+                            .pitch=2560,.addr_u=3,.addr_v=3,.valid=1};
+            initial=s;
+            for(unsigned pass=0;pass<3;pass++){
+                if(pass==2)guest[0x60000+173*2560+117]^=0xa5;
+                hooks->on_draw(&d);hooks->on_flip(16,2560);
+                CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+            }
+            s=hal_xr_nv2a_stats();
+            CHECK(s.texture_uploads==initial.texture_uploads+2&&s.texture_hits==initial.texture_hits+1);
+            CHECK(s.texture_refreshes==initial.texture_refreshes+1&&!s.render_errors);
+            g.tex=saved;
+        }
         /* Multiple producer flips before the owner drains: preserve FIFO occupancy. */
         unsigned before=s.frames;HalXrNvStats base_stats=s;
         for(unsigned i=0;i<8;i++){hooks->on_draw(&d);hooks->on_flip(16,2560);}

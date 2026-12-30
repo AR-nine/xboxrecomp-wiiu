@@ -22,6 +22,10 @@ bool hal_tex_copy_linear(const HalTexImage *src,void *dest,size_t dest_length,si
     size_t source_pitch=src->row_bytes?src->row_bytes:l.row_bytes;
     if(!fits(src->length,source_pitch,l.rows,l.row_bytes)||!fits(dest_length,dest_row_bytes,l.rows,l.row_bytes))return false;
     const uint8_t *s=src->data;uint8_t *d=dest;
+    if(src->format!=HAL_TEX_BGRA8&&source_pitch==l.row_bytes&&dest_row_bytes==l.row_bytes){
+        memcpy(d,s,l.rows*l.row_bytes);
+        return true;
+    }
     for(size_t y=0;y<l.rows;y++){
         if(src->format==HAL_TEX_BGRA8){
             for(size_t x=0;x<l.columns;x++){

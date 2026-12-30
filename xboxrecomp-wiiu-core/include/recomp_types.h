@@ -183,6 +183,38 @@ static inline void recomp_popfd(uint32_t v){
 #define RECOMP_ICALL_SAFE(v,sp) do {(void)(sp);RECOMP_ICALL(v);}while(0)
 #define RECOMP_ICALL_SAFE_AT(v,sp,site) do {(void)(site);RECOMP_ICALL_SAFE(v,sp);}while(0)
 #include "xr_recomp_math.h"
+
+/* Transfer register lanes explicitly in guest order. A word-aligned vector
+ * wholly inside a regular page needs one permission check. Keep the lane
+ * operations for MMIO, unaligned accesses and precise cross-page faults. */
+static inline uint8_t *xr_vector_span(CPUContext *ctx,uint32_t a,unsigned size,unsigned access){
+    if(a<4096||(a&4095u)>4096u-size)return NULL;
+    return xr_ram_scalar_ptr(ctx->thread->memory,a,4,access);
+}
+static inline RecompMmx xr_mmx_load_ctx(CPUContext *ctx,uint32_t a){
+    const uint8_t *p=xr_vector_span(ctx,a,8,XR_ACCESS_READ);
+    if(!p)return MMX_MEM(a);
+    RecompMmx v;
+    v.ud[0]=xr_ram_scalar_read(p,4);v.ud[1]=xr_ram_scalar_read(p+4,4);
+    return v;
+}
+static inline void xr_mmx_store_ctx(CPUContext *ctx,uint32_t a,RecompMmx v){
+    uint8_t *p=xr_vector_span(ctx,a,8,XR_ACCESS_WRITE);
+    if(p){xr_ram_scalar_write(p,4,v.ud[0]);xr_ram_scalar_write(p+4,4,v.ud[1]);}
+    else MMX_STORE(a,v);
+}
+static inline RecompXmm xr_xmm_load_ctx(CPUContext *ctx,uint32_t a){
+    const uint8_t *p=xr_vector_span(ctx,a,16,XR_ACCESS_READ);
+    if(!p)return XMM_MEM(a);
+    RecompXmm v;
+    for(unsigned i=0;i<4;i++)v.u[i]=xr_ram_scalar_read(p+i*4,4);
+    return v;
+}
+static inline void xr_xmm_store_ctx(CPUContext *ctx,uint32_t a,RecompXmm v){
+    uint8_t *p=xr_vector_span(ctx,a,16,XR_ACCESS_WRITE);
+    if(p){for(unsigned i=0;i<4;i++)xr_ram_scalar_write(p+i*4,4,v.u[i]);}
+    else XMM_STORE(a,v);
+}
 #include "xr_recomp_intrinsics.h"
 #include "xr_recomp_atomic.h"
 /* Resolve members before the generated short register aliases are defined. */
@@ -200,6 +232,10 @@ static inline uint32_t *xr_recomp_reg_ctx(CPUContext *ctx,unsigned reg){
 #define xr_recomp_current() (_xr_cpu)
 #define xr_recomp_fast_load(a,n) xr_recomp_fast_load_ctx(_xr_cpu,(a),(n))
 #define xr_recomp_fast_store(a,n,v) xr_recomp_fast_store_ctx(_xr_cpu,(a),(n),(v))
+#define MMX_MEM(a) xr_mmx_load_ctx(_xr_cpu,(a))
+#define MMX_STORE(a,v) xr_mmx_store_ctx(_xr_cpu,(a),(v))
+#define XMM_MEM(a) xr_xmm_load_ctx(_xr_cpu,(a))
+#define XMM_STORE(a,v) xr_xmm_store_ctx(_xr_cpu,(a),(v))
 #undef g_eax
 #define g_eax (*xr_recomp_reg_ctx(_xr_cpu,XR_REG_EAX))
 #undef g_ecx

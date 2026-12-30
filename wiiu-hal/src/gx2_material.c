@@ -40,7 +40,10 @@ bool hal_gx2_texture_create_mips(HalGX2Texture *out,const HalTexMipLevel *levels
     if(!GX2RCreateSurface(s,GX2R_RESOURCE_BIND_TEXTURE|GX2R_RESOURCE_USAGE_CPU_WRITE|GX2R_RESOURCE_USAGE_GPU_READ|GX2R_RESOURCE_USAGE_FORCE_MEM2))return false;
     out->valid=true;
     if(!s->alignment||((uintptr_t)s->image%s->alignment)||s->mipLevels!=count||!s->image||(count>1&&(!s->mipmaps||!s->mipmapSize)))goto fail;
-    memset(s->image,0,s->imageSize);
+    /* Packed single-level uploads overwrite every byte. Preserve zeroed
+     * padding for tiles, partial rows and aligned tails. */
+    if(count!=1||s->pitch!=l.columns||l.rows!=s->imageSize/l.row_bytes||s->imageSize%l.row_bytes)
+        memset(s->image,0,s->imageSize);
     if(count>1)memset(s->mipmaps,0,s->mipmapSize);
     for(unsigned i=0;i<count;i++){
         const HalTexImage *m=&levels[i].image;

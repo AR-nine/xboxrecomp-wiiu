@@ -320,6 +320,48 @@ int main(void){WHBProcInit();unsigned checks=0,fail=0;
             CHECK(xr_guest_load(&m,XR_APU_BASE+0x1000,4,&v)&&(v&0x10));
             CHECK(xr_guest_store(&m,XR_APU_BASE+0x1000,4,0x71)&&xr_guest_store(&m,XR_APU_BASE+0x1100,4,0));
             xr_apu_tick(apu);CHECK(!xr_apu_irq_pending(&m));
+            /* A persistent stream restarted by the guest at a slow cadence.
+             * Four 40 ms banks per burst, each split over two SG entries.
+             * Train with two complete cycles, then interrupt during a splice.
+             * Neither a rejected sink nor an explicit stop may advance audio. */
+            CHECK(xr_guest_store(&m,0x7084,4,0x5981e0e6));
+            for(unsigned pass=0;pass<3;pass++){
+                CHECK(xr_guest_store(&m,XR_APU_BASE+0x2054,4,0xffff)&&
+                      xr_guest_store(&m,XR_APU_BASE+0x202f8,4,1)&&
+                      xr_guest_store(&m,XR_APU_BASE+0x20124,4,0x22000001));
+                CHECK(xr_guest_store(&m,XR_APU_BASE+0x20320,4,0x102)&&
+                      xr_guest_store(&m,XR_APU_BASE+0x2035c,4,0x302));
+                CHECK(xr_apu_clock(apu,&c0));
+                continuous=true;
+                unsigned banks=0;
+                for(unsigned i=0;i<(pass<2?240u:360u);i++){
+                    if(xr_apu_stream_step(apu)!=32||pcm_pair[0]!=0x2000||pcm_pair[1]!=-0x2000){
+                        continuous=false;break;
+                    }
+                    if(!xr_apu_clock(apu,&c1)){continuous=false;break;}
+                    if(banks!=c1.ssl_packets-c0.ssl_packets){
+                        banks=c1.ssl_packets-c0.ssl_packets;
+                        if(banks<=2&&!xr_guest_store(&m,XR_APU_BASE+(banks==1?0x20320:0x2035c),
+                                                     4,banks==1?0x502:0x702))continuous=false;
+                    }
+                }
+                CHECK(continuous);
+                if(pass<2){
+                    CHECK(banks==4&&c1.ssl_burst_periods==c0.ssl_burst_periods);
+                }else{
+                    CHECK(banks<4&&c1.ssl_burst_periods>c0.ssl_burst_periods);
+                    xr_apu_stream_set_sink(apu,pcm_reject);
+                    CHECK(!xr_apu_stream_step(apu)&&xr_apu_clock(apu,&c0)&&
+                          c1.ssl_packets==c0.ssl_packets&&c1.ssl_burst_periods==c0.ssl_burst_periods);
+                    xr_apu_stream_set_sink(apu,pcm_submit);
+                }
+                CHECK(xr_guest_store(&m,XR_APU_BASE+0x20128,4,1)&&!xr_apu_stream_step(apu));
+                if(pass<2)xr_sleep_ns(440000000);
+            }
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x20320,4,0)&&
+                  xr_guest_store(&m,XR_APU_BASE+0x2035c,4,0)&&
+                  xr_guest_store(&m,XR_APU_BASE+0x2054,4,0xffff)&&
+                  xr_guest_store(&m,XR_APU_BASE+0x1000,4,0x71));
             /* Release counts are guest-visible and stop only after the voice
              * unlocks; no PCM packet success is fabricated. */
             CHECK(xr_guest_store(&m,0x7154,4,0x00200000));
