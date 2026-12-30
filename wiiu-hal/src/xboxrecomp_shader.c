@@ -136,6 +136,10 @@ static bool init_fetch(WHBGfxShaderGroup *s){
     hal_gx2_alloc_note("shader_fetch",code,capacity);
     if(!aligned_program(code))return false;
     memset(code,0,capacity);
+    /* All streams in this loader contain native Espresso float words.
+     * Do not leave byte order to the default fetch format inference. */
+    for(unsigned i=0;i<s->numAttributes;i++)
+        s->attributes[i].endianSwap=GX2_ENDIAN_SWAP_8_IN_32;
     GX2InitFetchShaderEx(&s->fetchShader,code,s->numAttributes,s->attributes,type,mode);
     if(s->fetchShader.program!=code||s->fetchShader.size!=bytes)return false;
     DCFlushRange(code,capacity);

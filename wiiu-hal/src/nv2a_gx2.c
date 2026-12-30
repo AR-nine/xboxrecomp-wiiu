@@ -242,7 +242,8 @@ bool hal_nv2a_draw_stream(const HalNvMesh *m,const WHBGfxShaderGroup *shader,
     if(stride)*rebound=hal_gx2_bind_attrib(m->vertices.buffer,m->vertices.elemCount,stride);
     else{
         hal_gx2_reset_attrib_binding();
-        GX2RSetAttributeBuffer(transform?&transformed:(GX2RBuffer *)&m->vertices,0,sizeof(HalNvVertex),0);
+        const GX2RBuffer *vb=transform?&transformed:&m->vertices;
+        GX2SetAttribBuffer(0,vb->elemCount*vb->elemSize,sizeof(HalNvVertex),vb->buffer);
     }
     GX2PrimitiveMode mode=s->primitive==HAL_NV_LINES?GX2_PRIMITIVE_MODE_LINES:s->primitive==HAL_NV_TRIANGLE_STRIP?GX2_PRIMITIVE_MODE_TRIANGLE_STRIP:GX2_PRIMITIVE_MODE_TRIANGLES;
     if(s->primitive==HAL_NV_POINTS){
@@ -251,8 +252,10 @@ bool hal_nv2a_draw_stream(const HalNvMesh *m,const WHBGfxShaderGroup *shader,
     }
     /* On timeout the GPU still owns every bound allocation. */
     if(s->probe_state&&!hal_gx2_probe_draw_state())return false;
+    if(s->probe_coverage)GX2SetColorControl(GX2_LOGIC_OP_SET,0,FALSE,TRUE);
     if(m->index_count)GX2DrawIndexedEx(mode,count,m->index_size==2?GX2_INDEX_TYPE_U16:GX2_INDEX_TYPE_U32,m->indices.buffer,0,1);
     else GX2DrawEx(mode,count,0,1);
+    if(s->probe_coverage)GX2SetColorControl(GX2_LOGIC_OP_COPY,0,FALSE,TRUE);
     if(s->guest_clip){
         GX2SetViewport(0,0,target_w,target_h,0,1);
         GX2SetScissor(0,0,target_w,target_h);

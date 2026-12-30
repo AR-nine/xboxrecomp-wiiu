@@ -482,6 +482,17 @@ directory, SD write access and free space first.
   `gx2_quad_probe` values describe the baseline. Check the later
   `gx2_probe_result` samples and the TV for actual game output.
   Lighting blocks and pixel constants are unchanged.
+* The next Aroma trace still showed black for both matrix orders.
+  Float streams now request 8-in-32 endian conversion explicitly.
+  Target binds restore the full AA mask and disable alpha-to-coverage.
+  The private `gx2_quad_coverage` draws isolate two more variables.
+  Read `white` only with `valid=1` and `ones_white` with `ones_valid=1`.
+  The first uses the SET logic operation to write white wherever a
+  fragment reaches the color buffer. The second uses normal COPY with a
+  texture view selecting constant one for RGBA, retaining vertex tint.
+  White in both tests with a black baseline implicates texture sampling.
+  No coverage points upstream of sampled color or to disabled writes.
+  Neither test changes the guest texture or the scanout image.
 * The first diagnostic draw fences the state setup once before issuing
   the draw. A timeout in `phase=geometry_state` precedes the draw command.
   If `gx2_state_retired frame=3` appears followed by a timeout in

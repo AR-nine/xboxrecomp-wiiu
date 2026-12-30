@@ -161,6 +161,9 @@ bool hal_gx2_view_snapshot(HalGX2Offscreen *t){return copy_color(t,view_color);}
 bool hal_gx2_active_snapshot(HalGX2Offscreen *t){return copy_color(t,target_color);}
 static void bind_target(GX2ColorBuffer *c,GX2DepthBuffer *d){
     GX2SetColorBuffer(c,GX2_RENDER_TARGET_0);GX2SetDepthBuffer(d);
+    /* Restore full coverage for single-sample targets after context loads. */
+    GX2SetAAMask(0xff,0xff,0xff,0xff);
+    GX2SetAlphaToMask(FALSE,GX2_ALPHA_TO_MASK_MODE_NON_DITHERED);
     target_color=c;target_depth=d;target_w=c->surface.width;target_h=c->surface.height;
     GX2SetViewport(0,0,target_w,target_h,0,1);GX2SetScissor(0,0,target_w,target_h);
 }

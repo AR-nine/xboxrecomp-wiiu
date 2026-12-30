@@ -31,9 +31,10 @@ void xr_boot_event(const char *tag,const void *p,size_t bytes){
     if(!strncmp(tag,"GX2SwapScanBuffers.",19))swap_events++;
 }
 static char probes[10][144];
-static unsigned probe_count,draw_starts,draw_completions,present_results,quad_probes,quad_controls,quad_variants;
+static unsigned probe_count,draw_starts,draw_completions,present_results,quad_probes,quad_controls,quad_variants,quad_coverage;
 void xr_telemetry_note(const char *fmt,...){
     if(!strcmp(fmt,"telemetry=gx2_state_retired frame=%u"))state_fences++;
+    if(!strncmp(fmt,"telemetry=gx2_quad_coverage ",28))quad_coverage++;
     if(!strncmp(fmt,"telemetry=gx2_quad_variant ",27))quad_variants++;
     if(!strncmp(fmt,"telemetry=gx2_quad_control ",27))quad_controls++;
     if(!strncmp(fmt,"telemetry=gx2_quad_probe ",25))quad_probes++;
@@ -100,6 +101,8 @@ static bool group_ok(const WHBGfxShaderGroup *group){
     const GX2VertexShader *vs=group->vertexShader;
     const GX2PixelShader *ps=group->pixelShader;
     const GX2FetchShader *fs=&group->fetchShader;
+    for(unsigned i=0;i<group->numAttributes;i++)
+        if(group->attributes[i].endianSwap!=GX2_ENDIAN_SWAP_8_IN_32)return false;
     return vs&&ps&&program_ok(vs->program,vs->size,&vs->gx2rBuffer)&&
         program_ok(ps->program,ps->size,&ps->gx2rBuffer)&&fs->program==group->fetchShaderProgram&&
         fs->size==GX2CalcFetchShaderSizeEx(group->numAttributes,GX2_FETCH_SHADER_TESSELLATION_NONE,
@@ -872,6 +875,7 @@ int main(void){
             stress_frames++;
         }
         stress_ms=OSTicksToMilliseconds(OSGetSystemTime()-start);
+        CHECK(quad_coverage==1);
         CHECK(quad_probes==1&&quad_controls==1&&quad_variants==1);
         CHECK(stress_ms>=6000);CHECK(stress_frames>=100);CHECK(hal_gx2_frames()-start_frames==stress_frames);
         s=hal_xr_nv2a_stats();CHECK(!s.rejected&&!s.render_errors&&!s.dropped);

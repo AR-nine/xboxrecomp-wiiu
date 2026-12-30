@@ -1441,7 +1441,7 @@ static HalGX2Texture *draw_texture(const Cmd *c,unsigned *hits,unsigned *uploads
     s->bytes=(s->image_key?0:bytes)+surface->imageSize+surface->mipmapSize;
     s->used=draw_id;s->snapshot=c->tex;s->fingerprint=hash;(*uploads)++;if(changed)(*refreshes)++;return &s->texture;
 }
-static bool draw_quad(const HalGX2Texture *tex,unsigned w,unsigned h,const float m[16],bool display,bool indexed){
+static bool draw_quad(const HalGX2Texture *tex,unsigned w,unsigned h,const float m[16],bool display,bool indexed,bool coverage){
     HalNvMesh mesh={0};uint8_t vertices[160];const uint8_t indices[]={0,0,1,0,2,0,0,0,2,0,3,0};
     for(unsigned i=0;i<4;i++){
         float x=i==1||i==2?1.f:0.f,y=i>=2?1.f:0.f;
@@ -1454,12 +1454,12 @@ static bool draw_quad(const HalGX2Texture *tex,unsigned w,unsigned h,const float
         for(unsigned i=0;i<6;i++)memcpy(expanded+i*40,vertices+indices[2*i]*40,40);
         ok=hal_nv2a_mesh_upload(&mesh,expanded,sizeof expanded,6,NULL,0,0,0);
     }
-    HalNvDrawState state={.texture=tex,.primitive=HAL_NV_TRIANGLES,.fit_display=display,.guest_clip=true,.clip_w=w,.clip_h=h,.source_w=w,.source_h=h};
+    HalNvDrawState state={.probe_coverage=coverage,.texture=tex,.primitive=HAL_NV_TRIANGLES,.fit_display=display,.guest_clip=true,.clip_w=w,.clip_h=h,.source_w=w,.source_h=h};
     if(ok)ok=hal_nv2a_draw(&mesh,a.cfg.shader,&state,m);
     hal_nv2a_mesh_destroy(&mesh);return ok;
 }
 static bool blit_color(const HalGX2Texture *tex,unsigned w,unsigned h,const float m[16],bool display){
-    return draw_quad(tex,w,h,m,display,true);
+    return draw_quad(tex,w,h,m,display,true,false);
 }
 /* Upload guest-order color through the ordinary texture shader; no host
  * endian assumptions about tiled RGB565 images are needed. */
@@ -1651,6 +1651,8 @@ static void probe_quad(void){
     HalGX2Offscreen target={0};
     HalGX2Probe clear={0},bright={0},quad={0},plain={0},alt[2]={{0}};
     bool tried=false,selected=false;
+    HalGX2Probe checks[2]={{0}};
+    bool complete[2]={false,false};
     bool cleared=false,drawn=false,readable=false,plain_ok=false,bright_ok=false;
     if(hal_gx2_offscreen_create(&target,64,64,GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8)&&
        hal_gx2_offscreen_bind(&target)){
@@ -1668,7 +1670,7 @@ static void probe_quad(void){
             if(drawn)readable=hal_gx2_probe(&quad);
             if(white&&hal_gx2_healthy()){
                 hal_gx2_clear_active(true,true,black,1.f);
-                plain_ok=draw_quad(white,64,64,identity,false,false)&&hal_gx2_probe(&plain);
+                plain_ok=draw_quad(white,64,64,identity,false,false,false)&&hal_gx2_probe(&plain);
                 /* Try changing only MatrixBlock byte order when both paths
                  * produced verified black. Never calibrate on stale copies. */
                 if(bright_ok&&cleared&&readable&&plain_ok&&hal_gx2_healthy()&&
@@ -1682,11 +1684,25 @@ static void probe_quad(void){
                         HalGX2Probe reset={0};
                         hal_gx2_clear_active(true,true,black,1.f);
                         if(!hal_gx2_probe(&reset)||reset.samples!=clear.samples||!probe_solid(&reset,0)||
-                           !draw_quad(white,64,64,identity,false,i==0)||!hal_gx2_probe(&alt[i])||
+                           !draw_quad(white,64,64,identity,false,i==0,false)||!hal_gx2_probe(&alt[i])||
                            alt[i].samples!=clear.samples||!probe_solid(&alt[i],0xffffffu))break;
                         selected=i==1;
                     }
                     if(!selected)hal_gx2_matrix_swap_shader(NULL);
+                }
+                /* Separate raster coverage from sampled RGB and vertex color.
+                 * The selector view borrows the white pixel without editing it. */
+                HalGX2Texture ones=*white;
+                ones.texture.compMap=GX2_COMP_MAP(5,5,5,5);
+                GX2InitTextureRegs(&ones.texture);
+                for(unsigned i=0;i<2&&hal_gx2_healthy();i++){
+                    HalGX2Probe reset={0};
+                    hal_gx2_clear_active(true,true,black,1.f);
+                    if(!hal_gx2_probe(&reset))break;
+                    complete[i]=draw_quad(i?&ones:white,64,64,identity,false,false,i==0)&&
+                        hal_gx2_probe(&checks[i])&&bright_ok&&reset.samples==bright.samples&&
+                        probe_solid(&reset,0)&&checks[i].samples==reset.samples&&
+                        checks[i].changed==reset.samples;
                 }
             }
         }
@@ -1698,6 +1714,9 @@ static void probe_quad(void){
     bool valid=control&&drawn&&readable&&quad.samples==clear.samples&&quad.changed==quad.samples;
     bool linear=control&&plain_ok&&plain.samples==clear.samples&&plain.changed==plain.samples;
     if(xr_telemetry_note){
+        xr_telemetry_note("telemetry=gx2_quad_coverage valid=%u lit=%u white=%u ones_valid=%u ones_lit=%u ones_white=%u",
+            (unsigned)complete[0],checks[0].nonblack,(unsigned)(complete[0]&&probe_solid(&checks[0],0xffffffu)),
+            (unsigned)complete[1],checks[1].nonblack,(unsigned)(complete[1]&&probe_solid(&checks[1],0xffffffu)));
         xr_telemetry_note("telemetry=gx2_quad_variant linear_lit=%u tried=%u indexed_lit=%u linear_alt_lit=%u matrix_swap=%u",
             plain.nonblack,(unsigned)tried,alt[0].nonblack,alt[1].nonblack,(unsigned)selected);
         xr_telemetry_note("telemetry=gx2_quad_control clear_white=%u clear_black=%u linear_valid=%u linear_white=%u",
