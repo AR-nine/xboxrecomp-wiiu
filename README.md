@@ -434,6 +434,12 @@ directory, SD write access and free space first.
   `kernel_return ordinal=255 dispatched=1 eax=00000000` confirm completion.
   These records can appear on either side of the initial display swap.
 
+The raw `\Device\Harddisk0\partition0` device reopens its existing backing
+file under the NT lock. Only a confirmed missing file allows exclusive
+creation. If the SD device reports an I/O error, keep the existing image
+and look for `telemetry=partition0_io` with the operation, host `errno` and
+guest status. A successful later asset open means execution continued.
+
 The default SD log keeps bounded tracing on a partition0 open. It writes
 ordinary records one line at a time, including escaped paths. Allocation
 tracing ends at the initial swap. Startup stage checkpoints continue

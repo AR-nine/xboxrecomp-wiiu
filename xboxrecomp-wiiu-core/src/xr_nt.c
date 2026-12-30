@@ -193,7 +193,9 @@ static int base_target(const char *name){
 /* Return the actual fixed mount and root flag, not a host-path prefix
  * guess (mount strings may overlap or even be identical). */
 typedef struct {unsigned drive;bool root,partition0;} ResolvedMount;
-static bool partition0_path(const char *p){
+bool xr_nt_path_is_partition0(const char *guest){
+    if(!guest)return false;
+    const char *p=strip_namespace(guest);
     static const char name[]="\\Device\\Harddisk0\\partition0";
     size_t n=sizeof name-1;
     return !strncasecmp(p,name,n)&&(!p[n]||(sep(p[n])&&!p[n+1]));
@@ -204,7 +206,7 @@ static XrNtStatus resolve_path(XrNt *nt,const char *guest,char *host,size_t cap,
     if(!strncasecmp(p,"\\??\\",4))p+=4;else if(!strncasecmp(p,"\\DosDevices\\",12))p+=12;
     /* The raw disk has no child filesystem namespace. Only this exact
      * device name maps to the local virtual configuration image. */
-    bool raw=partition0_path(p);
+    bool raw=xr_nt_path_is_partition0(guest);
     const char *tail;if(raw){drive=3;p="partition0.bin";}
     else if(device_mount(p,&drive,&tail)){p=tail;}
     else {
@@ -517,13 +519,13 @@ static XrNtStatus ensure_mount_root(const char *path);
 static void partition_le32(uint8_t *p,uint32_t v){
     for(unsigned i=0;i<4;i++)p[i]=(uint8_t)(v>>(8*i));
 }
-static XrNtStatus provision_partition0(XrNt *nt,const char *path){
-    struct stat st;
-    if(!stat(path,&st))return S_ISREG(st.st_mode)?XR_NT_OK:XR_NT_NOT_SUPPORTED;
-    if(errno!=ENOENT)return from_errno(errno);
-    XrNtStatus r=ensure_mount_root(nt->mount[3]);if(r)return r;
+static XrNtStatus provision_partition0(XrNt *nt,const char *path,const char **phase,int *host_error){
+    *phase="mount";
+    XrNtStatus r=ensure_mount_root(nt->mount[3]);
+    if(r){*host_error=errno;return r;}
+    *phase="create";
     int fd=open(path,O_WRONLY|O_CREAT|O_EXCL,0666);
-    if(fd<0)return from_errno(errno);
+    if(fd<0){*host_error=errno;return from_errno(*host_error);}
     uint8_t image[4096]={0};
     memcpy(image,"BRFR",4);
     uint8_t *table=image+0x800;
@@ -545,10 +547,10 @@ static XrNtStatus provision_partition0(XrNt *nt,const char *path){
     while(n<sizeof image){
         ssize_t w=write(fd,image+n,sizeof image-n);
         if(w<0&&errno==EINTR)continue;
-        if(w<=0){r=w<0?from_errno(errno):XR_NT_IO_ERROR;break;}
+        if(w<=0){*phase="initialize";*host_error=w<0?errno:0;r=w<0?from_errno(*host_error):XR_NT_IO_ERROR;break;}
         n+=(size_t)w;
     }
-    if(close(fd)&&!r)r=from_errno(errno);
+    if(close(fd)&&!r){*phase="close";*host_error=errno;r=from_errno(*host_error);}
     if(r)unlink(path);
     return r;
 }
@@ -569,33 +571,40 @@ XrNtStatus xr_nt_create_file_shared_ex(XrNt *nt,const char *guest,unsigned acces
     o->read_only_volume=mount.drive==0;
     OSLockMutex(&nt->lock);
     int fd=-1;bool created=false;struct stat st;
+    const char *phase=NULL;int host_error=0;
     /* Check capacity before any creation or loss of file contents. */
     bool slot=false;for(unsigned i=0;i<SLOTS;i++)if(!nt->slot[i].obj&&nt->slot[i].generation!=0xffffffu){slot=true;break;}
     if(!slot){r=XR_NT_NO_MEMORY;goto failed;}
-    if(mount.partition0){
-        if(!compatible_share(nt,path,access,share)){r=XR_NT_SHARING_VIOLATION;goto failed;}
-        if((r=provision_partition0(nt,path)))goto failed;
-    }
-    if(may_create){
+    if(mount.partition0&&!compatible_share(nt,path,access,share)){r=XR_NT_SHARING_VIOLATION;goto failed;}
+    if(may_create&&!mount.partition0){
         if((r=ensure_mount_root(nt->mount[mount.drive])))goto failed;
         if((r=directory_parent(path)))goto failed;
     }
-    bool exists=stat(path,&st)==0;
-    if(!exists&&errno!=ENOENT){r=from_errno(errno);goto failed;}
+    int rc;
+    do{rc=stat(path,&st);}while(rc<0&&errno==EINTR);
+    bool exists=rc==0;
+    if(!exists&&errno!=ENOENT){phase="stat";host_error=errno;r=from_errno(host_error);goto failed;}
     if(exists){
+        if(mount.partition0&&!S_ISREG(st.st_mode)){r=XR_NT_NOT_SUPPORTED;goto failed;}
         if(disp==XR_FILE_CREATE){r=XR_NT_NAME_COLLISION;goto failed;}
         if(!S_ISREG(st.st_mode)){r=S_ISDIR(st.st_mode)?XR_NT_FILE_IS_A_DIRECTORY:XR_NT_NOT_SUPPORTED;goto failed;}
+    }else if(mount.partition0){
+        /* Provision only after a definite ENOENT. Keep the existing image
+         * untouched on all other failures, including transient SD errors. */
+        r=provision_partition0(nt,path,&phase,&host_error);if(r)goto failed;
+        exists=true;phase=NULL;
     }else if(!may_create){r=XR_NT_NAME_NOT_FOUND;goto failed;}
-    if(!compatible_share(nt,path,access,share)){r=XR_NT_SHARING_VIOLATION;goto failed;}
+    if(!mount.partition0&&!compatible_share(nt,path,access,share)){r=XR_NT_SHARING_VIOLATION;goto failed;}
     /* Use a host read/write descriptor for writable guest handles and new
      * files (CafeOS buffered modes). Guest access is enforced separately.
      * O_EXCL prevents overwriting a file that appeared after stat. */
     int flags=(access&XR_FILE_WRITE)||!exists?O_RDWR:O_RDONLY;
     if(!exists)flags|=O_CREAT|O_EXCL;
-    fd=open(path,flags,0666);
-    if(fd<0){r=from_errno(errno);goto failed;}
+    do{fd=open(path,flags,0666);}while(fd<0&&exists&&errno==EINTR);
+    if(fd<0){phase="open";host_error=errno;r=from_errno(host_error);goto failed;}
     created=!exists;
-    if(fstat(fd,&st)){r=from_errno(errno);goto failed;}
+    do{rc=fstat(fd,&st);}while(rc<0&&errno==EINTR);
+    if(rc){phase="fstat";host_error=errno;r=from_errno(host_error);goto failed;}
     if(!S_ISREG(st.st_mode)){r=S_ISDIR(st.st_mode)?XR_NT_FILE_IS_A_DIRECTORY:XR_NT_NOT_SUPPORTED;goto failed;}
     /* Truncate a validated open file, not an unverified path or directory. */
     if(truncate&&exists&&ftruncate(fd,0)){r=from_errno(errno);goto failed;}
@@ -613,7 +622,11 @@ XrNtStatus xr_nt_create_file_shared_ex(XrNt *nt,const char *guest,unsigned acces
 failed:
     if(fd>=0)close(fd);
     if(created)unlink(path); /* only the newly created leaf, never old data */
-    OSUnlockMutex(&nt->lock);free(o);return r;
+    OSUnlockMutex(&nt->lock);free(o);
+    if(mount.partition0&&phase)
+        xr_telemetry_note("telemetry=partition0_io phase=%s errno=%d status=%08x access=%x share=%x disposition=%u",
+                          phase,host_error,r,access,share,disp);
+    return r;
 }
 XrNtStatus xr_nt_create_file_shared(XrNt *nt,const char *guest,unsigned access,unsigned disp,unsigned share,XrHandle *out){
     return xr_nt_create_file_shared_ex(nt,guest,access,disp,share,out,NULL);

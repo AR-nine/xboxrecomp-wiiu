@@ -29,6 +29,9 @@ XrNtStatus xr_nt_guest_open_shared(XrNt *nt,XrMemory *m,uint32_t out,uint32_t at
     XrNtStatus r=XR_NT_INVALID_PARAMETER;char path[1024];uint32_t info=0;
     if(disposition>XR_FILE_OVERWRITE_IF){r=XR_NT_NOT_SUPPORTED;goto finish;}
     r=object_path(nt,m,attrs,path,false);if(r)goto finish;
+    /* The raw device has no directory form. Do the backing file check
+     * once under the NT lock, including on synchronous NtOpenFile. */
+    if(!kind&&xr_nt_path_is_partition0(path))kind=2;
     if(!kind){
         XrFileAttributes info;r=xr_nt_query_attributes(nt,path,&info);
         /* A missing writable mount root is a directory even before it has

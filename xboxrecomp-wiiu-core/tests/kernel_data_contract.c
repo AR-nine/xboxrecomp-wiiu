@@ -581,6 +581,14 @@ static void partition0_tests(XrImports *r,const char *root){
     CHECK(call(&tmp,211,5,(uint32_t[]){h,0x5000,0x5100,8,14})==0&&load(m,0x5100,8)==0xf06);
 
     CHECK(h&&xr_nt_flush_file(nt,h)==0&&xr_nt_close(nt,h)==0);
+    /* Repeat the synchronous read/write open after an actual write. It
+     * must start at offset zero and preserve guest metadata and sharing. */
+    h=open_native(&tmp,upper,0xc0100000,0x10,0);
+    CHECK(h&&call(&tmp,211,5,(uint32_t[]){h,0x5000,0x5100,8,14})==0&&load(m,0x5100,8)==0);
+    regular_read(&tmp,h,"BRFR",4);
+    XrHandle denied=0;
+    CHECK(xr_nt_create_file_shared(nt,raw,XR_FILE_READ,XR_FILE_OPEN,0,&denied)==XR_NT_SHARING_VIOLATION);
+    CHECK(!denied&&h&&xr_nt_close(nt,h)==0);
     h=open_native(&tmp,upper,0x80100000,0x60,0);
     CHECK(xr_guest_store(m,0x5200,8,0xf00));
     CHECK(h&&call(&tmp,219,8,(uint32_t[]){h,0,0,0,0x5000,0x5900,5,0x5200})==0&&load(m,0x5004,4)==5&&!memcmp(xr_ram_span(m,0x5900,5),"saved",5));
