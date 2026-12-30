@@ -13,6 +13,7 @@ extern uint64_t nv2a_pb_ram_epoch(void) __attribute__((weak));
 #include "hal/kelvin_clip.h"
 #include "nv2a_wiiu_vertex.h"
 #include <coreinit/mutex.h>
+#include <coreinit/memdefaultheap.h>
 #include <coreinit/thread.h>
 #include <coreinit/time.h>
 #include <gx2/event.h>
@@ -23,8 +24,15 @@ extern uint64_t nv2a_pb_ram_epoch(void) __attribute__((weak));
 /* All pushbuffer data is copied on the ack thread. Only the presenter calls GX2. */
 enum { BUDGET=48*1024*1024, MAX_COMMANDS=4096, MAX_PENDING=96, QUEUE_BUDGET=128*1024*1024 };
 typedef enum { COLOR, DEPTH, DRAW } Kind;
-typedef struct Cmd {struct Cmd *next,*tex_next,*surface_next,*checked_tail;uint64_t validated_epoch,tex_epoch;bool matrix,lighting,fogged,projected,native,cube_face,cube_target;float mvp[16];Kind kind;uint32_t surface,target_w,target_h,target_pitch,target_format,target_zeta;struct Cmd *rt_owner,*rt_source,*extra[6];unsigned four;float factors[19][4];uint8_t *rt_initial;bool rt_needed,rt_seed;float rgba[4],depth;HalNvDrawState state;uint8_t *vertices,*indices,*tex;size_t arena_v,arena_i;uint32_t vc,ic,texture_offset,texture_guest_format,texture_fail;HalTexMipLevel mip;unsigned mip_count,p8_length;uint32_t p8_palette;size_t texture_bytes,p8_bytes;uint8_t *p8_source;uint32_t mip_filter,mip_control;bool filtered,guest_draw,yuv,shared_tex,force_alpha;GX2TexBorderType border;GX2TexClampMode clamp_u,clamp_v;} Cmd;
-typedef struct {Cmd *head,*tail;size_t bytes;unsigned count;bool bad,video;uint32_t surface;
+/* Frame owns immutable MEM2 runs from producer allocation through the
+ * presenter's completion fence. A growth run never relocates older draws. */
+typedef struct MeshRun {
+    struct MeshRun *next;
+    unsigned capacity,used,view,stride;
+    uint8_t data[] __attribute__((aligned(64)));
+} MeshRun;
+typedef struct Cmd {struct Cmd *next,*tex_next,*surface_next,*checked_tail;uint64_t validated_epoch,tex_epoch;bool matrix,lighting,fogged,projected,native,cube_face,cube_target;float mvp[16];Kind kind;uint32_t surface,target_w,target_h,target_pitch,target_format,target_zeta;struct Cmd *rt_owner,*rt_source,*extra[6];unsigned four;float factors[19][4];uint8_t *rt_initial;bool rt_needed,rt_seed;float rgba[4],depth;HalNvDrawState state;uint8_t *vertices,*indices,*tex;MeshRun *run;unsigned view,base_vertex;uint32_t vc,ic,texture_offset,texture_guest_format,texture_fail;HalTexMipLevel mip;unsigned mip_count,p8_length;uint32_t p8_palette;size_t texture_bytes,p8_bytes;uint8_t *p8_source;uint32_t mip_filter,mip_control;bool filtered,guest_draw,yuv,shared_tex,force_alpha;GX2TexBorderType border;GX2TexClampMode clamp_u,clamp_v;} Cmd;
+typedef struct {Cmd *head,*tail;MeshRun *runs;unsigned reserved,payload,used;size_t bytes;unsigned count;bool bad,video;uint32_t surface;
     uint64_t guest_ticks,dma_ticks,decode_ticks,phases[9];
     unsigned snapshot_hits;
 } Frame;
@@ -32,7 +40,7 @@ typedef struct {Cmd *head,*tail;size_t bytes;unsigned count;bool bad,video;uint3
 extern void xr_profile_flip(uint64_t *,uint64_t *,uint64_t *) __attribute__((weak));
 extern void xr_profile_present(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,const uint64_t *) __attribute__((weak));
 typedef struct {uint32_t offset,format,w,h;} ProbeKey;
-static struct {Cmd *tex_head[256],*surface_head[256],*surface_tail[256];ProbeKey seen[10];unsigned probes;OSMutex lock;bool registered;HalXrNvConfig cfg;Frame pending[MAX_PENDING],build;unsigned pending_head,pending_count,video_frames;size_t pending_bytes;HalXrNvStats stats;WHBGfxShaderGroup four_shader[NV2A_GSH_COUNT];bool four_loaded[NV2A_GSH_COUNT];const struct nv2a_pb_backend *previous;} a;
+static struct {Cmd *tex_head[256],*surface_head[256],*surface_tail[256];ProbeKey seen[10];unsigned probes;OSMutex lock;bool registered;HalXrNvConfig cfg;Frame pending[MAX_PENDING],build;unsigned pending_head,pending_count,video_frames;size_t pending_bytes;unsigned arena_hint;HalXrNvStats stats;WHBGfxShaderGroup four_shader[NV2A_GSH_COUNT];bool four_loaded[NV2A_GSH_COUNT];const struct nv2a_pb_backend *previous;} a;
 /* The immutable vertex and index snapshots have the same lifetime.
  * Both strides are word aligned, including at the 65536 vertex limit. */
 static bool alloc_mesh(Cmd *c){
@@ -42,8 +50,49 @@ static bool alloc_mesh(Cmd *c){
     c->indices=c->vertices+n;
     return true;
 }
-static void free_cmd(Cmd *c){if(c){for(unsigned i=0;i<6;i++)free_cmd(c->extra[i]);free(c->vertices);free(c->rt_initial);free(c->p8_source);if(!c->shared_tex)free(c->tex);free(c);}}
-static void free_frame(Frame *f){Cmd *c=f->head;while(c){Cmd *next=c->next;free_cmd(c);c=next;}memset(f,0,sizeof *f);}
+static void release_runs(MeshRun *run){
+    while(run){MeshRun *next=run->next;MEMFreeToDefaultHeap(run);run=next;}
+}
+/* Keep fetch ranges local. A whole-frame binding makes drivers validate
+ * megabytes of unrelated geometry for every small draw. Larger meshes
+ * always get a dedicated view with a zero base and the full U16 range. */
+enum { FETCH_WINDOW=32*1024 };
+static bool alloc_stream(Cmd *c){
+    Frame *f=&a.build;
+    const unsigned stride=c->four?80:40;
+    const unsigned vb=c->vc*stride,ib=c->ic*2;
+    MeshRun *run=f->runs;
+    unsigned view=run?run->used:0,start=view;
+    if(run&&run->stride==stride){
+        unsigned rel=(run->used-run->view+stride-1)/stride*stride;
+        if(rel+vb<=FETCH_WINDOW){view=run->view;start=view+rel;}
+    }
+    unsigned index=(start+vb+31)&~31u;
+    unsigned end=(index+ib+63)&~63u;
+    if(!run||end>run->capacity){
+        view=start=0;index=(vb+31)&~31u;end=(index+ib+63)&~63u;
+        unsigned cap=run?512*1024:a.arena_hint;
+        if(cap<end)cap=end;
+        cap=(cap+65535)&~65535u;
+        if(cap>BUDGET-f->reserved)cap=BUDGET-f->reserved;
+        if(cap<end)return alloc_mesh(c);
+        run=MEMAllocFromDefaultHeapEx(sizeof *run+cap,64);
+        if(!run)return alloc_mesh(c);
+        if((uintptr_t)run<0x10000000u||(uintptr_t)run>0x50000000u-cap-sizeof *run){
+            MEMFreeToDefaultHeap(run);
+            return alloc_mesh(c);
+        }
+        run->capacity=cap;run->used=0;run->next=f->runs;
+        f->runs=run;f->reserved+=cap;
+    }
+    c->run=run;c->vertices=run->data+start;c->indices=run->data+index;
+    run->view=c->view=view;run->stride=stride;
+    c->base_vertex=(start-view)/stride;
+    f->payload+=vb+ib;f->used+=end-run->used;run->used=end;
+    return true;
+}
+static void free_cmd(Cmd *c){if(c){for(unsigned i=0;i<6;i++)free_cmd(c->extra[i]);if(!c->run)free(c->vertices);free(c->rt_initial);free(c->p8_source);if(!c->shared_tex)free(c->tex);free(c);}}
+static void free_frame(Frame *f){Cmd *c=f->head;while(c){Cmd *next=c->next;free_cmd(c);c=next;}release_runs(f->runs);memset(f,0,sizeof *f);}
 enum {REJECT_BUDGET=1,REJECT_DRAW_STATE,REJECT_COMBINER,REJECT_SHADER,REJECT_CLIP,REJECT_ALLOC,REJECT_VERTEX,REJECT_TEXTURE,REJECT_CLEAR};
 static void reject(unsigned reason,uint32_t detail){
     a.build.bad=true;OSLockMutex(&a.lock);
@@ -80,6 +129,14 @@ static float readf(const uint8_t *b){uint32_t v=le32(b);float f;memcpy(&f,&v,4);
 static bool read_guest(uint32_t p,void *dst,size_t n){return n<=UINT32_MAX&&p<=UINT32_MAX-(uint32_t)(n?n-1:0)&&a.cfg.read(a.cfg.context,p,dst,n);}
 /* Program outputs are tightly packed in index order by program_batch.
  * Verify the full layout before skipping generic sparse attribute decode. */
+/* D3DCOLOR factors use the same UNORM conversion as nv2a_rc_unpack.
+ * Cmd is zero-initialized, so unset combiner stages need no stores. */
+static float factor_channel[256];
+static inline void unpack_factor(uint32_t word,float dst[4]){
+    if(!word)return;
+    dst[0]=factor_channel[word>>16&255];dst[1]=factor_channel[word>>8&255];
+    dst[2]=factor_channel[word&255];dst[3]=factor_channel[word>>24];
+}
 static bool packed_program(const struct nv2a_pb_draw *d,unsigned lo,unsigned hi){
     if(!d->inline_data||!d->inline_buf||lo||d->inline_bytes!=(hi+1u)*80u)return false;
     static const unsigned slot[]={0,3,4,9,10,11,12},offset[]={0,16,64,32,40,48,56};
@@ -582,7 +639,7 @@ static bool sprite_vertices(Cmd *c,const struct nv2a_pb_draw *d,float size,float
             q[1]=(1-(2*p[1]+(2*q[5]-1)*size)/c->target_h)*w;
             if(!hal_kelvin_store_vertex(c->vertices+(4*i+k)*40,q,10))return false;
         }
-        for(unsigned k=0;k<6;k++)idx[6*i+k]=(uint16_t)(4*i+corner[k]);
+        for(unsigned k=0;k<6;k++)idx[6*i+k]=(uint16_t)(c->base_vertex+4*i+corner[k]);
     }
     return true;
 }
@@ -702,7 +759,7 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
     bytes+=mark_primary(c);
     if((four||morton_target(c))&&c->rt_owner&&c->target_w<a.cfg.width)c->rt_owner->rt_needed=true;
     if(bytes>BUDGET-a.build.bytes)goto fail;
-    if(!alloc_mesh(c))goto fail;
+    if(!(four==KELVIN_RESOLVE?alloc_mesh(c):alloc_stream(c)))goto fail;
     if(sprite){
         if(!sprite_vertices(c,d,point_size,nv2a_zmax(g->format)))goto fail;
         goto vertices_ready;
@@ -719,8 +776,10 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
      * and sparse geometry. The resolve path still reads little-endian data. */
     c->native=four!=KELVIN_RESOLVE;
     if(c->native){
-        if(!lo)memcpy(c->indices,d->idx,(size_t)c->ic*2);
-        else for(unsigned i=0;i<c->ic;i++)((uint16_t *)c->indices)[i]=d->idx[i]-lo;
+        /* Adjust once during the snapshot. Local windows keep the bias
+         * and the largest referenced element representable as U16. */
+        if(lo==c->base_vertex)memcpy(c->indices,d->idx,(size_t)c->ic*2);
+        else for(unsigned i=0;i<c->ic;i++)((uint16_t *)c->indices)[i]=d->idx[i]-lo+c->base_vertex;
     }
     else for(unsigned i=0;i<c->ic;i++){
         unsigned j=d->idx[i]-lo;
@@ -732,12 +791,14 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
     const float zmax=nv2a_zmax(g->format);
     const bool force_fog=!v->fog_enable&&(v->rc_fcw0==0x130c0300||v->rc_fcw0==0x13000300);
     /* Resolve all layout decisions once for dense lit/fogged batches.
-     * Texel coordinates, color overrides and projected UVs stay below. */
-    if(rows&&packed&&c->native&&rc==RC_MODULATE&&!direct&&!twice&&!texels&&
+     * Texel coordinates and projected UVs stay below. */
+    if(rows&&packed&&c->native&&rc==RC_MODULATE&&!texels&&
        v->shader_prog!=4&&units<=2&&
        (units<2||(stages[1].color!=0x11&&stages[1].color!=0x12))){
+        unsigned color=direct==KELVIN_OPAQUE_RGB?HAL_PACK_OPAQUE:
+                       direct==KELVIN_DIFFUSE?HAL_PACK_DIFFUSE:twice?HAL_PACK_DOUBLE:HAL_PACK_PRIMARY;
         if(!hal_kelvin_pack_matrix((uint32_t *)c->vertices,d->inline_buf,c->vc,c->mvp,
-                                   four!=0,cube?3:units==2?2:0,force_fog))goto fail;
+                                   four!=0,cube?3:units==2?2:0,force_fog,color))goto fail;
         goto vertices_ready;
     }
     for(unsigned i=0;i<(packed?c->vc:c->ic);i++){
@@ -846,14 +907,14 @@ vertices_ready:
             }
             if(!x->shared_tex)bytes+=x->p8_bytes+(x->texture_bytes?x->texture_bytes:x->mip.image.length);
         }
-        for(unsigned i=0;i<8;i++){nv2a_rc_unpack(v->rc_f0[i],c->factors[2*i]);nv2a_rc_unpack(v->rc_f1[i],c->factors[2*i+1]);}
+        for(unsigned i=0;i<8;i++){unpack_factor(v->rc_f0[i],c->factors[2*i]);unpack_factor(v->rc_f1[i],c->factors[2*i+1]);}
         /* Stage 1 SET_BUMP_ENV_MAT occupies 0x1b68..0x1b74. */
         if(v->shader_prog==0xc1)hal_kelvin_bump_matrix(c->factors[14],regs+16+10);
         if(four==NV2A_GSH_FACTOR){
             if(nv2a_factor_source(v->rc_cicw[0],0)==2)memcpy(c->factors[0],c->factors[1],3*sizeof(float));
             if(nv2a_factor_source(v->rc_aicw[0],16)==2)c->factors[0][3]=c->factors[1][3];
         }
-        nv2a_rc_unpack(v->rc_sf[0],c->factors[16]);nv2a_rc_unpack(v->rc_sf[1],c->factors[17]);
+        unpack_factor(v->rc_sf[0],c->factors[16]);unpack_factor(v->rc_sf[1],c->factors[17]);
         c->factors[18][0]=(g->format&15)==3&&nv2a_pb_dither_enabled()?1.f:0.f;
     }
     c->state=(HalNvDrawState){.guest_clip=true,.clip_x=g->clip_x,.clip_y=g->clip_y,.clip_w=g->clip_w,.clip_h=g->clip_h,.source_w=c->target_w,.source_h=c->target_h,.color_keep=g->color_keep,.depth_test=v->depth_enable,.depth_write=v->depth_mask,.blend=g->blend_enable,.guest_blend=true,.blend_state=blend,.alpha_test=v->atest_enable,
@@ -913,12 +974,13 @@ static void queue_clear(bool depth,uint32_t mask){
     /* GX2 native clear is whole-surface. Partial clear uses a rectangle
      * with depth ALWAYS and the precise channel write mask. */
     c->kind=DRAW;c->vc=4;c->ic=6;
-    if(!alloc_mesh(c)){free_cmd(c);reject(REJECT_ALLOC,0);return;}
+    if(!alloc_stream(c)){free_cmd(c);reject(REJECT_ALLOC,0);return;}
+    c->native=true;
     const unsigned idx[]={0,1,2,0,2,3};
-    for(unsigned i=0;i<6;i++){c->indices[2*i]=idx[i];c->indices[2*i+1]=0;}
+    for(unsigned i=0;i<6;i++)((uint16_t *)c->indices)[i]=c->base_vertex+idx[i];
     for(unsigned i=0;i<4;i++){
         float p[10]={(i==0||i==3)?-1.f:1.f,i<2?1.f:-1.f,depth?c->depth:0.f,1,0,0,c->rgba[0],c->rgba[1],c->rgba[2],c->rgba[3]};
-        for(unsigned j=0;j<10;j++)putf(c->vertices+40*i+4*j,p[j]);
+        memcpy(c->vertices+40*i,p,sizeof p);
     }
     c->state=(HalNvDrawState){.guest_clip=true,.clip_x=box[0],.clip_y=box[1],.clip_w=box[2]-box[0],.clip_h=box[3]-box[1],
         .source_w=c->target_w,.source_h=c->target_h,.color_keep=depth?0xffffffffu:~((mask&0x10?0xff0000u:0)|(mask&0x20?0xff00u:0)|(mask&0x40?0xffu:0)|(mask&0x80?0xff000000u:0)),
@@ -933,6 +995,10 @@ static void on_flip(uint32_t surface,uint32_t pitch){
     memset(a.surface_tail,0,sizeof a.surface_tail);
     (void)pitch;uint64_t queued=OSGetSystemTime();OSLockMutex(&a.lock);
     a.stats.texture_snapshot_hits+=a.build.snapshot_hits;
+    /* append already charged the payload. Also account for alignment
+     * and unused headroom in the queue, including burst overflow runs. */
+    a.build.bytes+=a.build.reserved-a.build.payload;
+    a.arena_hint=a.build.used+a.build.used/8;
     /* The presenter can reclaim pending bytes while the producer sleeps.
      * Bound the wait if scanout stalls, and never wait on the GX2 owner. */
     if(!a.build.bad&&a.build.head&&!hal_gx2_owner()&&
@@ -1004,10 +1070,9 @@ static void init_matrix_groups(void){
     }
     matrix_ready=true;
 }
-bool hal_xr_nv2a_register(const HalXrNvConfig *cfg){if(a.registered||!cfg||!cfg->read||!cfg->shader||!cfg->width||!cfg->height)return false;memset(&a,0,sizeof a);OSInitMutex(&a.lock);a.cfg=*cfg;for(unsigned i=0;i<NV2A_GSH_COUNT;i++)a.four_loaded[i]=hal_xr_four_shader_load(&a.four_shader[i],i+1);init_matrix_groups();a.previous=nv2a_pb_get_backend();a.registered=true;nv2a_pb_set_backend(&backend);return true;}
+bool hal_xr_nv2a_register(const HalXrNvConfig *cfg){if(a.registered||!cfg||!cfg->read||!cfg->shader||!cfg->width||!cfg->height)return false;memset(&a,0,sizeof a);OSInitMutex(&a.lock);for(unsigned i=0;i<256;i++)factor_channel[i]=(float)i/255.f;a.cfg=*cfg;for(unsigned i=0;i<NV2A_GSH_COUNT;i++)a.four_loaded[i]=hal_xr_four_shader_load(&a.four_shader[i],i+1);init_matrix_groups();a.previous=nv2a_pb_get_backend();a.registered=true;nv2a_pb_set_backend(&backend);return true;}
 static void release_textures(void);
-static GX2RBuffer arena;
-static bool arena_pending;
+static MeshRun *unfenced;
 void hal_xr_nv2a_unregister(void){if(!a.registered)return;release_textures();if(projected_ready){hal_xr_shader_free(&projected_group);projected_ready=false;}if(matrix_ready){matrix_ready=false;hal_xr_shader_free(&matrix_groups[0]);hal_xr_shader_free(&matrix_groups[1]);}nv2a_pb_set_backend(a.previous);for(unsigned i=0;i<MAX_PENDING;i++)free_frame(&a.pending[i]);free_frame(&a.build);for(unsigned i=0;i<NV2A_GSH_COUNT;i++)if(a.four_loaded[i])hal_xr_shader_free(&a.four_shader[i]);a.registered=false;}
 HalXrNvStats hal_xr_nv2a_stats(void){if(!a.registered)return (HalXrNvStats){0};OSLockMutex(&a.lock);HalXrNvStats r=a.stats;OSUnlockMutex(&a.lock);return r;}
 typedef struct {Frame frame;uint64_t bind_ticks;HalDrawView extra;HalDrawOverlay overlay;void *context;unsigned errors,draws,yuv_draws,offscreen_passes,offscreen_samples,four,matrix_draws,matrix_vertices,lit_vertices,fog_vertices,projected_draws,reused,preserved,reseeds,feedback,cube_groups,cube_rebinds,cube_deferred,cube_hits;} Present;
@@ -1177,11 +1242,9 @@ static HalGX2Offscreen *prior_texture(const Cmd *x){
 }
 static void release_textures(void){
     if(hal_gx2_owner()&&hal_gx2_sync()){
-        arena_pending=false;retire_textures(0);
+        release_runs(unfenced);unfenced=NULL;retire_textures(0);
         for(unsigned i=0;i<HISTORY_COUNT;i++)forget_color(&history[i]);
         for(unsigned i=0;i<SEED_SLOTS;i++)drop_seed(&seeds[i]);
-        if(arena.buffer)GX2RDestroyBufferEx(&arena,GX2R_RESOURCE_BIND_NONE);
-        memset(&arena,0,sizeof arena);
     }
 }
 /* Compute two independent 32-bit lanes on Espresso. Include the edges of
@@ -1416,61 +1479,6 @@ static bool bind_source(RenderSlot *pool,HalGX2Offscreen *active,HalGX2Offscreen
     }
     return false;
 }
-/* One dynamically sized MEM2 stream for all immutable draws. The fence
- * at frame retirement completes before the presenter reuses this storage.
- * Keep the old bounded batches for oversized frames or allocation failure. */
-static bool pack_frame(Frame *frame){
-    if(arena_pending)return false;
-    size_t bytes=0;
-    for(Cmd *c=frame->head;c;c=c->next)if(c->kind==DRAW){
-        c->arena_v=bytes;
-        c->arena_i=(bytes+c->vc*sizeof(HalNvVertex)+63)&~63u;
-        bytes=(c->arena_i+c->ic*2+63)&~63u;
-        if(bytes>24u*1024*1024)return false;
-    }
-    if(!bytes)return false;
-    if(!arena.buffer||arena.elemCount<bytes){
-        if(arena.buffer)GX2RDestroyBufferEx(&arena,GX2R_RESOURCE_BIND_NONE);
-        arena=(GX2RBuffer){.elemSize=1,.elemCount=(bytes+65535)&~65535u,
-            .flags=GX2R_RESOURCE_BIND_VERTEX_BUFFER|GX2R_RESOURCE_BIND_INDEX_BUFFER|
-                   GX2R_RESOURCE_USAGE_CPU_WRITE|GX2R_RESOURCE_USAGE_GPU_READ|GX2R_RESOURCE_USAGE_FORCE_MEM2};
-        if(!GX2RCreateBuffer(&arena)){memset(&arena,0,sizeof arena);return false;}
-    }
-    if((uintptr_t)arena.buffer&63)return false;
-    uint8_t *base=arena.buffer;
-    for(Cmd *c=frame->head;c;c=c->next)if(c->kind==DRAW){
-        if(c->native){
-            /* Bounds already proved by the min/max scan before snapshot. */
-            uint8_t *dst=base+c->arena_v;
-            if(c->four)memcpy(dst,c->vertices,c->vc*sizeof(HalNvVertex));
-            else for(unsigned i=0;i<c->vc;i++,dst+=sizeof(HalNvVertex)){
-                memcpy(dst,c->vertices+i*40,40);
-                memset(dst+40,0,40);
-            }
-            memcpy(base+c->arena_i,c->indices,c->ic*2);
-            continue;
-        }
-        unsigned words=c->four?20:10;
-        for(unsigned i=0;i<c->vc;i++){
-            uint32_t *dst=(uint32_t *)(base+c->arena_v+i*sizeof(HalNvVertex));
-            const uint8_t *src=c->vertices+i*words*4;
-            for(unsigned j=0;j<words;j++){
-                uint32_t x;memcpy(&x,src+j*4,4);
-                dst[j]=__builtin_bswap32(x);
-            }
-            if(words==10)memset(dst+10,0,40);
-        }
-        uint16_t *idx=(uint16_t *)(base+c->arena_i);
-        for(unsigned i=0;i<c->ic;i++){
-            uint16_t x;memcpy(&x,c->indices+2*i,2);
-            idx[i]=__builtin_bswap16(x);
-            if(idx[i]>=c->vc)return false;
-        }
-    }
-    arena_pending=true;
-    GX2Invalidate(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER,base,bytes);
-    return true;
-}
 /* Only an oversized frame or arena allocation failure needs the
  * portable mesh uploader. Conversion happens once in the owned copy. */
 static void unpack_for_upload(Cmd *c){
@@ -1484,14 +1492,6 @@ static void unpack_for_upload(Cmd *c){
         u=__builtin_bswap16(u);memcpy(c->indices+2*i,&u,2);
     }
     c->native=false;
-}
-static HalNvMesh arena_mesh(const Cmd *c){
-    HalNvMesh m={.vertices=arena,.indices=arena,.vertex_count=c->vc,.index_count=c->ic,.index_size=2};
-    m.vertices.buffer=(uint8_t *)arena.buffer+c->arena_v;
-    m.vertices.elemCount=c->vc;m.vertices.elemSize=sizeof(HalNvVertex);
-    m.indices.buffer=(uint8_t *)arena.buffer+c->arena_i;
-    m.indices.elemCount=c->ic;m.indices.elemSize=2;
-    return m;
 }
 /* Retain the upload allocations until one completion fence covers the
  * whole batch. Limit both command count and transient MEM2 usage. */
@@ -1558,7 +1558,12 @@ static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIM
     MeshBatch batch={0};
     uint64_t *phase=p->frame.phases;
     OSTime start=OSGetSystemTime();
-    const bool packed=pack_frame(&p->frame);
+    unsigned flushes=0,streamed=0,binds=0;
+    hal_gx2_reset_attrib_binding();
+    for(MeshRun *run=p->frame.runs;run;run=run->next){
+        GX2Invalidate(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER,run->data,run->used);
+        flushes++;
+    }
     phase[5]+=OSGetSystemTime()-start;
     HalGX2Offscreen *active=NULL,*output=NULL;
     bool scene_frame=false,cube_written=true;
@@ -1721,18 +1726,30 @@ static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIM
         }
         OSTime draw_start=OSGetSystemTime();
         HalNvMesh mesh={0};
-        if(packed)mesh=arena_mesh(c);
+        bool packed=c->run!=NULL;
+        if(packed){
+            const unsigned bytes=c->vc*(c->four?80:40);
+            const unsigned bound=bytes>FETCH_WINDOW?bytes:FETCH_WINDOW;
+            unsigned remaining=c->run->used-c->view;
+            mesh.vertices.buffer=c->run->data+c->view;
+            mesh.vertices.elemCount=remaining<bound?remaining:bound;
+            mesh.vertices.elemSize=1;
+            mesh.indices.buffer=c->indices;mesh.index_size=2;
+            mesh.vertex_count=c->base_vertex+c->vc;mesh.index_count=c->ic;
+        }
         else if(c->native)unpack_for_upload(c);
         bool uploaded=packed||(c->four?hal_nv2a_mesh_upload_extended(&mesh,c->vertices,(size_t)c->vc*80,c->vc,c->indices,(size_t)c->ic*2,c->ic,2):hal_nv2a_mesh_upload(&mesh,c->vertices,(size_t)c->vc*40,c->vc,c->indices,(size_t)c->ic*2,c->ic,2));
         bool ok=uploaded&&t==count;
-        if(ok&&c->projected){
-            ok=hal_nv2a_draw(&mesh,&projected_group,&c->state,m);
-            if(ok)p->projected_draws++;
-        }else if(ok){
-            /* All packed draws now carry final clip, D0, T0..3 and D1/fog.
-             * No per-draw lighting block or object-coordinate aliases. */
-            ok=hal_nv2a_draw(&mesh,c->four?&a.four_shader[c->four-1]:a.cfg.shader,&c->state,m);
-            if(ok&&c->matrix){
+        if(ok){
+            const WHBGfxShaderGroup *shader=c->projected?&projected_group:
+                c->four?&a.four_shader[c->four-1]:a.cfg.shader;
+            if(packed){
+                bool rebound=false;
+                ok=hal_nv2a_draw_stream(&mesh,shader,&c->state,m,c->four?80:40,&rebound);
+                if(ok){streamed++;binds+=rebound;}
+            }else ok=hal_nv2a_draw(&mesh,shader,&c->state,m);
+            if(ok&&c->projected)p->projected_draws++;
+            else if(ok&&c->matrix){
                 p->matrix_draws++;p->matrix_vertices+=c->vc;
                 if(c->lighting)p->lit_vertices+=c->vc;
                 if(c->fogged)p->fog_vertices+=c->vc;
@@ -1774,8 +1791,18 @@ static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIM
     start=OSGetSystemTime();
     bool synced=hal_gx2_sync();
     phase[8]+=OSGetSystemTime()-start;
-    if(synced){arena_pending=false;retire_textures(RETAIN_BYTES);}
+    if(synced){
+        release_runs(unfenced);unfenced=NULL;retire_textures(RETAIN_BYTES);
+    }else{
+        /* A failed fence does not grant permission to free GPU input. */
+        while(p->frame.runs){
+            MeshRun *run=p->frame.runs;p->frame.runs=run->next;
+            run->next=unfenced;unfenced=run;
+        }
+    }
     OSLockMutex(&a.lock);a.stats.rt_reused+=p->reused;a.stats.rt_preserved+=p->preserved;
+    a.stats.arena_draws+=streamed;a.stats.attrib_binds+=binds;
+    a.stats.arena_flushes+=flushes;
     a.stats.rt_reseeds+=p->reseeds;a.stats.rt_feedback+=p->feedback;
     a.stats.cube_groups+=p->cube_groups;a.stats.cube_rebinds+=p->cube_rebinds;
     a.stats.cube_deferred+=p->cube_deferred;a.stats.cube_hits+=p->cube_hits;

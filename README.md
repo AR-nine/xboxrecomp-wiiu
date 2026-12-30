@@ -103,12 +103,37 @@ and live kernel exports keep the scalar path.
 
 Fixed-function and programmable draws share a read-only span check for
 each vertex stream. Sparse indices can skip protected pages, and a short
-final attribute never reads its padding. The GX2 adapter snapshots vertices
-and indices in one allocation per mesh. Dense matrix batches transform
-positions and pack native GX2 attributes in one pass. The packer checks
-the exported lanes for nonfinite values. Sparse draws still validate
-each referenced vertex, and the resolve path keeps its little-endian
-layout. No guest pointers survive submission.
+final attribute never reads its padding. Lowered matrix programs with
+FLOAT3 positions, optional packed normals, byte colors and FLOAT2 UVs
+decode validated streams in batches. Repeated indices reuse the first
+packed vertex. Flat shading, constant attributes and protected holes
+retain scalar handling. The GX2 packer checks exported lanes for nonfinite
+values and preserves the distinct alpha rules for doubled diffuse colors.
+
+The producer writes native vertices and indices to a frame-owned MEM2
+arena. Its first allocation uses the previous frame's size plus headroom.
+Growth adds a run without moving already queued geometry. The 48 MiB
+arena limit and 128 MiB pending queue limit include reserved space.
+The GX2 owner invalidates each populated run once. Small draws share
+a 32 KiB attribute view. The producer rebases their indices during the
+snapshot. A larger mesh gets a dedicated view with a zero base, retaining
+all 65,536 vertex indices. Consecutive draws reuse slot zero while address,
+byte extent and stride (40 or 80 bytes) match. Restoring a GX2 context or
+using the portable uploader breaks this reuse. A successful completion
+fence releases storage. A failed fence quarantines it until a later sync.
+The portable uploader handles allocation fallback. Resolve commands
+keep their little-endian layout. No guest pointers survive submission.
+
+The presenter tries the PFIFO lock without blocking. When the DMA producer
+holds the lock while waiting for queue space, the presenter can still drain
+the queue. The next successful tick updates PCRTC from elapsed time and
+services PVIDEO. Synchronous MMIO and explicit ticks keep their locking.
+
+The cumulative `telemetry=gx2_arena` counters report streamed draws,
+attribute bindings issued and skipped, and populated runs flushed.
+Compare deltas over the same presented frames. `vtx_submit_us` includes
+producer draw preparation. The presenter's `gx2_pack_us` now covers
+publishing the runs without expanding compact vertices or copying meshes.
 
 The walker batches complete incrementing Kelvin packets for program rows,
 non-matrix constants, attribute offsets and formats, and XYZW positions.
@@ -1592,7 +1617,44 @@ measure host-side elapsed time and do not isolate GPU execution.
 The audio worker runs concurrently with both graphics threads. Compare
 `apu_us` over similar presentation rates or divide accumulated worker time
 by elapsed time to measure its share of a second.
-The Cemu contract run passed 9,287 checks across 11 suites.
+The Cemu contract run passed 9,329 checks across 11 suites.
+
+#### Guest dispatch and vertex streaming measurements
+
+The following Cemu 2.6 runs use the same controller script and race course.
+The race window begins one heartbeat after the first race audio bank
+appears and continues through the collision and recovery. FPS uses the
+change in presented frames divided by elapsed time. Timings are weighted
+by the number of profiled frames in each interval, in microseconds per frame.
+
+| Race measurement | Before | Guest dispatch | Dispatch + vertex streaming |
+| --- | ---: | ---: | ---: |
+| Presented frames | 782 | 785 | 785 |
+| Elapsed seconds | 181.355 | 167.900 | 161.284 |
+| FPS | 4.312 | 4.675 | 4.867 |
+| guest_us | 116697 | 92866 | 92189 |
+| nv2a_us | 93160 | 98430 | 87200 |
+| nv2a_vertex_us | 71062 | 74438 | 64470 |
+| vsh_interp_us | 8680 | 10059 | 11494 |
+| vtx_unpack_us | 25460 | 25281 | 30231 |
+| vtx_submit_us | 36920 | 39096 | 22744 |
+| gx2_pack_us | 1623 | 1740 | 29 |
+| gx2_us | 14640 | 15903 | 11943 |
+| tex_us | 27071 | 27403 | 31020 |
+| apu_us | 10911 | 10179 | 9428 |
+| Matrix vertices per frame | 63874 | 63458 | 68361 |
+
+The final race window used 785 arena invalidations for 906,854 draws
+and skipped 717,624 attribute bindings. Queue overflows, dropped frames,
+render errors and AX underruns stayed at zero. There were 10 late SSL
+refills. The capture covers one run per build with different vertex loads
+and input timing. Submission improved, but unpack and interpreter times
+increased. The menu interval before track audio loading ran at 1.33, 1.62
+and 1.29 FPS respectively. The first roughly 100 frames starting at a
+large immediate particle batch ran at 4.10, 4.40 and 4.74 FPS. The 60 FPS
+menu and race targets and the 30 FPS collision target remain open.
+
+#### Earlier audio and packet batching measurements
 
 A Cemu 2.6 replay measured the opening 365 race frames before steering.
 With dynamic immediate storage alone, the audio worker averaged 46.33 ms

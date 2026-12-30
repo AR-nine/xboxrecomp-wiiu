@@ -159,7 +159,7 @@ int main(int argc,char **argv){
     note(log,"guest_thread=started");HalDisplayState state=hal_display_init();uint64_t next_beat=xr_monotonic_ns()+UINT64_C(1000000000);
     for(;;){
         xr_kernel_data_update_clock(&memory);
-        xr_nv2a_tick(gpu);xr_ohci_tick(ohci);
+        xr_nv2a_try_tick(gpu);xr_ohci_tick(ohci);
         bool running=WHBProcIsRunning()!=0;
         if(!running||xr_nt_shutdown_pending(nt)){atomic_store_explicit(&stop_requested,true,memory_order_release);}
         uint64_t start=xr_monotonic_ns();
@@ -185,6 +185,8 @@ int main(int argc,char **argv){
             xr_telemetry_note("telemetry=ax_output callbacks=%u delivered=%llu nonzero=%llu queued=%d underruns=%u",
                   audio_stats.callbacks,(unsigned long long)audio_stats.delivered,
                   (unsigned long long)audio_stats.nonzero,xa2_queued_samples(),xa2_underruns());
+            xr_telemetry_note("telemetry=gx2_arena arena_draws=%u attrib_binds=%u attrib_skips=%u arena_flushes=%u",
+                              rs.arena_draws,rs.attrib_binds,rs.arena_draws-rs.attrib_binds,rs.arena_flushes);
             XrFrameProfile avg=xr_profile_interval();
             xr_telemetry_note("telemetry=runtime_progress texture_hits=%u texture_uploads=%u texture_refreshes=%u cs_poll_yields=%u texture_snapshot_hits=%u"
                               " matrix_draws=%u matrix_vertices=%u lit_vertices=%u fog_vertices=%u projected_draws=%u profile_frames=%u guest_us=%llu nv2a_us=%llu tex_us=%llu gx2_us=%llu apu_us=%llu tex_decode_us=%llu tex_bind_us=%llu"

@@ -959,6 +959,15 @@ NV2AState *xr_nv2a_create(XrMemory *mem){
     if(!d){free(ramin);return NULL;}d->guest_memory=mem;return d;
 }
 void xr_nv2a_destroy(NV2AState *d){if(!d||d!=g_nv2a)return;free(d->ramin_ptr);free(d->mmio_shadow);free(d);g_nv2a=NULL;}
+/* DMA holds the PFIFO mutex across the flip callback. The presenter
+ * must be able to retire pending frames while the producer waits for
+ * queue space. PCRTC catches up from its monotonic clock next tick. */
+bool xr_nv2a_try_tick(NV2AState *d){
+    if(!d||!OSTryLockMutex(&d->pfifo.lock.cs))return false;
+    pcrtc_update(d);pvideo_tick(d);
+    qemu_mutex_unlock(&d->pfifo.lock);
+    return true;
+}
 void xr_nv2a_tick(NV2AState *d){
     if(!d)return;
     qemu_mutex_lock(&d->pfifo.lock);

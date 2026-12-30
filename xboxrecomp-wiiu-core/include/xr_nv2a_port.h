@@ -14,6 +14,7 @@ XrMmioDevice xr_nv2a_bus(NV2AState *d);
 /* Advance nominal display timing from the monotonic clock without MMIO
  * reads. Serialized with guest bus accesses; call before device teardown. */
 void xr_nv2a_tick(NV2AState *d);
+bool xr_nv2a_try_tick(NV2AState *d);
 /* Snapshot enabled device IRQ without holding the bus across an ISR. */
 bool xr_nv2a_irq_pending(XrMemory *mem);
 bool xr_nv2a_is_bound(XrMemory *mem);

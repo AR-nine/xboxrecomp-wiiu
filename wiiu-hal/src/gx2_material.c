@@ -1,6 +1,7 @@
 #include "hal/gx2_material.h"
 #include "hal/gx2_wiiu.h"
 #include <gx2/mem.h>
+#include <gx2/draw.h>
 #include <gx2/event.h>
 #include <coreinit/cache.h>
 #include <gx2/registers.h>
@@ -91,7 +92,18 @@ bool hal_gx2_offscreen_texture(HalGX2Offscreen *target,HalGX2Texture *view,bool 
 /* Cache descriptors, not stack addresses. Borrowed views and samplers
  * may be rewritten in place. Context restores invalidate every slot. */
 static struct {bool valid;GX2Texture image;GX2Sampler sampler;} last_bound_tex[HAL_GX2_FACE_FIRST+HAL_GX2_FACE_COUNT];
+/* Only the GX2 owner touches slot zero. A context restore invalidates
+ * this descriptor even if the underlying MEM2 allocation is unchanged. */
+static struct {const void *base;unsigned bytes,stride;} attrib;
+void hal_gx2_reset_attrib_binding(void){attrib.base=NULL;}
+bool hal_gx2_bind_attrib(const void *base,unsigned bytes,unsigned stride){
+    if(attrib.base==base&&attrib.bytes==bytes&&attrib.stride==stride)return false;
+    GX2SetAttribBuffer(0,bytes,stride,base);
+    attrib.base=base;attrib.bytes=bytes;attrib.stride=stride;
+    return true;
+}
 void hal_gx2_reset_texture_bindings(void){
+    hal_gx2_reset_attrib_binding();
     for(unsigned i=0;i<HAL_GX2_FACE_FIRST+HAL_GX2_FACE_COUNT;i++)last_bound_tex[i].valid=false;
 }
 /* Six 2D resources implement one cube. A write to an existing MEM2

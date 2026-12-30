@@ -133,6 +133,11 @@ static bool lighting_block(const GX2VertexShader *vs,const float *matrix,const f
     GX2SetVertexUniformBlock(b->offset,256,dst);return true;
 }
 bool hal_nv2a_draw(const HalNvMesh *m,const WHBGfxShaderGroup *shader,const HalNvDrawState *s,const float mvp[16]){
+    return hal_nv2a_draw_stream(m,shader,s,mvp,0,NULL);
+}
+bool hal_nv2a_draw_stream(const HalNvMesh *m,const WHBGfxShaderGroup *shader,
+                          const HalNvDrawState *s,const float mvp[16],
+                          unsigned stride,bool *rebound){
     if(!hal_gx2_owner()||!m||!m->vertices.buffer||!shader||!shader->vertexShader||!shader->pixelShader||!s||!mvp||
        (unsigned)s->primitive>HAL_NV_POINTS||(unsigned)s->depth_compare>7||(unsigned)s->alpha_compare>7||
        (s->texture&&!s->texture->valid)||s->sampler_slot>15)return false;
@@ -158,6 +163,14 @@ bool hal_nv2a_draw(const HalNvMesh *m,const WHBGfxShaderGroup *shader,const HalN
      * identity case rather than allocating and fencing a second copy. */
     bool transform=clip&&!identity;
     if(kelvin&&!identity)return false;
+    if(stride){
+        if((stride!=40&&stride!=sizeof(HalNvVertex))||transform||!rebound||
+           m->vertices.elemSize!=1||((uintptr_t)m->vertices.buffer&63)||
+           !m->index_count||m->index_size!=2||!m->indices.buffer||
+           ((uintptr_t)m->indices.buffer&31))return false;
+        unsigned capacity=m->vertices.elemCount/stride;
+        if(m->vertex_count>capacity)return false;
+    }
     if(transform){
         if(!buffer_create(&transformed,m->vertex_count,sizeof(HalNvVertex),GX2R_RESOURCE_BIND_VERTEX_BUFFER))return false;
         HalNvVertex *dest=GX2RLockBufferEx(&transformed,GX2R_RESOURCE_BIND_NONE);
@@ -206,7 +219,11 @@ bool hal_nv2a_draw(const HalNvMesh *m,const WHBGfxShaderGroup *shader,const HalN
             hal_gx2_texture_bind(s->extra_texture[i],first+i);
         }
     }
-    GX2RSetAttributeBuffer(transform?&transformed:(GX2RBuffer *)&m->vertices,0,sizeof(HalNvVertex),0);
+    if(stride)*rebound=hal_gx2_bind_attrib(m->vertices.buffer,m->vertices.elemCount,stride);
+    else{
+        hal_gx2_reset_attrib_binding();
+        GX2RSetAttributeBuffer(transform?&transformed:(GX2RBuffer *)&m->vertices,0,sizeof(HalNvVertex),0);
+    }
     GX2PrimitiveMode mode=s->primitive==HAL_NV_LINES?GX2_PRIMITIVE_MODE_LINES:s->primitive==HAL_NV_TRIANGLE_STRIP?GX2_PRIMITIVE_MODE_TRIANGLE_STRIP:GX2_PRIMITIVE_MODE_TRIANGLES;
     if(s->primitive==HAL_NV_POINTS){
         mode=GX2_PRIMITIVE_MODE_POINTS;

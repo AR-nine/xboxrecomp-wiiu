@@ -62,6 +62,11 @@ bool hal_nv2a_mesh_upload_extended(HalNvMesh *out,const void *vertices,size_t by
     const void *indices,size_t index_bytes,uint32_t index_count,unsigned index_size);
 void hal_nv2a_mesh_destroy(HalNvMesh *mesh);
 bool hal_nv2a_draw(const HalNvMesh *mesh,const WHBGfxShaderGroup *shader,const HalNvDrawState *state,const float mvp[16]);
+/* Borrowed native stream. Vertex buffer count is in bytes. The caller
+ * invalidates once per run and owns its storage until the frame fence. */
+bool hal_nv2a_draw_stream(const HalNvMesh *mesh,const WHBGfxShaderGroup *shader,
+                          const HalNvDrawState *state,const float mvp[16],
+                          unsigned stride,bool *rebound);
 void hal_nv2a_clear(HalView view,bool color,bool depth,const float rgba[4],float depth_value);
 bool hal_nv2a_frame(HalFramePlan plan,HalDrawView draw,HalDrawOverlay overlay,void *context);
 #endif

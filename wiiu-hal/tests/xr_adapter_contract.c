@@ -102,7 +102,7 @@ int main(void){
                 const unsigned words=variant?20:10,extra=variant>1?variant:0;
                 const bool force=variant==1;
                 actual[2*words]=0x12345678u;
-                CHECK(hal_kelvin_pack_matrix(actual,source,2,rows,variant!=0,extra,force));
+                CHECK(hal_kelvin_pack_matrix(actual,source,2,rows,variant!=0,extra,force,HAL_PACK_PRIMARY));
                 CHECK(actual[2*words]==0x12345678u);
                 for(unsigned i=0;i<2;i++){
                     float ref[20]={0};
@@ -115,11 +115,19 @@ int main(void){
                     CHECK(!memcmp(actual+i*words,ref,4*words));
                 }
             }
+            for(unsigned mode=HAL_PACK_OPAQUE;mode<=HAL_PACK_DOUBLE;mode++){
+                CHECK(hal_kelvin_pack_matrix(actual,source,2,rows,false,0,false,mode));
+                for(unsigned i=0;i<2;i++){
+                    float q[4];memcpy(q,actual+10*i+6,16);
+                    for(unsigned k=0;k<3;k++)CHECK(q[k]==(mode==HAL_PACK_OPAQUE?1.f:2*in[i][4+k]));
+                    CHECK(q[3]==(mode==HAL_PACK_DOUBLE?in[i][7]:(mode==HAL_PACK_DIFFUSE?1.f:0.f)));
+                }
+            }
             source[32]=0x7fc00000u;
-            CHECK(hal_kelvin_pack_matrix(actual,source,2,rows,true,2,false));
-            CHECK(!hal_kelvin_pack_matrix(actual,source,2,rows,true,3,false));
+            CHECK(hal_kelvin_pack_matrix(actual,source,2,rows,true,2,false,HAL_PACK_PRIMARY));
+            CHECK(!hal_kelvin_pack_matrix(actual,source,2,rows,true,3,false,HAL_PACK_PRIMARY));
             source[27]=0xff800000u;
-            CHECK(!hal_kelvin_pack_matrix(actual,source,2,rows,false,0,false));
+            CHECK(!hal_kelvin_pack_matrix(actual,source,2,rows,false,0,false,HAL_PACK_PRIMARY));
         }
         /* Pitched and Morton inputs, with asymmetric channels and alpha. */
         static const uint8_t packed[][7]={
@@ -251,6 +259,20 @@ int main(void){
         s=hal_xr_nv2a_stats();CHECK(s.texture_uploads==tex_before.texture_uploads+2);
         CHECK(s.texture_hits==tex_before.texture_hits+2&&s.texture_refreshes==tex_before.texture_refreshes+1);CHECK(s.texture_snapshot_hits==tex_before.texture_snapshot_hits+2);
         CHECK(s.draws_presented==tex_before.draws_presented+4&&!s.render_errors);
+        CHECK(s.arena_draws==tex_before.arena_draws+4);
+        CHECK(s.arena_flushes==tex_before.arena_flushes+1);
+        CHECK(s.attrib_binds==tex_before.attrib_binds+1);
+        /* Force a run boundary after a small previous frame and multiple
+         * bounded fetch views. Rebinding must stay well below draw count. */
+        HalXrNvStats small=s;
+        for(unsigned i=0;i<400;i++)hooks->on_draw(&d);
+        hooks->on_flip(16,2560);
+        CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+        s=hal_xr_nv2a_stats();
+        CHECK(s.arena_draws==small.arena_draws+400&&s.draws_presented==small.draws_presented+400);
+        CHECK(s.arena_flushes==small.arena_flushes+2);
+        CHECK(s.attrib_binds>small.attrib_binds+1&&s.attrib_binds<=small.attrib_binds+8);
+        CHECK(!s.queue_overflow&&!s.render_errors&&!s.dropped);
         g.tex.width=g.tex.height=1;g.tex.pitch=4;
         {
             Texture saved=g.tex;

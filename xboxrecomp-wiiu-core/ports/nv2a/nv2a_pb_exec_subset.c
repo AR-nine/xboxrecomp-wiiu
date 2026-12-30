@@ -608,6 +608,111 @@ extern bool hal_xr_matrix_ready(const struct nv2a_pb_backend *) __attribute__((w
 extern void hal_xr_material_draw(const struct nv2a_pb_draw *,const float [4][4],
                                  const float *,const float *,bool,bool) __attribute__((weak));
 static inline float saturate_color(float x){return x>0.f?(x<1.f?x:1.f):0.f;}
+/* Both fetch paths feed the same lowering rules and 20-word ABI.
+ * Write each lane once. Packed byte colors already lie in [0,1]. */
+static inline __attribute__((always_inline)) bool matrix_output(
+        const XrMatrixPlan *m,const float input[16][4],const float *fog,
+        bool normalized,bool cube,uint32_t *dst){
+    memcpy(dst,input[0],16);
+    if(m->light){
+        float t1[3],d0[4];
+        xr_vsh_light(m,input,d0,t1);
+        memcpy(dst+4,d0,16);
+        if(cube)memcpy(dst+10,t1,12);
+    }else if(m->color){
+        if(normalized)memcpy(dst+4,input[3],16);
+        else for(unsigned k=0;k<4;k++)dst[4+k]=as_word(saturate_color(input[3][k]));
+    }else{
+        dst[4]=dst[5]=dst[6]=0;
+        dst[7]=as_word(1.f);
+    }
+    if(m->uv){
+        float u=input[9][0]+m->uv_add[0],t=input[9][1]+m->uv_add[1];
+        if(!isfinite(u)||!isfinite(t))return false;
+        dst[8]=as_word(u);dst[9]=as_word(t);
+    }else dst[8]=dst[9]=0;
+    if(!cube){
+        if(m->project_uv1){
+            float u=(input[0][2]+m->uv1_offset)*m->uv1_scale;
+            float t=(input[0][0]+m->uv1_offset)*m->uv1_scale;
+            if(!isfinite(u)||!isfinite(t))return false;
+            dst[10]=as_word(u);dst[11]=as_word(t);
+        }else dst[10]=dst[11]=0;
+        dst[12]=0;
+    }
+    dst[13]=dst[14]=dst[15]=0;
+    if(fog){
+        memcpy(dst+16,fog,12);
+        float f=xr_vsh_fog(m,input[0],v.fog_mode,v.fog_param[0],v.fog_param[1]);
+        if(!isfinite(f))return false;
+        dst[19]=as_word(f);
+    }else{
+        dst[16]=dst[17]=dst[18]=0;
+        dst[19]=as_word(1.f);
+    }
+    return true;
+}
+
+/* The lowering pass recognizes only V0, V2, V3 and V9. Require exactly
+ * the corresponding checked RAM streams here. Inline data, protected
+ * holes, constant attributes and unusual formats keep program_input(). */
+static bool matrix_stream_layout(const struct nv2a_pb_draw *d,unsigned inputs,
+                                 const XrMatrixPlan *m){
+    const VertexAttr *a=d->attr;
+    unsigned expected=1u|(m->light?4u:0)|(m->color?8u:0)|(m->uv?512u:0);
+    return !d->inline_data&&inputs==expected&&
+           streams[0]&&a[0].type==2&&a[0].size==3&&
+           (!m->light||(streams[2]&&a[2].type==6&&a[2].size==1))&&
+           (!m->color||(streams[3]&&(a[3].type==0||a[3].type==4)&&a[3].size==4))&&
+           (!m->uv||(streams[9]&&a[9].type==2&&a[9].size==2));
+}
+
+/* Common lowered array path. Decode each unique input directly in draw
+ * order. Keep the validated addresses relative to the minimum index so
+ * even a nonzero first element requires no pointer before the span. */
+static __attribute__((noinline)) unsigned matrix_stream_batch(
+        const struct nv2a_pb_draw *d,const XrMatrixPlan *m,const float fog[3],
+        uint16_t *restrict previous,uint16_t *restrict remap){
+    const VertexAttr *a=d->attr;
+    const uint8_t *pos=streams[0],*normal=m->light?streams[2]:NULL;
+    const uint8_t *color=m->color?streams[3]:NULL,*uv=m->uv?streams[9]:NULL;
+    const unsigned red=a[3].type==0?2u:0u;
+    const unsigned ps=a[0].stride,ns=a[2].stride,cs=a[3].stride,ts=a[9].stride;
+    const unsigned low=stream_first;
+    const bool cube=v.shader_prog==0x61;
+    uint32_t *const output=program_vertices;
+    unsigned unique=0;
+    float input[16][4];
+    /* Quadratic lighting consumes normal.w as well as position.w. */
+    input[0][3]=input[2][3]=1.f;
+    for(unsigned i=0;i<d->idx_count;i++){
+        unsigned index=d->idx[i],prior=previous[index];
+        if(prior<i&&d->idx[prior]==index){
+            remap[i]=remap[prior];
+            continue;
+        }
+        previous[index]=i;
+        uint32_t *dst=output+20*unique;
+        remap[i]=unique++;
+        unsigned j=index-low;
+        const uint8_t *p=pos+j*ps;
+        if(!stream_float(p,input[0])||!stream_float(p+4,input[0]+1)||
+           !stream_float(p+8,input[0]+2))return 0;
+        if(color){
+            const uint8_t *c=color+j*cs;
+            input[3][0]=unorm8[c[red]];input[3][1]=unorm8[c[1]];
+            input[3][2]=unorm8[c[2-red]];input[3][3]=unorm8[c[3]];
+        }
+        if(normal)nv2a_cmp_decode(stream_word(normal+j*ns),input[2]);
+        if(uv){
+            const uint8_t *t=uv+j*ts;
+            if(!stream_float(t,input[9])||!stream_float(t+4,input[9]+1))return 0;
+        }
+        if(!matrix_output(m,input,fog,true,cube,dst))return 0;
+    }
+    return unique;
+}
+
 static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,bool first,
                           XrMatrixPlan *matrix,bool *accelerated){
     const XrVshProgram *plan=xr_vsh_prepare(v.prog,v.start);
@@ -630,11 +735,18 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
     float fog_rgb[3]={0};
     if(interpolate_fog)for(unsigned j=0;j<3;j++)fog_rgb[j]=unorm8[(v.fog_color>>(8*j))&255];
     bool projective=false;
-    float input[16][4];
-    memcpy(input,v.inl,sizeof input);
+    const float *fog=interpolate_fog?fog_rgb:NULL;
     unsigned inputs=xr_vsh_inputs(plan);
-    for(unsigned k=0;k<16;k++)if((inputs&(1u<<k))&&d->attr[k].size)enabled[count++]=k;
-    for(unsigned i=0;i<d->idx_count;i++){
+    if(*accelerated&&compact&&matrix_stream_layout(d,inputs,matrix))
+        unique=matrix_stream_batch(d,matrix,fog,previous,remap);
+    /* A nonfinite value retries scalar decoding for its exact diagnostic.
+     * No remap is published before the complete batch succeeds. */
+    float input[16][4];
+    if(!unique){
+        memcpy(input,v.inl,sizeof input);
+        for(unsigned k=0;k<16;k++)if((inputs&(1u<<k))&&d->attr[k].size)enabled[count++]=k;
+    }
+    if(!unique)for(unsigned i=0;i<d->idx_count;i++){
         unsigned index=d->idx[i],prior=previous[index];
         if(prior<i&&d->idx[prior]==index){
             remap[i]=remap[prior];
@@ -652,41 +764,8 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
             }
         }
         if(*accelerated){
-            /* Pack directly. No interpreter output file or secondary
-             * varyings need to be materialized for this shader family. */
-            uint32_t *dst=program_vertices+20*remap[i];
-            memcpy(dst,input[0],16);
-            /* Avoid a tiny libc clear per vertex. */
-            for(unsigned j=4;j<20;j++)dst[j]=0;
-            dst[7]=dst[19]=as_word(1.f);
-            if(matrix->color&&!matrix->light)for(unsigned j=0;j<4;j++){
-                float f=input[3][j];
-                dst[4+j]=as_word(f>0.f?(f<1.f?f:1.f):0.f);
-            }
-            if(matrix->uv)for(unsigned j=0;j<2;j++){
-                float f=input[9][j]+matrix->uv_add[j];
-                if(!isfinite(f))return false;
-                dst[8+j]=as_word(f);
-            }
-            if(matrix->project_uv1){
-                for(unsigned j=0;j<2;j++){
-                    float f=(input[0][j?0:2]+matrix->uv1_offset)*matrix->uv1_scale;
-                    if(!isfinite(f))return false;
-                    dst[10+j]=as_word(f);
-                }
-            }
-            if(matrix->light){
-                float d0[4],t1[3];
-                xr_vsh_light(matrix,input,d0,t1);
-                memcpy(dst+4,d0,sizeof d0);
-                if(v.shader_prog==0x61)memcpy(dst+10,t1,sizeof t1);
-            }
-            if(interpolate_fog){
-                memcpy(dst+16,fog_rgb,sizeof fog_rgb);
-                float f=xr_vsh_fog(matrix,input[0],v.fog_mode,v.fog_param[0],v.fog_param[1]);
-                if(!isfinite(f))return false;
-                dst[19]=as_word(f);
-            }
+            if(!matrix_output(matrix,input,fog,false,v.shader_prog==0x61,
+                              program_vertices+20*remap[i]))return false;
             continue;
         }
         uint64_t eval_start=OSGetSystemTime();
@@ -771,7 +850,9 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
     for(unsigned t=0;t<4;t++)attrs[9+t]=(VertexAttr){32+8*t,2,2,80};
     xr_profile_batch(OSGetSystemTime()-batch_start,interp_ticks);
     if(projective)attrs[9].size=4;
-    if(compact)memcpy(g.idx,remap,d->idx_count*sizeof *remap);
+    /* The backend snapshots indices synchronously. Publish the compact
+     * list directly, including to the quad and fan expanders below. */
+    if(compact)d->idx=remap;
     else for(unsigned i=0;i<d->idx_count;i++)g.idx[i]=(uint16_t)i;
     d->inline_data=1;d->inline_buf=flat?flat_vertices:program_vertices;d->inline_bytes=(compact?unique:d->idx_count)*80;
     return true;
@@ -877,9 +958,9 @@ static bool emit(const Subchannel *s){
         /* Each ordered quad becomes two triangles sharing the 0-2 edge.
          * Preserve vertex order, and keep the original index stream intact. */
         for(unsigned i=0,j=0;i<d.idx_count;i+=4,j+=6){
-            quad_indices[j]=g.idx[i];quad_indices[j+1]=g.idx[i+1];
-            quad_indices[j+2]=g.idx[i+2];
-            quad_indices[j+3]=g.idx[i];quad_indices[j+4]=g.idx[i+2];quad_indices[j+5]=g.idx[i+3];
+            quad_indices[j]=d.idx[i];quad_indices[j+1]=d.idx[i+1];
+            quad_indices[j+2]=d.idx[i+2];
+            quad_indices[j+3]=d.idx[i];quad_indices[j+4]=d.idx[i+2];quad_indices[j+5]=d.idx[i+3];
         }
         d.prim=NV_PRIM_TRIANGLES;d.idx=quad_indices;d.idx_count=d.idx_count/4*6;
     }

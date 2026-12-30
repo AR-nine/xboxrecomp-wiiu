@@ -37,6 +37,7 @@ static inline bool hal_kelvin_store_vertex(uint8_t *dst,const float *q,unsigned 
     return !(flags>>31);
 }
 
+enum {HAL_PACK_PRIMARY,HAL_PACK_OPAQUE,HAL_PACK_DIFFUSE,HAL_PACK_DOUBLE};
 /* Lowered matrix programs already supply D0, normalized UVs and D1/fog
  * in native order. Move them directly into the GX2 layout while applying
  * the same four clip rows as the general packer. Only exported lanes
@@ -45,7 +46,7 @@ static inline bool hal_kelvin_store_vertex(uint8_t *dst,const float *q,unsigned 
  * Espresso GCC to spill through CTR/LR for each vertex. */
 static __attribute__((noinline,unused)) bool hal_kelvin_pack_matrix(uint32_t *restrict dst,
         const uint32_t *restrict src,unsigned count,const float *restrict rows,
-        bool extended,unsigned extra_uv,bool force_fog){
+        bool extended,unsigned extra_uv,bool force_fog,unsigned color_mode){
     if(extra_uv>3||(!extended&&extra_uv))return false;
     uint32_t flags=0;
     for(unsigned i=0;i<count;i++,src+=20,dst+=extended?20:10){
@@ -60,7 +61,16 @@ static __attribute__((noinline,unused)) bool hal_kelvin_pack_matrix(uint32_t *re
             memcpy(dst+k,&clip,sizeof clip);
         }
         dst[4]=src[8];dst[5]=src[9];
-        memcpy(dst+6,src+4,16);
+        if(color_mode==HAL_PACK_OPAQUE){
+            dst[6]=dst[7]=dst[8]=0x3f800000u;dst[9]=0;
+        }else if(color_mode==HAL_PACK_PRIMARY)memcpy(dst+6,src+4,16);
+        else{
+            for(unsigned k=0;k<3;k++){
+                float doubled=p[4+k]*2.f;
+                memcpy(dst+6+k,&doubled,4);
+            }
+            dst[9]=color_mode==HAL_PACK_DIFFUSE?0x3f800000u:src[7];
+        }
         #pragma GCC unroll 10
         for(unsigned k=0;k<10;k++)flags|=(dst[k]&0x7fffffffu)+0x00800000u;
         if(extended){
