@@ -18,4 +18,49 @@ static __attribute__((noinline,unused)) RecompMmx xr_mmx_expand_u8(float low,flo
     out.ud[1]=b|((uint32_t)fill.ub[1]<<8)|((uint32_t)fill.uw[1]<<16);
     return out;
 }
+/* Convert a rounded fixed-point component. Nonpositive and unordered
+ * inputs give zero after saturation. Out-of-range CVTPS2PI also gives
+ * zero (the integer-indefinite result is negative). */
+static inline uint32_t xr_pack_q15(float v){
+    if(!(v>0 && v<0x1p31f))return 0;
+    if(v>=255*32768.f)return 255;
+#if defined(__PPC__) || defined(__powerpc__)
+    double biased=(double)v+0x1.8p52;
+    uint64_t bits;
+    memcpy(&bits,&biased,sizeof bits);
+    return (uint32_t)bits>>15;
+#else
+    return (uint32_t)MMX_CVT_F2I(v,0)>>15;
+#endif
+}
+
+/* Four-lane Q15 color matrix. The recognizer checks the entire register
+ * sequence, including the optional OR mask. No assumptions about the
+ * guest coefficients, filler bytes, image dimensions or memory layout. */
+static __attribute__((noinline,unused,optimize("fp-contract=off"))) void
+xr_mmx_color4(RecompMmx m[8],RecompXmm x[8],int mask){
+    RecompMmx y=MMX_PADDW(MMX_PUNPCKLBW(m[0],m[4]),m[7]);
+    int scale[2]={m[5].w[0]+m[5].w[1],m[5].w[2]+m[5].w[3]};
+    RecompMmx pad;
+    for(unsigned j=0;j<2;j++)
+        pad.ud[j]=((uint32_t)m[4].ub[j]<<8)|((uint32_t)m[4].uw[j]<<16);
+    RecompMmx base=mask?MMX_PSLLD(m[7],20):MMX_ZERO();
+    base.q|=pad.q|(pad.q<<16)|(pad.q<<8);
+    RecompMmx out[2]={base,base},green=pad;
+    RecompXmm sum,product;
+    for(unsigned i=0;i<4;i++){
+        /* PMADDWD wraps in 32 bits, even for -32768 * -65536. */
+        float l=(float)(int32_t)((uint32_t)y.w[i]*(uint32_t)scale[i&1]);
+        float u=x[1].f[i],v=x[2].f[i];
+        float blue=u*x[4].f[i]+l;
+        float red=v*x[7].f[i]+l;
+        product.f[i]=u*x[6].f[i];
+        sum.f[i]=(l+v*x[5].f[i])+product.f[i];
+        uint32_t g=xr_pack_q15(sum.f[i]);
+        out[i>>1].ud[i&1]|=xr_pack_q15(blue)|(g<<8)|(xr_pack_q15(red)<<16);
+        if(i>=2)green.ud[i&1]|=g;
+    }
+    m[0]=out[0];m[1]=out[1];m[2]=MMX_PSLLQ(green,8);
+    x[0]=XMM_SHUFFLE(sum,sum,0x2e);x[3]=product;
+}
 #endif

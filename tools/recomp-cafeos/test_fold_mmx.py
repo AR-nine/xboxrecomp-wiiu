@@ -1,6 +1,6 @@
 import unittest
 
-from fold_mmx import fold
+from fold_mmx import color_ops, fold
 
 CODE = """#define XR_RECOMP_CACHED_CONTEXT 1
 #include "recomp_funcs.h"
@@ -20,6 +20,19 @@ class PackTests(unittest.TestCase):
         self.assertNotIn('MMX_PSRAD', result)
         self.assertEqual(result.count('#include <xr_mmx_pack.h>'), 1)
         self.assertEqual(fold(result), result)
+
+    def test_color_blocks(self):
+        for mask in (0, 1):
+            header = CODE.split('    mm1 =')[0]
+            block = header + ''.join('    ' + op + ';\n' for op in color_ops(mask))
+            result = fold(block)
+            self.assertIn(f'xr_mmx_color4(_xr_cpu->mm, _xr_cpu->xmm, {mask});', result)
+            self.assertEqual(fold(result), result)
+            for src, dst in [('250u', '251u'), ('15u', '14u'), ('xmm6', 'xmm4'),
+                             ('mm7', 'mm5'), ('    xmm3 = xmm2;', 'loc_17: ;\n    xmm3 = xmm2;')]:
+                changed = block.replace(src, dst, 1)
+                self.assertNotEqual(changed, block)
+                self.assertEqual(fold(changed), changed)
 
     def test_unsafe_variants(self):
         for old, new in [('mm4', 'mm1'), ('xmm3.f[1]', 'xmm4.f[1]'),

@@ -26,11 +26,56 @@ def _replace(m):
             f"{src}.f[0], {src}.f[1], {m['shift']}u, {m['fill']});")
 
 
+
+def color_ops(mask):
+    """Exact register dataflow, with no labels, memory accesses or calls."""
+    ops = [
+        'mm0 = MMX_PUNPCKLBW(mm0, mm4)', 'mm0 = MMX_PADDW(mm0, mm7)',
+        'mm1 = MMX_PSHUFW(mm0, 250u)', 'mm0 = MMX_PSHUFW(mm0, 80u)',
+        'mm0 = MMX_PMADDWD(mm0, mm5)', 'mm1 = MMX_PMADDWD(mm1, mm5)',
+        'xmm0 = XMM_FROM_PI(xmm0, mm0)', 'xmm3 = XMM_FROM_PI(xmm3, mm1)',
+        'xmm0 = XMM_SHUFFLE(xmm0, xmm3, 0x44)',
+    ]
+    for shift, src, coeff in [(0, 1, 4), (16, 2, 7), (8, 2, 5)]:
+        ops += [f'xmm3 = xmm{src}', f'xmm3 = XMM_MUL(xmm3, xmm{coeff})']
+        channel = 'xmm3'
+        if shift == 8:
+            ops += ['xmm0 = XMM_ADD(xmm0, xmm3)', 'xmm3 = xmm1',
+                    'xmm3 = XMM_MUL(xmm3, xmm6)', 'xmm0 = XMM_ADD(xmm0, xmm3)']
+            channel = 'xmm0'
+        else:
+            ops.append('xmm3 = XMM_ADD(xmm3, xmm0)')
+        for dst in ['mm0', 'mm1']:
+            if not shift and mask:
+                ops += [f'{dst} = mm7', f'{dst} = MMX_PSLLD({dst}, 20u)']
+            if dst == 'mm1':
+                ops.append(f'{channel} = XMM_SHUFFLE({channel}, {channel}, 0x2E)')
+            tmp = 'mm2' if shift or mask else dst
+            ops.append(f'{tmp} = xr_mmx_expand_u8({channel}.f[0], {channel}.f[1], 15u, mm4)')
+            if shift:
+                ops.append(f'mm2 = MMX_PSLLQ(mm2, {shift}u)')
+            if tmp != dst:
+                ops.append(f'{dst} = MMX_POR({dst}, mm2)')
+    return ops
+
+
+def _fold_color(code):
+    if code.count('xr_mmx_expand_u8(') < 6:
+        return code
+    for mask in (0, 1):
+        pattern = '\n'.join('    ' + re.escape(op) + r';(?: /\* [a-z0-9]+ \*/)?'
+                            for op in color_ops(mask))
+        code = re.sub('^' + pattern + '$',
+                      f'    xr_mmx_color4(_xr_cpu->mm, _xr_cpu->xmm, {mask});',
+                      code, flags=re.MULTILINE)
+    return code
+
+
 def fold(code):
     if ('#define XR_RECOMP_CACHED_CONTEXT 1\n' not in code or
-            _HEADER not in code or 'MMX_PACKSSDW(' not in code):
+            _HEADER not in code or ('MMX_PACKSSDW(' not in code and 'xr_mmx_expand_u8(' not in code)):
         return code
-    result = _PACK.sub(_replace, code)
+    result = _fold_color(_PACK.sub(_replace, code))
     if result != code and _HELPER not in result:
         result = result.replace(_HEADER, _HEADER + _HELPER, 1)
     return result
@@ -44,14 +89,14 @@ def main():
         parser.error('expected a generated source directory')
     for path in sorted(directory.glob('recomp_[0-9]*.c')):
         raw = path.read_bytes()
-        if b'MMX_PACKSSDW(' not in raw:
+        if b'MMX_PACKSSDW(' not in raw and b'xr_mmx_expand_u8(' not in raw:
             continue
         newline = '\r\n' if b'\r\n' in raw else '\n'
         code = raw.decode('utf-8').replace('\r\n', '\n')
         result = fold(code)
         if result != code:
             path.write_bytes(result.replace('\n', newline).encode('utf-8'))
-            print(path, result.count('xr_mmx_expand_u8('), 'fused pairs')
+            print(path, result.count('xr_mmx_expand_u8('), 'pairs,', result.count('xr_mmx_color4('), 'color blocks')
 
 
 if __name__ == '__main__':

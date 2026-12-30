@@ -80,6 +80,53 @@ static void test(XrMemory *m,const char *root){
     CHECK(MEM32(0x2000)==2000);CHECK(g_mm0.q==0x12345678);CHECK(xr_recomp_detach(&c));
 done:xr_thread_guest_destroy(&worker);xr_thread_guest_destroy(&t);xr_nt_destroy(nt);xr_pages_destroy(pages);
 }
+/* Oracle uses the original packed operations, with no algebraic folding. */
+static __attribute__((noinline,optimize("fp-contract=off"))) void
+color_reference(RecompMmx m[8],RecompXmm x[8],int mask){
+    RecompMmx y=MMX_PADDW(MMX_PUNPCKLBW(m[0],m[4]),m[7]);
+    x[0]=XMM_FROM_PI(x[0],MMX_PMADDWD(MMX_PSHUFW(y,80),m[5]));
+    x[3]=XMM_FROM_PI(x[3],MMX_PMADDWD(MMX_PSHUFW(y,250),m[5]));
+    x[0]=XMM_SHUFFLE(x[0],x[3],0x44);
+    m[0]=m[1]=mask?MMX_PSLLD(m[7],20):MMX_ZERO();
+    unsigned shifts[]={0,16,8};
+    for(unsigned c=0;c<3;c++){
+        if(c==0)x[3]=XMM_ADD(XMM_MUL(x[1],x[4]),x[0]);
+        if(c==1)x[3]=XMM_ADD(XMM_MUL(x[2],x[7]),x[0]);
+        if(c==2){
+            x[0]=XMM_ADD(x[0],XMM_MUL(x[2],x[5]));
+            x[3]=XMM_MUL(x[1],x[6]);x[0]=XMM_ADD(x[0],x[3]);
+        }
+        RecompXmm *v=&x[c==2?0:3];
+        for(unsigned j=0;j<2;j++){
+            if(j)*v=XMM_SHUFFLE(*v,*v,0x2e);
+            RecompMmx t=MMX_PSRAD(MMX_FROM_PS(v->f[0],v->f[1],0),15);
+            t=MMX_PACKUSWB(MMX_PACKSSDW(t,m[4]),m[4]);
+            t=MMX_PUNPCKLWD(MMX_PUNPCKLBW(t,m[4]),m[4]);
+            m[2]=MMX_PSLLQ(t,shifts[c]);m[j]=MMX_POR(m[j],m[2]);
+        }
+    }
+}
+static __attribute__((noinline)) void test_color4(void){
+    uint32_t seed=17;
+    for(int mask=0;mask<2;mask++){
+        int equal=1;
+        for(unsigned k=0;k<512;k++){
+            RecompMmx a[8],b[8];RecompXmm x[8],y[8];
+            for(unsigned i=0;i<8;i++)for(unsigned j=0;j<4;j++){
+                seed=seed*1664525u+1013904223u;
+                a[i].uw[j]=seed>>16;
+                x[i].f[j]=(float)(int16_t)seed*(i<4?0.00390625f:1.f);
+            }
+            if(!(k&1)){a[4]=MMX_ZERO();a[5].q=UINT64_C(0x4000400040004000);a[7]=MMX_ZERO();}
+            if(!k){a[0]=MMX_ZERO();a[5].q=a[7].q=UINT64_C(0x8000800080008000);}
+            memcpy(b,a,sizeof a);memcpy(y,x,sizeof x);
+            color_reference(a,x,mask);xr_mmx_color4(b,y,mask);
+            equal&=!memcmp(a,b,sizeof a)&&!memcmp(x,y,sizeof x);
+        }
+        CHECK(equal);
+    }
+}
+
 static __attribute__((noinline)) void test_mmx_pair(void){
     /* Compare against the individual guest operations, including
      * half ties, integer-indefinite, saturation and nonzero fillers. */
@@ -108,6 +155,6 @@ static __attribute__((noinline)) void test_mmx_pair(void){
 int main(void){WHBProcInit();if(!WHBMountSdCard()){WHBProcShutdown();return 2;}
     const char *root=WHBGetSdCardMountPath();char path[512];snprintf(path,sizeof path,"%s/xr-vector-contract.txt",root);
     report=fopen(path,"w");XrMemory mem={0};CHECK(xr_memory_init(&mem));if(mem.ram){test(&mem,root);xr_memory_shutdown(&mem);}
-    test_mmx_pair();
+    test_mmx_pair();test_color4();
     if(report){fprintf(report,"checks=%u\nfail=%u\n",checks,fail);fclose(report);}WHBUnmountSdCard();WHBProcShutdown();return fail?1:0;
 }
