@@ -33,7 +33,7 @@ typedef enum { COLOR, DEPTH, DRAW } Kind;
 typedef struct MeshRun {
     struct MeshRun *next;
     unsigned capacity,used,view,stride;
-    uint8_t data[] __attribute__((aligned(64)));
+    uint8_t data[] __attribute__((aligned(GX2_VERTEX_BUFFER_ALIGNMENT)));
 } MeshRun;
 typedef struct Cmd {struct Cmd *next,*tex_next,*surface_next,*checked_tail;uint64_t validated_epoch,tex_epoch;bool matrix,lighting,fogged,projected,native,cube_face,cube_target;float mvp[16];Kind kind;uint32_t surface,target_w,target_h,target_pitch,target_format,target_zeta;struct Cmd *rt_owner,*rt_source,*extra[6];unsigned four;float factors[19][4];uint8_t *rt_initial;bool rt_needed,rt_seed;float rgba[4],depth;HalNvDrawState state;uint8_t *vertices,*indices,*tex;MeshRun *run;unsigned view,base_vertex;uint32_t vc,ic,texture_offset,texture_guest_format,texture_fail;HalTexMipLevel mip;unsigned mip_count,p8_length;uint32_t p8_palette;size_t texture_bytes,p8_bytes;uint8_t *p8_source;uint32_t mip_filter,mip_control;bool filtered,guest_draw,yuv,shared_tex,force_alpha;GX2TexBorderType border;GX2TexClampMode clamp_u,clamp_v;} Cmd;
 typedef struct {Cmd *head,*tail;MeshRun *runs;unsigned reserved,payload,used;size_t bytes;unsigned count;bool bad,video;uint32_t surface;
@@ -77,10 +77,11 @@ static bool alloc_stream(Cmd *c){
         unsigned rel=(run->used-run->view+stride-1)/stride*stride;
         if(rel+vb<=FETCH_WINDOW){view=run->view;start=view+rel;}
     }
-    unsigned index=(start+vb+31)&~31u;
-    unsigned end=(index+ib+63)&~63u;
+    const unsigned imask=GX2_INDEX_BUFFER_ALIGNMENT-1u,vmask=GX2_VERTEX_BUFFER_ALIGNMENT-1u;
+    unsigned index=(start+vb+imask)&~imask;
+    unsigned end=(index+ib+vmask)&~vmask;
     if(!run||end>run->capacity){
-        view=start=0;index=(vb+31)&~31u;end=(index+ib+63)&~63u;
+        view=start=0;index=(vb+imask)&~imask;end=(index+ib+vmask)&~vmask;
         unsigned cap=run?512*1024:a.arena_hint;
         if(cap<end)cap=end;
         cap=(cap+65535)&~65535u;
@@ -88,7 +89,7 @@ static bool alloc_stream(Cmd *c){
         if(cap>available)cap=available;
         if(cap<end)return alloc_mesh(c);
         for(;;){
-            run=MEMAllocFromDefaultHeapEx(sizeof *run+cap,64);
+            run=MEMAllocFromDefaultHeapEx(sizeof *run+cap,GX2_VERTEX_BUFFER_ALIGNMENT);
             hal_gx2_alloc_note("vertex_run",run,sizeof *run+cap);
             if(run&&(uintptr_t)run>=0x10000000u&&(uintptr_t)run<=0x50000000u-cap-sizeof *run)break;
             if(run)MEMFreeToDefaultHeap(run);
@@ -1833,11 +1834,17 @@ static void render(HalView view,void *ctx){
             if(probe){
                 const GX2Surface *tex=c->state.texture?&c->state.texture->texture.surface:NULL;
                 if(xr_telemetry_note)xr_telemetry_note(
-                    "telemetry=gx2_first_draw n=%u frame=%u vs=%u ps=%u variant=%u stride=%u vertices=%u indices=%u vb=%p ib=%p tex=%p fmt=%x size=%ux%u pitch=%u",
+                    "telemetry=gx2_first_draw n=%u frame=%u vs=%u ps=%u variant=%u stride=%u vertices=%u indices=%u vb=%p ib=%p tex=%p fmt=%x size=%ux%u pitch=%u"
+                    " vs_addr=%p vs_alloc=%u ps_addr=%p ps_alloc=%u fetch=%u fetch_addr=%p fetch_alloc=%u"
+                    " vb_align=%u ib_align=%u tex_align=%u",
                     a.initial_draws+1,hal_gx2_frames(),shader->vertexShader->size,shader->pixelShader->size,
                     c->four,packed?(c->four?80u:40u):(unsigned)sizeof(HalNvVertex),c->vc,c->ic,
                     mesh.vertices.buffer,mesh.indices.buffer,tex?tex->image:NULL,tex?tex->format:0,
-                    tex?tex->width:0,tex?tex->height:0,tex?tex->pitch:0);
+                    tex?tex->width:0,tex?tex->height:0,tex?tex->pitch:0,
+                    shader->vertexShader->program,shader->vertexShader->gx2rBuffer.elemSize,
+                    shader->pixelShader->program,shader->pixelShader->gx2rBuffer.elemSize,
+                    shader->fetchShader.size,shader->fetchShader.program,hal_gx2_program_capacity(shader->fetchShader.size),
+                    (unsigned)GX2_VERTEX_BUFFER_ALIGNMENT,(unsigned)GX2_INDEX_BUFFER_ALIGNMENT,tex?tex->alignment:0);
                 if(xr_telemetry_checkpoint)xr_telemetry_checkpoint();
                 if(!a.initial_draws&&!hal_gx2_sync_at("before_geometry"))break;
             }

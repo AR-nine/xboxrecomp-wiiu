@@ -438,10 +438,20 @@ directory, SD write access and free space first.
   Check the following doorbell and walk counters for progress.
 * Check the first three pairs of `gx2_first_draw` and `gx2_draw_retired`
   records for actual geometry. The extra per-draw waits and SD
-  checkpoints stop after those three draws.
+  checkpoints stop after those three draws. Compare the executable lengths
+  (`vs`, `ps`, `fetch`) with their `*_alloc` storage sizes and `*_addr`
+  addresses. The 32/400/64-byte set occupies 256/512/256 bytes. The
+  loader zeroes the tails and flushes and invalidates the full ranges
+  before binding. Each program starts on a 256-byte boundary. The draw
+  path checks 64-byte vertex and 32-byte index bases and the alignment
+  GX2 reports for each texture surface (`tex_align`).
 * `shader.clip_exports_normalized` identifies an older 32-byte vertex
   shader that marked both parameter exports as final. The loader fixes
   only the matching program in memory before flushing it to GX2.
+  `shader.clip_pixel_normalized` indicates that the companion legacy
+  pixel shader now exports four components from PIX0. The WHB contexts
+  retain their original setup. Both views rebind color, depth, viewport
+  and scissor after the clear and context restore.
 * On a delayed fence, `gx2_fence_wait` records the phase and the submitted
   and retired timestamps before one extra wait for the same submission.
   `gx2_fence` reports the result. If `recovered=0`, the owner stops
@@ -1434,6 +1444,8 @@ verify submission and pass counters, not a pixel-exact readback or W depth order
 - **devkitPro / wut**: Wii U toolchain, CafeOS headers, GX2 and WHB APIs.
 - **xemu**: open Xbox hardware-emulation research and NV2A register references
   reflected in the upstream sources.
+- **OpenCE-WiiU** provided a working reference for Latte fetch shader
+  initialization, program alignment and restoring GX2 render targets.
 - **Cemu**: Wii U emulator used for contract and integration regression runs.
   Results are specific to the tested emulator build and are not hardware certification.
 

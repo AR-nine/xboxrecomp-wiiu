@@ -44,7 +44,7 @@ bool hal_gx2_texture_create_mips(HalGX2Texture *out,const HalTexMipLevel *levels
     if(count>1)hal_gx2_alloc_note("texture_mips",created?s->mipmaps:NULL,s->mipmapSize);
     if(!created)return false;
     out->valid=true;
-    if(!s->alignment||((uintptr_t)s->image%s->alignment)||s->mipLevels!=count||!s->image||(count>1&&(!s->mipmaps||!s->mipmapSize)))goto fail;
+    if(s->mipLevels!=count||!hal_gx2_surface_aligned(s))goto fail;
     /* Packed single-level uploads overwrite every byte. Preserve zeroed
      * padding for tiles, partial rows and aligned tails. */
     if(count!=1||s->pitch!=l.columns||l.rows!=s->imageSize/l.row_bytes||s->imageSize%l.row_bytes)

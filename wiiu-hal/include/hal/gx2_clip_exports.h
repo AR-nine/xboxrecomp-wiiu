@@ -36,4 +36,17 @@ static inline bool hal_gx2_normalize_clip_exports(void *program,size_t bytes){
     memcpy(program,w,sizeof w);
     return true;
 }
+
+/* Legacy clip shader: TEX, ALU, one four-component PIX0 export. Match
+ * the whole CF prefix so ALU/TEX payload or unrelated exports cannot
+ * be mistaken for the malformed ELEM_SIZE. CF words are little-endian. */
+static inline bool hal_gx2_normalize_clip_pixel(void *program,size_t bytes){
+    static const uint8_t prefix[]={
+        0x30,0,0,0, 0,0,0xc0,0x80, 0x20,0,0,0, 0,0,0x0c,0xa0,
+        0,0,0,0, 0x88,0x06,0x20,0x94
+    };
+    if(!program||bytes!=400||memcmp(program,prefix,sizeof prefix))return false;
+    ((uint8_t *)program)[19]=0xc0; /* PIX0.ELEM_SIZE = 3 */
+    return true;
+}
 #endif

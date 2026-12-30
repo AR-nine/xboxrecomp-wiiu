@@ -4,6 +4,19 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <gx2/surface.h>
+
+/* The command stream uses the executable length. Only the allocation
+ * and CPU/GPU cache maintenance include the final partial block. */
+static inline uint32_t hal_gx2_program_capacity(uint32_t bytes){
+    const uint32_t mask=GX2_SHADER_PROGRAM_ALIGNMENT-1u;
+    return bytes<=UINT32_MAX-mask?(bytes+mask)&~mask:0;
+}
+static inline bool hal_gx2_surface_aligned(const GX2Surface *s){
+    if(!s||!s->image||!s->imageSize||!s->alignment||(s->alignment&(s->alignment-1)))return false;
+    uintptr_t mask=s->alignment-1;
+    return !((uintptr_t)s->image&mask)&&
+        (s->mipLevels<=1||(s->mipmaps&&s->mipmapSize&&!((uintptr_t)s->mipmaps&mask)));
+}
 typedef void (*HalDrawView)(HalView view, void *context);
 typedef void (*HalDrawOverlay)(void *context);
 

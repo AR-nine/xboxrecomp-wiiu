@@ -17,6 +17,9 @@
 #include "hal/gx2_material.h"
 
 /* Standalone HAL programs need no default runtime or SD log. */
+#if defined(__GNUC__) && __GNUC__ >= 10
+__attribute__((access(none,2)))
+#endif
 extern void xr_boot_event(const char *,const void *,size_t) __attribute__((weak));
 void hal_gx2_alloc_note(const char *tag,const void *ptr,size_t bytes){
     if(xr_boot_event)xr_boot_event(tag,ptr,bytes);
@@ -67,6 +70,10 @@ static bool create_surface(GX2Surface *s,GX2RResourceFlags flags,const char *tag
     bool ok=GX2RCreateSurface(s,flags);
     if(!ok&&!s->imageSize)GX2CalcSurfaceSizeAndAlignment(s);
     hal_gx2_alloc_note(tag,ok?s->image:NULL,s->imageSize);
+    if(ok&&!hal_gx2_surface_aligned(s)){
+        GX2RDestroySurfaceEx(s,0);
+        return false;
+    }
     return ok;
 }
 
@@ -260,7 +267,7 @@ bool hal_gx2_init(void){
         GX2Surface *z=depth[i]?&depth[i]->surface:NULL;
         hal_gx2_alloc_note(i?"drc_color":"tv_color",c?c->image:NULL,c?c->imageSize:0);
         hal_gx2_alloc_note(i?"drc_depth":"tv_depth",z?z->image:NULL,z?z->imageSize:0);
-        if(!c||!z||!c->image||!z->image||!c->imageSize||!z->imageSize){
+        if(!hal_gx2_surface_aligned(c)||!hal_gx2_surface_aligned(z)){
             hal_gx2_stage("GX2Init.invalid_target");
             WHBGfxShutdown();atomic_store(&owner,NULL);return false;
         }
@@ -291,12 +298,14 @@ bool hal_gx2_frame(HalFramePlan plan,HalDrawView draw,HalDrawOverlay overlay,voi
     if(!hal_gx2_healthy()||in_frame)return false;
     in_frame=true;
     WHBGfxBeginRender();
+    /* WHB owns context initialization. Rebind the complete view after
+     * each clear and context restore, including the first geometry pass. */
     WHBGfxBeginRenderTV();
     clear_target(WHBGfxGetTVColourBuffer(),WHBGfxGetTVDepthBuffer());
     if(!hal_gx2_healthy())goto failed;
     hal_gx2_reset_texture_bindings();GX2SetContextState(tv.state);
     view_color=WHBGfxGetTVColourBuffer();view_depth=WHBGfxGetTVDepthBuffer();view_context=tv.state;
-    target_color=view_color;target_depth=view_depth;target_w=view_color->surface.width;target_h=view_color->surface.height;
+    bind_target(view_color,view_depth);
     if(draw)draw(plan.tv_view,ctx);
     if(fault)goto failed;
     WHBGfxFinishRenderTV();
@@ -306,7 +315,7 @@ bool hal_gx2_frame(HalFramePlan plan,HalDrawView draw,HalDrawOverlay overlay,voi
     if(!hal_gx2_healthy())goto failed;
     hal_gx2_reset_texture_bindings();GX2SetContextState(drc.state);
     view_color=WHBGfxGetDRCColourBuffer();view_depth=WHBGfxGetDRCDepthBuffer();view_context=drc.state;
-    target_color=view_color;target_depth=view_depth;target_w=view_color->surface.width;target_h=view_color->surface.height;
+    bind_target(view_color,view_depth);
     if(draw)draw(plan.drc_view,ctx);
     if(plan.drc_view==HAL_VIEW_AUXILIARY&&plan.overlay&&overlay)overlay(ctx);
     if(!hal_gx2_healthy())goto failed;

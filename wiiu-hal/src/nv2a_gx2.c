@@ -149,7 +149,17 @@ bool hal_nv2a_draw_stream(const HalNvMesh *m,const WHBGfxShaderGroup *shader,
                           unsigned stride,bool *rebound){
     if(!hal_gx2_owner()||!m||!m->vertices.buffer||!shader||!shader->vertexShader||!shader->pixelShader||!s||!mvp||
        (unsigned)s->primitive>HAL_NV_POINTS||(unsigned)s->depth_compare>7||(unsigned)s->alpha_compare>7||
-       (s->texture&&!s->texture->valid)||s->sampler_slot>15)return false;
+       ((uintptr_t)m->vertices.buffer&(GX2_VERTEX_BUFFER_ALIGNMENT-1u))||
+       (m->index_count&&(!m->indices.buffer||((uintptr_t)m->indices.buffer&(GX2_INDEX_BUFFER_ALIGNMENT-1u))))||
+       (s->texture&&(!s->texture->valid||!hal_gx2_surface_aligned(&s->texture->texture.surface)))||
+       s->sampler_slot>15)return false;
+    if(s->combiner_factors){
+        if(s->extra_count>HAL_GX2_FACE_COUNT)return false;
+        for(unsigned i=0;i<s->extra_count;i++){
+            const HalGX2Texture *t=s->extra_texture[i];
+            if(!t||!t->valid||!hal_gx2_surface_aligned(&t->texture.surface))return false;
+        }
+    }
     unsigned target_w=0,target_h=0;
     if(s->guest_clip&&(!s->source_w||!s->source_h||!s->clip_w||!s->clip_h||
        s->clip_x>s->source_w||s->clip_w>s->source_w-s->clip_x||
@@ -174,9 +184,7 @@ bool hal_nv2a_draw_stream(const HalNvMesh *m,const WHBGfxShaderGroup *shader,
     if(kelvin&&!identity)return false;
     if(stride){
         if((stride!=40&&stride!=sizeof(HalNvVertex))||transform||!rebound||
-           m->vertices.elemSize!=1||((uintptr_t)m->vertices.buffer&63)||
-           !m->index_count||m->index_size!=2||!m->indices.buffer||
-           ((uintptr_t)m->indices.buffer&31))return false;
+           m->vertices.elemSize!=1||!m->index_count||m->index_size!=2)return false;
         unsigned capacity=m->vertices.elemCount/stride;
         if(m->vertex_count>capacity)return false;
     }
@@ -220,10 +228,8 @@ bool hal_nv2a_draw_stream(const HalNvMesh *m,const WHBGfxShaderGroup *shader,
     if(s->texture)hal_gx2_texture_bind(s->texture,s->sampler_slot);
     if(s->combiner_factors){
         if(!pixel_factors(shader->pixelShader,s->combiner_factors))return false;
-        if(s->extra_count>6)return false;
         unsigned first=s->extra_count==HAL_GX2_FACE_COUNT?HAL_GX2_FACE_FIRST:1;
         for(unsigned i=0;i<s->extra_count;i++){
-            if(!s->extra_texture[i]||!s->extra_texture[i]->valid)return false;
             hal_gx2_texture_bind(s->extra_texture[i],first+i);
         }
     }

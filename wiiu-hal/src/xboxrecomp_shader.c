@@ -33,35 +33,118 @@
 #include <gx2/event.h>
 #include <gx2/mem.h>
 #include <coreinit/cache.h>
-static bool publish(const char *tag,void *p,uint32_t n){
-    hal_gx2_alloc_note(tag,p,n);
-    if(!p||!n||((uintptr_t)p&(GX2_SHADER_PROGRAM_ALIGNMENT-1)))return false;
-    DCFlushRange(p,n);
-    GX2Invalidate(GX2_INVALIDATE_MODE_SHADER,p,n);return true;
+#include <coreinit/memdefaultheap.h>
+#include <gfd.h>
+#include <gx2r/buffer.h>
+
+static bool aligned_program(const void *p){
+    return p&&!((uintptr_t)p&(GX2_SHADER_PROGRAM_ALIGNMENT-1u));
 }
-static bool publish_group(WHBGfxShaderGroup *s){
-    return publish("shader_vertex",s->vertexShader->program,s->vertexShader->size)&&
-           publish("shader_pixel",s->pixelShader->program,s->pixelShader->size)&&
-           publish("shader_fetch",s->fetchShader.program,s->fetchShader.size);
+
+/* Preserve the GFD header's relocated data and the logical program size.
+ * Decode into a separate, zero-filled GX2R allocation. GFD overwrites
+ * the descriptor, so install its buffer only after relocation. */
+static void *load_stage(const uint8_t *data,bool vertex){
+    uint32_t header=vertex?GFDGetVertexShaderHeaderSize(0,data):GFDGetPixelShaderHeaderSize(0,data);
+    uint32_t bytes=vertex?GFDGetVertexShaderProgramSize(0,data):GFDGetPixelShaderProgramSize(0,data);
+    uint32_t capacity=hal_gx2_program_capacity(bytes);
+    if(!capacity||header<(vertex?sizeof(GX2VertexShader):sizeof(GX2PixelShader)))return NULL;
+    void *desc=MEMAllocFromDefaultHeapEx(header,64);
+    if(!desc)return NULL;
+    GX2RBuffer b={.flags=GX2R_RESOURCE_BIND_SHADER_PROGRAM|GX2R_RESOURCE_USAGE_CPU_READ|
+        GX2R_RESOURCE_USAGE_CPU_WRITE|GX2R_RESOURCE_USAGE_GPU_READ|GX2R_RESOURCE_USAGE_FORCE_MEM2,
+        .elemSize=capacity,.elemCount=1};
+    bool created=GX2RCreateBuffer(&b);
+    hal_gx2_alloc_note(vertex?"shader_vertex":"shader_pixel",created?b.buffer:NULL,capacity);
+    if(!created||!aligned_program(b.buffer))goto fail;
+    void *code=GX2RLockBufferEx(&b,GX2R_RESOURCE_BIND_NONE);
+    if(!code)goto fail;
+    memset(code,0,capacity);
+    bool ok;
+    if(vertex){
+        GX2VertexShader *vs=desc;
+        ok=GFDGetVertexShader(vs,code,0,data)&&vs->size==bytes;
+        if(ok){
+            hal_gx2_fix_vertex_semantics(vs);
+            if(hal_gx2_clip_shader(vs)&&hal_gx2_normalize_clip_exports(code,bytes))
+                hal_gx2_stage("shader.clip_exports_normalized");
+        }
+    }else{
+        GX2PixelShader *ps=desc;
+        ok=GFDGetPixelShader(ps,code,0,data)&&ps->size==bytes;
+        if(ok&&hal_gx2_normalize_clip_pixel(code,bytes))
+            hal_gx2_stage("shader.clip_pixel_normalized");
+    }
+    DCFlushRange(code,capacity);
+    GX2RUnlockBufferEx(&b,GX2R_RESOURCE_DISABLE_CPU_INVALIDATE|GX2R_RESOURCE_DISABLE_GPU_INVALIDATE);
+    if(!ok)goto fail;
+    GX2Invalidate(GX2_INVALIDATE_MODE_SHADER,b.buffer,capacity);
+    if(vertex){
+        GX2VertexShader *vs=desc;
+        vs->program=b.buffer;vs->gx2rBuffer=b;
+    }else{
+        GX2PixelShader *ps=desc;
+        ps->program=b.buffer;ps->gx2rBuffer=b;
+    }
+    return desc;
+fail:
+    if(created)GX2RDestroyBufferEx(&b,GX2R_RESOURCE_BIND_NONE);
+    MEMFreeToDefaultHeap(desc);
+    return NULL;
+}
+
+static void release_group(WHBGfxShaderGroup *s){
+    if(s->fetchShaderProgram)MEMFreeToDefaultHeap(s->fetchShaderProgram);
+    if(s->pixelShader){
+        GX2RDestroyBufferEx(&s->pixelShader->gx2rBuffer,GX2R_RESOURCE_BIND_NONE);
+        MEMFreeToDefaultHeap(s->pixelShader);
+    }
+    if(s->vertexShader){
+        GX2RDestroyBufferEx(&s->vertexShader->gx2rBuffer,GX2R_RESOURCE_BIND_NONE);
+        MEMFreeToDefaultHeap(s->vertexShader);
+    }
+    memset(s,0,sizeof *s);
+}
+
+static bool load_programs(WHBGfxShaderGroup *s,const uint8_t *data){
+    s->vertexShader=load_stage(data,true);
+    if(!s->vertexShader)return false;
+    s->pixelShader=load_stage(data,false);
+    if(!s->pixelShader){release_group(s);return false;}
+    return true;
+}
+
+static bool init_fetch(WHBGfxShaderGroup *s){
+    const GX2FetchShaderType type=GX2_FETCH_SHADER_TESSELLATION_NONE;
+    const GX2TessellationMode mode=GX2_TESSELLATION_MODE_DISCRETE;
+    if(!s->numAttributes||s->numAttributes>sizeof s->attributes/sizeof *s->attributes)return false;
+    uint32_t bytes=GX2CalcFetchShaderSizeEx(s->numAttributes,type,mode);
+    uint32_t capacity=hal_gx2_program_capacity(bytes);
+    if(!capacity)return false;
+    void *code=MEMAllocFromDefaultHeapEx(capacity,GX2_SHADER_PROGRAM_ALIGNMENT);
+    s->fetchShaderProgram=code;
+    hal_gx2_alloc_note("shader_fetch",code,capacity);
+    if(!aligned_program(code))return false;
+    memset(code,0,capacity);
+    GX2InitFetchShaderEx(&s->fetchShader,code,s->numAttributes,s->attributes,type,mode);
+    if(s->fetchShader.program!=code||s->fetchShader.size!=bytes)return false;
+    DCFlushRange(code,capacity);
+    GX2Invalidate(GX2_INVALIDATE_MODE_SHADER,code,capacity);
+    return true;
 }
 static bool load_basic(WHBGfxShaderGroup *s,const uint8_t *data){
     if(!hal_gx2_owner()||!s)return false;
     memset(s,0,sizeof *s);
-    if(!WHBGfxLoadGFDShaderGroup(s,0,data))return false;
-    hal_gx2_fix_vertex_semantics(s->vertexShader);bool clip=hal_gx2_clip_shader(s->vertexShader);
-    /* GFD has already allocated a private shader program. Normalize it
-     * before publish_group flushes it and invalidates the shader cache. */
-    if(clip&&hal_gx2_normalize_clip_exports(s->vertexShader->program,s->vertexShader->size))
-        hal_gx2_stage("shader.clip_exports_normalized");
+    if(!load_programs(s,data))return false;
+    bool clip=hal_gx2_clip_shader(s->vertexShader);
     if(s->vertexShader->mode!=s->pixelShader->mode||
        !WHBGfxInitShaderAttribute(s,"aPosition",0,offsetof(HalNvVertex,pos),GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32)||
        !WHBGfxInitShaderAttribute(s,clip?"aTexCoord":"aUV",0,offsetof(HalNvVertex,uv),GX2_ATTRIB_FORMAT_FLOAT_32_32)||
        !WHBGfxInitShaderAttribute(s,clip?"aColour":"aColor",0,offsetof(HalNvVertex,color),GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32)||
-       !WHBGfxInitFetchShader(s)||
-       !publish_group(s)){WHBGfxFreeShaderGroup(s);memset(s,0,sizeof *s);return false;}
+       !init_fetch(s)){release_group(s);return false;}
     return true;
 }
-void hal_xr_shader_free(WHBGfxShaderGroup *s){if(s&&hal_gx2_owner()&&hal_gx2_sync()){WHBGfxFreeShaderGroup(s);memset(s,0,sizeof *s);}}
+void hal_xr_shader_free(WHBGfxShaderGroup *s){if(s&&hal_gx2_owner()&&hal_gx2_sync()){release_group(s);}}
 
 bool hal_xr_projected_load(WHBGfxShaderGroup *s){
     return load_basic(s,kelvin_projected_matrix_data);
@@ -84,8 +167,7 @@ static bool load_extended(WHBGfxShaderGroup *s,unsigned variant,bool lighting){
         kelvin_diffuse_gsh,
         kelvin_gloss_gsh,kelvin_factor_gsh,kelvin_mist_gsh,kelvin_haze_gsh,kelvin_veil_gsh,kelvin_sunlit_gsh,kelvin_opaque_rgb_gsh,kelvin_bump_gsh,kelvin_crossfade_gsh,kelvin_streak_gsh,kelvin_lacquer_gsh,kelvin_flare_gsh,kelvin_modulate2_gsh,kelvin_bright2_gsh};
     if(variant>sizeof shaders/sizeof *shaders||
-       !WHBGfxLoadGFDShaderGroup(s,0,variant?shaders[variant-1]:(lighting?kelvin_lighting_matrix_data:kelvin_matrix_matrix_data)))return false;
-    hal_gx2_fix_vertex_semantics(s->vertexShader);
+       !load_programs(s,variant?shaders[variant-1]:(lighting?kelvin_lighting_matrix_data:kelvin_matrix_matrix_data)))return false;
     if(s->vertexShader->mode!=s->pixelShader->mode||
        !WHBGfxInitShaderAttribute(s,"aPosition",0,offsetof(HalNvVertex,pos),GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32)||
        !WHBGfxInitShaderAttribute(s,"aColor",0,offsetof(HalNvVertex,color),GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32)||
@@ -94,9 +176,8 @@ static bool load_extended(WHBGfxShaderGroup *s,unsigned variant,bool lighting){
        !WHBGfxInitShaderAttribute(s,"aUV1",0,offsetof(HalNvVertex,uv_extra[0]),GX2_ATTRIB_FORMAT_FLOAT_32_32)||
        !WHBGfxInitShaderAttribute(s,"aUV2",0,offsetof(HalNvVertex,uv_extra[1]),GX2_ATTRIB_FORMAT_FLOAT_32_32)||
        !WHBGfxInitShaderAttribute(s,"aUV3",0,offsetof(HalNvVertex,uv_extra[2]),GX2_ATTRIB_FORMAT_FLOAT_32_32)||
-       !WHBGfxInitFetchShader(s)||
-       !publish_group(s)){
-        WHBGfxFreeShaderGroup(s);memset(s,0,sizeof *s);return false;
+       !init_fetch(s)){
+        release_group(s);return false;
     }
     return true;
 }

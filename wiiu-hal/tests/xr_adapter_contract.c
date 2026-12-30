@@ -9,6 +9,7 @@
 #include "xr_mem2_pressure.h"
 #include "hal/nv2a_gx2.h"
 #include "nv2a_combiner.h"
+#include "nv2a_wiiu_combiner_variant.h"
 #include "apu_xaudio2.h"
 #include "hal/audio_ax.h"
 #include <coreinit/thread.h>
@@ -82,11 +83,51 @@ static int nonowner(int argc,void *arg){
     return OSGetCoreId()==2&&!hal_gx2_frame(plan,NULL,NULL,NULL)&&
            !hal_xr_nv2a_present(plan,NULL,NULL,NULL)?0:1;
 }
+static bool program_ok(const void *p,uint32_t bytes,const GX2RBuffer *b){
+    const uint8_t *code=p;
+    uint32_t capacity=hal_gx2_program_capacity(bytes);
+    if(!capacity||!p||((uintptr_t)p&(GX2_SHADER_PROGRAM_ALIGNMENT-1)))return false;
+    if(b&&(b->buffer!=p||b->elemCount!=1||b->elemSize!=capacity))return false;
+    for(uint32_t i=bytes;i<capacity;i++)if(code[i])return false;
+    return true;
+}
+static bool group_ok(const WHBGfxShaderGroup *group){
+    const GX2VertexShader *vs=group->vertexShader;
+    const GX2PixelShader *ps=group->pixelShader;
+    const GX2FetchShader *fs=&group->fetchShader;
+    return vs&&ps&&program_ok(vs->program,vs->size,&vs->gx2rBuffer)&&
+        program_ok(ps->program,ps->size,&ps->gx2rBuffer)&&fs->program==group->fetchShaderProgram&&
+        fs->size==GX2CalcFetchShaderSizeEx(group->numAttributes,GX2_FETCH_SHADER_TESSELLATION_NONE,
+                                          GX2_TESSELLATION_MODE_DISCRETE)&&
+        program_ok(fs->program,fs->size,NULL);
+}
 int main(void){
     WHBProcInit();bool gx=hal_gx2_init();WHBGfxShaderGroup shader={0};bool loaded=gx&&hal_xr_shader_load(&shader);
     unsigned checks=0,fail=0,stress_frames=0; char failures[1024]={0}; size_t flen=0; uint64_t stress_ms=0;
 #define CHECK(x) do{checks++;if(!(x)){fail++;if(flen<sizeof failures-1)flen+=snprintf(failures+flen,sizeof failures-flen,"%u:%s\n",__LINE__,#x);}}while(0)
     CHECK(loaded);
+    CHECK(loaded&&group_ok(&shader));
+    CHECK(!hal_gx2_program_capacity(0)&&!hal_gx2_program_capacity(UINT32_MAX));
+    CHECK(hal_gx2_program_capacity(32)==256&&hal_gx2_program_capacity(64)==256);
+    CHECK(hal_gx2_program_capacity(256)==256&&hal_gx2_program_capacity(400)==512);
+    {
+        uint8_t ps[400]={0x30,0,0,0,0,0,0xc0,0x80,0x20,0,0,0,0,0,0x0c,0xa0,
+                         0,0,0,0,0x88,6,0x20,0x94};
+        CHECK(!hal_gx2_normalize_clip_pixel(ps,399));
+        ps[16]=1;
+        CHECK(!hal_gx2_normalize_clip_pixel(ps,sizeof ps)&&!ps[19]);
+        ps[16]=0;
+        CHECK(hal_gx2_normalize_clip_pixel(ps,sizeof ps)&&ps[19]==0xc0&&ps[20]==0x88);
+        CHECK(!hal_gx2_normalize_clip_pixel(ps,sizeof ps));
+        static uint8_t data[512] __attribute__((aligned(256)));
+        GX2Surface surface={.image=data,.imageSize=256,.alignment=256,.mipLevels=2,
+                            .mipmaps=data+256,.mipmapSize=256};
+        CHECK(hal_gx2_surface_aligned(&surface));
+        surface.mipmaps=data+255;
+        CHECK(!hal_gx2_surface_aligned(&surface));
+        surface.mipLevels=1;surface.image=data+1;
+        CHECK(!hal_gx2_surface_aligned(&surface));
+    }
     {
         /* The embedded GFD stores little-endian Latte CF words on PPC. */
         const uint32_t src[]={0,0x09800000,0xa03c,0x94000688,0x14000,0x14000908,0x1c001,0x14200688};
@@ -241,6 +282,17 @@ int main(void){
     CHECK(held_mib>0&&held_mib<=XR_PRESSURE_BLOCKS*XR_PRESSURE_BLOCK_MIB);
     CHECK(!constrained||!budget||constrained<=budget);
     if(loaded){
+        /* Load every linked pair under MEM2 pressure, including the larger
+         * seven-stream fetch shaders. Verify the actual mappings and tails. */
+        for(unsigned n=0;n<NV2A_GSH_COUNT+4;n++){
+            WHBGfxShaderGroup group={0};
+            bool ready=n<2?hal_xr_matrix_load(&group,n==1):
+                n==2?hal_xr_projected_load(&group):n==3?hal_xr_lighting_load(&group):
+                hal_xr_four_shader_load(&group,n-3);
+            CHECK(ready&&group_ok(&group));
+            if(ready)hal_xr_shader_free(&group);
+            CHECK(!group.vertexShader&&!group.pixelShader&&!group.fetchShaderProgram);
+        }
         HalXrNvConfig cfg={.probe_frames=true,.read=read_guest,.read_span=guest_span,.width=640,.height=480,.shader=&shader};
         CHECK(hal_xr_nv2a_register(&cfg));CHECK(hooks&&hooks->on_draw&&hooks->on_clear&&hooks->on_flip);
         g.clip_w=640;g.clip_h=480;g.color_offset=16;g.format=0x20;
