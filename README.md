@@ -461,7 +461,7 @@ directory, SD write access and free space first.
   scene pair before building the fetch layout. This pair uses the
   original MatrixBlock and WHB fetch configuration. Already transformed
   clip positions receive an identity matrix.
-* On geometry frame 8 the renderer checks a private 64 × 64 target.
+* On the first primary presentation the renderer checks a private 64 × 64 target.
   `gx2_quad_control` reports white and black clear results, followed
   by the result for six unindexed vertices. `gx2_quad_probe` reports
   the same white rectangle using four vertices and six indices.
@@ -520,8 +520,15 @@ directory, SD write access and free space first.
 * A later hardware run returned `center_valid=1 center_lit=0` and
   both WHB scene draws stayed black. Default entry now starts with an
   independent TV and GamePad check before NV2A or guest execution.
-  Two RGB triangles appear for about 0.8 seconds. The left uses WHB's
-  view, the right repeats the draw after a HAL context restore.
+  Two RGB triangles appear for about 0.8 seconds. The first hardware
+  run had 0 lit samples on the left and 84 on the right on both views.
+  Only the right draw explicitly restored the target after readback.
+  Now both use the restored context. The left relies on the automatic
+  restore after copying and the right repeats the bind explicitly.
+  Both snapshots and diagnostic copies restore color, depth, viewport,
+  scissor and binding caches. The private quad now runs once even if
+  the first presentation contains only a clear. It creates the same
+  white pixel later reused by untextured draws.
   Both use a standalone register-mode shader pair, XY and RGBA floats,
   no textures, no uniform blocks, and no indices.
   In `gx2_triangle phase=end`, `retired=1` means the diagnostic completed.

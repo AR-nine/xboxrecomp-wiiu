@@ -118,7 +118,10 @@ int main(void){
     HalGX2Triangle triangle[2]={{0}};
     CHECK(gx&&hal_gx2_boot_triangle(triangle));
     CHECK(hal_gx2_frames()==0&&hal_gx2_healthy());
-    for(unsigned i=0;i<2;i++)CHECK(!triangle[i].valid||(triangle[i].left&&triangle[i].right));
+    for(unsigned i=0;i<2;i++){
+        CHECK(!triangle[i].valid||(triangle[i].left&&triangle[i].right));
+        CHECK(!triangle[i].valid||triangle[i].left==triangle[i].right);
+    }
     CHECK(loaded);
     CHECK(loaded&&group_ok(&shader));
     const GX2VertexShader *direct=loaded?hal_xr_identity_variant(shader.vertexShader):NULL;
@@ -344,15 +347,16 @@ int main(void){
         v.rc_set=1;v.rc_fcw0=0x04200000;v.rc_fcw1=0x00001400;
         Nv2aCombiner rc={.final0=v.rc_fcw0,.final1=v.rc_fcw1};float col[4]={.2f,.4f,.6f,.8f},zero[4]={0},tex[4][4]={{0}},out[4];
         nv2a_rc_eval(&rc,col,zero,zero,tex,out);CHECK(fabsf(out[0]-.2f)<.001f&&fabsf(out[3]-.8f)<.001f);
-        /* Two clears, then geometry. Clear-only frames must not allocate
-         * a texture. Later untextured frames must reuse the white pixel. */
+        /* The first diagnostic presentation creates the single white pixel.
+         * Neither the second clear nor subsequent geometry may recreate it. */
         HalDisplayState state=hal_display_init();
         unsigned textures=texture_allocations;
         for(unsigned i=0;i<2;i++){
             hooks->on_clear(0xf0);hooks->on_flip(16,2560);
             CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+            CHECK(quad_probes==1&&texture_allocations==textures+1);
         }
-        CHECK(preparations==2&&draw_starts==0&&texture_allocations==textures);
+        CHECK(preparations==2&&draw_starts==0&&texture_allocations==textures+1);
         hooks->on_clear(0xf0);hooks->on_draw(&d);hooks->on_flip(16,2560);
         HalXrNvStats s=hal_xr_nv2a_stats();CHECK(s.accepted==1&&s.frames==3&&s.rejected==0);
         CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
@@ -361,6 +365,7 @@ int main(void){
         CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
         CHECK(preparations==4&&draw_completions==2&&texture_allocations==textures+1);
         CHECK(present_results==4&&hal_xr_nv2a_stats().probe_attempts==0);
+        CHECK(quad_probes==1&&quad_controls==1); /* before geometry probe 8 */
         /* Observe actual converted GX2 base levels, including palette
          * lookup. Use distinct channels so a double swap cannot pass. */
         float rgba[4];nv2a_rc_unpack(0x7fe14315u,rgba);

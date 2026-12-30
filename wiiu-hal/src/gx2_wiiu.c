@@ -89,6 +89,7 @@ static unsigned frames,target_w,target_h;
 static GX2ColorBuffer *target_color,*view_color;
 static GX2DepthBuffer *target_depth,*view_depth;
 static GX2ContextState *view_context;
+static void restore_after_copy(void);
 static bool probe_halves(HalGX2Probe *p,unsigned *halves){
     if(!p||!hal_gx2_owner()||!in_frame||!target_color)return false;
     memset(p,0,sizeof *p);
@@ -106,6 +107,7 @@ static bool probe_halves(HalGX2Probe *p,unsigned *halves){
                       src->image,src->imageSize);
         GX2CopySurface(src,0,0,&dst,0,0);
         if(!hal_gx2_sync_at("readback"))return false; /* Keep in-flight destination alive. */
+        restore_after_copy();
         {
             data=GX2RLockSurfaceEx(&dst,0,GX2R_RESOURCE_USAGE_CPU_READ);
             if(data){
@@ -160,7 +162,9 @@ static bool copy_color(HalGX2Offscreen *t,const GX2ColorBuffer *color){
     GX2Invalidate(GX2_INVALIDATE_MODE_COLOR_BUFFER|GX2_INVALIDATE_MODE_TEXTURE,src->image,src->imageSize);
     if(!hal_gx2_sync())return false;
     GX2CopySurface(src,0,0,&t->color.surface,0,0);
-    return hal_gx2_sync();
+    if(!hal_gx2_sync())return false;
+    restore_after_copy();
+    return true;
 }
 bool hal_gx2_view_snapshot(HalGX2Offscreen *t){return copy_color(t,view_color);}
 bool hal_gx2_active_snapshot(HalGX2Offscreen *t){return copy_color(t,target_color);}
@@ -179,6 +183,15 @@ static void bind_target(GX2ColorBuffer *c,GX2DepthBuffer *d){
     GX2SetAlphaToMask(FALSE,GX2_ALPHA_TO_MASK_MODE_NON_DITHERED);
     target_color=c;target_depth=d;target_w=c->surface.width;target_h=c->surface.height;
     GX2SetViewport(0,0,target_w,target_h,0,1);GX2SetScissor(0,0,target_w,target_h);
+}
+/* GX2CopySurface can disturb the bound context. Restore the destination
+ * of subsequent draws, which need not be the source of the snapshot.
+ * restore_view also invalidates the cached sampler and vertex bindings. */
+static void restore_after_copy(void){
+    if(view_context&&target_color&&target_depth){
+        restore_view(view_context);
+        bind_target(target_color,target_depth);
+    }
 }
 bool hal_gx2_offscreen_bind(HalGX2Offscreen *t){
     if(!hal_gx2_healthy()||!in_frame||!t||!t->valid)return false;
@@ -338,7 +351,8 @@ static bool triangle_view(GX2ColorBuffer *color,GX2ContextState *context,
     GX2InitFetchShaderEx(&fetch,(uint8_t *)programs[2],2,attr,GX2_FETCH_SHADER_TESSELLATION_NONE,GX2_TESSELLATION_MODE_DISCRETE);
     DCFlushRange(programs,sizeof programs);GX2Invalidate(GX2_INVALIDATE_MODE_SHADER,programs,sizeof programs);
     DCFlushRange(vertices,sizeof vertices);GX2Invalidate(GX2_INVALIDATE_MODE_ATTRIBUTE_BUFFER,vertices,sizeof vertices);
-    target_color=color;
+    view_context=context;
+    target_color=color;target_depth=depth;
     WHBGfxClearColor(0,0,0,1);
     HalGX2Probe black={0},draw={0};
     bool clear=hal_gx2_probe(&black)&&black.samples==576&&black.changed==576&&!black.nonblack;
@@ -381,7 +395,7 @@ bool hal_gx2_boot_triangle(HalGX2Triangle out[2]){
         WHBGfxFinishRender();
         ok=hal_gx2_sync_at("triangle_present");
     }
-    in_frame=false;target_color=NULL;target_depth=NULL;hal_gx2_reset_texture_bindings();
+    in_frame=false;target_color=NULL;target_depth=NULL;view_context=NULL;hal_gx2_reset_texture_bindings();
     return ok;
 }
 void hal_gx2_shutdown(void){

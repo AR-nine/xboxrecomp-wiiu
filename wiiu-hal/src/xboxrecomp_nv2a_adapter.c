@@ -53,7 +53,7 @@ static struct {Cmd *tex_head[256],*surface_head[256],*surface_tail[256];ProbeKey
     GX2PixelShader native_ps;
     bool native_loaded;
     unsigned prepared,probe_draw_frames;
-    bool geometry_seen;
+    bool geometry_seen,quad_checked;
     OSMutex lock;bool registered;HalXrNvConfig cfg;Frame pending[MAX_PENDING],build;unsigned pending_head,pending_count,video_frames;size_t pending_bytes;unsigned arena_hint;HalXrPoolLimits limits;HalXrNvStats stats;WHBGfxShaderGroup four_shader[NV2A_GSH_COUNT];bool four_loaded[NV2A_GSH_COUNT];const struct nv2a_pb_backend *previous;} a;
 /* The immutable vertex and index snapshots have the same lifetime.
  * Both strides are word aligned, including at the 65536 vertex limit. */
@@ -2113,6 +2113,16 @@ static void render(HalView view,void *ctx){
     a.stats.cube_deferred+=p->cube_deferred;a.stats.cube_hits+=p->cube_hits;
     a.stats.texture_hits+=hits;a.stats.texture_uploads+=uploads;a.stats.texture_refreshes+=refreshes;OSUnlockMutex(&a.lock);
     if(!synced){p->errors++;return;}
+    /* Exercise the scene pipeline on the first primary presentation, even
+     * while the guest is still submitting clear-only frames. */
+    if(a.cfg.probe_frames&&!a.quad_checked&&hal_gx2_healthy()){
+        a.quad_checked=true;
+        if(xr_telemetry_note)xr_telemetry_note("telemetry=gx2_quad_begin frame=%u draws=%u",hal_gx2_frames(),p->draws);
+        if(xr_telemetry_checkpoint)xr_telemetry_checkpoint();
+        probe_quad();
+        if(xr_telemetry_checkpoint)xr_telemetry_checkpoint();
+        if(!hal_gx2_healthy()){p->errors++;return;}
+    }
     /* Avoid synchronous 1080p readback on the first few fade frames.
      * Space the four attempts across startup and stop on visible variation. */
     if(a.cfg.probe_frames&&p->draws&&a.probe_draw_frames<128){
@@ -2126,7 +2136,6 @@ static void render(HalView view,void *ctx){
             a.stats.probe=result;
             OSUnlockMutex(&a.lock);
             if(readable&&result.nonuniform)a.probe_draw_frames=128;
-            if(n==8&&hal_gx2_healthy())probe_quad();
             if(xr_telemetry_note)xr_telemetry_note(
                 "telemetry=gx2_probe_result draw_frame=%u readable=%u samples=%u nonblack=%u nonuniform=%u",
                 n,(unsigned)readable,result.samples,result.nonblack,result.nonuniform);
