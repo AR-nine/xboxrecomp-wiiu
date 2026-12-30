@@ -26,6 +26,30 @@ updates (`rt_preserved`), CPU reseeding (`rt_reseeds`) and sampling a
 previous target (`rt_feedback`). The adapter contract cycles A/B/A/B
 against a separate scene target and changes a single byte of the snapshot.
 
+### Vertex and DMA submission
+
+The synchronous Kelvin walker validates the DMA aperture before reading
+aligned little-endian words directly from RAM. Non-incrementing index and
+inline packets keep scalar dispatch for the first and last words so method
+state, telemetry and precise error positions survive batching. Other sinks
+and live kernel exports keep the scalar path.
+
+Fixed-function and programmable draws share a read-only span check for
+each vertex stream. Sparse indices can skip protected pages, and a short
+final attribute never reads its padding. The GX2 adapter snapshots dense
+program output and indices in native order. It copies these into the frame
+arena with one invalidation, retaining the little-endian upload fallback
+for oversized frames. The native copy checks each binary32 exponent as it
+stores the word, rejecting nonfinite data once per vertex. No guest pointers
+survive submission.
+
+For timing comparisons, use a steady camera segment and check the matrix
+vertex and offscreen pass counts per presented frame. Divide the change in
+`presented` by elapsed seconds. Weight the interval means in
+`runtime_progress` by `profile_frames`. DMA packet processing contributes
+to `nv2a_pb_parse_us`, while `nv2a_vertex_us` includes unpacking, program
+evaluation and vertex submission.
+
 ## PCM output on Wii U
 
 The default entry point services the APU and AC97 on a CafeOS worker every

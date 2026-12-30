@@ -321,6 +321,11 @@ void xr_telemetry_nv_method(uint32_t sub,uint32_t klass,uint32_t method,uint32_t
     if(s.seen[NV_OK].count==LIMIT)atomic_store_explicit(&nv_quiet,true,memory_order_relaxed);
     OSUnlockMutex(&lock);
 }
+/* The first accepted word of the same subchannel, class and method has
+ * already gone through the regular first-seen logging path. */
+void xr_telemetry_nv_repeated(uint32_t accepted){
+    if(xr_telemetry_active())atomic_fetch_add_explicit(&nv_pending,accepted,memory_order_relaxed);
+}
 void xr_telemetry_nv_walk(unsigned result,uint32_t words){
     if(!xr_telemetry_active())return;
     OSLockMutex(&lock);s.walk_result=result;if(result){s.pb_fail++;if(first(WALK_FAIL,result))line("telemetry=nv2a_walk_rejected result=%u words=%u",result,words);}else s.pb_ok++;

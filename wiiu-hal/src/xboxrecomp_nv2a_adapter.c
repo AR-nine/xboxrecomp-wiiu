@@ -21,7 +21,7 @@ extern uint64_t nv2a_pb_ram_epoch(void) __attribute__((weak));
 /* All pushbuffer data is copied on the ack thread. Only the presenter calls GX2. */
 enum { BUDGET=48*1024*1024, MAX_COMMANDS=4096, MAX_PENDING=96, QUEUE_BUDGET=128*1024*1024 };
 typedef enum { COLOR, DEPTH, DRAW } Kind;
-typedef struct Cmd {struct Cmd *next,*tex_next,*surface_next;uint64_t validated_epoch,tex_epoch;bool matrix,lighting,fogged,projected;float mvp[16];Kind kind;uint32_t surface,target_w,target_h,target_pitch,target_format,target_zeta;struct Cmd *rt_owner,*rt_source,*extra[6];unsigned four;float factors[19][4];uint8_t *rt_initial;bool rt_needed,rt_seed;float rgba[4],depth;HalNvDrawState state;uint8_t *vertices,*indices,*tex;size_t arena_v,arena_i;uint32_t vc,ic,texture_offset,texture_guest_format,texture_fail;HalTexMipLevel mip;unsigned mip_count;size_t texture_bytes,p8_bytes;uint8_t *p8_source;uint32_t mip_filter,mip_control;bool filtered,guest_draw,yuv,shared_tex,force_alpha;GX2TexBorderType border;GX2TexClampMode clamp_u,clamp_v;} Cmd;
+typedef struct Cmd {struct Cmd *next,*tex_next,*surface_next;uint64_t validated_epoch,tex_epoch;bool matrix,lighting,fogged,projected,native;float mvp[16];Kind kind;uint32_t surface,target_w,target_h,target_pitch,target_format,target_zeta;struct Cmd *rt_owner,*rt_source,*extra[6];unsigned four;float factors[19][4];uint8_t *rt_initial;bool rt_needed,rt_seed;float rgba[4],depth;HalNvDrawState state;uint8_t *vertices,*indices,*tex;size_t arena_v,arena_i;uint32_t vc,ic,texture_offset,texture_guest_format,texture_fail;HalTexMipLevel mip;unsigned mip_count;size_t texture_bytes,p8_bytes;uint8_t *p8_source;uint32_t mip_filter,mip_control;bool filtered,guest_draw,yuv,shared_tex,force_alpha;GX2TexBorderType border;GX2TexClampMode clamp_u,clamp_v;} Cmd;
 typedef struct {Cmd *head,*tail;size_t bytes;unsigned count;bool bad,video;uint32_t surface;
     uint64_t guest_ticks,dma_ticks,decode_ticks,phases[9];
 } Frame;
@@ -580,10 +580,20 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
         memset(c->vertices,0,(size_t)c->vc*stride);
         seen=calloc(c->vc,1);if(!seen)goto fail;
     }
-    for(unsigned i=0;i<c->ic;i++){
+    /* program_batch owns a dense native stream (lo == 0). Keep it
+     * native all the way to the GX2 arena. The resolve shader and the
+     * generic upload API retain their public little-endian contract. */
+    c->native=packed&&four!=KELVIN_RESOLVE;
+    if(c->native)memcpy(c->indices,d->idx,(size_t)c->ic*2);
+    else for(unsigned i=0;i<c->ic;i++){
         unsigned j=d->idx[i]-lo;
         c->indices[2*i]=(uint8_t)j;c->indices[2*i+1]=(uint8_t)(j>>8);
     }
+    const bool texels=rc!=RC_COLOR&&(g->tex.color==0x24||g->tex.color==0x25||
+        g->tex.color==0x12||g->tex.color==0x1e||
+        (packed_font(g->tex.color)&&!nv2a_tex_size_from_format(g->tex.color)));
+    const float zmax=nv2a_zmax(g->format);
+    const bool force_fog=!v->fog_enable&&(v->rc_fcw0==0x130c0300||v->rc_fcw0==0x13000300);
     for(unsigned i=0;i<(packed?c->vc:c->ic);i++){
         unsigned j=packed?i:d->idx[i]-lo;
         float p[4],uv[4],col[4]={1,1,1,1};
@@ -602,29 +612,38 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
         if(twice||direct==KELVIN_DIFFUSE)for(unsigned k=0;k<3;k++)col[k]*=2.f;
         if(direct==KELVIN_DIFFUSE)col[3]=1.f;
         if(direct==KELVIN_OPAQUE_RGB){col[0]=col[1]=col[2]=1.f;col[3]=c->projected?uv[3]:0.f;}
-        float w=1;if(!rows&&d->attr[0].size==4){if(p[3]==0||!isfinite(1/p[3])){free(seen);goto fail;}w=1/p[3];}
-        float zmax=nv2a_zmax(g->format);
-        /* The executor stores screen-space Z in depth units. */
-        float z=p[2]/zmax;
-        /* NV2A linear image coordinates are in texels, not normalized UVs. */
-        if(rc!=RC_COLOR&&(g->tex.color==0x24||g->tex.color==0x25||g->tex.color==0x12||g->tex.color==0x1e||(packed_font(g->tex.color)&&!nv2a_tex_size_from_format(g->tex.color)))){
-            uv[0]/=g->tex.width;uv[1]/=g->tex.height;
-        }
-        float q[20]={(2*p[0]/c->target_w-1)*w,(1-2*p[1]/c->target_h)*w,z*w,w,uv[0],uv[1],col[0],col[1],col[2],col[3]};
+        float q[20];
         if(rows)hal_kelvin_clip(q,c->mvp,p);
+        else{
+            float w=1.f;
+            if(d->attr[0].size==4){
+                if(p[3]==0||!isfinite(1/p[3])){free(seen);goto fail;}
+                w=1.f/p[3];
+            }
+            q[0]=(2*p[0]/c->target_w-1)*w;q[1]=(1-2*p[1]/c->target_h)*w;
+            q[2]=(p[2]/zmax)*w;q[3]=w;
+        }
+        q[4]=texels?uv[0]/g->tex.width:uv[0];
+        q[5]=texels?uv[1]/g->tex.height:uv[1];
+        memcpy(q+6,col,sizeof col);
         if(four){
-            q[4]=uv[0];q[5]=uv[1]; /* stage zero normalized above */
+            for(unsigned k=10;k<16;k++)q[k]=0;
             for(unsigned t=1;t<units;t++){
                 float u[4];if(packed)memcpy(u,src+8+2*t,8);else if(!attr(d,9+t,j+lo,u)){free(seen);goto fail;}
                 bool linear=stages[t].color==0x11||stages[t].color==0x12;
                 q[8+2*t]=linear?u[0]/stages[t].width:u[0];q[9+2*t]=linear?u[1]/stages[t].height:u[1];
             }
             if(cube){
-                float z[4];if(!attr(d,11,j+lo,z)){free(seen);goto fail;}
-                q[12]=z[0];
+                if(packed)memcpy(q+12,src+12,4);
+                else{
+                    float z[4];if(!attr(d,11,j+lo,z)){free(seen);goto fail;}
+                    q[12]=z[0];
+                }
             }
-            if(packed)memcpy(q+16,src+16,16);else if(d->attr[4].size&&!attr(d,4,j+lo,q+16)){free(seen);goto fail;}
-            if(!v->fog_enable&&(v->rc_fcw0==0x130c0300||v->rc_fcw0==0x13000300))q[19]=1.f;
+            if(packed)memcpy(q+16,src+16,16);
+            else if(!d->attr[4].size)memset(q+16,0,16);
+            else if(!attr(d,4,j+lo,q+16)){free(seen);goto fail;}
+            if(force_fog)q[19]=1.f;
             if(v->shader_prog==4){
                 float zw[4];
                 if(!d->attr[10].size||!attr(d,10,j+lo,zw)){free(seen);goto fail;}
@@ -632,6 +651,11 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
             }
         }
         uint8_t *vertex=c->vertices+(size_t)j*stride;
+        if(c->native){
+            if(!(four?hal_kelvin_store_vertex(vertex,q,20):
+                       hal_kelvin_store_vertex(vertex,q,10)))goto fail;
+            continue;
+        }
         for(unsigned k=0;k<stride/4;k++){
             uint32_t bits;
             memcpy(&bits,q+k,4);
@@ -1213,6 +1237,17 @@ static bool pack_frame(Frame *frame){
     if((uintptr_t)arena.buffer&63)return false;
     uint8_t *base=arena.buffer;
     for(Cmd *c=frame->head;c;c=c->next)if(c->kind==DRAW){
+        if(c->native){
+            /* Bounds already proved by the min/max scan before snapshot. */
+            uint8_t *dst=base+c->arena_v;
+            if(c->four)memcpy(dst,c->vertices,c->vc*sizeof(HalNvVertex));
+            else for(unsigned i=0;i<c->vc;i++,dst+=sizeof(HalNvVertex)){
+                memcpy(dst,c->vertices+i*40,40);
+                memset(dst+40,0,40);
+            }
+            memcpy(base+c->arena_i,c->indices,c->ic*2);
+            continue;
+        }
         unsigned words=c->four?20:10;
         for(unsigned i=0;i<c->vc;i++){
             uint32_t *dst=(uint32_t *)(base+c->arena_v+i*sizeof(HalNvVertex));
@@ -1233,6 +1268,20 @@ static bool pack_frame(Frame *frame){
     arena_pending=true;
     GX2Invalidate(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER,base,bytes);
     return true;
+}
+/* Only an oversized frame or arena allocation failure needs the
+ * portable mesh uploader. Conversion happens once in the owned copy. */
+static void unpack_for_upload(Cmd *c){
+    unsigned n=c->vc*(c->four?20:10);
+    for(unsigned i=0;i<n;i++){
+        uint32_t u;memcpy(&u,c->vertices+4*i,4);
+        u=__builtin_bswap32(u);memcpy(c->vertices+4*i,&u,4);
+    }
+    for(unsigned i=0;i<c->ic;i++){
+        uint16_t u;memcpy(&u,c->indices+2*i,2);
+        u=__builtin_bswap16(u);memcpy(c->indices+2*i,&u,2);
+    }
+    c->native=false;
 }
 static HalNvMesh arena_mesh(const Cmd *c){
     HalNvMesh m={.vertices=arena,.indices=arena,.vertex_count=c->vc,.index_count=c->ic,.index_size=2};
@@ -1401,6 +1450,7 @@ static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIM
         OSTime draw_start=OSGetSystemTime();
         HalNvMesh mesh={0};
         if(packed)mesh=arena_mesh(c);
+        else if(c->native)unpack_for_upload(c);
         bool uploaded=packed||(c->four?hal_nv2a_mesh_upload_extended(&mesh,c->vertices,(size_t)c->vc*80,c->vc,c->indices,(size_t)c->ic*2,c->ic,2):hal_nv2a_mesh_upload(&mesh,c->vertices,(size_t)c->vc*40,c->vc,c->indices,(size_t)c->ic*2,c->ic,2));
         bool ok=uploaded&&t==count;
         if(ok&&c->projected){

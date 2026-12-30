@@ -2,6 +2,7 @@
 #include "hal/xboxrecomp_adapter.h"
 #include "nv2a_pb_state.h"
 #include "hal/kelvin_texel.h"
+#include "hal/kelvin_clip.h"
 #include "hal/nv2a_gx2.h"
 #include "nv2a_combiner.h"
 #include "apu_xaudio2.h"
@@ -62,6 +63,22 @@ int main(void){
 #define CHECK(x) do{checks++;if(!(x)){fail++;if(flen<sizeof failures-1)flen+=snprintf(failures+flen,sizeof failures-flen,"%u:%s\n",__LINE__,#x);}}while(0)
     CHECK(loaded);
     if(loaded){
+        /* Both native layouts preserve all finite words and stop at the
+         * last active lane. A NaN or infinity in any used lane rejects it. */
+        float lanes[20]={-0.f,0x1.fffffep+127f,-0x1.fffffep+127f,1.f,-.25f};
+        uint8_t native[80];
+        lanes[19]=NAN;
+        memset(native,0xac,sizeof native);
+        CHECK(hal_kelvin_store_vertex(native,lanes,10)&&!memcmp(native,lanes,40)&&native[40]==0xac);
+        CHECK(!hal_kelvin_store_vertex(native,lanes,20));
+        lanes[19]=.5f;
+        CHECK(hal_kelvin_store_vertex(native,lanes,20)&&!memcmp(native,lanes,80));
+        for(unsigned i=0;i<20;i++){
+            float saved=lanes[i];
+            lanes[i]=(i&1)?-INFINITY:INFINITY;
+            CHECK(!hal_kelvin_store_vertex(native,lanes,20));
+            lanes[i]=saved;
+        }
         /* Pitched and Morton inputs, with asymmetric channels and alpha. */
         static const uint8_t packed[][7]={
             {5,0x00,0xf8,255,0,0,255},{0x11,0xe0,0x07,0,255,0,255},

@@ -61,6 +61,9 @@ bool xr_guest_load(XrMemory *m,uint32_t address,unsigned width,uint64_t *value);
 bool xr_guest_store(XrMemory *m,uint32_t address,unsigned width,uint64_t value);
 /* Contiguous RAM-only span for DMA. Does not cross a physical wrap. */
 void *xr_ram_span(XrMemory *m,uint32_t address,size_t bytes);
+/* Read-only DMA snapshot view. Valid only for the synchronous consumer.
+ * Never keep this pointer in a queued draw. */
+const uint8_t *xr_ram_read_span(XrMemory *m,uint32_t address,size_t bytes);
 /* Explicit direction checks. Raw writable spans require both R and W. */
 enum {XR_ACCESS_READ=1,XR_ACCESS_WRITE=2,XR_ACCESS_EXECUTE=4};
 bool xr_memory_access(XrMemory *m,uint32_t address,size_t bytes,unsigned access);

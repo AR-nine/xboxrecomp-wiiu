@@ -2,6 +2,7 @@
  * Registers/packet layout checked against upstream nv2a_pb_exec.c. This is
  * deliberately a subset, NOT a replacement for its complete semantics. */
 #include "xr_pb_exec.h"
+#include "xr_nv2a_walk_internal.h"
 #include "xr_profile.h"
 #include <coreinit/time.h>
 #include "xr_telemetry.h"
@@ -409,9 +410,6 @@ static unsigned attr_bytes(VertexAttr a){if(!a.size)return 0;if(a.size>4)return 
 static float as_float(uint32_t u){float f;memcpy(&f,&u,4);return f;}
 static uint32_t as_word(float f){uint32_t u;memcpy(&u,&f,4);return u;}
 static bool addr(uint32_t a){return a<XR_RAM_BYTES||(a>=0x80000000u&&a<0x84000000u);}
-static bool read_words(uint32_t a,unsigned n,uint32_t *out){uint8_t b[16]={0};if(n>16||!addr(a)||!xr_ram_span(mem,a,n)||!xr_memory_read(mem,a,b,n))return false;
-    for(unsigned i=0;i<(n+3)/4;i++)out[i]=(uint32_t)b[4*i]|(uint32_t)b[4*i+1]<<8|(uint32_t)b[4*i+2]<<16|(uint32_t)b[4*i+3]<<24;
-    return true;}
 static bool identity(void){for(unsigned i=0;i<4;i++)for(unsigned j=0;j<4;j++)if(matrix[i][j]!=(i==j?1.f:0.f))return false;return true;}
 static bool transform(uint32_t *p,unsigned size){float q[4]={as_float(p[0]),as_float(p[1]),as_float(p[2]),size==4?as_float(p[3]):1.f},o[4]={0};
     for(unsigned i=0;i<4;i++)for(unsigned j=0;j<4;j++)o[i]+=matrix[i][j]*q[j];
@@ -441,7 +439,7 @@ static bool texture_span(unsigned levels){uint32_t w=g.tex.width,h=g.tex.height;
             bytes+=!bc?(uint64_t)w*h*bpp:(uint64_t)((w+3)/4)*((h+3)/4)*(g.tex.color==12?8u:16u);
         }
     }
-    return bytes<=XR_RAM_BYTES&&xr_memory_access(mem,g.tex.offset,(size_t)bytes,XR_ACCESS_READ)&&xr_ram_span(mem,g.tex.offset,(size_t)bytes)!=NULL;
+    return bytes<=XR_RAM_BYTES&&xr_ram_read_span(mem,g.tex.offset,(size_t)bytes)!=NULL;
 }
 /* One checked span per enabled stream. Sparse buffers with inaccessible
  * gaps use the original individual reads, never a relaxed permission. */
@@ -453,6 +451,47 @@ static inline uint32_t stream_word(const uint8_t *p){
     uint32_t v;
     memcpy(&v,p,sizeof v);
     return __builtin_bswap32(v);
+}
+/* The span excludes padding after the last element, including UBYTE3
+ * and SHORT1. Never round a DMA read up to a whole word. */
+static inline void unpack_words(const uint8_t *src,unsigned n,uint32_t *out){
+    unsigned k=0;
+    for(;k+4<=n;k+=4)out[k/4]=stream_word(src+k);
+    if(k<n){
+        uint32_t tail=src[k];
+        if(n-k>1)tail|=(uint32_t)src[k+1]<<8;
+        if(n-k>2)tail|=(uint32_t)src[k+2]<<16;
+        out[k/4]=tail;
+    }
+}
+static const uint8_t *stream_element(const VertexAttr *a,unsigned idx,unsigned n){
+    uint64_t p=(uint64_t)a->offset+(uint64_t)idx*a->stride;
+    if(p>UINT32_MAX||!addr((uint32_t)p))return NULL;
+    return xr_ram_read_span(mem,(uint32_t)p,n);
+}
+/* Compute index bounds once, validate every page of each stream once.
+ * Sparse indices can legally skip unmapped pages. In that case check
+ * exactly the referenced elements without touching the holes. */
+static bool prepare_streams(const VertexAttr *attrs){
+    unsigned low=65535,high=0;
+    if(!g.idx_count)return false;
+    for(unsigned i=0;i<g.idx_count;i++){
+        unsigned k=g.idx[i];
+        if(k<low)low=k;
+        if(k>high)high=k;
+    }
+    stream_first=low;
+    for(unsigned j=0;j<16;j++)if(attrs[j].size){
+        const VertexAttr *a=&attrs[j];
+        unsigned bytes=attr_bytes(*a);
+        uint64_t begin=(uint64_t)a->offset+(uint64_t)low*a->stride;
+        uint64_t end=(uint64_t)a->offset+(uint64_t)high*a->stride+bytes;
+        if(!bytes||end>UINT32_MAX||!addr(begin)||!addr(end-1))return false;
+        streams[j]=xr_ram_read_span(mem,(uint32_t)begin,(size_t)(end-begin));
+        if(!streams[j])for(unsigned i=0;i<g.idx_count;i++)
+            if(!stream_element(a,g.idx[i],bytes))return false;
+    }
+    return true;
 }
 static inline bool stream_float(const uint8_t *p,float *out){
     uint32_t word=stream_word(p);
@@ -491,15 +530,11 @@ static bool program_input(const VertexAttr *a,unsigned idx,bool inl,const uint8_
     o[0]=o[1]=o[2]=0;o[3]=1;
     if(!n||off>UINT32_MAX)return false;
     if(inl){if(off+n>4ull*g.inline_count||(off&3))return false;memcpy(w,g.inline_buf+off/4,(n+3)&~3u);}
-    else if(base){
-        const uint8_t *src=base+(idx-stream_first)*a->stride;
-        unsigned k=0;
-        for(;k+4<=n;k+=4){
-            uint32_t bits;memcpy(&bits,src+k,4);
-            w[k/4]=__builtin_bswap32(bits);
-        }
-        for(;k<n;k++)w[k/4]|=(uint32_t)src[k]<<((k&3)*8);
-    }else if(!read_words((uint32_t)off,n,w))return false;
+    else{
+        const uint8_t *src=base?base+(idx-stream_first)*a->stride:stream_element(a,idx,n);
+        if(!src)return false;
+        unpack_words(src,n,w);
+    }
     if(a->type==6){nv2a_cmp_decode(w[0],o);return true;}
     if(a->type==0){o[0]=((w[0]>>16)&255)/255.f;o[1]=((w[0]>>8)&255)/255.f;o[2]=(w[0]&255)/255.f;o[3]=(w[0]>>24)/255.f;}
     else for(unsigned k=0;k<a->size;k++){
@@ -536,6 +571,8 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
     /* A single PROJECT2D stage owns the otherwise unused T1 pair.
      * Export oT0.zw only for a program that actually supplies Q. */
     uint64_t batch_start=OSGetSystemTime(),interp_ticks=0;
+    float fog_rgb[3]={0};
+    if(interpolate_fog)for(unsigned j=0;j<3;j++)fog_rgb[j]=unorm8[(v.fog_color>>(8*j))&255];
     bool projective=false;
     float input[16][4];
     memcpy(input,v.inl,sizeof input);
@@ -589,7 +626,7 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
                 if(v.shader_prog==0x61)memcpy(dst+10,t1,sizeof t1);
             }
             if(interpolate_fog){
-                for(unsigned j=0;j<3;j++)dst[16+j]=as_word(((v.fog_color>>(8*j))&255)/255.f);
+                memcpy(dst+16,fog_rgb,sizeof fog_rgb);
                 float f=xr_vsh_fog(matrix,input[0],v.fog_mode,v.fog_param[0],v.fog_param[1]);
                 if(!isfinite(f))return false;
                 dst[19]=as_word(f);
@@ -611,7 +648,7 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
         /* The supported fog variants do not consume secondary color. Carry the
          * ABGR fog constant and the per-vertex oFog factor in that varying. */
         if(interpolate_fog){
-            for(unsigned j=0;j<3;j++)data[16+j]=((v.fog_color>>(8*j))&255)/255.f;
+            memcpy(data+16,fog_rgb,sizeof fog_rgb);
             data[19]=nv2a_fog_factor(1,v.fog_mode,v.fog_param[0],v.fog_param[1],out.o[NV2A_VSH_O_FOG][0]);
         }
         /* T0 passthrough consumes all four lanes, including z for alpha. */
@@ -725,6 +762,7 @@ static bool emit(const Subchannel *s){
         if(!stride)return false;
         for(unsigned i=0;i<16;i++)if(attrs[i].size)attrs[i].stride=stride;
     }
+    if(!inl&&!prepare_streams(g.attr))return false;
     unsigned source_vertices=0;uint32_t *batch_buf=g.inline_buf;
     if(inl){if((g.inline_count*4)%stride)return false;source_vertices=g.inline_count*4/stride;
         if(!source_vertices||source_vertices>65536)return false;
@@ -733,8 +771,19 @@ static bool emit(const Subchannel *s){
     }else if(xf){
         if(g.idx_count>65536||!reserve_transform((size_t)g.idx_count*((stride/4)+4-attrs[0].size)))return false;
         batch_buf=transform_vertices;
-        for(unsigned i=0;i<g.idx_count;i++)for(unsigned j=0;j<16;j++)if(attrs[j].size){uint64_t p=(uint64_t)g.attr[j].offset+(uint64_t)g.idx[i]*g.attr[j].stride;
-            if(p>UINT32_MAX||!read_words((uint32_t)p,attr_bytes(attrs[j]),batch_buf+i*(stride/4)+attrs[j].offset/4))return false;}
+        /* Pull complete strided streams from the original attributes.
+         * attrs[] already contains the new interleaved destination offsets. */
+        for(unsigned j=0;j<16;j++)if(attrs[j].size){
+            const VertexAttr *src=&g.attr[j];
+            unsigned bytes=attr_bytes(*src);
+            const uint8_t *base=streams[j];
+            for(unsigned i=0;i<g.idx_count;i++){
+                unsigned index=g.idx[i];
+                const uint8_t *p=base?base+(index-stream_first)*src->stride:stream_element(src,index,bytes);
+                if(!p)return false;
+                unpack_words(p,bytes,batch_buf+i*(stride/4)+attrs[j].offset/4);
+            }
+        }
         for(unsigned i=0;i<g.idx_count;i++)g.idx[i]=(uint16_t)i;
         g.inline_count=g.idx_count*(stride/4);source_vertices=g.idx_count;inl=true;
     }
@@ -759,21 +808,6 @@ static bool emit(const Subchannel *s){
             stride=new_stride;g.inline_count=source_vertices*(stride/4);}
         for(unsigned i=0;i<source_vertices;i++)if(!transform(batch_buf+i*(stride/4),4))return false;
     }
-    if(!inl){
-        unsigned low=65535,high=0;
-        for(unsigned i=0;i<g.idx_count;i++){
-            if(g.idx[i]<low)low=g.idx[i];
-            if(g.idx[i]>high)high=g.idx[i];
-        }
-        stream_first=low;
-        for(unsigned j=0;j<16;j++)if(attrs[j].size){
-            unsigned bytes=attr_bytes(attrs[j]);if(!bytes)return false;
-            uint64_t begin=(uint64_t)attrs[j].offset+(uint64_t)low*attrs[j].stride;
-            uint64_t end=(uint64_t)attrs[j].offset+(uint64_t)high*attrs[j].stride+bytes;
-            if(end>UINT32_MAX||!addr(begin)||!addr(end-1))return false;
-            streams[j]=xr_ram_span(mem,begin,end-begin);
-            if(streams[j])continue;
-        for(unsigned i=0;i<g.idx_count;i++){uint64_t p=(uint64_t)attrs[j].offset+(uint64_t)g.idx[i]*attrs[j].stride;if(p>UINT32_MAX||!addr((uint32_t)p)||!xr_ram_span(mem,(uint32_t)p,bytes))return false;}}}
     g.tex.valid=texture_enabled&&texture_offset_set&&g.tex.width&&g.tex.height;
     if(texture_enabled&&((g.tex.color==0x28)!=(v.shader_prog==0xc1)))return false;
     if(texture_enabled&&(!texture_format_supported||!texture_address_supported(g.tex.addr_u)||!texture_address_supported(g.tex.addr_v)||!g.tex.valid||!texture_span((s->value[0x1b04/4]>>16)&15)))return false;
@@ -1091,9 +1125,31 @@ static bool method(void *ctx,uint32_t sub,uint32_t m,uint32_t p){
     if(!ok&&m==0x17fc&&sub<8)log_draw_rejected(&subs[sub],p?"begin":"end",p?p:g.prim);
     xr_telemetry_nv_method(sub,klass,m,p,ok,unknown);return ok;
 }
+/* The scalar packet head has accepted this exact method. Reserve room for
+ * the scalar tail as well. These two methods accept every 32-bit payload. */
+static bool stream_payload(uint32_t m,const uint8_t *src,uint32_t count){
+    if(!g.prim||immediate)return false;
+    if(m==0x1800){
+        if(count+1>(NV_MAX_INDICES-g.idx_count)/2)return false;
+        uint16_t *dst=g.idx+g.idx_count;
+        for(uint32_t i=0;i<count;i++){
+            uint32_t pair=stream_word(src+4*i);
+            dst[2*i]=(uint16_t)pair;
+            dst[2*i+1]=(uint16_t)(pair>>16);
+        }
+        g.idx_count+=2*count;
+    }else if(m==0x1818){
+        if(count+1>NV_MAX_INLINE-g.inline_count)return false;
+        uint32_t *dst=g.inline_buf+g.inline_count;
+        for(uint32_t i=0;i<count;i++)dst[i]=stream_word(src+4*i);
+        g.inline_count+=count;
+    }else return false;
+    xr_telemetry_nv_repeated(count);
+    return true;
+}
 static XrPbResult execute(uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words,bool relative){if(words)*words=0;if(!device||fault)return XR_PB_SINK_REJECTED;uint32_t n=0;
     bool nested=walking;walking=true;++ram_epoch;
-    XrPbResult r=relative?xr_nv2a_walk_dma(device,mem,lo,hi,get,put,budget,&n):xr_nv2a_walk(device,mem,lo,hi,get,put,budget,&n);
+    XrPbResult r=xr_nv2a_walk_streams(device,mem,lo,hi,get,put,budget,&n,relative,method,stream_payload);
     walking=nested;
     if(nested)++ram_epoch;
     if(words)*words=n;

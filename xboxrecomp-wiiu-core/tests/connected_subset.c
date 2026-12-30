@@ -246,15 +246,33 @@ static void render_test(void){
         CHECK(xr_telemetry_begin(report));
         for(unsigned batch=0;batch<2;batch++){
             unsigned count=batch?65536:1545;
-            pos=0x4000;cmd(0x320,0);cmd(0x324,0);cmd(0x1d84,0);cmd(0x30c,0);cmd(0x35c,0);cmd(0x200,128u<<16);cmd(0x204,128u<<16);
-            for(unsigned i=0;i<16;i++)cmd(0x680+4*i,word(i%5==0?1.f:i==3?1.f:0.f));cmd(0x1720,0x400000);cmd(0x1760,0x1432);cmd(0x176c,0);cmd(0x1744,0x40000c);cmd(0x1784,0x1422);
+            /* A mirror of a read-only page is a legal vertex and DMA
+             * source. No part of a span may cross an inaccessible page. */
+            uint8_t old0=mem.page_protect[0x400],old1=mem.page_protect[0x401];
+            mem.page_protect[0x400]=2;mem.page_protect[0x401]=1;
+            CHECK(xr_ram_read_span(&mem,0x80400000,4096)==mem.ram+0x400000);
+            CHECK(!xr_ram_span(&mem,0x400000,1)&&!xr_ram_read_span(&mem,0x400fff,2));
+            CHECK(!xr_ram_read_span(&mem,0x83ffffff,2)&&!xr_ram_read_span(&mem,0xfd000000,4));
+            mem.page_protect[0x401]=old1;
+            pos=0x4000;cmd(0x1e94,batch?6:4);cmd(0x320,0);cmd(0x324,0);cmd(0x1d84,0);cmd(0x30c,0);cmd(0x35c,0);cmd(0x200,128u<<16);cmd(0x204,128u<<16);
+            for(unsigned i=0;i<16;i++)cmd(0x680+4*i,word(i%5==0?1.f:i==3?1.f:0.f));cmd(0x1720,0x80400000);cmd(0x1760,0x1432);cmd(0x176c,0);cmd(0x1744,0x8040000c);cmd(0x1784,0x1422);
             cmd(0x1b00,0x8e00);cmd(0x1b04,0x03340c20); /* 8x8, four levels */
             cmd(0x1b08,0x101);cmd(0x1b0c,0x4003ffc0);cmd(0x1b14,0x02060000);
             cmd(0x1e70,1);cmd(0xac0,0x08200000);cmd(0x260,0x18200000);
             cmd(0x17fc,6);
-            for(unsigned i=0;i<count;){unsigned n=count-i;if(n>256)n=256;cmd(0x1810,((n-1)<<24)|i);i+=n;}
+            if(!batch){
+                push(0x40000000u|((count/2)<<18)|0x1800);
+                for(unsigned i=0;i+1<count;i+=2)push(i|((i+1)<<16));
+                cmd(0x1808,count-1);
+            }else for(unsigned i=0;i<count;){unsigned n=count-i;if(n>256)n=256;cmd(0x1810,((n-1)<<24)|i);i+=n;}
             cmd(0x17fc,0);cmd(0x12c,0);cmd(0x130,0);
-            CHECK(run());s=hal_xr_nv2a_stats();CHECK(s.accepted==30+batch&&s.frames==30+batch&&!s.rejected);
+            uint8_t original=mem.page_protect[4];mem.page_protect[4]=2;
+            CHECK(run());mem.page_protect[4]=original;mem.page_protect[0x400]=old0;
+            if(!batch){
+                CHECK(xr_pb_method_state(0,0x1800,&retained)&&retained==((1543u<<16)|1542u));
+                CHECK(xr_pb_method_state(0,0x1808,&retained)&&retained==1544u);
+            }
+            s=hal_xr_nv2a_stats();CHECK(s.accepted==30+batch&&s.frames==30+batch&&!s.rejected);
             CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));CHECK(hal_xr_nv2a_stats().render_errors==0);
         }
         /* A signed 11:11:10 normal at offset 12. DP3(normal, light)
