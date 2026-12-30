@@ -509,6 +509,21 @@ static void partition0_tests(XrImports *r,const char *root){
     CHECK(stat(host,&st)!=0);
     uint32_t h=open_native(&tmp,raw,0xc0100000,0x10,0);
     regular_size(&tmp,h,4096);regular_read(&tmp,h,"BRFR",4);
+    /* Compatible opens share the host file, never the logical offset. */
+    {
+        uint32_t other=open_native(&tmp,upper,0xc0100000,0x10,0);
+        XrFileInfo info;
+        CHECK(other&&other!=h);
+        CHECK(xr_nt_file_info(nt,other,&info)==0&&info.position==0);
+        CHECK(xr_nt_file_set_position(nt,other,0x800)==0);
+        char tag[16];size_t got=0;
+        CHECK(xr_nt_read_file(nt,other,tag,sizeof tag,NULL,&got)==0&&got==sizeof tag&&!memcmp(tag,"****PARTINFO****",sizeof tag));
+        CHECK(xr_nt_file_info(nt,h,&info)==0&&info.position==4);
+        CHECK(xr_nt_close(nt,other)==0);
+        CHECK(xr_nt_file_info(nt,h,&info)==0&&info.size==4096);
+        XrHandle denied=0;
+        CHECK(xr_nt_create_file_shared(nt,raw,XR_FILE_READ,XR_FILE_OPEN,0,&denied)==XR_NT_SHARING_VIOLATION);
+    }
     /* A managed x86 stack has immutable guard pages, distinct from PCR and
      * native OSThread allocations. A file read that crosses either guard
      * must fail before modifying the valid part of the buffer or offset. */

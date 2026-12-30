@@ -45,7 +45,7 @@ typedef struct {Cmd *head,*tail;MeshRun *runs;unsigned reserved,payload,used;siz
 extern void xr_profile_flip(uint64_t *,uint64_t *,uint64_t *) __attribute__((weak));
 extern void xr_profile_present(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,const uint64_t *) __attribute__((weak));
 typedef struct {uint32_t offset,format,w,h;} ProbeKey;
-static struct {Cmd *tex_head[256],*surface_head[256],*surface_tail[256];ProbeKey seen[10];unsigned probes,initial_draws;
+static struct {Cmd *tex_head[256],*surface_head[256],*surface_tail[256];ProbeKey seen[10];unsigned probes,initial_draws;uint32_t load_formats;
     /* Display-owner resources, independent of the pending frame lock. */
     HalGX2Texture white;
     WHBGfxShaderGroup native_owner,native_scene;
@@ -2027,6 +2027,17 @@ static void render(HalView view,void *ctx){
                 c->four?&a.four_shader[c->four-1]:a.cfg.shader;
             /* Clear-only frames do not exercise the fetch/texture path.
              * Separate the first few submissions once, never in steady state. */
+            if(a.cfg.probe_frames&&xr_telemetry_note&&a.prepared>=63&&a.prepared<=224&&c->state.texture){
+                unsigned fmt=c->texture_guest_format;
+                uint32_t bit=fmt<32?1u<<fmt:0;
+                if(bit&&!(a.load_formats&bit)){
+                    a.load_formats|=bit;
+                    const GX2Surface *surf=&c->state.texture->texture.surface;
+                    xr_telemetry_note("telemetry=gx2_loading_draw frame=%u guest_fmt=%02x fmt=%x size=%ux%u pitch=%u vertices=%u",
+                                      hal_gx2_frames(),fmt,surf->format,surf->width,surf->height,surf->pitch,c->vc);
+                    if(xr_telemetry_checkpoint)xr_telemetry_checkpoint();
+                }
+            }
             bool probe=a.cfg.probe_frames&&a.initial_draws<3;
             if(probe){
                 const GX2Surface *tex=c->state.texture?&c->state.texture->texture.surface:NULL;
@@ -2166,11 +2177,11 @@ bool hal_xr_nv2a_present(HalFramePlan plan,HalDrawView extra,HalDrawOverlay ov,v
     /* Record the handoff before WHB, arena invalidation or texture upload.
      * Bound the checkpoints even for titles that only clear at startup. */
     bool checkpoint=false;
-    if(a.cfg.probe_frames&&xr_telemetry_note&&(a.prepared<128||!a.geometry_seen)){
+    if(a.cfg.probe_frames&&xr_telemetry_note&&(a.prepared<225||!a.geometry_seen)){
         const Cmd *draw=p.frame.head;
         while(draw&&draw->kind!=DRAW)draw=draw->next;
         unsigned n=a.prepared+1;
-        checkpoint=n<=8||n==16||n==32||n==64||n==128||(!a.geometry_seen&&draw);
+        checkpoint=n<=8||n==16||n==32||(n>=63&&n<=68)||(n>68&&n%8==0)||(!a.geometry_seen&&draw);
         if(checkpoint){
             xr_telemetry_note("telemetry=gx2_prepare n=%u surface=%08x queued=%u commands=%u geometry=%u vertices=%u indices=%u",
                 a.prepared+1,p.frame.surface,queued,p.frame.count,(unsigned)(draw!=NULL),draw?draw->vc:0,draw?draw->ic:0);
@@ -2190,4 +2201,9 @@ bool hal_xr_nv2a_present(HalFramePlan plan,HalDrawView extra,HalDrawOverlay ov,v
     if(!p.errors&&xr_profile_present)
         xr_profile_present(p.frame.guest_ticks,p.frame.dma_ticks,p.frame.decode_ticks,
                            OSGetSystemTime()-begin,p.bind_ticks,p.frame.phases);
-    free_frame(&p.frame);OSLockMutex(&a.lock);a.stats.render_errors+=p.errors;if(!p.errors){a.stats.draws_presented+=p.draws;a.stats.offscreen_passes+=p.offscreen_passes;a.stats.offscreen_samples+=p.offscreen_samples;a.stats.four_presented+=p.four;a.stats.matrix_draws+=p.matrix_draws;a.stats.matrix_vertices+=p.matrix_vertices;a.stats.lit_vertices+=p.lit_vertices;a.stats.fog_vertices+=p.fog_vertices;a.stats.projected_draws+=p.projected_draws;a.stats.yuv_draws_presented+=p.yuv_draws;if(video)a.video_frames++;}OSUnlockMutex(&a.lock);return !p.errors;}
+    free_frame(&p.frame);
+    if(checkpoint&&a.prepared>=63&&a.prepared<=68){
+        xr_telemetry_note("telemetry=gx2_released n=%u",a.prepared);
+        if(xr_telemetry_checkpoint)xr_telemetry_checkpoint();
+    }
+    OSLockMutex(&a.lock);a.stats.render_errors+=p.errors;if(!p.errors){a.stats.draws_presented+=p.draws;a.stats.offscreen_passes+=p.offscreen_passes;a.stats.offscreen_samples+=p.offscreen_samples;a.stats.four_presented+=p.four;a.stats.matrix_draws+=p.matrix_draws;a.stats.matrix_vertices+=p.matrix_vertices;a.stats.lit_vertices+=p.lit_vertices;a.stats.fog_vertices+=p.fog_vertices;a.stats.projected_draws+=p.projected_draws;a.stats.yuv_draws_presented+=p.yuv_draws;if(video)a.video_frames++;}OSUnlockMutex(&a.lock);return !p.errors;}

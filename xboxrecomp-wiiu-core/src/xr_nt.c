@@ -25,12 +25,15 @@
 #define SLOTS 128u
 #define PATH_CAP 1024u
 typedef enum { EVENT, SEMAPHORE, TIMER, FILE_OBJECT, LINK_OBJECT, THREAD_OBJECT, MUTANT, DIRECTORY_OBJECT, NAMESPACE_DIRECTORY } Kind;
+/* One host open per mounted raw image. Lifetime is guarded by nt->lock.
+ * Each NT file object retains its own cursor, including across shared opens. */
+typedef struct {OSMutex lock;int fd;unsigned users;bool writable;} RawDisk;
 typedef struct Object {
     Kind kind; unsigned refs, granted_access, share;bool read_only_volume; OSMutex lock; XrMemory *shadow_mem;uint32_t shadow_va;
     union { struct { bool manual,signaled; } event;
             struct { uint32_t count,max; } sem;
             struct { bool manual,signaled,active;uint64_t due,period;uint32_t dpc; } timer;
-            struct { int fd; unsigned access; char path[PATH_CAP]; } file;struct {DIR *dir;char path[PATH_CAP],pattern[256],pending[256];bool started,eof;uint32_t index;} directory;char target[PATH_CAP];struct {OSThread *host;uint32_t key;int32_t base,increment;bool done,alerted[2];OSEvent *start_gate;bool *start_cancel;} thread;struct {OSThread *owner;uint32_t owner_key,depth;bool abandoned;struct Object *next;} mutant; } u;
+            struct { int fd; unsigned access; RawDisk *disk; off_t cursor; char path[PATH_CAP]; } file;struct {DIR *dir;char path[PATH_CAP],pattern[256],pending[256];bool started,eof;uint32_t index;} directory;char target[PATH_CAP];struct {OSThread *host;uint32_t key;int32_t base,increment;bool done,alerted[2];OSEvent *start_gate;bool *start_cancel;} thread;struct {OSThread *owner;uint32_t owner_key,depth;bool abandoned;struct Object *next;} mutant; } u;
 } Object;
 typedef struct Waiter { struct Waiter *next; OSEvent wake; bool granted,all,alertable; unsigned count,mode;OSThread *host; Object *objects[XR_NT_MAX_WAIT]; XrNtStatus result; } Waiter;
 typedef struct { Object *obj; uint32_t generation,key; } Slot;
@@ -41,7 +44,7 @@ typedef struct {XrDpcCall call;bool queued,active;} Dpc;
 typedef struct Critical {struct Critical *next;uint32_t guest;OSMutex mutex;OSThread *owner;unsigned depth,entrants;} Critical;
 typedef struct {OSThread *host;uint32_t guest,epoch,count;} CsPoll;
 static atomic_uint cs_present_epoch;
-struct XrNt { CsPoll cs_poll[SLOTS];uint32_t cs_yields; OSMutex lock,interrupt_lock;XrIoState *io;XrShutdownCall notifications[32];unsigned notification_count;bool notifications_taken;XrMemory *notification_memory;Interrupt interrupts[32];uint32_t av_saved,av_mode,av_step,av_format,av_pitch,av_frame;bool shutdown_requested,clock_override;uint64_t clock_value,clock_anchor;uint8_t nv2a_pci[256];uint8_t smc_led_override,smc_led_states,smc_scratch,smc_version_index;Device devices[32];Critical *critical;unsigned critical_count; Slot slot[SLOTS];Object *links[26];Object *running[SLOTS];Object *owned_mutants;Ref reference[SLOTS];uint32_t next_reference;XrMemory *reference_memory; char mount[4][PATH_CAP]; Waiter *first,*last; Dpc dpc[SLOTS];uint8_t dpc_queue[SLOTS];unsigned dpc_count;bool dpc_pumping;XrMemory *dpc_memory; };
+struct XrNt { RawDisk disk; CsPoll cs_poll[SLOTS];uint32_t cs_yields; OSMutex lock,interrupt_lock;XrIoState *io;XrShutdownCall notifications[32];unsigned notification_count;bool notifications_taken;XrMemory *notification_memory;Interrupt interrupts[32];uint32_t av_saved,av_mode,av_step,av_format,av_pitch,av_frame;bool shutdown_requested,clock_override;uint64_t clock_value,clock_anchor;uint8_t nv2a_pci[256];uint8_t smc_led_override,smc_led_states,smc_scratch,smc_version_index;Device devices[32];Critical *critical;unsigned critical_count; Slot slot[SLOTS];Object *links[26];Object *running[SLOTS];Object *owned_mutants;Ref reference[SLOTS];uint32_t next_reference;XrMemory *reference_memory; char mount[4][PATH_CAP]; Waiter *first,*last; Dpc dpc[SLOTS];uint8_t dpc_queue[SLOTS];unsigned dpc_count;bool dpc_pumping;XrMemory *dpc_memory; };
 
 /* The producer flip is a progress epoch, not an emulated hardware wait.
  * Private runtime ABI: generated guest code does not depend on these fields. */
@@ -61,7 +64,7 @@ static Object *thread_for_host(XrNt *nt,OSThread *host);
 static Object *make_object(Kind kind){
     Object *o=xr_boot_calloc("object",1,sizeof *o);if(o){o->kind=kind;o->refs=1;OSInitMutex(&o->lock);}return o;
 }
-static void drop_locked(Object *o){if(--o->refs==0){if(o->kind==FILE_OBJECT)close(o->u.file.fd);else if(o->kind==DIRECTORY_OBJECT&&o->u.directory.dir)closedir(o->u.directory.dir);free(o);}}
+static void drop_locked(Object *o){if(--o->refs==0){if(o->kind==FILE_OBJECT){if(!o->u.file.disk||!--o->u.file.disk->users)close(o->u.file.fd);}else if(o->kind==DIRECTORY_OBJECT&&o->u.directory.dir)closedir(o->u.directory.dir);free(o);}}
 static void release(XrNt *nt,Object *o){OSLockMutex(&nt->lock);drop_locked(o);OSUnlockMutex(&nt->lock);}
 static XrHandle handle_for(unsigned i,const Slot *s){return (s->generation<<8)|(i+1);}
 static Slot *find_handle(XrNt *nt,XrHandle h){unsigned i=h&255u;if(!i||i>SLOTS)return NULL;Slot *s=&nt->slot[i-1];return s->obj&&!s->key&&handle_for(i-1,s)==h?s:NULL;}
@@ -136,7 +139,7 @@ XrNt *xr_nt_create(const XrMounts *m){
     /* Bus 1, device 0, function 0: NVIDIA NV2A, display/VGA controller. */
     nt->nv2a_pci[0]=0xde;nt->nv2a_pci[1]=0x10;nt->nv2a_pci[2]=0xa0;nt->nv2a_pci[3]=0x02;
     nt->nv2a_pci[0x0b]=0x03;
-    OSInitMutex(&nt->lock);OSInitMutex(&nt->interrupt_lock);nt->io=xr_io_create();if(!nt->io){free(nt);return NULL;}return nt;
+    OSInitMutex(&nt->disk.lock);OSInitMutex(&nt->lock);OSInitMutex(&nt->interrupt_lock);nt->io=xr_io_create();if(!nt->io){free(nt);return NULL;}return nt;
 }
 XrNt *xr_nt_create_app_mounts(const char *root){
     if(!root||!*root||strlen(root)>PATH_CAP-8)return NULL;
@@ -570,7 +573,7 @@ XrNtStatus xr_nt_create_file_shared_ex(XrNt *nt,const char *guest,unsigned acces
     Object *o=make_object(FILE_OBJECT);if(!o)return XR_NT_NO_MEMORY;
     o->read_only_volume=mount.drive==0;
     OSLockMutex(&nt->lock);
-    int fd=-1;bool created=false;struct stat st;
+    int fd=-1;bool created=false,borrowed=false;struct stat st;
     const char *phase=NULL;int host_error=0;
     /* Check capacity before any creation or loss of file contents. */
     bool slot=false;for(unsigned i=0;i<SLOTS;i++)if(!nt->slot[i].obj&&nt->slot[i].generation!=0xffffffu){slot=true;break;}
@@ -600,7 +603,19 @@ XrNtStatus xr_nt_create_file_shared_ex(XrNt *nt,const char *guest,unsigned acces
      * O_EXCL prevents overwriting a file that appeared after stat. */
     int flags=(access&XR_FILE_WRITE)||!exists?O_RDWR:O_RDONLY;
     if(!exists)flags|=O_CREAT|O_EXCL;
-    do{fd=open(path,flags,0666);}while(fd<0&&exists&&errno==EINTR);
+    /* CafeOS may report EBUSY on a second writable open even when NT
+     * sharing allows it. Never bypass compatible_share or guest access. */
+    if(mount.partition0&&nt->disk.users){
+        if((access&XR_FILE_WRITE)&&!nt->disk.writable){r=XR_NT_ACCESS_DENIED;goto failed;}
+        fd=nt->disk.fd;borrowed=true;
+    }else{
+        if(mount.partition0)flags=O_RDWR;
+        do{fd=open(path,flags,0666);}while(fd<0&&exists&&errno==EINTR);
+        if(fd<0&&mount.partition0&&!(access&XR_FILE_WRITE)){
+            flags=O_RDONLY;
+            do{fd=open(path,flags);}while(fd<0&&errno==EINTR);
+        }
+    }
     if(fd<0){phase="open";host_error=errno;r=from_errno(host_error);goto failed;}
     created=!exists;
     do{rc=fstat(fd,&st);}while(rc<0&&errno==EINTR);
@@ -610,6 +625,10 @@ XrNtStatus xr_nt_create_file_shared_ex(XrNt *nt,const char *guest,unsigned acces
     if(truncate&&exists&&ftruncate(fd,0)){r=from_errno(errno);goto failed;}
     o->u.file.fd=fd;o->u.file.access=access;o->granted_access=access;o->share=share;memcpy(o->u.file.path,path,strlen(path)+1);
     r=insert(nt,o,0,out);if(r)goto failed;
+    if(mount.partition0){
+        if(!borrowed){nt->disk.fd=fd;nt->disk.writable=flags==O_RDWR;}
+        nt->disk.users++;o->u.file.disk=&nt->disk;o->u.file.cursor=0;
+    }
     if(information){
         /* Match the requested Xbox compatibility result for supersede and
          * overwrite-if, including when those dispositions create a file. */
@@ -617,10 +636,13 @@ XrNtStatus xr_nt_create_file_shared_ex(XrNt *nt,const char *guest,unsigned acces
                      truncate?XR_FILE_OVERWRITTEN:created?XR_FILE_CREATED:XR_FILE_OPENED;
     }
     OSUnlockMutex(&nt->lock);
-    if(mount.partition0)xr_telemetry_partition0_opened();
+    if(mount.partition0){
+        xr_telemetry_partition0_opened();
+        if(borrowed)xr_telemetry_note("telemetry=partition0_io phase=reuse status=00000000 access=%x share=%x",access,share);
+    }
     return XR_NT_OK;
 failed:
-    if(fd>=0)close(fd);
+    if(fd>=0&&!borrowed)close(fd);
     if(created)unlink(path); /* only the newly created leaf, never old data */
     OSUnlockMutex(&nt->lock);free(o);
     if(mount.partition0&&phase)
@@ -638,12 +660,25 @@ static XrNtStatus transfer(XrNt *nt,XrHandle h,void *buf,size_t n,const int64_t 
     Object *o=acquire(nt,h,false,FILE_OBJECT);if(!o)return XR_NT_INVALID_HANDLE;
     OSLockMutex(&o->lock);XrNtStatus r=XR_NT_OK;
     if(!(o->u.file.access&(writing?XR_FILE_WRITE:XR_FILE_READ)))r=XR_NT_ACCESS_DENIED;
-    else if(off&&lseek(o->u.file.fd,(off_t)*off,SEEK_SET)<0)r=from_errno(errno);
-    else if(n){size_t total=0;while(total<n){
-        ssize_t got=writing?write(o->u.file.fd,(uint8_t *)buf+total,n-total):read(o->u.file.fd,(uint8_t *)buf+total,n-total);
-        if(got<0){if(errno==EINTR)continue;r=from_errno(errno);break;}
-        if(!got){if(writing)r=XR_NT_IO_ERROR;else if(!total)r=XR_NT_EOF;break;}total+=(size_t)got;
-    }if(done)*done=total;}
+    else {
+        RawDisk *disk=o->u.file.disk;
+        if(disk)OSLockMutex(&disk->lock);
+        off_t start=off?(off_t)*off:o->u.file.cursor;
+        if((off||disk)&&lseek(o->u.file.fd,start,SEEK_SET)<0)r=from_errno(errno);
+        else{
+            size_t total=0;
+            while(total<n){
+                ssize_t got=writing?write(o->u.file.fd,(uint8_t *)buf+total,n-total):
+                                    read(o->u.file.fd,(uint8_t *)buf+total,n-total);
+                if(got<0){if(errno==EINTR)continue;r=from_errno(errno);break;}
+                if(!got){if(writing)r=XR_NT_IO_ERROR;else if(!total)r=XR_NT_EOF;break;}
+                total+=(size_t)got;
+            }
+            if(done)*done=total;
+            if(disk)o->u.file.cursor=start+(off_t)total;
+        }
+        if(disk)OSUnlockMutex(&disk->lock);
+    }
     OSUnlockMutex(&o->lock);release(nt,o);return r;
 }
 XrNtStatus xr_nt_read_file(XrNt *nt,XrHandle h,void *p,size_t n,const int64_t *off,size_t *done){return transfer(nt,h,p,n,off,done,false);}
@@ -653,7 +688,7 @@ XrNtStatus xr_nt_flush_file(XrNt *nt,XrHandle h){Object *o=acquire(nt,h,false,FI
 XrNtStatus xr_nt_file_info(XrNt *nt,XrHandle h,XrFileInfo *out){
     if(!out)return XR_NT_INVALID_PARAMETER;
     Object *o=acquire(nt,h,false,FILE_OBJECT);if(!o)return XR_NT_INVALID_HANDLE;
-    struct stat st;OSLockMutex(&o->lock);off_t pos=lseek(o->u.file.fd,0,SEEK_CUR);
+    struct stat st;OSLockMutex(&o->lock);off_t pos=o->u.file.disk?o->u.file.cursor:lseek(o->u.file.fd,0,SEEK_CUR);
     XrNtStatus r=XR_NT_OK;
     if(pos<0||fstat(o->u.file.fd,&st))r=from_errno(errno);
     else if(st.st_size<0)r=XR_NT_IO_ERROR;
@@ -664,7 +699,11 @@ XrNtStatus xr_nt_file_info(XrNt *nt,XrHandle h,XrFileInfo *out){
 XrNtStatus xr_nt_file_set_position(XrNt *nt,XrHandle h,uint64_t pos){
     if(pos>LONG_MAX)return XR_NT_INVALID_PARAMETER;
     Object *o=acquire(nt,h,false,FILE_OBJECT);if(!o)return XR_NT_INVALID_HANDLE;
-    OSLockMutex(&o->lock);XrNtStatus r=lseek(o->u.file.fd,(off_t)pos,SEEK_SET)<0?from_errno(errno):XR_NT_OK;
+    OSLockMutex(&o->lock);
+    RawDisk *disk=o->u.file.disk;
+    if(disk)OSLockMutex(&disk->lock);
+    XrNtStatus r=lseek(o->u.file.fd,(off_t)pos,SEEK_SET)<0?from_errno(errno):XR_NT_OK;
+    if(disk){if(!r)o->u.file.cursor=(off_t)pos;OSUnlockMutex(&disk->lock);}
     OSUnlockMutex(&o->lock);release(nt,o);return r;
 }
 XrNtStatus xr_nt_file_set_size(XrNt *nt,XrHandle h,uint64_t size){

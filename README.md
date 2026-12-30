@@ -554,9 +554,14 @@ directory, SD write access and free space first.
   `phase=geometry`, the GPU processed the state submission but did not
   retire the draw. Keep the complete SD log for diagnosis.
 * During startup, pair each `gx2_prepare` with `gx2_present_result`
-  for submissions 1–8, 16, 32, 64 and 128. The latter records the
+  for submissions 1–8, 16, 32, 63–68 and every eighth submission from
+  72 through 224. The latter records the
   surface, draw count, errors and GX2 fault code after presentation.
   The first geometry submission is logged even if it comes later.
+  At submissions 63–68, `gx2_released` follows frame cleanup. During
+  loading, `gx2_loading_draw` identifies the first submission of each
+  guest texture format below 32 and its GX2 format. This marker precedes
+  the draw and does not prove GPU completion.
 * `gx2_probe_result` samples the TV target on geometry frames 8, 32,
   64 and 128, stopping when samples differ. A black first frame can
   occur during a fade. `readable=0` means the copy could not be verified.
@@ -578,8 +583,11 @@ directory, SD write access and free space first.
   `kernel_return ordinal=255 dispatched=1 eax=00000000` confirm completion.
   These records can appear on either side of the initial display swap.
 
-The raw `\Device\Harddisk0\partition0` device reopens its existing backing
-file under the NT lock. Only a confirmed missing file allows exclusive
+The raw `\Device\Harddisk0\partition0` device shares one SD file descriptor
+across compatible concurrent opens to avoid CafeOS EBUSY. Each independent
+open keeps its own position and access rights. Seek and transfer are
+serialized, and the last close releases the descriptor. Successful reuse
+logs `partition0_io phase=reuse`. Only a confirmed missing file allows exclusive
 creation. If the SD device reports an I/O error, keep the existing image
 and look for `telemetry=partition0_io` with the operation, host `errno` and
 guest status. A successful later asset open means execution continued.
