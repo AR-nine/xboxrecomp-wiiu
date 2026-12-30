@@ -216,6 +216,44 @@ int main(void){WHBProcInit();unsigned checks=0,fail=0;
             CHECK(xr_guest_load(&m,0x986e,2,&v)&&v==0x0101&&xr_apu_irq_pending(&m));
             CHECK(xr_guest_store(&m,XR_APU_BASE+0x1000,4,0x61)&&!xr_apu_irq_pending(&m));
             CHECK(xr_apu_stream_step(apu)==0);pcm_frames=0;pcm_first=0;
+            /* No silent padding at a scatter/gather or SSL bank boundary.
+             * B contains 1+2 frames and A the remaining 29. Rejecting a
+             * mixed slice must preserve both notifiers and the cursor. */
+            CHECK(xr_guest_store(&m,0x986e,2,0x8000)&&xr_guest_store(&m,0x987e,2,0x8000));
+            uint32_t split[]={0xe000,0x850001,0xe004,0x850002,0xe00c,0x85001d};
+            CHECK(words(&m,0x9000,split,6)&&xr_guest_store(&m,0xe004,4,0x30002000));
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x2035c,4,2)&&xr_guest_store(&m,XR_APU_BASE+0x20320,4,0x201));
+            xr_apu_stream_set_sink(apu,pcm_reject);CHECK(xr_apu_stream_step(apu)==0);
+            CHECK(xr_guest_load(&m,0x986e,2,&v)&&v==0x8000&&xr_guest_load(&m,0x987e,2,&v)&&v==0x8000);
+            xr_apu_stream_set_sink(apu,pcm_submit);CHECK(xr_apu_stream_step(apu)==32);
+            CHECK(pcm_pair[0]==0x1000&&pcm_pair[2]==0x2000&&pcm_pair[3]==0x3000);
+            CHECK(xr_guest_load(&m,0x986e,2,&v)&&v==0x101&&xr_guest_load(&m,0x987e,2,&v)&&v==0x101);
+            CHECK(xr_apu_clock(apu,&c0)&&c0.ssl_packets==3);
+            /* A late refill must not replay either released descriptor. The
+             * paced last bank still completes, even with no further input. */
+            CHECK(xr_guest_store(&m,0x987e,2,0x8000)&&xr_guest_store(&m,0x9004,4,0x850200));
+            bool loaded=true;
+            for(unsigned i=0;i<512;i++)if(!xr_guest_store(&m,0xe000+4*i,4,0x70006000))loaded=false;
+            CHECK(loaded);
+            xr_sleep_ns(12000000);
+            CHECK(xr_apu_stream_step(apu)==0&&xr_guest_load(&m,0x987e,2,&v)&&v==0x8000);
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x2035c,4,1));
+            unsigned accepted=0,prior=0;bool continuous=true;
+            while(accepted<40&&xr_apu_stream_step(apu)==32){
+                accepted++;
+                if(pcm_pair[0]!=0x6000||pcm_pair[1]!=0x7000||!xr_guest_load(&m,0x70d8,4,&v))continuous=false;
+                unsigned pos=(unsigned)v&0xffffff;
+                if(pos&&pos<prior)continuous=false;
+                prior=pos;
+            }
+            CHECK(continuous&&accepted>16&&accepted<40);
+            CHECK(xr_apu_clock(apu,&c1)&&c1.ssl_packets==4&&c1.ssl_starvations==c0.ssl_starvations+1&&c1.ssl_paced_periods>0);
+            CHECK(xr_guest_load(&m,0x987e,2,&v)&&v==0x101);
+            CHECK(xr_guest_store(&m,0x9004,4,0x850020)&&xr_guest_store(&m,XR_APU_BASE+0x20320,4,1));
+            CHECK(xr_apu_stream_step(apu)==32&&xr_apu_stream_step(apu)==0);
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x1000,4,0x61)&&!xr_apu_irq_pending(&m));
+            CHECK(xr_guest_store(&m,0x987e,2,0x8000));
+            pcm_frames=0;pcm_first=0;
             /* Shadow state at both ends of VP configuration, and documented masks. */
             CHECK(xr_guest_store(&m,XR_APU_BASE+0x20100,4,0x10203040)&&xr_guest_load(&m,XR_APU_BASE+0x20100,4,&v)&&v==0x10203040);
             CHECK(xr_guest_store(&m,XR_APU_BASE+0x20ffc,4,0x89abcdef)&&xr_guest_load(&m,XR_APU_BASE+0x20ffc,4,&v)&&v==0x89abcdef);

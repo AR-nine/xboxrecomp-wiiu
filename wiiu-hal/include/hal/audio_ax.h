@@ -3,6 +3,8 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
+/* Capacity, not a pre-roll requirement. */
+enum { HAL_AX_BUFFER_FRAMES=1024, HAL_AX_BUFFER_COUNT=8 };
 /* Producer and lifecycle calls are serialized by the owner. The AX app
  * callback consumes stereo frames at source rate independently of GX2.
  * Keep calling pump as a fallback if AX has no free callback slot. */

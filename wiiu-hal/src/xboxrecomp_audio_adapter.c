@@ -18,8 +18,8 @@ int xa2_is_active(void){if(!prepared)return 0;OSLockMutex(&lock);int r=active;OS
 int xa2_submit_samples(const int16_t *s,int n){if(!prepared||n<=0||!s)return 0;OSLockMutex(&lock);int r=active&&hal_audio_ax_submit_samples(s,(size_t)n);OSUnlockMutex(&lock);return r;}
 void xa2_set_gain(float g){if(!prepared||!isfinite(g))return;OSLockMutex(&lock);gain=g<0?0:g>1?1:g;if(active)hal_audio_ax_set_gain(gain);OSUnlockMutex(&lock);}
 void hal_xr_audio_pump(void){if(!prepared)return;OSLockMutex(&lock);if(active)hal_audio_ax_pump();OSUnlockMutex(&lock);}
-int xa2_get_buffer_size(void){return 1024;}
-int xa2_get_buffer_count(void){return 4;}
+int xa2_get_buffer_size(void){return HAL_AX_BUFFER_FRAMES;}
+int xa2_get_buffer_count(void){return HAL_AX_BUFFER_COUNT;}
 int xa2_queued_samples(void){if(!prepared)return 0;OSLockMutex(&lock);int r=active?(int)hal_audio_ax_queued_samples():0;OSUnlockMutex(&lock);return r;}
 void xa2_expect_drain(void){if(!prepared)return;OSLockMutex(&lock);if(active)hal_audio_ax_expect_drain();OSUnlockMutex(&lock);}
 unsigned xa2_underruns(void){if(!prepared)return 0;OSLockMutex(&lock);unsigned r=active?hal_audio_ax_underruns():0;OSUnlockMutex(&lock);return r;}

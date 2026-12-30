@@ -4,7 +4,8 @@
 typedef struct XrApuMmio XrApuMmio;
 XrApuMmio *xr_apu_mmio_create(XrMemory *m);
 /* Scheduled audio periods, not completed DSP instructions. */
-typedef struct {uint64_t vp_frames,gp_periods,ep_periods,gp_commands;uint32_t gp_reset,ep_reset;} XrApuClock;
+typedef struct {uint64_t vp_frames,gp_periods,ep_periods,gp_commands;uint32_t gp_reset,ep_reset;
+    uint32_t ssl_packets,ssl_starvations,ssl_paced_periods;} XrApuClock;
 typedef int (*XrApuStreamSubmit)(const int16_t *,int);
 void xr_apu_stream_set_sink(XrApuMmio *,XrApuStreamSubmit);
 /* Deterministic one-period PCM stream service; returns accepted output frames. */

@@ -7,7 +7,7 @@
 #include <string.h>
 #include <math.h>
 
-enum { DEVICE_FRAMES=4096, QUEUE_FRAMES=16384 };
+enum { DEVICE_FRAMES=HAL_AX_BUFFER_FRAMES*HAL_AX_BUFFER_COUNT, QUEUE_FRAMES=4*DEVICE_FRAMES };
 typedef struct {
     AXVoice *v[2];
     int16_t *pcm[2];

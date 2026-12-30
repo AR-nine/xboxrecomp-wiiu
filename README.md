@@ -14,6 +14,18 @@ bump matrix from register order 00, 01, 11, 10.
 Contracts cover independent S and T offsets and palette and lower-level changes
 in rectangular Morton mip chains alongside BC1, BC2 and BC3 uploads.
 
+### Color continuity across flips
+
+The GX2 owner retains up to four full-size pitched color targets, keyed
+by guest address, dimensions, pitch and format. A partial draw or depth
+clear can load the last GPU color if the complete queued guest snapshot
+still matches. A full color clear takes precedence. Guest writes and
+overlapping attachments invalidate the old view. The presentation log
+distinguishes allocation reuse (`rt_reused`), preserved color on partial
+updates (`rt_preserved`), CPU reseeding (`rt_reseeds`) and sampling a
+previous target (`rt_feedback`). The adapter contract cycles A/B/A/B
+against a separate scene target and changes a single byte of the snapshot.
+
 ## PCM output on Wii U
 
 The default entry point services the APU and AC97 on a CafeOS worker every
@@ -23,16 +35,23 @@ It combines these samples with SSL audio in 32-frame periods, then clamps
 the sum to signed 16-bit stereo. The worker never runs inside the AX callback.
 
 The sndcore2 app frame callback feeds two looping AX voices for TV and DRC
-from a 16,384-frame queue. Each device ring holds 4,096 samples per channel.
+from a 32,768-frame queue. Each device ring holds 8,192 samples per channel.
 A manual pump remains available if callback registration fails.
 `telemetry=ax_output` reports callbacks, retired source frames, frames
 with nonzero PCM before device gain, queue depth and underruns. These
 measure AX consumption. Host output routing and speaker volume are separate.
 The current stereo mix omits GP effects, HRTF and static ADPCM decoding.
 
-Cemu 2.6 passed 8,927 checks across 11 suites. The audio contracts cover
-non-contiguous guest PCM pages and 5,000 nonzero stereo frames across
-an AX ring wrap with no manual pump or video presentation.
+The streaming mixer crosses segment and SSL bank boundaries within one
+32-frame period. It commits cursors and notifiers only after the sink
+accepts the mix. After a late refill the last queued bank can recover
+up to 250 ms of margin using short stereo overlap-add windows from the
+still-owned segment. Long gaps in guest delivery can still be audible.
+`apu_clock` reports completed banks (`ssl_packets`), late resumes
+(`ssl_starvations`) and extended periods (`ssl_paced_periods`) separately
+from AX underruns. The audio contracts exercise a rejected submission,
+a late refill, a 16,512-frame burst across two device wraps and a short
+sound after the queue drains.
 
 ## Architecture
 

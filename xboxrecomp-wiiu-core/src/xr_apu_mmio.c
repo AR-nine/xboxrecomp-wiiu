@@ -6,14 +6,18 @@
 #include <stdlib.h>
 #include <math.h>
 #include <string.h>
-typedef struct {unsigned bank,seg;uint64_t cursor;bool live;} PcmStream;
+typedef struct {
+    unsigned bank,seg,high,budget,cooldown;
+    uint64_t cursor,drained;
+    bool live;
+} PcmStream;
 enum { MIX_PERIODS=64 };
 typedef struct {uint64_t period;int32_t pcm[64];} PeriodMix;
 struct XrApuMmio {
     PeriodMix mix[MIX_PERIODS];
     uint16_t pending[MCPX_HW_MAX_VOICES];
     unsigned pending_count;
-    XrMemory *m;OSMutex lock;uint64_t clock_start,clock_last;XrApuClock clock;uint32_t gp_stage[4096],gp_bad_cmd,gp_bad_sge;uint32_t reg[0x80000/4];unsigned trace;uint32_t vp_seen[0x1000/4/32];bool idle_dirty,idle_pending[MCPX_HW_MAX_VOICES],releasing[MCPX_HW_MAX_VOICES];uint64_t release_frame[MCPX_HW_MAX_VOICES],sample_frame[MCPX_HW_MAX_VOICES];uint32_t sample_fraction[MCPX_HW_MAX_VOICES];struct {uint32_t address,count;} polls[128];uint32_t hrtf[HRTF_ENTRY_COUNT][16],ssl[MCPX_HW_MAX_VOICES][2];bool voice_lock[MCPX_HW_MAX_VOICES];PcmStream streams[MCPX_HW_MAX_VOICES];XrApuStreamSubmit submit;uint64_t stream_period;unsigned stream_done,stream_trace;};
+    XrMemory *m;OSMutex lock;uint64_t clock_start,clock_last;XrApuClock clock;uint32_t gp_stage[4096],gp_bad_cmd,gp_bad_sge;uint32_t reg[0x80000/4];unsigned trace;uint32_t vp_seen[0x1000/4/32];bool idle_dirty,idle_pending[MCPX_HW_MAX_VOICES],releasing[MCPX_HW_MAX_VOICES];uint64_t release_frame[MCPX_HW_MAX_VOICES],sample_frame[MCPX_HW_MAX_VOICES];uint32_t sample_fraction[MCPX_HW_MAX_VOICES];struct {uint32_t address,count;} polls[128];uint32_t hrtf[HRTF_ENTRY_COUNT][16],ssl[MCPX_HW_MAX_VOICES][2];bool voice_lock[MCPX_HW_MAX_VOICES];PcmStream streams[MCPX_HW_MAX_VOICES];XrApuStreamSubmit submit;uint64_t stream_period;unsigned stream_trace;};
 /* Calculate scheduled periods from a fixed time origin; no drift,
  * no dependency on the UI thread's presentation frequency. */
 static void clock_locked(XrApuMmio *a){
@@ -345,52 +349,149 @@ static void voice_service_locked(XrApuMmio *a){
     a->idle_dirty=locked_pending;
 }
 static int16_t clip_pcm(int x){return x>32767?32767:x<-32768?-32768:(int16_t)x;}
+static bool stream_format(uint32_t fmt){
+    unsigned ch=(fmt&NV_PAVS_VOICE_CFG_FMT_STEREO)?2:1;
+    return (fmt&NV_PAVS_VOICE_CFG_FMT_DATA_TYPE)&&(fmt&NV_PAVS_VOICE_CFG_FMT_PERSIST)&&
+        !(fmt&(NV_PAVS_VOICE_CFG_FMT_LOOP|NV_PAVS_VOICE_CFG_FMT_MULTIPASS))&&
+        (fmt>>28)==5&&1+((fmt>>16)&31)==ch;
+}
+typedef struct {
+    unsigned h;
+    uint32_t va,notify[2];
+    PcmStream next;
+    bool resumed,extended;
+} StreamAdvance;
+
+static inline int ssl_sample(const uint8_t *p,unsigned k){
+    return (int16_t)(p[2*k]|(unsigned)p[2*k+1]<<8);
+}
+static inline int ssl_interp(const uint8_t *pcm,unsigned frames,unsigned ch,unsigned channel,uint64_t cur){
+    unsigned i=(unsigned)(cur>>16),k=i*ch+channel;
+    int x=ssl_sample(pcm,k);
+    if(!(cur&65535)||i+1>=frames)return x;
+    int delta=ssl_sample(pcm,k+ch)-x;
+    return x+(int)((int64_t)delta*(int)(cur&65535)/65536);
+}
+
+/* A late refill is observable only when fresh data arrives. Recover some
+ * headroom on the last queued bank without detuning the voice. Splice two
+ * similar windows of the *same, still owned* segment across a VP period.
+ * Both channels use one delay, with at least 256 new frames between
+ * splices. Never read a completed descriptor or loop an empty queue. */
+static unsigned ssl_overlap(const uint8_t *pcm,unsigned ch,uint64_t cur,uint32_t step,unsigned budget){
+    unsigned last=budget>256?256:budget;
+    if(cur<(uint64_t)last*step||last<96)return 0;
+    unsigned best=0,cost=UINT32_MAX;
+    for(unsigned lag=last;lag>=last-64;lag--){
+        unsigned error=0;
+        for(unsigned j=0;j<32;j+=4){
+            unsigned k=(unsigned)((cur+step*j)>>16)*ch;
+            unsigned l=(unsigned)((cur+step*j-step*lag)>>16)*ch;
+            for(unsigned c=0;c<ch;c++)error+=(unsigned)abs(ssl_sample(pcm,k+c)-ssl_sample(pcm,l+c));
+        }
+        if(error<cost){cost=error;best=lag;if(!cost)break;}
+    }
+    return best;
+}
 static unsigned stream_locked(XrApuMmio *a,const PeriodMix *slot){
     if(!a->submit)return 0;
-    typedef struct {unsigned h;uint32_t va,notify;uint64_t cursor;bool end,packet;} Advance;
-    Advance changes[MCPX_HW_MAX_VOICES];unsigned count=0;int32_t mix[64]={0};
+    StreamAdvance changes[MCPX_HW_MAX_VOICES];unsigned count=0;int32_t mix[64]={0};
     if(slot)memcpy(mix,slot->pcm,sizeof mix);
     for(unsigned id=0;id<a->pending_count;id++){
-        unsigned h=a->pending[id];
-        PcmStream *s=&a->streams[h];uint32_t va;
-        if(!s->live||a->voice_lock[h]||!voice_addr(a,h,&va))continue;
+        unsigned h=a->pending[id];uint32_t va;
+        if(!a->streams[h].live||a->voice_lock[h]||!voice_addr(a,h,&va))continue;
         uint32_t state=vg(a,va,NV_PAVS_VOICE_PAR_STATE),fmt=vg(a,va,NV_PAVS_VOICE_CFG_FMT);
-        if(!(state&NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE)||(state&NV_PAVS_VOICE_PAR_STATE_PAUSED))continue;
+        if(!(state&NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE)||(state&NV_PAVS_VOICE_PAR_STATE_PAUSED)||!stream_format(fmt))continue;
         unsigned ch=(fmt&NV_PAVS_VOICE_CFG_FMT_STEREO)?2:1;
-        if(!(fmt&NV_PAVS_VOICE_CFG_FMT_DATA_TYPE)||!(fmt&NV_PAVS_VOICE_CFG_FMT_PERSIST)||
-           (fmt&(NV_PAVS_VOICE_CFG_FMT_LOOP|NV_PAVS_VOICE_CFG_FMT_MULTIPASS))||((fmt>>28)&15)!=5||1+((fmt>>16)&31)!=ch)continue;
-        uint32_t cfg=a->ssl[h][s->bank],n=cfg&255;if(!n||s->seg>=n)continue;
-        uint64_t ent=(uint64_t)a->reg[NV_PAPU_VPSSLADDR/4]+8ull*((cfg>>8)+s->seg);
-        uint64_t pa,len;
-        if(!a->reg[NV_PAPU_VPSSLADDR/4]||ent>XR_RAM_BYTES-8||!xr_guest_load(a->m,(uint32_t)ent,4,&pa)||!xr_guest_load(a->m,(uint32_t)ent+4,4,&len))continue;
-        unsigned frames=(unsigned)len&65535;
-        if(!frames||((len>>16)&3)!=1||1+((len>>18)&31)!=ch||((len>>23)&1)!=(ch==2)||pa>=XR_RAM_BYTES||2ull*ch*frames>XR_RAM_BYTES-pa)continue;
-        const uint8_t *pcm=xr_ram_span(a->m,(uint32_t)pa,2u*ch*frames);if(!pcm)continue;
         int16_t pitch=(int16_t)(vg(a,va,NV_PAVS_VOICE_TAR_PITCH_LINK)>>16);
-        float rate=exp2f(pitch/4096.f);if(rate<0.125f||rate>8.f)continue;
-        uint64_t cur=s->cursor,step=(uint32_t)(rate*65536.f),end=(uint64_t)frames<<16;
-        uint32_t notify=0;bool packet=s->seg+1==n;
-        if(packet){uint64_t addr=(uint64_t)a->reg[NV_PAPU_FENADDR/4]+16ull*(MCPX_HW_NOTIFIER_BASE_OFFSET+h*MCPX_HW_NOTIFIER_COUNT+s->bank)+14;
-            if(!a->reg[NV_PAPU_FENADDR/4]||addr>XR_RAM_BYTES-2||!xr_ram_span(a->m,(uint32_t)addr,2))continue;
-            notify=(uint32_t)addr;
+        if(pitch< -12288||pitch>12288)continue;
+        uint32_t step=pitch?(uint32_t)(exp2f(pitch/4096.f)*65536.f):65536;
+        StreamAdvance p={.h=h,.va=va,.next=a->streams[h]};
+        PcmStream *s=&p.next;
+        unsigned j=0;
+        /* A period can cross multiple SG entries and finish both banks.
+         * Keep the fractional phase and defer all ownership changes until
+         * the sink accepts the entire mix, including short final packets. */
+        while(j<32&&!p.notify[s->bank]){
+            unsigned bank=s->bank;
+            uint32_t cfg=a->ssl[h][bank],n=cfg&255;
+            if(!n||s->seg>=n)break;
+            uint64_t ent=(uint64_t)a->reg[NV_PAPU_VPSSLADDR/4]+8ull*((cfg>>8)+s->seg);
+            uint64_t pa,len;
+            if(!a->reg[NV_PAPU_VPSSLADDR/4]||ent>XR_RAM_BYTES-8||!xr_guest_load(a->m,(uint32_t)ent,4,&pa)||!xr_guest_load(a->m,(uint32_t)ent+4,4,&len))break;
+            unsigned frames=(unsigned)len&65535;
+            if(!frames||((len>>16)&3)!=1||1+((len>>18)&31)!=ch||((len>>23)&1)!=(ch==2)||pa>=XR_RAM_BYTES||2ull*ch*frames>XR_RAM_BYTES-pa)break;
+            const uint8_t *pcm=xr_ram_span(a->m,(uint32_t)pa,2u*ch*frames);if(!pcm)break;
+            uint64_t end=(uint64_t)frames<<16;
+            uint32_t notify=0;
+            if(s->seg+1==n){
+                uint64_t addr=(uint64_t)a->reg[NV_PAPU_FENADDR/4]+16ull*(MCPX_HW_NOTIFIER_BASE_OFFSET+h*MCPX_HW_NOTIFIER_COUNT+bank)+14;
+                if(!a->reg[NV_PAPU_FENADDR/4]||addr>XR_RAM_BYTES-2||!xr_ram_span(a->m,(uint32_t)addr,2))break;
+                notify=(uint32_t)addr;
+            }
+            if(s->drained){
+                uint64_t gap=a->clock.vp_frames+1-s->drained;
+                /* Ignore normal scheduler jitter and long deliberate stops.
+                 * Never owe more than 250 ms of catch-up for a refill. */
+                if(gap>=6&&gap<=1500){
+                    s->budget=gap>375?12000:(unsigned)gap*32;
+                    p.resumed=true;
+                }
+                s->drained=0;
+            }
+            unsigned lag=0;
+            bool last=p.notify[1-bank]||!(a->ssl[h][1-bank]&255);
+            if(!j&&last&&s->budget>=96&&!s->cooldown&&s->cursor+32u*step<=end){
+                lag=ssl_overlap(pcm,ch,s->cursor,step,s->budget);
+                if(lag){
+                    s->budget-=lag;s->cooldown=lag+256;p.extended=true;
+                    s->cursor-=lag*step;
+                }
+            }
+            for(;j<32&&s->cursor<end;j++,s->cursor+=step){
+                int sample[2]={0};
+                for(unsigned c=0;c<ch;c++){
+                    int x=ssl_interp(pcm,frames,ch,c,s->cursor);
+                    if(lag){
+                        int y=ssl_interp(pcm,frames,ch,c,s->cursor+lag*step);
+                        x=(y*(31-(int)j)+x*(int)j)/31;
+                    }
+                    sample[c]=x;
+                }
+                mix[2*j]+=sample[0];mix[2*j+1]+=sample[ch-1];
+                if(s->cooldown)s->cooldown--;
+            }
+            if(s->cursor<end){
+                unsigned pos=(unsigned)(s->cursor>>16);
+                if(pos>s->high)s->high=pos;
+                break;
+            }
+            s->cursor-=end;s->seg++;s->high=0;
+            if(notify){
+                p.notify[bank]=notify;s->bank^=1;s->seg=0;
+                if(last){s->drained=a->clock.vp_frames+1;s->budget=0;}
+            }
         }
-        if(cur>=end)continue;
-        for(unsigned j=0;j<32&&cur<end;j++,cur+=step){unsigned k=(unsigned)(cur>>16)*2*ch;
-            int16_t l=(int16_t)(pcm[k]|pcm[k+1]<<8),r=ch==2?(int16_t)(pcm[k+2]|pcm[k+3]<<8):l;mix[2*j]+=l;mix[2*j+1]+=r;}
-        changes[count++]=(Advance){h,va,notify,cur,cur>=end,packet};
+        if(j||p.notify[0]||p.notify[1])changes[count++]=p;
     }
     if(!count&&!slot)return 0;
     int16_t pcm[64];for(unsigned i=0;i<64;i++)pcm[i]=clip_pcm(mix[i]);
     if(!a->submit(pcm,32))return UINT32_MAX;
     for(unsigned i=0;i<count;i++){
-        Advance *p=&changes[i];PcmStream *s=&a->streams[p->h];s->cursor=p->cursor;
-        if(p->end){s->cursor=0;s->seg++;
-            if(p->packet){unsigned bank=s->bank;a->ssl[p->h][bank]=0;s->bank^=1;s->seg=0;
-                xr_guest_store(a->m,p->notify,2,0x0101);a->reg[NV_PAPU_ISTS/4]|=NV_PAPU_ISTS_FEVINTSTS|NV_PAPU_ISTS_FENINTSTS;apu_irq_update(a);
-                if(a->stream_done++<20)xr_telemetry_note("telemetry=apu_ssl_done voice=%04x bank=%u notify=%08x",p->h,bank,p->notify);
-            }
+        StreamAdvance *p=&changes[i];PcmStream *s=&a->streams[p->h];
+        unsigned first=s->bank;
+        *s=p->next;
+        if(p->resumed)a->clock.ssl_starvations++;
+        if(p->extended)a->clock.ssl_paced_periods++;
+        vs(a,p->va,NV_PAVS_VOICE_PAR_OFFSET,0xffffffu,s->high);
+        for(unsigned b=0;b<2;b++){
+            unsigned bank=first^b;
+            if(!p->notify[bank])continue;
+            a->ssl[p->h][bank]=0;
+            xr_guest_store(a->m,p->notify[bank],2,0x0101);
+            a->reg[NV_PAPU_ISTS/4]|=NV_PAPU_ISTS_FEVINTSTS|NV_PAPU_ISTS_FENINTSTS;apu_irq_update(a);
+            if(a->clock.ssl_packets++<20)xr_telemetry_note("telemetry=apu_ssl_done voice=%04x bank=%u notify=%08x",p->h,bank,p->notify[bank]);
         }
-        vs(a,p->va,NV_PAVS_VOICE_PAR_OFFSET,0xffffffu,(uint32_t)(s->cursor>>16));
     }
     return 32;
 }
@@ -398,7 +499,7 @@ void xr_apu_stream_set_sink(XrApuMmio *a,XrApuStreamSubmit cb){if(a){OSLockMutex
 unsigned xr_apu_stream_step(XrApuMmio *a){
     if(!a)return 0;
     OSLockMutex(&a->lock);
-    pending_streams(a);
+    clock_locked(a);pending_streams(a);
     unsigned n=stream_locked(a,NULL);
     OSUnlockMutex(&a->lock);
     return n==UINT32_MAX?0:n;
@@ -429,10 +530,14 @@ static bool voice_on(XrApuMmio *a,uint32_t arg){
         uint32_t t=ef==2?0:((vg(a,va,ef==1?NV_PAVS_VOICE_CFG_ENV1:NV_PAVS_VOICE_CFG_ENVF)>>12)&0xfff)*16;
         vs(a,va,NV_PAVS_VOICE_CUR_ECNT,0xffff0000u,t<<16);
     }
+    /* Some drivers restart the persistent voice after a late refill.
+     * Carry only the previous drain time, never a guest address or PCM. */
+    uint64_t drained=a->streams[h].drained;
     a->streams[h]=(PcmStream){.live=true};a->idle_pending[h]=false;a->releasing[h]=false;
     clock_locked(a);a->sample_frame[h]=a->clock.vp_frames;a->sample_fraction[h]=0;
     uint32_t fmt=vg(a,va,NV_PAVS_VOICE_CFG_FMT);
-    xr_telemetry_note("telemetry=apu_voice_on handle=%04x list=%u format=%08x renderer=%s ebo=%u",h,list,fmt,timed_format(fmt)?((fmt>>30)==2?"buffer_timing":"buffer_pcm"):"unmodeled",vg(a,va,NV_PAVS_VOICE_PAR_NEXT)&0xffffffu);
+    if(stream_format(fmt))a->streams[h].drained=drained;
+    xr_telemetry_note("telemetry=apu_voice_on handle=%04x list=%u format=%08x renderer=%s ebo=%u",h,list,fmt,timed_format(fmt)?((fmt>>30)==2?"buffer_timing":"buffer_pcm"):stream_format(fmt)?"stream_pcm":"unmodeled",vg(a,va,NV_PAVS_VOICE_PAR_NEXT)&0xffffffu);
     return true;
 }
 /* Port upstream VP configuration and command state, not playback. */
@@ -481,6 +586,7 @@ static bool vp_write(XrApuMmio *a,uint32_t m,uint32_t v){
         clock_locked(a);buffer_voice_clock_locked(a,v&NV1BA0_PIO_VOICE_PAUSE_HANDLE);
         uint32_t va;
         if(!voice_addr(a,v&NV1BA0_PIO_VOICE_PAUSE_HANDLE,&va))return false;
+        a->streams[v&NV1BA0_PIO_VOICE_PAUSE_HANDLE].drained=0;
         vs(a,va,NV_PAVS_VOICE_PAR_STATE,NV_PAVS_VOICE_PAR_STATE_PAUSED,
            (v&NV1BA0_PIO_VOICE_PAUSE_ACTION)?NV_PAVS_VOICE_PAR_STATE_PAUSED:0);
         return true;

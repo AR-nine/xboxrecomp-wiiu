@@ -362,6 +362,43 @@ int main(void){
             CHECK(s.seed_hits==initial.seed_hits+13);
             CHECK(s.seed_misses==initial.seed_misses+14);
         }
+        /* A full-size scene and two distinct scanout addresses. A depth-only
+         * clear must not erase color. Submit multiple flips before draining
+         * them, then change a single byte in the producer's last snapshot. */
+        {
+            HalXrNvStats before=hal_xr_nv2a_stats();
+            const unsigned scene=0x280000,scan[2]={0x10000,0x140000};
+            g.format=0x128;g.pitch=2560;g.clip_w=640;g.clip_h=480;
+            v.rc_set=0;
+            for(unsigned i=0;i<4;i++){
+                g.color_offset=scene;g.tex.valid=0;
+                if(!i){g.clear_color=0xff3479b2;hooks->on_clear(0xf0);}
+                if(i==3)guest[scene+2560*470+87]^=0x20;
+                hooks->on_zclear(1);hooks->on_draw(&d);
+                g.color_offset=scan[i%2];
+                if(i<2){g.clear_color=i?0xff003077:0xffaa3300;hooks->on_clear(0xf0);}
+                g.tex=(Texture){.offset=scene,.width=640,.height=480,.pitch=2560,
+                    .color=0x12,.addr_u=3,.addr_v=3,.valid=1};
+                hooks->on_draw(&d);hooks->on_flip(g.color_offset,2560);
+            }
+            for(unsigned i=0;i<4;i++)CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+            s=hal_xr_nv2a_stats();
+            CHECK(s.rt_reused==before.rt_reused+5);
+            CHECK(s.rt_preserved==before.rt_preserved+4&&s.rt_reseeds==before.rt_reseeds+1);
+            CHECK(s.offscreen_samples==before.offscreen_samples+4);
+            CHECK(!s.render_errors&&!s.dropped&&!s.rejected);
+            /* Read the other scanout without writing it first. Then
+             * invalidate its guest marker and require a normal upload. */
+            g.color_offset=scan[0];g.tex.offset=scan[1];
+            for(unsigned i=0;i<2;i++){
+                if(i)guest[scan[1]+173]^=1;
+                hooks->on_draw(&d);hooks->on_flip(scan[0],2560);
+                CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+                CHECK(hal_xr_nv2a_stats().rt_feedback==s.rt_feedback+1);
+            }
+            CHECK(hal_xr_nv2a_stats().texture_uploads==s.texture_uploads+1);
+            g.color_offset=16;
+        }
         /* Captured combiner program, synthetic textures & four independent UVs.
          * The adapter receives ordered quad triangulation as six indices. */
         {
@@ -446,18 +483,25 @@ int main(void){
     }
     hal_xr_audio_prepare();CHECK(xa2_channels()==2);CHECK(xa2_init());
     if(xa2_is_active()){
-        /* More than one device ring. No GX2 frame or manual pump is issued. */
-        static int16_t pcm[5000*2];
-        for(unsigned i=0;i<5000;i++){pcm[i*2]=i%2?8:-8;pcm[i*2+1]=-pcm[i*2];}
-        CHECK(xa2_submit_samples(pcm,5000));
+        /* Exercise both ring wrap and a burst larger than the old software
+         * queue without driving the video loop or the manual AX pump. */
+        enum { burst=2*HAL_AX_BUFFER_COUNT*HAL_AX_BUFFER_FRAMES+128 };
+        CHECK(xa2_get_buffer_size()*xa2_get_buffer_count()==8192);
+        static int16_t pcm[burst*2];
+        for(unsigned i=0;i<burst;i++){pcm[i*2]=i%2?8:-8;pcm[i*2+1]=-pcm[i*2];}
+        CHECK(xa2_submit_samples(pcm,burst));
         xa2_expect_drain();
         HalAudioAxStats stats={0};
-        for(unsigned i=0;i<150&&stats.delivered<5000;i++){
+        for(unsigned i=0;i<200&&stats.delivered<burst;i++){
             OSSleepTicks(OSMillisecondsToTicks(10));stats=hal_audio_ax_stats();
         }
         CHECK(stats.callbacks>0);
-        CHECK(stats.delivered==5000&&stats.nonzero==5000);
-        CHECK(xa2_samples_played()==5000&&xa2_queued_samples()==0);
+        CHECK(stats.delivered==burst&&stats.nonzero==burst);
+        CHECK(xa2_samples_played()==burst&&xa2_queued_samples()==0);
+        /* Short UI sounds still start immediately with an empty queue. */
+        CHECK(xa2_submit_samples(pcm,32));xa2_expect_drain();
+        for(unsigned i=0;i<50&&xa2_queued_samples();i++)OSSleepTicks(OSMillisecondsToTicks(10));
+        CHECK(xa2_samples_played()==burst+32);
         xa2_shutdown();
     }
     CHECK(!xa2_is_active());HalMediaCallbacks cb={.next=next};hal_xr_audio_set_transport(&cb);HalMediaCallbacks media=hal_xr_audio_media_callbacks();
