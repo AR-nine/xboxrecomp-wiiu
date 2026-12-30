@@ -2299,3 +2299,5 @@ Streamed draws reuse shader, blend, alpha, depth and culling state only within a
 Banks of at least four segments qualify for bounded overlap at 48 ms. Single packets keep the original minimum. The first eight late refills report voice, elapsed VP periods, descriptor counts and margin after AX accepts the mix.
 
 A 16-segment SSL bank can reserve up to 368 ms of coverage before learned margin. Contracts check a refill at 340 ms, prompt release of pacing and bank notification order. A failed core test now records its first source line.
+
+Run `python tools/xr_scene_check.py TRACE MARKER [MARKER ...]` to check ordered scene markers, presentation progress and draw error counters. A particle event can mark a collision test. Verify the exit status and inspect the rendered image separately.
