@@ -8,6 +8,7 @@
  * nv2a_update_irq, DMA helpers, block dispatch table, and standalone init.
  */
 
+#include "xr_boot.h"
 #include "nv2a_state.h"
 #include "xr_nv2a_port.h"
 #include "xr_guest_pages.h"
@@ -902,9 +903,9 @@ NV2AState *nv2a_init_standalone(uint8_t *vram_ptr, uint32_t vram_size,
 {
     if (g_nv2a) return g_nv2a;
 
-    NV2AState *d = (NV2AState *)calloc(1, sizeof(NV2AState));
+    NV2AState *d = (NV2AState *)xr_boot_calloc("nv2a",1, sizeof(NV2AState));
     if (!d) return NULL;
-    d->mmio_shadow=calloc(MMIO_BYTES/4,sizeof(uint32_t));if(!d->mmio_shadow){free(d);return NULL;}
+    d->mmio_shadow=xr_boot_calloc("mmio",MMIO_BYTES/4,sizeof(uint32_t));if(!d->mmio_shadow){free(d);return NULL;}
     d->clock_start_ns=xr_monotonic_ns();
     d->pmc.enable=NV_PMC_ENABLE_PFIFO|NV_PMC_ENABLE_PGRAPH;
     d->pgraph.regs[NV_PGRAPH_FIFO]=NV_PGRAPH_FIFO_ACCESS;
@@ -954,7 +955,7 @@ NV2AState *xr_nv2a_create(XrMemory *mem){
     /* Register backing storage, not a guest DMA span. Individual DMA
      * mappings above still use xr_ram_span and reject guard pages. */
     uint8_t *vram=mem->ram;if(!vram)return NULL;
-    uint8_t *ramin=calloc(1,1024*1024);if(!ramin)return NULL;
+    uint8_t *ramin=xr_boot_calloc("ramin",1,1024*1024);if(!ramin)return NULL;
     NV2AState *d=nv2a_init_standalone(vram,XR_RAM_BYTES,ramin,1024*1024);
     if(!d){free(ramin);return NULL;}d->guest_memory=mem;return d;
 }

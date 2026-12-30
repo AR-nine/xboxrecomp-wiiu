@@ -1,3 +1,4 @@
+#include "xr_boot.h"
 #include "xr_apu_port.h"
 #include "apu_speakers.h"
 #include <stdlib.h>
@@ -49,7 +50,7 @@ bool xr_apu_decode_adpcm(const uint8_t *block,size_t bytes,unsigned ch,int16_t *
 }
 typedef struct {XrApuVoiceConfig cfg;uint64_t cursor;bool active,cache_valid;uint32_t block_index;int16_t decoded[XR_ADPCM_FRAMES*2];} Voice;
 struct XrApuVoices {XrMemory *memory;Voice voice[XR_APU_VOICES];};
-XrApuVoices *xr_apu_voices_create(XrMemory *m){if(!m||!m->ram)return NULL;XrApuVoices *v=calloc(1,sizeof *v);if(v)v->memory=m;return v;}
+XrApuVoices *xr_apu_voices_create(XrMemory *m){if(!m||!m->ram)return NULL;XrApuVoices *v=xr_boot_calloc("voices",1,sizeof *v);if(v)v->memory=m;return v;}
 void xr_apu_voices_destroy(XrApuVoices *v){free(v);}
 bool xr_apu_voice_start(XrApuVoices *v,unsigned i,const XrApuVoiceConfig *c){
     if(!v||i>=XR_APU_VOICES||!c||!c->frames||c->frames>XR_RAM_BYTES/2||(c->channels!=1&&c->channels!=2)||!c->step_q16||c->step_q16>16*65536||!isfinite(c->gain_l)||!isfinite(c->gain_r)||c->gain_l<0||c->gain_l>1||c->gain_r<0||c->gain_r>1)return false;

@@ -3,6 +3,7 @@
 #include "nv2a_pb_state.h"
 #include "hal/kelvin_texel.h"
 #include "hal/kelvin_clip.h"
+#include "hal/xr_pool_limits.h"
 #include "hal/nv2a_gx2.h"
 #include "nv2a_combiner.h"
 #include "apu_xaudio2.h"
@@ -15,6 +16,12 @@
 #include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
+static unsigned init_events,swap_events,boot_allocations;
+void xr_boot_event(const char *tag,const void *p,size_t bytes){
+    if(bytes){if(p)boot_allocations++;return;}
+    if(!strcmp(tag,"GX2Init.begin")||!strcmp(tag,"GX2Init.returned"))init_events++;
+    if(!strncmp(tag,"GX2SwapScanBuffers.",19))swap_events++;
+}
 static char probes[10][144];
 static unsigned probe_count;
 void xr_telemetry_note(const char *fmt,...){
@@ -70,6 +77,23 @@ int main(void){
     unsigned checks=0,fail=0,stress_frames=0; char failures[1024]={0}; size_t flen=0; uint64_t stress_ms=0;
 #define CHECK(x) do{checks++;if(!(x)){fail++;if(flen<sizeof failures-1)flen+=snprintf(failures+flen,sizeof failures-flen,"%u:%s\n",__LINE__,#x);}}while(0)
     CHECK(loaded);
+    CHECK(init_events==2&&boot_allocations>=4);
+    const unsigned mib=1024u*1024u;
+    HalXrPoolLimits high=hal_xr_pool_limits(512*mib),mid=hal_xr_pool_limits(256*mib),low=hal_xr_pool_limits(192*mib);
+    CHECK(high.texture_bytes==48*mib&&high.arena_bytes==48*mib&&high.cube_slots==12);
+    CHECK(mid.texture_bytes==24*mib&&mid.arena_bytes==24*mib&&mid.seed_bytes==4*mib);
+    CHECK(low.texture_bytes==12*mib&&low.arena_bytes==12*mib&&low.seed_bytes==2*mib);
+    CHECK(low.cube_slots>=6&&low.display_slots>=3);
+    CHECK(hal_xr_retry_capacity(16*mib,5*mib)==8*mib);
+    CHECK(hal_xr_retry_capacity(8*mib,5*mib)==5*mib);
+    CHECK(!hal_xr_retry_capacity(5*mib,5*mib));
+    HalGX2HeapInfo measured=hal_gx2_heap_info(true);
+    unsigned budget=hal_gx2_heap_budget();
+    if(measured.free_bytes==UINT32_MAX){
+        CHECK(!budget&&hal_xr_pool_limits(budget).arena_bytes==low.arena_bytes);
+    }else{
+        CHECK(measured.largest<=measured.free_bytes&&budget<=measured.free_bytes);
+    }
     if(loaded){
         /* Both native layouts preserve all finite words and stop at the
          * last active lane. A NaN or infinity in any used lane rejects it. */
@@ -748,6 +772,7 @@ int main(void){
     }
     CHECK(!xa2_is_active());HalMediaCallbacks cb={.next=next};hal_xr_audio_set_transport(&cb);HalMediaCallbacks media=hal_xr_audio_media_callbacks();
     HalDisplayState state=hal_display_init();HalTouchEvent t={.active=true,.pressed=true,.x=260,.y=430};hal_media_touch(hal_display_plan(&state),t,&media);CHECK(called==1);hal_display_mode(&state,HAL_TWO_PLAYER);hal_media_touch(hal_display_plan(&state),t,&media);CHECK(called==1);
+    CHECK(swap_events==3);
     if(WHBMountSdCard()){char path[256];snprintf(path,sizeof path,"%s/xr_adapter_contract.txt",WHBGetSdCardMountPath());FILE *f=fopen(path,"w");if(f){for(unsigned j=0;j<probe_count;j++)fprintf(f,"%s\n",probes[j]);fprintf(f,"checks=%u\nfail=%u\nshader_loaded=%d\nstress_frames=%u\nstress_ms=%llu\nowner_rejections=%u\n",checks,fail,loaded,stress_frames,(unsigned long long)stress_ms,hal_gx2_rejected_calls());fprintf(f,"gx2_frames=%u healthy=%d fault=%u\n%s",hal_gx2_frames(),hal_gx2_healthy(),hal_gx2_fault_code(),failures);if(gx){GX2ContextState *c=WHBGfxGetTVContextState();fprintf(f,"tv_ctx=%p size=%u first=%08x depth=%x\n",c,c->shadowDisplayListSize,c->shadowDisplayList[0],WHBGfxGetTVDepthBuffer()->surface.format);}fclose(f);}WHBUnmountSdCard();}
     if(gx)hal_gx2_shutdown();WHBProcShutdown();return fail?1:0;
 }

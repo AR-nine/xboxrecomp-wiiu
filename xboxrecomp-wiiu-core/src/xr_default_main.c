@@ -1,4 +1,7 @@
 #include "xr_default_main.h"
+#include "xr_boot.h"
+#include <whb/log.h>
+#include <coreinit/debug.h>
 #include "xr_kernel_data.h"
 #include "xr_telemetry.h"
 #include "xr_profile.h"
@@ -77,7 +80,22 @@ static int guest_run(void *arg){
 }
 static void note(FILE *f,const char *format,...){
     if(!f)return;
-    char line[2048];va_list args;va_start(args,format);vsnprintf(line,sizeof line,format,args);va_end(args);xr_telemetry_note("%s",line);
+    char line[2048];va_list args;va_start(args,format);vsnprintf(line,sizeof line,format,args);va_end(args);xr_telemetry_note("%s",line);xr_boot_checkpoint();
+}
+static void whb_startup_message(const char *msg){
+    if(msg)xr_telemetry_note("telemetry=boot whb=%s",msg);
+    xr_boot_checkpoint();
+}
+static void heap_snapshot(FILE *log,const char *when){
+    for(unsigned i=0;i<2;i++){
+        HalGX2HeapInfo info=hal_gx2_heap_info(i!=0);
+        if(info.free_bytes==UINT32_MAX||info.largest==UINT32_MAX)
+            note(log,"telemetry=boot_heap stage=%s heap=MEM%u tag=%08x known=0 free_bytes=unknown largest_4096=unknown",
+                 when,i+1,info.tag);
+        else
+            note(log,"telemetry=boot_heap stage=%s heap=MEM%u tag=%08x known=1 free_bytes=%u largest_4096=%u",
+                 when,i+1,info.tag,info.free_bytes,info.largest);
+    }
 }
 static bool join_path(char *out,size_t cap,const char *a,const char *b){
     if(!a||!*a||!b||!*b)return false;
@@ -96,12 +114,22 @@ int main(int argc,char **argv){
     FILE *log=NULL,*file=NULL;int result=1,guest_status=1;unsigned frames=0,presented=0;
     char root[512],path[512],log_path[512];
     atomic_store(&stop_requested,false);atomic_store(&guest_done,false);
+    OSReport("xr boot main.enter\n");
     WHBProcInit();
-    if(!WHBMountSdCard())goto cleanup;
+    OSReport("xr boot sd.mount\n");
+    if(!WHBMountSdCard()){OSReport("xr boot sd.mount failed\n");goto cleanup;}
     mounted=true;
     const char *sd=WHBGetSdCardMountPath();
     if(!relative(p->app_relative)||!join_path(root,sizeof root,sd,p->app_relative)||!join_path(log_path,sizeof log_path,root,"xr-default-main.log"))goto cleanup;
-    log=fopen(log_path,"w");if(!log||!xr_telemetry_begin(log))goto cleanup;
+    log=fopen(log_path,"w");
+    if(!xr_boot_log_start(log)){OSReport("xr boot log open/write failed %s\n",log_path);goto cleanup;}
+    fprintf(log,"telemetry=boot stage=sd.mounted mount=%s path=%s\n",sd,log_path);
+    fflush(log);
+    if(!xr_telemetry_begin(log)){
+        fputs("telemetry=boot stage=telemetry.failed\n",log);fflush(log);goto cleanup;
+    }
+    xr_boot_stage("telemetry.ready");
+    heap_snapshot(log,"before_ram");
     note(log,"sd=1 app=%s",root);
     /* Reserve CPU1 for the owner of GX2, input/audio and heartbeat. */
     if(!OSSetThreadAffinity(OSGetCurrentThread(),OS_THREAD_ATTRIB_AFFINITY_CPU1)){
@@ -109,14 +137,18 @@ int main(int argc,char **argv){
     }
     note(log,"main_thread=ready core=%u affinity=%x",OSGetCoreId(),OSGetThreadAffinity(OSGetCurrentThread()));
     if(!p->register_functions||!p->function_capacity||!p->xbe_path||!p->viewport_width||!p->viewport_height){note(log,"error=program_contract");goto cleanup;}
+    xr_boot_stage("vfs.begin");
     nt=xr_nt_create_app_mounts(root);
     if(!nt||xr_nt_path(nt,p->xbe_path,path,sizeof path,false)!=XR_NT_OK){note(log,"error=vfs");goto cleanup;}
+    xr_boot_stage("guest_ram.begin");
     if(!xr_memory_init(&memory)){note(log,"error=mem2");goto cleanup;}note(log,"ram=64MiB");
     char keys_path[512];
     if(!join_path(keys_path,sizeof keys_path,root,"keys.bin")){note(log,"error=key_path");goto cleanup;}
+    xr_boot_stage("key_file.begin");
     XrKeysStatus keys=xr_kernel_data_load_keys_file(&memory,keys_path);
     note(log,"key_file_status=%u",(unsigned)keys);
     if(keys!=XR_KEYS_OK&&keys!=XR_KEYS_ABSENT)goto cleanup;
+    note(log,"telemetry=boot stage=xbe.open path=%s",path);
     file=fopen(path,"rb");if(!file){note(log,"error=xbe_open");goto cleanup;}
     XrXbeDiagnostic d;XrXbeStatus st=xr_xbe_load(file,&memory,&image,&d);fclose(file);file=NULL;
     note(log,"xbe=%s detail=%08x",xr_xbe_status_name(st),d.detail);
@@ -127,36 +159,57 @@ int main(int argc,char **argv){
     }
     if(st!=XR_XBE_OK)goto cleanup;
     note(log,"entry=%08x thunks=%u tls=%08x",image.entry,image.thunk_count,image.tls);
+    xr_boot_stage("dispatch.begin");
     calls=xr_icall_create(p->function_capacity);
     if(!calls||!p->register_functions(&image,calls)||!xr_icall_seal(calls)){note(log,"error=dispatch_registration");goto cleanup;}
     note(log,"dispatch=sealed");
-    gx=hal_gx2_init();if(!gx){note(log,"error=gx2");goto cleanup;}
+    heap_snapshot(log,"before_gx2");
+    bool handler=WHBAddLogHandler(whb_startup_message);
+    gx=hal_gx2_init();
+    if(handler)WHBRemoveLogHandler(whb_startup_message);
+    heap_snapshot(log,"after_gx2");
+    if(!gx){note(log,"error=gx2");goto cleanup;}
     GX2ContextState *tv=WHBGfxGetTVContextState(),*drc=WHBGfxGetDRCContextState();
     note(log,"gx2_context tv=%p tv_list=%p tv_size=%u tv_first=%08x tv_depth=%x drc=%p drc_list=%p drc_size=%u drc_first=%08x drc_depth=%x",
         tv,tv->shadowDisplayList,tv->shadowDisplayListSize,tv->shadowDisplayList[0],WHBGfxGetTVDepthBuffer()->surface.format,
         drc,drc->shadowDisplayList,drc->shadowDisplayListSize,drc->shadowDisplayList[0],WHBGfxGetDRCDepthBuffer()->surface.format);
+    xr_boot_stage("input.begin");
     hal_input_init();input=true;
+    xr_boot_stage("audio.begin");
     hal_xr_audio_prepare();ax=xa2_init()!=0;if(!ax){note(log,"error=ax");goto cleanup;}
-    shader_ok=hal_xr_shader_load(&shader);gpu=xr_nv2a_create(&memory);
-    if(!shader_ok||!gpu){note(log,"error=nv2a_init");goto cleanup;}
+    xr_boot_stage("shader.begin");
+    shader_ok=hal_xr_shader_load(&shader);
+    if(!shader_ok){note(log,"error=shader");goto cleanup;}
+    xr_boot_stage("nv2a.begin");gpu=xr_nv2a_create(&memory);
+    if(!gpu){note(log,"error=nv2a_init");goto cleanup;}
     xr_nv2a_set_guest_pages(gpu,image.pages);
+    xr_boot_stage("push_buffer.begin");
     exec=xr_pb_init(&memory,gpu);if(!exec){note(log,"error=nv2a_executor");goto cleanup;}
     HalXrNvConfig cfg={.context=&memory,.read=xr_memory_ram_read,.read_span=texture_span,.width=p->viewport_width,.height=p->viewport_height,.probe_frames=true,.shader=&shader};
+    heap_snapshot(log,"before_pools");
+    xr_boot_stage("gx2_pools.begin");
     backend=hal_xr_nv2a_register(&cfg);if(!backend){note(log,"error=nv2a_backend");goto cleanup;}
     xr_pvideo_set_sink(gpu,hal_xr_pvideo_submit,NULL);
     xr_memory_bind(&memory,xr_nv2a_bus(gpu),(XrMmioDevice){0});
+    xr_boot_stage("apu.begin");
     apu=xr_apu_mmio_create(&memory);if(!apu){note(log,"error=apu_init");goto cleanup;}xr_apu_stream_set_sink(apu,xa2_submit_samples);
+    xr_boot_stage("ac97.begin");
     ac97=xr_ac97_create(&memory,xa2_submit_samples);if(!ac97){note(log,"error=ac97_init");goto cleanup;}
-    ohci=xr_ohci_create(&memory);if(!ohci||!xr_ohci_attach_gamepad(ohci,hal_input_xid_report,NULL)){note(log,"error=ohci_init");goto cleanup;}nic=xr_nvnet_create(&memory);if(!nic){note(log,"error=nvnet_init");goto cleanup;}note(log,"gx2=1 input=1 ax=1 nv2a_subset=1 ohci=1 nvnet=1 link=down");
+    xr_boot_stage("ohci.begin");
+    ohci=xr_ohci_create(&memory);if(!ohci||!xr_ohci_attach_gamepad(ohci,hal_input_xid_report,NULL)){note(log,"error=ohci_init");goto cleanup;}
+    xr_boot_stage("nvnet.begin");nic=xr_nvnet_create(&memory);if(!nic){note(log,"error=nvnet_init");goto cleanup;}note(log,"gx2=1 input=1 ax=1 nv2a_subset=1 ohci=1 nvnet=1 link=down");
     XrImports imports={&memory,nt,image.pages};GuestJob job={&image,&imports,calls};
     uint64_t cache_partitions=0;xr_guest_load(&memory,xr_kernel_data_address(&memory,40),4,&cache_partitions);
     note(log,"ke_tick_count=%u cache_partitions=%u",xr_kernel_data_update_clock(&memory),(unsigned)cache_partitions);
     audio.apu=apu;audio.ac97=ac97;atomic_init(&audio.ticks,0);
+    xr_boot_stage("audio_worker.begin");
     audio_worker=xr_thread_start_affinity(audio_run,&audio,96*1024,15,OS_THREAD_ATTRIB_AFFINITY_CPU0);
     note(log,"apu_worker=%s",audio_worker?"started":"frame_fallback");
+    xr_boot_stage("guest_worker.begin");
     worker=xr_thread_start_affinity(guest_run,&job,2*1024*1024,16,OS_THREAD_ATTRIB_AFFINITY_CPU2);
     if(!worker){note(log,"error=thread_create");goto cleanup;}
     note(log,"guest_thread=started");HalDisplayState state=hal_display_init();uint64_t next_beat=xr_monotonic_ns()+UINT64_C(1000000000);
+    xr_boot_stage("frame_loop.begin");
     for(;;){
         xr_kernel_data_update_clock(&memory);
         xr_nv2a_try_tick(gpu);xr_ohci_tick(ohci);
@@ -219,6 +272,7 @@ int main(int argc,char **argv){
     note(log,"gx2_frames=%u gx2_owner_rejections=%u",hal_gx2_frames(),hal_gx2_rejected_calls());
     result=guest_status||stats.rejected||stats.render_errors||xr_pb_faulted()||!hal_gx2_healthy()||hal_gx2_rejected_calls()?1:0;
 cleanup:
+    if(log&&xr_telemetry_active())xr_boot_stage("cleanup.begin");
     atomic_store_explicit(&stop_requested,true,memory_order_release);
     if(worker&&!xr_thread_join(&worker,&guest_status)){
         /* No safe way to reclaim live guest objects. Stop rather than UAF. */

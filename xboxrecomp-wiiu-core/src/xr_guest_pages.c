@@ -1,3 +1,4 @@
+#include "xr_boot.h"
 #include "xr_guest_pages.h"
 #include "xr_telemetry.h"
 #include <stdlib.h>
@@ -10,8 +11,8 @@ struct XrGuestPages{XrMemory *memory;OSMutex lock;uint32_t start,count,gpu_pages
 enum { VIRTUAL=1,CONTIGUOUS=2,POOL=3,KSTACK=4,DEVICE=5,GPU=6,NTVIRTUAL=7,GUESTSTACK=8 };
 XrGuestPages *xr_pages_create(XrMemory *m,uint32_t start,uint32_t length){
     if(!start||!length||(start|length)&(XR_PAGE_SIZE-1)||start>=XR_KERNEL_DATA_BASE||length>XR_KERNEL_DATA_BASE-start||!xr_ram_span(m,start,length))return NULL;
-    XrGuestPages *p=calloc(1,sizeof *p);if(!p)return NULL;p->memory=m;p->start=start;p->count=length/XR_PAGE_SIZE;
-    p->run=calloc(p->count,sizeof *p->run);p->pins=calloc(p->count,sizeof *p->pins);p->kind=calloc(p->count,1);p->persistent=calloc(p->count,1);p->committed=calloc(p->count,1);p->allocation_protect=calloc(p->count,1);p->requested=calloc(p->count,sizeof *p->requested);if(!p->run||!p->pins||!p->kind||!p->requested||!p->persistent||!p->committed||!p->allocation_protect){xr_pages_destroy(p);return NULL;}OSInitMutex(&p->lock);
+    XrGuestPages *p=xr_boot_calloc("pages",1,sizeof *p);if(!p)return NULL;p->memory=m;p->start=start;p->count=length/XR_PAGE_SIZE;
+    p->run=xr_boot_calloc("page_run",p->count,sizeof *p->run);p->pins=xr_boot_calloc("page_pins",p->count,sizeof *p->pins);p->kind=xr_boot_calloc("page_kind",p->count,1);p->persistent=xr_boot_calloc("page_persistent",p->count,1);p->committed=xr_boot_calloc("page_committed",p->count,1);p->allocation_protect=xr_boot_calloc("page_protect",p->count,1);p->requested=xr_boot_calloc("page_requested",p->count,sizeof *p->requested);if(!p->run||!p->pins||!p->kind||!p->requested||!p->persistent||!p->committed||!p->allocation_protect){xr_pages_destroy(p);return NULL;}OSInitMutex(&p->lock);
     for(unsigned k=0;k<m->persist_count;k++){
         XrPersistRun r=m->persist_runs[k];
         if(r.address<start||!r.pages||r.pages>=CONT||(r.address-start)%XR_PAGE_SIZE||

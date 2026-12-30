@@ -1,3 +1,4 @@
+#include "xr_boot.h"
 #include "xr_io.h"
 #include <stdlib.h>
 #include <string.h>
@@ -36,7 +37,7 @@ static void drop(Packet *p){
     xr_pages_free_device(r->pages,p->va);memset(p,0,sizeof *p);
 }
 static void recycle(Packet *p){if(p->complete&&!p->dispatching&&!p->active&&!p->queued&&!p->completing)drop(p);}
-XrIoState *xr_io_create(void){XrIoState *io=calloc(1,sizeof *io);if(io)OSInitMutex(&io->lock);return io;}
+XrIoState *xr_io_create(void){XrIoState *io=xr_boot_calloc("io",1,sizeof *io);if(io)OSInitMutex(&io->lock);return io;}
 void xr_io_destroy(XrIoState *io){if(io){for(unsigned i=0;i<MAX_IRPS;i++)if(io->packets[i].va){Packet *p=&io->packets[i];if(p->must&&!p->complete){put(p->r->memory,p->iosb,0xc0000120u);put(p->r->memory,p->iosb+4,0);xr_ke_event_guest(p->r->nt,p->r->memory,p->event,XR_EVENT_SET,NULL);}drop(p);}free(io);}}
 static uint32_t build(XrIoState *io,XrImports *r,uint32_t major,uint32_t device,uint32_t buffer,uint32_t length,uint64_t offset,uint32_t event,uint32_t iosb){
     XrMemory *m=r->memory;uint32_t driver,count,va=0;

@@ -1,5 +1,6 @@
 /* MCPX front-end register subset, based on upstream apu_core.c and apu_regs.h.
  * Stereo PCM subset for static and streamed voices. No GP DSP execution. */
+#include "xr_boot.h"
 #include "xr_apu_mmio.h"
 #include "xr_ram_scalar.h"
 #include "xr_telemetry.h"
@@ -941,7 +942,7 @@ static bool wr(void *ctx,uint32_t off,unsigned n,uint64_t value){
 }
 XrApuMmio *xr_apu_mmio_create(XrMemory *m){
     if(!m||!m->ram||m->apu.ctx)return NULL;
-    XrApuMmio *a=calloc(1,sizeof *a);if(!a)return NULL;
+    XrApuMmio *a=xr_boot_calloc("apu",1,sizeof *a);if(!a)return NULL;
     a->m=m;OSInitMutex(&a->lock);a->clock_start=a->clock_last=xr_monotonic_ns();
     a->reg[NV_PAPU_FECTL/4]=NV_PAPU_FECTL_FEMETHMODE_HALTED;
     a->reg[NV_PAPU_TVL2D/4]=a->reg[NV_PAPU_TVL3D/4]=a->reg[NV_PAPU_TVLMP/4]=0xffff;

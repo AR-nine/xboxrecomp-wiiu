@@ -31,9 +31,17 @@
 #include <string.h>
 #include <gx2/event.h>
 #include <gx2/mem.h>
-static bool publish(void *p,uint32_t n){
+#include <coreinit/cache.h>
+static bool publish(const char *tag,void *p,uint32_t n){
+    hal_gx2_alloc_note(tag,p,n);
     if(!p||!n||((uintptr_t)p&(GX2_SHADER_PROGRAM_ALIGNMENT-1)))return false;
-    GX2Invalidate(GX2_INVALIDATE_MODE_CPU_SHADER,p,n);return true;
+    DCFlushRange(p,n);
+    GX2Invalidate(GX2_INVALIDATE_MODE_SHADER,p,n);return true;
+}
+static bool publish_group(WHBGfxShaderGroup *s){
+    return publish("shader_vertex",s->vertexShader->program,s->vertexShader->size)&&
+           publish("shader_pixel",s->pixelShader->program,s->pixelShader->size)&&
+           publish("shader_fetch",s->fetchShader.program,s->fetchShader.size);
 }
 static bool load_basic(WHBGfxShaderGroup *s,const uint8_t *data){
     if(!hal_gx2_owner()||!s)return false;
@@ -45,9 +53,7 @@ static bool load_basic(WHBGfxShaderGroup *s,const uint8_t *data){
        !WHBGfxInitShaderAttribute(s,clip?"aTexCoord":"aUV",0,offsetof(HalNvVertex,uv),GX2_ATTRIB_FORMAT_FLOAT_32_32)||
        !WHBGfxInitShaderAttribute(s,clip?"aColour":"aColor",0,offsetof(HalNvVertex,color),GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32)||
        !WHBGfxInitFetchShader(s)||
-       !publish(s->vertexShader->program,s->vertexShader->size)||
-       !publish(s->pixelShader->program,s->pixelShader->size)||
-       !publish(s->fetchShader.program,s->fetchShader.size)){WHBGfxFreeShaderGroup(s);memset(s,0,sizeof *s);return false;}
+       !publish_group(s)){WHBGfxFreeShaderGroup(s);memset(s,0,sizeof *s);return false;}
     return true;
 }
 void hal_xr_shader_free(WHBGfxShaderGroup *s){if(s&&hal_gx2_owner()&&hal_gx2_sync()){WHBGfxFreeShaderGroup(s);memset(s,0,sizeof *s);}}
@@ -84,9 +90,7 @@ static bool load_extended(WHBGfxShaderGroup *s,unsigned variant,bool lighting){
        !WHBGfxInitShaderAttribute(s,"aUV2",0,offsetof(HalNvVertex,uv_extra[1]),GX2_ATTRIB_FORMAT_FLOAT_32_32)||
        !WHBGfxInitShaderAttribute(s,"aUV3",0,offsetof(HalNvVertex,uv_extra[2]),GX2_ATTRIB_FORMAT_FLOAT_32_32)||
        !WHBGfxInitFetchShader(s)||
-       !publish(s->vertexShader->program,s->vertexShader->size)||
-       !publish(s->pixelShader->program,s->pixelShader->size)||
-       !publish(s->fetchShader.program,s->fetchShader.size)){
+       !publish_group(s)){
         WHBGfxFreeShaderGroup(s);memset(s,0,sizeof *s);return false;
     }
     return true;

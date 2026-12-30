@@ -2,6 +2,7 @@
  * and MII command fields cross-checked against the public forcedeth driver:
  * https://github.com/torvalds/linux/blob/master/drivers/net/ethernet/nvidia/forcedeth.c
  * No host networking, fabricated receive packets, or unvalidated guest DMA. */
+#include "xr_boot.h"
 #include "xr_nvnet.h"
 #include "xr_telemetry.h"
 #include <stdlib.h>
@@ -68,7 +69,7 @@ static bool wr(void *ctx,uint32_t off,unsigned width,uint64_t raw){
 }
 XrNvNet *xr_nvnet_create(XrMemory *m){
     if(!m||!m->ram||m->nic.ctx||m->nic.read||m->nic.write)return NULL;
-    XrNvNet *n=calloc(1,sizeof *n);if(!n)return NULL;
+    XrNvNet *n=xr_boot_calloc("nvnet",1,sizeof *n);if(!n)return NULL;
     n->m=m;OSInitMutex(&n->lock);phy_reset(n);n->r[TXRX/4]=8;n->r[SETUP5/4]=0x80000000;
     if(!xr_memory_bind_device(m,XR_MMIO_NIC,(XrMmioDevice){n,rd,wr})){free(n);return NULL;}return n;
 }

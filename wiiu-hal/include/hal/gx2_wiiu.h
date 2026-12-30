@@ -2,10 +2,20 @@
 #define HAL_GX2_WIIU_H
 #include "hal/display_state.h"
 #include <stdint.h>
+#include <stddef.h>
 #include <gx2/surface.h>
 typedef void (*HalDrawView)(HalView view, void *context);
 typedef void (*HalDrawOverlay)(void *context);
 
+typedef struct {unsigned tag,free_bytes,largest;} HalGX2HeapInfo;
+/* Query only during setup. UINT32_MAX denotes an unavailable measurement. */
+HalGX2HeapInfo hal_gx2_heap_info(bool mem2);
+unsigned hal_gx2_heap_budget(void);
+/* Only the numeric address is logged. Storage may still be uninitialized. */
+#if defined(__GNUC__) && __GNUC__ >= 10
+__attribute__((access(none,2)))
+#endif
+void hal_gx2_alloc_note(const char *tag,const void *ptr,size_t bytes);
 bool hal_gx2_init(void);
 void hal_gx2_shutdown(void);
 /* Only the CPU1 thread that initialized GX2 may issue graphics calls. */

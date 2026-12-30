@@ -1,3 +1,4 @@
+#include "xr_boot.h"
 #include "xr_xbe_loader.h"
 #include "xr_kernel_data.h"
 #include "xr_recomp_diagnostics.h"
@@ -50,7 +51,7 @@ XrXbeStatus xr_xbe_load(FILE *f,XrMemory *mem,XrXbeImage *out,XrXbeDiagnostic *d
     uint32_t arena=(BASE+size+4095)&~4095u;
     uint32_t stack=le(header+0x130);if(stack<65536)stack=65536;
     if(stack>8u*1024u*1024u||arena>=XR_KERNEL_DATA_BASE||XR_KERNEL_DATA_BASE-arena<((stack+4095)&~4095u)+3*4096u)return result(d,XR_XBE_NOMEM,arena);
-    uint8_t *stage=calloc(1,size);Section *sections=calloc(count,sizeof *sections);
+    uint8_t *stage=xr_boot_calloc("xbe_image",1,size);Section *sections=xr_boot_calloc("xbe_sections",count,sizeof *sections);
     XrXbeStatus st=XR_XBE_OK;uint32_t detail=0;XrXbeImage x={0};bool copied=false;
     if(!stage||!sections){st=XR_XBE_NOMEM;goto done;}
     if(!read_at(f,0,stage,h)){st=XR_XBE_IO;goto done;}

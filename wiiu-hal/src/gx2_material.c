@@ -38,7 +38,11 @@ bool hal_gx2_texture_create_mips(HalGX2Texture *out,const HalTexMipLevel *levels
     s->dim=GX2_SURFACE_DIM_TEXTURE_2D;s->width=src->width;s->height=src->height;
     s->depth=1;s->mipLevels=count;s->aa=GX2_AA_MODE1X;s->format=fmt;
     s->tileMode=GX2_TILE_MODE_LINEAR_ALIGNED;
-    if(!GX2RCreateSurface(s,GX2R_RESOURCE_BIND_TEXTURE|GX2R_RESOURCE_USAGE_CPU_WRITE|GX2R_RESOURCE_USAGE_GPU_READ|GX2R_RESOURCE_USAGE_FORCE_MEM2))return false;
+    bool created=GX2RCreateSurface(s,GX2R_RESOURCE_BIND_TEXTURE|GX2R_RESOURCE_USAGE_CPU_WRITE|GX2R_RESOURCE_USAGE_GPU_READ|GX2R_RESOURCE_USAGE_FORCE_MEM2);
+    if(!created&&!s->imageSize)GX2CalcSurfaceSizeAndAlignment(s);
+    hal_gx2_alloc_note("texture",created?s->image:NULL,s->imageSize);
+    if(count>1)hal_gx2_alloc_note("texture_mips",created?s->mipmaps:NULL,s->mipmapSize);
+    if(!created)return false;
     out->valid=true;
     if(!s->alignment||((uintptr_t)s->image%s->alignment)||s->mipLevels!=count||!s->image||(count>1&&(!s->mipmaps||!s->mipmapSize)))goto fail;
     /* Packed single-level uploads overwrite every byte. Preserve zeroed
@@ -64,8 +68,12 @@ bool hal_gx2_texture_create_mips(HalGX2Texture *out,const HalTexMipLevel *levels
                                 hal_tex_copy_linear(m,target,available,row_bytes);
         if(!ok)goto fail;
     }
-    GX2Invalidate(GX2_INVALIDATE_MODE_CPU_TEXTURE,s->image,s->imageSize);
-    if(count>1)GX2Invalidate(GX2_INVALIDATE_MODE_CPU_TEXTURE,s->mipmaps,s->mipmapSize);
+    /* Publish only the two CPU-written allocations, including pitch padding.
+     * GPU-written offscreen views use their own color-to-texture barrier. */
+    DCFlushRange(s->image,s->imageSize);
+    if(count>1)DCFlushRange(s->mipmaps,s->mipmapSize);
+    GX2Invalidate(GX2_INVALIDATE_MODE_TEXTURE,s->image,s->imageSize);
+    if(count>1)GX2Invalidate(GX2_INVALIDATE_MODE_TEXTURE,s->mipmaps,s->mipmapSize);
     out->texture.viewNumMips=count;out->texture.viewNumSlices=1;
     out->texture.compMap=GX2_COMP_MAP(0,1,2,3);
     GX2InitTextureRegs(&out->texture);

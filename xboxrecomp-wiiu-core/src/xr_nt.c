@@ -1,3 +1,4 @@
+#include "xr_boot.h"
 #include "xr_nt_guest.h"
 #include "xr_io.h"
 #include "xr_telemetry.h"
@@ -58,7 +59,7 @@ static void xr_yield_guest_thread(void){/* Sleep, not only yield: lower-priority
 }
 static Object *thread_for_host(XrNt *nt,OSThread *host);
 static Object *make_object(Kind kind){
-    Object *o=calloc(1,sizeof *o);if(o){o->kind=kind;o->refs=1;OSInitMutex(&o->lock);}return o;
+    Object *o=xr_boot_calloc("object",1,sizeof *o);if(o){o->kind=kind;o->refs=1;OSInitMutex(&o->lock);}return o;
 }
 static void drop_locked(Object *o){if(--o->refs==0){if(o->kind==FILE_OBJECT)close(o->u.file.fd);else if(o->kind==DIRECTORY_OBJECT&&o->u.directory.dir)closedir(o->u.directory.dir);free(o);}}
 static void release(XrNt *nt,Object *o){OSLockMutex(&nt->lock);drop_locked(o);OSUnlockMutex(&nt->lock);}
@@ -130,7 +131,7 @@ static XrNtStatus remove_id(XrNt *nt,uint32_t id,bool keyed){
 }
 XrNt *xr_nt_create(const XrMounts *m){
     if(!m)return NULL;
-    const char *paths[]={m->d,m->t,m->u,m->z};XrNt *nt=calloc(1,sizeof *nt);if(!nt)return NULL;
+    const char *paths[]={m->d,m->t,m->u,m->z};XrNt *nt=xr_boot_calloc("nt",1,sizeof *nt);if(!nt)return NULL;
     for(unsigned i=0;i<4;i++){if(!paths[i]||!*paths[i]||strlen(paths[i])>=PATH_CAP){free(nt);return NULL;}strcpy(nt->mount[i],paths[i]);}
     /* Bus 1, device 0, function 0: NVIDIA NV2A, display/VGA controller. */
     nt->nv2a_pci[0]=0xde;nt->nv2a_pci[1]=0x10;nt->nv2a_pci[2]=0xa0;nt->nv2a_pci[3]=0x02;

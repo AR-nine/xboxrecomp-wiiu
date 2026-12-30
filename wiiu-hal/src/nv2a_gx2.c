@@ -14,10 +14,21 @@ static uint16_t le16(const uint8_t *p){return (uint16_t)(p[0]|(uint16_t)p[1]<<8)
 static bool buffer_create(GX2RBuffer *b,uint32_t count,uint32_t size,GX2RResourceFlags bind){
     b->flags=bind|GX2R_RESOURCE_USAGE_CPU_WRITE|GX2R_RESOURCE_USAGE_GPU_READ|GX2R_RESOURCE_USAGE_FORCE_MEM2;
     b->elemSize=size;b->elemCount=count;
-    if(!GX2RCreateBuffer(b))return false;
+    bool created=GX2RCreateBuffer(b);
+    hal_gx2_alloc_note(bind==GX2R_RESOURCE_BIND_INDEX_BUFFER?"indices":"vertices",
+                       created?b->buffer:NULL,(size_t)count*size);
+    if(!created)return false;
     unsigned align=bind==GX2R_RESOURCE_BIND_INDEX_BUFFER?GX2_INDEX_BUFFER_ALIGNMENT:GX2_VERTEX_BUFFER_ALIGNMENT;
     if(!b->buffer||((uintptr_t)b->buffer&(align-1))){GX2RDestroyBufferEx(b,GX2R_RESOURCE_BIND_NONE);memset(b,0,sizeof *b);return false;}
     return true;
+}
+/* Flush the CPU mapping before giving it back to GX2R. We perform both
+ * cache operations explicitly, so unlock need not repeat either one. */
+static void publish_buffer(GX2RBuffer *b,void *mapping){
+    unsigned bytes=b->elemSize*b->elemCount;
+    DCFlushRange(mapping,bytes);
+    GX2RUnlockBufferEx(b,GX2R_RESOURCE_DISABLE_CPU_INVALIDATE|GX2R_RESOURCE_DISABLE_GPU_INVALIDATE);
+    GX2Invalidate(GX2_INVALIDATE_MODE_ATTRIBUTE_BUFFER,b->buffer,bytes);
 }
 static bool mesh_upload(HalNvMesh *o,const void *verts,size_t bytes,uint32_t vc,
                          const void *indices,size_t ib,uint32_t ic,unsigned is,unsigned stride){
@@ -39,16 +50,14 @@ static bool mesh_upload(HalNvMesh *o,const void *verts,size_t bytes,uint32_t vc,
         }
         memcpy(&v[i],values,sizeof *v);
     }
-    GX2RUnlockBufferEx(&o->vertices,GX2R_RESOURCE_BIND_NONE);
-    GX2Invalidate(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER,o->vertices.buffer,vc*sizeof(HalNvVertex));
+    publish_buffer(&o->vertices,v);
     if(!valid)goto fail;
     if(ic){
         if(!buffer_create(&o->indices,ic,is,GX2R_RESOURCE_BIND_INDEX_BUFFER))goto fail;
         void *p=GX2RLockBufferEx(&o->indices,GX2R_RESOURCE_BIND_NONE);if(!p)goto fail;
         if(is==2){uint16_t *d=p;for(uint32_t i=0;i<ic;i++)d[i]=le16(ix+i*2);}
         else{uint32_t *d=p;for(uint32_t i=0;i<ic;i++)d[i]=le32(ix+i*4);}
-        GX2RUnlockBufferEx(&o->indices,GX2R_RESOURCE_BIND_NONE);
-        GX2Invalidate(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER,o->indices.buffer,ic*is);
+        publish_buffer(&o->indices,p);
     }
     o->vertex_count=vc;o->index_count=ic;o->index_size=is;return true;
 fail:
@@ -177,8 +186,7 @@ bool hal_nv2a_draw_stream(const HalNvMesh *m,const WHBGfxShaderGroup *shader,
         if(!dest){GX2RDestroyBufferEx(&transformed,GX2R_RESOURCE_BIND_NONE);return false;}
         const HalNvVertex *src=m->vertices.buffer;
         for(unsigned i=0;i<m->vertex_count;i++){dest[i]=src[i];hal_mvp_transform(dest[i].pos,mvp,src[i].pos);}
-        GX2RUnlockBufferEx(&transformed,GX2R_RESOURCE_BIND_NONE);
-        GX2Invalidate(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER,transformed.buffer,m->vertex_count*sizeof(HalNvVertex));
+        publish_buffer(&transformed,dest);
     }else if(s->lighting){
         if(!lighting_block(shader->vertexShader,mvp,s->lighting))return false;
     }else if(!kelvin&&!clip&&!hal_gx2_mvp_bind(shader->vertexShader,"uModelViewProj",mvp))return false;

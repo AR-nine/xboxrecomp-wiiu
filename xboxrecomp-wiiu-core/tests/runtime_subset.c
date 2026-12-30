@@ -3,6 +3,7 @@
 #include "xr_pb_exec.h"
 #include "nv2a_pb_state.h"
 #include "xr_telemetry.h"
+#include "xr_boot.h"
 #include "xr_recomp_services.h"
 #include "xr_apu_port.h"
 #include "xr_device_sync.h"
@@ -514,6 +515,31 @@ end:
 }
 int main(void){WHBProcInit();if(!WHBMountSdCard()){WHBProcShutdown();return 2;}
     char path[512];const char *root=WHBGetSdCardMountPath();snprintf(path,sizeof path,"%s/xr-runtime-subset.txt",root);report=fopen(path,"w");
+    {
+        char boot_path[512],line[256];
+        snprintf(boot_path,sizeof boot_path,"%s/xr-startup-test.log",root);
+        FILE *out=fopen(boot_path,"w");
+        CHECK(out&&xr_boot_log_start(out));
+        if(out){
+            CHECK(xr_telemetry_begin(out));
+            xr_boot_stage("before_allocation");
+            xr_boot_event("sample",line,sizeof line);
+            xr_boot_event("unavailable",NULL,4096);
+            xr_boot_stage("GX2SwapScanBuffers.ready");
+            xr_boot_event("late",line,sizeof line);
+            xr_telemetry_end();fclose(out);
+            FILE *in=fopen(boot_path,"r");CHECK(in!=NULL);
+            if(in){
+                CHECK(fgets(line,sizeof line,in)&&strstr(line,"stage=main.enter"));
+                CHECK(fgets(line,sizeof line,in)&&strstr(line,"unbuffered=1"));
+                CHECK(fgets(line,sizeof line,in)&&strstr(line,"stage=before_allocation"));
+                CHECK(fgets(line,sizeof line,in)&&strstr(line,"sample bytes=256")&&strstr(line,"ok=1"));
+                CHECK(fgets(line,sizeof line,in)&&strstr(line,"unavailable bytes=4096")&&strstr(line,"ok=0"));
+                CHECK(fgets(line,sizeof line,in)&&strstr(line,"GX2SwapScanBuffers.ready"));
+                CHECK(!fgets(line,sizeof line,in));fclose(in);
+            }
+        }
+    }
     XrMemory mem={0};CHECK(xr_memory_init(&mem));XrMounts mounts={root,root,root,root};XrNt *nt=xr_nt_create(&mounts);CHECK(nt!=NULL);
     XrGuestPages *pages=xr_pages_create(&mem,0x200000,0x200000);CHECK(pages!=NULL);
     if(!mem.ram||!nt||!pages)goto finish;

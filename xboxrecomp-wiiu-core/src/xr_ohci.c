@@ -1,5 +1,6 @@
 /* Bounded OHCI general TD executor and one USB XID device, adapted from
  * upstream src/usb/ohci.c and usb_gamepad.c. No isochronous transfer support. */
+#include "xr_boot.h"
 #include "xr_ohci.h"
 #include "xr_telemetry.h"
 #include <stdlib.h>
@@ -253,7 +254,7 @@ static bool wr(void *ctx,uint32_t off,unsigned n,uint64_t val){
 }
 XrOhci *xr_ohci_create(XrMemory *m){
     if(!m||!m->ram||m->ohci0.ctx||m->ohci1.ctx)return NULL;
-    XrOhci *o=calloc(1,sizeof *o);if(!o)return NULL;o->m=m;
+    XrOhci *o=xr_boot_calloc("ohci",1,sizeof *o);if(!o)return NULL;o->m=m;
     for(unsigned i=0;i<2;i++){Controller *h=&o->hc[i];h->owner=o;h->index=i;OSInitMutex(&h->lock);reset(h);
         xr_memory_bind_device(m,i?XR_MMIO_OHCI1:XR_MMIO_OHCI0,(XrMmioDevice){h,rd,wr});}
     return o;

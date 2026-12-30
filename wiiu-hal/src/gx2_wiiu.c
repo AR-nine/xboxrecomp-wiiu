@@ -2,6 +2,9 @@
 #include <coreinit/core.h>
 #include <coreinit/thread.h>
 #include <coreinit/cache.h>
+#include <coreinit/memexpheap.h>
+#include <coreinit/memdefaultheap.h>
+#include <coreinit/memfrmheap.h>
 #include <gx2/clear.h>
 #include <gx2/event.h>
 #include <gx2/mem.h>
@@ -12,6 +15,58 @@
 #include <string.h>
 #include "hal/gx2_wiiu.h"
 #include "hal/gx2_material.h"
+
+/* Standalone HAL programs need no default runtime or SD log. */
+extern void xr_boot_event(const char *,const void *,size_t) __attribute__((weak));
+void hal_gx2_alloc_note(const char *tag,const void *ptr,size_t bytes){
+    if(xr_boot_event)xr_boot_event(tag,ptr,bytes);
+}
+static void stage(const char *name){
+    if(xr_boot_event)xr_boot_event(name,NULL,0);
+}
+static HalGX2HeapInfo measure_heap(MEMHeapHandle heap){
+    HalGX2HeapInfo info={0,UINT32_MAX,UINT32_MAX};
+    if(!heap)return info;
+    info.tag=heap->tag;
+    if(heap->tag==MEM_EXPANDED_HEAP_TAG){
+        info.free_bytes=MEMGetTotalFreeSizeForExpHeap(heap);
+        info.largest=MEMGetAllocatableSizeForExpHeapEx(heap,4096);
+    }else if(heap->tag==MEM_FRAME_HEAP_TAG){
+        /* A frame heap has one remaining interval. WHB may own it all
+         * after display setup, which is normal for the MEM1 base heap. */
+        info.free_bytes=MEMGetAllocatableSizeForFrmHeapEx(heap,4);
+        info.largest=MEMGetAllocatableSizeForFrmHeapEx(heap,4096);
+    }
+    return info;
+}
+HalGX2HeapInfo hal_gx2_heap_info(bool mem2){
+    MEMHeapHandle base=MEMGetBaseHeapHandle(mem2?MEM_BASE_HEAP_MEM2:MEM_BASE_HEAP_MEM1);
+    HalGX2HeapInfo info=measure_heap(base);
+    if(mem2&&(!info.free_bytes||info.free_bytes==UINT32_MAX)){
+        /* The base heap can be fully delegated to the default allocator.
+         * Query its actual containing heap, without probing large blocks. */
+        void *sample=MEMAllocFromDefaultHeapEx(32,32);
+        hal_gx2_alloc_note("heap_sample",sample,32);
+        if(sample){
+            MEMHeapHandle actual=MEMFindContainHeap(sample);
+            MEMFreeToDefaultHeap(sample);
+            if(actual&&actual!=base)info=measure_heap(actual);
+            if(!info.free_bytes)info.free_bytes=info.largest=UINT32_MAX;
+        }
+    }
+    return info;
+}
+unsigned hal_gx2_heap_budget(void){
+    HalGX2HeapInfo m=hal_gx2_heap_info(true);
+    if(m.free_bytes==UINT32_MAX||m.largest==UINT32_MAX)return 0;
+    return m.largest<m.free_bytes?m.largest:m.free_bytes;
+}
+static bool create_surface(GX2Surface *s,GX2RResourceFlags flags,const char *tag){
+    bool ok=GX2RCreateSurface(s,flags);
+    if(!ok&&!s->imageSize)GX2CalcSurfaceSizeAndAlignment(s);
+    hal_gx2_alloc_note(tag,ok?s->image:NULL,s->imageSize);
+    return ok;
+}
 
 /* Only the CPU1 owner is allowed to submit GX2 work. No mutex can make a
  * different core's GX2 command context safe; reject before touching GX2. */
@@ -29,11 +84,11 @@ bool hal_gx2_probe(HalGX2Probe *p){
     if(src->format!=GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8||src->aa!=GX2_AA_MODE1X||!src->width||!src->height)return false;
     GX2Surface dst={.dim=GX2_SURFACE_DIM_TEXTURE_2D,.width=src->width,.height=src->height,.depth=1,.mipLevels=1,.format=src->format,.aa=GX2_AA_MODE1X,.tileMode=GX2_TILE_MODE_LINEAR_ALIGNED};
     GX2RResourceFlags flags=GX2R_RESOURCE_BIND_TEXTURE|GX2R_RESOURCE_USAGE_CPU_READ|GX2R_RESOURCE_USAGE_CPU_WRITE|GX2R_RESOURCE_USAGE_GPU_WRITE;
-    if(!GX2RCreateSurface(&dst,flags))return false;
+    if(!create_surface(&dst,flags,"probe"))return false;
     bool ok=false;
     uint8_t *data=GX2RLockSurfaceEx(&dst,0,GX2R_RESOURCE_USAGE_CPU_WRITE);
     if(data){
-        memset(data,0x5a,dst.imageSize);GX2RUnlockSurfaceEx(&dst,0,GX2R_RESOURCE_USAGE_CPU_WRITE);
+        memset(data,0x5a,dst.imageSize);DCFlushRange(data,dst.imageSize);GX2RUnlockSurfaceEx(&dst,0,GX2R_RESOURCE_USAGE_CPU_WRITE);
         GX2CopySurface(src,0,0,&dst,0,0);
         if(hal_gx2_sync()){
             data=GX2RLockSurfaceEx(&dst,0,GX2R_RESOURCE_USAGE_CPU_READ);
@@ -66,13 +121,13 @@ bool hal_gx2_offscreen_create(HalGX2Offscreen *t,unsigned w,unsigned h,GX2Surfac
     memset(t,0,sizeof *t);
     t->color.surface=(GX2Surface){.dim=GX2_SURFACE_DIM_TEXTURE_2D,.width=w,.height=h,.depth=1,.mipLevels=1,
         .format=format,.aa=GX2_AA_MODE1X,.tileMode=GX2_TILE_MODE_DEFAULT};
-    if(!GX2RCreateSurface(&t->color.surface,GX2R_RESOURCE_BIND_COLOR_BUFFER|GX2R_RESOURCE_BIND_TEXTURE|
-        GX2R_RESOURCE_USAGE_GPU_WRITE|GX2R_RESOURCE_USAGE_GPU_READ|GX2R_RESOURCE_USAGE_FORCE_MEM2))return false;
+    if(!create_surface(&t->color.surface,GX2R_RESOURCE_BIND_COLOR_BUFFER|GX2R_RESOURCE_BIND_TEXTURE|
+        GX2R_RESOURCE_USAGE_GPU_WRITE|GX2R_RESOURCE_USAGE_GPU_READ|GX2R_RESOURCE_USAGE_FORCE_MEM2,"offscreen_color"))return false;
     t->color.viewNumSlices=1;GX2InitColorBufferRegs(&t->color);
     t->depth.surface=(GX2Surface){.dim=GX2_SURFACE_DIM_TEXTURE_2D,.width=w,.height=h,.depth=1,.mipLevels=1,
         .format=GX2_SURFACE_FORMAT_FLOAT_R32,.aa=GX2_AA_MODE1X,.tileMode=GX2_TILE_MODE_DEFAULT};
-    if(!GX2RCreateSurface(&t->depth.surface,GX2R_RESOURCE_BIND_DEPTH_BUFFER|GX2R_RESOURCE_USAGE_GPU_WRITE|
-        GX2R_RESOURCE_USAGE_GPU_READ|GX2R_RESOURCE_USAGE_FORCE_MEM2)){
+    if(!create_surface(&t->depth.surface,GX2R_RESOURCE_BIND_DEPTH_BUFFER|GX2R_RESOURCE_USAGE_GPU_WRITE|
+        GX2R_RESOURCE_USAGE_GPU_READ|GX2R_RESOURCE_USAGE_FORCE_MEM2,"offscreen_depth")){
         GX2RDestroySurfaceEx(&t->color.surface,0);memset(t,0,sizeof *t);return false;
     }
     t->depth.viewNumSlices=1;t->depth.depthClear=1.f;GX2InitDepthBufferRegs(&t->depth);
@@ -170,7 +225,22 @@ bool hal_gx2_init(void){
         atomic_store(&owner,NULL);return false;
     }
     atomic_store(&rejected,0);frames=0;fault_code=0;in_frame=fault=false;
-    if(!WHBGfxInit()){atomic_store(&owner,NULL);return false;}
+    stage("GX2Init.begin");
+    if(!WHBGfxInit()){stage("GX2Init.failed");atomic_store(&owner,NULL);return false;}
+    stage("GX2Init.returned");
+    GX2ColorBuffer *color[]={WHBGfxGetTVColourBuffer(),WHBGfxGetDRCColourBuffer()};
+    GX2DepthBuffer *depth[]={WHBGfxGetTVDepthBuffer(),WHBGfxGetDRCDepthBuffer()};
+    for(unsigned i=0;i<2;i++){
+        GX2Surface *c=color[i]?&color[i]->surface:NULL;
+        GX2Surface *z=depth[i]?&depth[i]->surface:NULL;
+        hal_gx2_alloc_note(i?"drc_color":"tv_color",c?c->image:NULL,c?c->imageSize:0);
+        hal_gx2_alloc_note(i?"drc_depth":"tv_depth",z?z->image:NULL,z?z->imageSize:0);
+        if(!c||!z||!c->image||!z->image||!c->imageSize||!z->imageSize){
+            stage("GX2Init.invalid_target");
+            WHBGfxShutdown();atomic_store(&owner,NULL);return false;
+        }
+    }
+    stage("GX2Init.fence");
     if(!hal_gx2_sync()||!seal(&tv,WHBGfxGetTVContextState())||!seal(&drc,WHBGfxGetDRCContextState())){
         WHBGfxShutdown();atomic_store(&owner,NULL);return false;
     }
@@ -211,9 +281,12 @@ bool hal_gx2_frame(HalFramePlan plan,HalDrawView draw,HalDrawOverlay overlay,voi
     if(plan.drc_view==HAL_VIEW_AUXILIARY&&plan.overlay&&overlay)overlay(ctx);
     if(!hal_gx2_healthy())goto failed;
     WHBGfxFinishRenderDRC();
+    if(!frames)stage("GX2SwapScanBuffers.begin");
     WHBGfxFinishRender(); /* swap, flush and fence in WHB */
+    if(!frames)stage("GX2SwapScanBuffers.returned");
     bool ok=hal_gx2_sync();
     in_frame=false;target_color=view_color=NULL;target_depth=view_depth=NULL;view_context=NULL;
+    if(!frames)stage(ok?"GX2SwapScanBuffers.ready":"GX2SwapScanBuffers.failed");
     if(ok)frames++;else {fault_code=3;fault=true;}
     return ok;
 failed:

@@ -1,3 +1,4 @@
+#include "xr_boot.h"
 #include "xr_icall.h"
 #include "xr_kernel_data.h"
 #include "xr_ram_scalar.h"
@@ -70,7 +71,7 @@ static void free_pages(XrIcallTable *t){
     for(unsigned i=0;i<t->page_count;i++)free(t->pages[i].slots);
     free(t->pages);t->pages=NULL;t->page_count=0;
 }
-XrIcallTable *xr_icall_create(unsigned cap){if(!cap||cap>1000000)return NULL;XrIcallTable *t=calloc(1,sizeof *t);if(!t)return NULL;t->entries=calloc(cap,sizeof *t->entries);if(!t->entries){free(t);return NULL;}t->capacity=cap;return t;}
+XrIcallTable *xr_icall_create(unsigned cap){if(!cap||cap>1000000)return NULL;XrIcallTable *t=xr_boot_calloc("icall",1,sizeof *t);if(!t)return NULL;t->entries=xr_boot_calloc("icall_entries",cap,sizeof *t->entries);if(!t->entries){free(t);return NULL;}t->capacity=cap;return t;}
 void xr_icall_destroy(XrIcallTable *t){if(t){free_pages(t);free(t->entries);free(t);}}
 bool xr_icall_add(XrIcallTable *t,uint32_t a,XrNativeGuestFn f,void *ctx){if(!t||t->sealed||!f||!a||a>=TOKEN||t->count==t->capacity)return false;t->entries[t->count++]=(Entry){.address=a,.fn=f,.context=ctx};return true;}
 bool xr_icall_add_manual(XrIcallTable *t,uint32_t a,XrManualGuestFn f){if(!t||t->sealed||!f||!a||a>=TOKEN||t->count==t->capacity)return false;t->entries[t->count++]=(Entry){.address=a,.manual=f};return true;}
@@ -83,7 +84,7 @@ bool xr_icall_seal(XrIcallTable *t){
         if(t->entries[i-1].address==t->entries[i].address)return false;
     t->first_page=t->entries[0].address>>PAGE_BITS;
     unsigned n=(t->entries[t->count-1].address>>PAGE_BITS)-t->first_page+1;
-    t->pages=calloc(n,sizeof *t->pages);
+    t->pages=xr_boot_calloc("icall_pages",n,sizeof *t->pages);
     if(!t->pages)return false;
     t->page_count=n;
     for(unsigned i=0;i<t->count;i++){
@@ -91,7 +92,7 @@ bool xr_icall_seal(XrIcallTable *t){
         CallPage *p=t->pages+((e->address>>PAGE_BITS)-t->first_page);
         if(!p->base){p->base=e;continue;}
         if(!p->slots){
-            p->slots=calloc(PAGE_SLOTS,sizeof *p->slots);
+            p->slots=xr_boot_calloc("icall_slots",PAGE_SLOTS,sizeof *p->slots);
             if(!p->slots){free_pages(t);return false;}
         }
         /* Empty slots also map to the first entry. The exact address

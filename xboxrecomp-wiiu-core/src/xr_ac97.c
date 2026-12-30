@@ -1,6 +1,7 @@
 /* ICH/MCPX AC'97 mixer and bus-master register model.
  * PCM stereo output at 48 kHz; disconnected capture yields silence.
  * No compressed SPDIF encoding, variable-rate conversion or native IRQ yet. */
+#include "xr_boot.h"
 #include "xr_ac97.h"
 #include "xr_telemetry.h"
 #include <stdlib.h>
@@ -109,7 +110,7 @@ void xr_ac97_tick(XrAc97 *a){if(!a)return;uint64_t now=xr_monotonic_ns(),elapsed
 }
 XrAc97 *xr_ac97_create(XrMemory *m,XrAc97Submit submit){
     if(!m||!m->ram||m->ac97.ctx)return NULL;
-    XrAc97 *a=calloc(1,sizeof *a);if(!a)return NULL;
+    XrAc97 *a=xr_boot_calloc("ac97",1,sizeof *a);if(!a)return NULL;
     a->m=m;a->submit=submit;a->glob=2;a->tick_ns=xr_monotonic_ns();OSInitMutex(&a->lock);
     for(unsigned i=0;i<2;i++)codec_reset(a->codec[i]);
     for(unsigned i=0;i<4;i++)reset_channel(&a->c[i]);

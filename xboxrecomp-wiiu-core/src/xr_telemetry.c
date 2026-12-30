@@ -1,4 +1,6 @@
 #include "xr_telemetry.h"
+#include "xr_boot.h"
+#include <unistd.h>
 #include "xr_profile.h"
 #include <coreinit/time.h>
 #include "xr_recomp_diagnostics.h"
@@ -147,6 +149,55 @@ void xr_profile_leave(XrProfileScope *scope){
     OSLockMutex(&lock);profile[scope->slot].samples++;profile[scope->slot].ns+=elapsed;OSUnlockMutex(&lock);
 }
 bool xr_telemetry_active(void){return atomic_load_explicit(&enabled,memory_order_acquire);}
+/* A zero-length SD file must be diagnosable even if telemetry setup
+ * fails. Flush the file descriptor at startup checkpoints only. */
+static atomic_bool boot_active;
+static void sync_log(FILE *log){
+    if(!fflush(log)){
+        int fd=fileno(log);
+        if(fd>=0)(void)fsync(fd);
+    }
+}
+bool xr_boot_log_start(FILE *log){
+    if(!log)return false;
+    int unbuffered=setvbuf(log,NULL,_IONBF,0)==0;
+    if(fputs("telemetry=boot stage=main.enter\n",log)==EOF)return false;
+    sync_log(log);
+    if(ferror(log))return false;
+    fprintf(log,"telemetry=boot stage=log.open unbuffered=%u\n",(unsigned)unbuffered);
+    sync_log(log);
+    if(ferror(log))return false;
+    atomic_store(&boot_active,true);
+    return true;
+}
+void xr_boot_checkpoint(void){
+    if(!atomic_load(&boot_active)||!xr_telemetry_active())return;
+    OSLockMutex(&lock);
+    if(s.log)sync_log(s.log);
+    OSUnlockMutex(&lock);
+}
+void xr_boot_event(const char *tag,const void *address,size_t bytes){
+    if(!atomic_load_explicit(&boot_active,memory_order_relaxed)||!xr_telemetry_active())return;
+    if(bytes){
+        /* Format locally so an unbuffered SD stream receives one write
+         * per allocation, including the many small ICALL slot tables. */
+        char line[176];
+        int len=snprintf(line,sizeof line,"telemetry=boot_alloc name=%.64s bytes=%u addr=%p ok=%u\n",
+                         tag,(unsigned)bytes,address,(unsigned)(address!=NULL));
+        if(len>0&&(size_t)len<sizeof line){
+            OSLockMutex(&lock);
+            if(s.log){
+                fwrite(line,1,(size_t)len,s.log);
+                if(address)fflush(s.log);else sync_log(s.log);
+            }
+            OSUnlockMutex(&lock);
+        }
+    }else{
+        xr_telemetry_note("telemetry=boot stage=%s",tag);
+        xr_boot_checkpoint();
+        if(!strcmp(tag,"GX2SwapScanBuffers.ready"))atomic_store(&boot_active,false);
+    }
+}
 bool xr_telemetry_begin(FILE *log){
     if(!log||xr_telemetry_active())return false;
     atomic_store(&nv_quiet,false);atomic_store(&nv_pending,0);
@@ -156,7 +207,8 @@ bool xr_telemetry_begin(FILE *log){
 }
 void xr_telemetry_end(void){
     if(!xr_telemetry_active())return;
-    OSLockMutex(&lock);fflush(s.log);s.log=NULL;
+    atomic_store(&boot_active,false);
+    OSLockMutex(&lock);sync_log(s.log);s.log=NULL;
     atomic_store_explicit(&enabled,false,memory_order_release);OSUnlockMutex(&lock);
 }
 static void line(const char *fmt,...){

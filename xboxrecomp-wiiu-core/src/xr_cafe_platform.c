@@ -1,3 +1,4 @@
+#include "xr_boot.h"
 #include "xr_cafe_platform.h"
 #include "xr_ram_scalar.h"
 #include "xr_kernel_data.h"
@@ -25,10 +26,11 @@ static bool ram_range(uint32_t a,size_t n,uint32_t *off){
 bool xr_memory_init(XrMemory *m){
     if(!m||m->ram)return false;
     uint8_t *p=MEMAllocFromDefaultHeapEx(XR_RAM_BYTES,4096);
+    xr_boot_event("guest_ram",p,XR_RAM_BYTES);
     if(!p)return false;
     /* CafeOS application MEM2 effective range. Never accept MEM1/foreground. */
     uintptr_t a=(uintptr_t)p;if(a<0x10000000u||a>0x50000000u-XR_RAM_BYTES){MEMFreeToDefaultHeap(p);return false;}
-    uint8_t *prot=calloc(XR_RAM_BYTES/4096,1);if(!prot){MEMFreeToDefaultHeap(p);return false;}
+    uint8_t *prot=xr_boot_calloc("ram_permissions",XR_RAM_BYTES/4096,1);if(!prot){MEMFreeToDefaultHeap(p);return false;}
     memset(p,0,XR_RAM_BYTES);memset(m,0,sizeof *m);m->ram=p;m->page_protect=prot;OSInitMutex(&m->mmio_alias_lock);xr_kernel_data_init(m);return true;
 }
 void xr_memory_shutdown(XrMemory *m){if(m){if(m->ram){volatile uint8_t *data=m->ram+XR_KERNEL_DATA_BASE;for(size_t i=0;i<XR_RAM_BYTES-XR_KERNEL_DATA_BASE;i++)data[i]=0;MEMFreeToDefaultHeap(m->ram);}free(m->persist_runs);free(m->page_protect);memset(m,0,sizeof *m);}}
@@ -195,8 +197,10 @@ static bool host_redzones_ok(const XrThread *t){
 static int thread_entry(int argc,void *argv){(void)argc;XrThread *t=argv;return t->entry(t->arg);}
 XrThread *xr_thread_start_affinity(XrThreadEntry fn,void *arg,size_t n,int priority,uint32_t affinity){
     if(!fn||n<32768||n>8u*1024u*1024u||priority<0||priority>31||!affinity||(affinity&~OS_THREAD_ATTRIB_AFFINITY_ANY))return NULL;
-    n=(n+31)&~(size_t)31;XrThread *t=MEMAllocFromDefaultHeapEx(sizeof *t,32);if(!t)return NULL;memset(t,0,sizeof *t);
-    t->allocation=MEMAllocFromDefaultHeapEx((uint32_t)n+2*HOST_STACK_REDZONE,32);if(!t->allocation){MEMFreeToDefaultHeap(t);return NULL;}
+    n=(n+31)&~(size_t)31;XrThread *t=MEMAllocFromDefaultHeapEx(sizeof *t,32);
+    xr_boot_event("host_thread",t,sizeof *t);if(!t)return NULL;memset(t,0,sizeof *t);
+    t->allocation=MEMAllocFromDefaultHeapEx((uint32_t)n+2*HOST_STACK_REDZONE,32);
+    xr_boot_event("host_stack",t->allocation,n+2*HOST_STACK_REDZONE);if(!t->allocation){MEMFreeToDefaultHeap(t);return NULL;}
     t->stack=t->allocation+HOST_STACK_REDZONE;t->stack_bytes=n;t->entry=fn;t->arg=arg;
     memset(t->allocation,HOST_STACK_CANARY,HOST_STACK_REDZONE);memset(t->stack+n,HOST_STACK_CANARY,HOST_STACK_REDZONE);
     if(!OSCreateThread(&t->thread,thread_entry,0,t,t->stack+n,(uint32_t)n,priority,affinity)){MEMFreeToDefaultHeap(t->allocation);MEMFreeToDefaultHeap(t);return NULL;}
