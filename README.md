@@ -160,6 +160,23 @@ second output unchanged. The vector contract compares the fused result
 with all six reference operations, including half ties, nonfinite inputs,
 nonzero fillers and shifts at and above the lane width.
 
+The same pass recognizes two full four-pixel Q15 color conversions used
+during XMV playback. It combines six byte expansions into one call and
+retains the guest matrix coefficients, wrapping PMADDWD, filler bits,
+optional alpha mask and final MMX/XMM register values. It does not
+change guest memory accesses, timing or stream selection. The vector
+contract compares 1,024 sets of register inputs with the individual
+instructions. From `tools/recomp-cafeos`, run
+`python -m unittest test_fold_mmx` to check matching and near misses.
+
+To compare XMV runs, use the actual method and draw counts per video
+frame from a steady section of the log. For example, run
+`python tools/xr_clip_profile.py intro.xmv run1.log run2.log --commands 190 --draws 2`.
+The tool sums time and presented frames across matching intervals,
+including zero-progress intervals, and weights guest time by profiled
+frames. Mixed loading and video intervals are excluded. The result is
+specific to the chosen workload, host and emulator settings.
+
 For linear BGRA textures GX2 selects R and B through the texture view.
 An exact, tightly packed texture image can serve as the retained cache
 key. A changed pixel in a reused guest buffer still forces a fresh upload.
