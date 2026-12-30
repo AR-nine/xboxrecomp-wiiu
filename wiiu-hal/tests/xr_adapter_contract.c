@@ -190,6 +190,10 @@ int main(void){
     CHECK(init_events==2&&boot_allocations>=4);
     const unsigned mib=1024u*1024u;
     HalXrPoolLimits high=hal_xr_pool_limits(512*mib),mid=hal_xr_pool_limits(256*mib),low=hal_xr_pool_limits(192*mib);
+    CHECK(hal_xr_texture_retention(0,48*mib,0)==0);
+    CHECK(hal_xr_texture_retention(low.texture_bytes,24*mib,0)==36*mib);
+    CHECK(hal_xr_texture_retention(low.texture_bytes,24*mib,1)==low.texture_bytes);
+    CHECK(hal_xr_texture_retention(high.texture_bytes,64*mib,0)==64*mib);
     CHECK(high.texture_bytes==48*mib&&high.arena_bytes==48*mib&&high.cube_slots==12);
     CHECK(mid.texture_bytes==24*mib&&mid.arena_bytes==24*mib&&mid.seed_bytes==4*mib);
     CHECK(low.texture_bytes==12*mib&&low.arena_bytes==12*mib&&low.seed_bytes==2*mib);

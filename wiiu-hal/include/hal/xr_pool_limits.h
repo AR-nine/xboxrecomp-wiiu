@@ -18,6 +18,14 @@ static inline HalXrPoolLimits hal_xr_pool_limits(unsigned heap_bytes){
     return (HalXrPoolLimits){12*mib,12*mib,2*mib,3,6};
 }
 
+/* Already allocated BC surfaces may need eight times the source bytes.
+ * Borrow only the resident expansion cost and release it under pressure. */
+static inline unsigned hal_xr_texture_retention(unsigned base,unsigned extra,int pressure){
+    const unsigned cap=64u*1024u*1024u;
+    if(!base||pressure||base>=cap)return base;
+    return base+(extra>cap-base?cap-base:extra);
+}
+
 /* Halve speculative headroom on fragmentation. Always give the exact
  * aligned payload one attempt. Zero ends the bounded sequence. */
 static inline unsigned hal_xr_retry_capacity(unsigned current,unsigned required){

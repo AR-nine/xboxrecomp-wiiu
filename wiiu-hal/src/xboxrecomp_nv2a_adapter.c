@@ -1120,7 +1120,7 @@ void hal_xr_nv2a_unregister(void){if(!a.registered)return;hal_nv2a_identity_over
     release_textures();if(projected_ready){hal_xr_shader_free(&projected_group);projected_ready=false;}if(matrix_ready){matrix_ready=false;hal_xr_shader_free(&matrix_groups[0]);hal_xr_shader_free(&matrix_groups[1]);}nv2a_pb_set_backend(a.previous);for(unsigned i=0;i<MAX_PENDING;i++)free_frame(&a.pending[i]);free_frame(&a.build);for(unsigned i=0;i<NV2A_GSH_COUNT;i++)if(a.four_loaded[i])hal_xr_shader_free(&a.four_shader[i]);a.registered=false;}
 HalXrNvStats hal_xr_nv2a_stats(void){if(!a.registered)return (HalXrNvStats){0};OSLockMutex(&a.lock);HalXrNvStats r=a.stats;OSUnlockMutex(&a.lock);return r;}
 typedef struct {Frame frame;uint64_t bind_ticks;HalDrawView extra;HalDrawOverlay overlay;void *context;unsigned errors,draws,yuv_draws,offscreen_passes,offscreen_samples,four,matrix_draws,matrix_vertices,lit_vertices,fog_vertices,projected_draws,reused,preserved,reseeds,feedback,cube_groups,cube_rebinds,cube_deferred,cube_hits;} Present;
-enum { DRAW_TEXTURE_SLOTS=256 };
+enum { DRAW_TEXTURE_SLOTS=512 };
 /* Only the GX2 owner touches these entries. Snapshot identities expire
  * at frame retirement. Across frames compare every byte, including mips. */
 typedef struct DrawTexture {
@@ -1135,6 +1135,7 @@ typedef struct DrawTexture {
 } DrawTexture;
 static DrawTexture slots[DRAW_TEXTURE_SLOTS],*texture_bucket[256];
 static uint64_t draw_id;
+static bool cache_pressure;
 static void discard_texture(DrawTexture *s){
     /* Unlink before releasing the retained copy, including on LRU reuse. */
     if(s->key.tex){
@@ -1157,11 +1158,22 @@ static DrawTexture *oldest_texture(void){
 }
 static void retire_textures(size_t limit){
     size_t total=0;
+    unsigned extra=0;
     for(unsigned i=0;i<DRAW_TEXTURE_SLOTS;i++){
         DrawTexture *s=&slots[i];s->snapshot=NULL;
         if(!s->key.tex||!limit)discard_texture(s);
-        else total+=s->bytes;
+        else{
+            total+=s->bytes;
+            if(s->key.mip.image.format>=HAL_TEX_BC1&&
+               s->texture.texture.surface.format==GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8){
+                size_t source=s->key.mip_count>1?s->key.texture_bytes:s->key.mip.image.length;
+                if(s->bytes>2*source&&extra<64u*1024*1024)
+                    extra+=(unsigned)(s->bytes-2*source);
+            }
+        }
     }
+    limit=hal_xr_texture_retention(limit,extra,cache_pressure);
+    if(!limit)cache_pressure=false;
     while(total>limit){
         DrawTexture *old=NULL;
         for(unsigned i=0;i<DRAW_TEXTURE_SLOTS;i++)
@@ -1194,6 +1206,7 @@ static void drop_seed(Seed *s){
  * or the only copy of rendered color. Discard only reproducible caches
  * after a fence has retired the previous consumers. */
 static bool trim_optional_storage(void){
+    cache_pressure=true;
     if(!hal_gx2_sync())return false;
     bool freed=false;
     for(unsigned i=0;i<DRAW_TEXTURE_SLOTS;i++){

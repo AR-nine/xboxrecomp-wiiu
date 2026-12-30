@@ -2281,3 +2281,7 @@ methods, zero dropped frames and zero render errors. These counters do
 not detect visual artifacts. The garage sample averaged 3.56 FPS over
 19.084 seconds and the race introduction averaged 2.17 FPS over 29.527
 seconds. A separate emulator session was running at the same time.
+
+## Measured runtime changes
+
+The decoded texture LRU has 512 entries. RGBA8 expansions may retain already allocated storage up to 64 MiB. Allocation pressure restores the original tier. A 64-bit fingerprint rejects mismatches early and matching entries still require exact source bytes, including mip levels.
