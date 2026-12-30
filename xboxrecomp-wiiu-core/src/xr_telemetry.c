@@ -1,6 +1,8 @@
 #include "xr_telemetry.h"
 #include "xr_boot.h"
 #include <unistd.h>
+#include <errno.h>
+#include <coreinit/debug.h>
 #include "xr_profile.h"
 #include <coreinit/time.h>
 #include "xr_recomp_diagnostics.h"
@@ -14,6 +16,8 @@ typedef struct { unsigned count;uint64_t values[LIMIT]; } Seen;
 typedef struct {
     FILE *log;uint64_t start,last_beat,last_sync;
     bool sd_log,first_create;
+    uint32_t put,get,words,blocked;
+    bool submitted;
     uint64_t kernel_calls,kernel_returns,vfs_calls,vfs_returns,unimpl,nv_ok,nv_fail,pb_ok,pb_fail;
     uint32_t kernel_last,kernel_return,eax,unimpl_last,first_rejected,first_unknown,first_sub,first_data,walk_result;
     bool dispatched,has_rejected,has_unknown;
@@ -154,11 +158,18 @@ bool xr_telemetry_active(void){return atomic_load_explicit(&enabled,memory_order
  * fails. The initial WHB swap can precede the first guest command. Stop
  * logging allocations there, but keep checkpoints through presentation. */
 static atomic_bool boot_active,boot_allocations;
+bool xr_boot_sd_log(void){return xr_telemetry_active()&&s.sd_log;}
 static void sync_log(FILE *log){
-    if(!fflush(log)){
-        int fd=fileno(log);
-        if(fd>=0)(void)fsync(fd);
+    if(fflush(log)){
+        OSReport("xr: log flush failed errno=%d\n",errno);
+        return;
     }
+    int fd=fileno(log);
+    if(fd<0)return;
+    int result;
+    do{result=fsync(fd);}while(result<0&&errno==EINTR);
+    /* A failing SD stream cannot reliably report its own error. */
+    if(result<0)OSReport("xr: log sync failed errno=%d\n",errno);
 }
 bool xr_boot_log_start(FILE *log){
     if(!log)return false;
@@ -461,8 +472,24 @@ void xr_telemetry_nv_walk_object(unsigned result,uint32_t words,uint32_t instanc
 void xr_telemetry_nv_doorbell(uint32_t put,uint32_t get,uint32_t instance,const char *status,const char *mode,uint32_t words,uint32_t blocked){
     if(!xr_telemetry_active())return;
     OSLockMutex(&lock);
+    /* Capture progress even after the first-seen log budget runs out.
+     * Never fsync the SD card here: the caller still owns PFIFO. */
+    if(s.sd_log){
+        s.put=put;s.get=get;s.words=words;s.blocked=blocked;
+        s.submitted=!strcmp(status,"submit");
+    }
     uint64_t key=((uint64_t)put<<32)|get;key^=path_key(instance,status);
     if(first(DOORBELL,key))line("telemetry=nv2a_doorbell put=%08" PRIx32 " get=%08" PRIx32 " status=%s mode=%s instance=%08" PRIx32 " words=%u blocked=%08" PRIx32,put,get,status,mode,instance,words,blocked);
+    OSUnlockMutex(&lock);
+}
+void xr_boot_scanout(const char *phase,unsigned presented,bool ticked){
+    if(!xr_boot_sd_log())return;
+    OSLockMutex(&lock);
+    line("telemetry=boot_scanout phase=%s presented=%u ticked=%u put=%08x get=%08x pending=%u words=%u blocked=%08x"
+         " pb_accepted=%" PRIu64 " pb_rejected=%" PRIu64 " guest_last_va=%08x",
+         phase,presented,(unsigned)ticked,s.put,s.get,(unsigned)s.submitted,s.words,s.blocked,
+         s.pb_ok,s.pb_fail,atomic_load_explicit(&last_guest_va,memory_order_relaxed));
+    sync_log(s.log);
     OSUnlockMutex(&lock);
 }
 void xr_telemetry_nv_pfb_wbc(uint32_t value){
@@ -500,7 +527,8 @@ void xr_telemetry_heartbeat(uint64_t pcm,unsigned frames,unsigned presented,bool
         line("telemetry=profile va=%08x calls=%u samples=%u inclusive_ns=%" PRIu64,atomic_load(&profile[i].va),atomic_load(&profile[i].calls),profile[i].samples,profile[i].ns);
     /* fflush pushes stdio bytes, fsync also asks CafeOS to commit file
      * length. Preserve progress after a reset without syncing each draw. */
-    if(s.sd_log&&(final||atomic_load(&boot_active)||now-s.last_sync>=UINT64_C(5000000000))){
+    const bool early=presented<4&&now-s.start<UINT64_C(10000000000);
+    if(s.sd_log&&(final||early||atomic_load(&boot_active)||now-s.last_sync>=UINT64_C(5000000000))){
         sync_log(s.log);
         s.last_sync=now;
     }

@@ -920,7 +920,7 @@ static bool wr(void *ctx,uint32_t off,unsigned n,uint64_t value){
     OSLockMutex(&a->lock);uint32_t base=off&~3u,s=8*(off&3),mask=(UINT32_MAX>>(32-8*n))<<s;
     uint32_t old=a->reg[base/4],bits=((uint32_t)value<<s)&mask,word=(old&~mask)|bits;
     bool ok=true;
-    if(a->trace++<48)xr_telemetry_note("telemetry=apu_write off=%05x size=%u data=%08x",off,n,(uint32_t)value);
+    if(xr_boot_trace_write(a->trace++,48))xr_telemetry_note("telemetry=apu_write off=%05x size=%u data=%08x",off,n,(uint32_t)value);
     if(base==NV_PAPU_ISTS){a->reg[base/4]=old&~bits;apu_irq_update(a);}
     else if(base==NV_PAPU_IEN){a->reg[base/4]=word;apu_irq_update(a); }
     else if(base==NV_PAPU_XGSCNT||base==0x20000+NV1BA0_PIO_FREE){}

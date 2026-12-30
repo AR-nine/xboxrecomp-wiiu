@@ -44,7 +44,12 @@ typedef struct {Cmd *head,*tail;MeshRun *runs;unsigned reserved,payload,used;siz
 extern void xr_profile_flip(uint64_t *,uint64_t *,uint64_t *) __attribute__((weak));
 extern void xr_profile_present(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,const uint64_t *) __attribute__((weak));
 typedef struct {uint32_t offset,format,w,h;} ProbeKey;
-static struct {Cmd *tex_head[256],*surface_head[256],*surface_tail[256];ProbeKey seen[10];unsigned probes,initial_draws;OSMutex lock;bool registered;HalXrNvConfig cfg;Frame pending[MAX_PENDING],build;unsigned pending_head,pending_count,video_frames;size_t pending_bytes;unsigned arena_hint;HalXrPoolLimits limits;HalXrNvStats stats;WHBGfxShaderGroup four_shader[NV2A_GSH_COUNT];bool four_loaded[NV2A_GSH_COUNT];const struct nv2a_pb_backend *previous;} a;
+static struct {Cmd *tex_head[256],*surface_head[256],*surface_tail[256];ProbeKey seen[10];unsigned probes,initial_draws;
+    /* Display-owner resources, independent of the pending frame lock. */
+    HalGX2Texture white;
+    unsigned prepared;
+    bool geometry_seen;
+    OSMutex lock;bool registered;HalXrNvConfig cfg;Frame pending[MAX_PENDING],build;unsigned pending_head,pending_count,video_frames;size_t pending_bytes;unsigned arena_hint;HalXrPoolLimits limits;HalXrNvStats stats;WHBGfxShaderGroup four_shader[NV2A_GSH_COUNT];bool four_loaded[NV2A_GSH_COUNT];const struct nv2a_pb_backend *previous;} a;
 /* The immutable vertex and index snapshots have the same lifetime.
  * Both strides are word aligned, including at the 65536 vertex limit. */
 static bool alloc_mesh(Cmd *c){
@@ -1297,6 +1302,7 @@ static HalGX2Offscreen *prior_texture(const Cmd *x){
 static void release_textures(void){
     if(hal_gx2_owner()&&hal_gx2_sync()){
         release_runs(unfenced);unfenced=NULL;retire_textures(0);
+        if(a.white.valid)hal_gx2_texture_destroy(&a.white);
         for(unsigned i=0;i<HISTORY_COUNT;i++)forget_color(&history[i]);
         for(unsigned i=0;i<SEED_SLOTS;i++)drop_seed(&seeds[i]);
     }
@@ -1611,7 +1617,21 @@ static bool same_cube_views(const Cmd *cached,const Cmd *draw){
     }
     return true;
 }
-static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIMARY){if(p->extra)p->extra(view,p->context);return;}float m[16];hal_mvp_identity(m);static const uint8_t white[4]={255,255,255,255};HalGX2Texture white_tex={0};HalTexImage image={HAL_TEX_RGBA8,1,1,white,4,0};if(!hal_gx2_texture_create(&white_tex,&image,false)){p->errors++;return;}
+/* Clear-only frames need no sampler. The first draw without a texture
+ * creates one immutable white pixel for the lifetime of this adapter.
+ * Do not fence and destroy it between TV/DRC views or successive flips. */
+static HalGX2Texture *white_texture(void){
+    if(!a.white.valid){
+        static const uint8_t white[4]={255,255,255,255};
+        const HalTexImage image={HAL_TEX_RGBA8,1,1,white,4,0};
+        if(!hal_gx2_texture_create(&a.white,&image,false))return NULL;
+    }
+    return &a.white;
+}
+static void render(HalView view,void *ctx){
+    Present *p=ctx;
+    if(view!=HAL_VIEW_PRIMARY){if(p->extra)p->extra(view,p->context);return;}
+    float m[16];hal_mvp_identity(m);
     unsigned hits=0,uploads=0,refreshes=0;
     RenderSlot rt[RT_SLOTS]={0};
     MeshBatch batch={0};
@@ -1726,8 +1746,10 @@ static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIM
                     tex=draw_texture(x,&hits,&uploads,&refreshes);
                     if(!tex)break;
                 }
-            }else if(!t&&!c->four)tex=&white_tex;
-            else break;
+            }else if(!t&&!c->four){
+                tex=white_texture();
+                if(!tex)break;
+            }else break;
             if(t&&x->cube_face){
                 /* Never change a shared cache entry's 2D sampler. */
                 if(tex!=&more[t-1])more[t-1]=*tex;
@@ -1763,7 +1785,10 @@ static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIM
         }
         p->bind_ticks+=OSGetSystemTime()-bind_start;
         /* Unused sampler slots do not need duplicate T0 descriptors. */
-        if(!count)c->state.texture=&white_tex;
+        if(!count){
+            c->state.texture=white_texture();
+            if(!c->state.texture){p->errors++;break;}
+        }
         if(c->four)c->state.combiner_factors=&c->factors[0][0];
         c->state.fit_display=display&&!dest;
         if(c->four==KELVIN_RESOLVE&&c->vc==4&&c->ic==6&&t==2&&count==2&&c->rt_source&&
@@ -1893,10 +1918,34 @@ static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIM
         OSLockMutex(&a.lock);bool probe=a.stats.probe_attempts<4&&!a.stats.probe.nonuniform;if(probe)a.stats.probe_attempts++;OSUnlockMutex(&a.lock);
         if(probe){HalGX2Probe result={0};bool readable=hal_gx2_probe(&result);OSLockMutex(&a.lock);a.stats.probe_ok=readable;a.stats.probe=result;OSUnlockMutex(&a.lock);}
     }
-    hal_gx2_texture_destroy(&white_tex);if(p->extra)p->extra(view,p->context);
+    if(p->extra)p->extra(view,p->context);
 }
 static void overlay(void *ctx){Present *p=ctx;if(p->overlay)p->overlay(p->context);}
-bool hal_xr_nv2a_present(HalFramePlan plan,HalDrawView extra,HalDrawOverlay ov,void *context){if(!hal_gx2_owner()||!a.registered)return false;Present p={.extra=extra,.overlay=ov,.context=context};OSLockMutex(&a.lock);if(a.pending_count){p.frame=a.pending[a.pending_head];memset(&a.pending[a.pending_head],0,sizeof(Frame));a.pending_head=(a.pending_head+1)%MAX_PENDING;a.pending_count--;a.pending_bytes-=p.frame.bytes;a.stats.queue_depth=a.pending_count;}OSUnlockMutex(&a.lock);if(!p.frame.head)return false;
+bool hal_xr_nv2a_present(HalFramePlan plan,HalDrawView extra,HalDrawOverlay ov,void *context){
+    if(!hal_gx2_owner()||!a.registered)return false;
+    Present p={.extra=extra,.overlay=ov,.context=context};
+    OSLockMutex(&a.lock);
+    if(a.pending_count){
+        p.frame=a.pending[a.pending_head];memset(&a.pending[a.pending_head],0,sizeof(Frame));
+        a.pending_head=(a.pending_head+1)%MAX_PENDING;
+        a.pending_count--;a.pending_bytes-=p.frame.bytes;a.stats.queue_depth=a.pending_count;
+    }
+    unsigned queued=a.pending_count;
+    OSUnlockMutex(&a.lock);
+    if(!p.frame.head)return false;
+    /* Record the handoff before WHB, arena invalidation or texture upload.
+     * Bound the checkpoints even for titles that only clear at startup. */
+    if(a.cfg.probe_frames&&xr_telemetry_note&&(a.prepared<3||!a.geometry_seen)){
+        const Cmd *draw=p.frame.head;
+        while(draw&&draw->kind!=DRAW)draw=draw->next;
+        if(a.prepared<3||draw){
+            xr_telemetry_note("telemetry=gx2_prepare n=%u surface=%08x queued=%u commands=%u geometry=%u vertices=%u indices=%u",
+                a.prepared+1,p.frame.surface,queued,p.frame.count,(unsigned)(draw!=NULL),draw?draw->vc:0,draw?draw->ic:0);
+            if(xr_telemetry_checkpoint)xr_telemetry_checkpoint();
+        }
+        a.prepared++;
+        if(draw)a.geometry_seen=true;
+    }
     OSTime begin=OSGetSystemTime();
     if(!hal_nv2a_frame(plan,render,overlay,&p))p.errors++;
     bool video=p.frame.video;

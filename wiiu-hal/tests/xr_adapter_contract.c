@@ -19,15 +19,20 @@
 #include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
-static unsigned init_events,swap_events,boot_allocations;
+static unsigned init_events,swap_events,boot_allocations,texture_allocations,preparations;
 void xr_boot_event(const char *tag,const void *p,size_t bytes){
-    if(bytes){if(p)boot_allocations++;return;}
+    if(bytes){
+        if(p)boot_allocations++;
+        if(p&&!strcmp(tag,"texture"))texture_allocations++;
+        return;
+    }
     if(!strcmp(tag,"GX2Init.begin")||!strcmp(tag,"GX2Init.returned"))init_events++;
     if(!strncmp(tag,"GX2SwapScanBuffers.",19))swap_events++;
 }
 static char probes[10][144];
 static unsigned probe_count,draw_starts,draw_completions;
 void xr_telemetry_note(const char *fmt,...){
+    if(!strncmp(fmt,"telemetry=gx2_prepare ",22))preparations++;
     if(!strncmp(fmt,"telemetry=gx2_first_draw ",25))draw_starts++;
     if(!strncmp(fmt,"telemetry=gx2_draw_retired ",27))draw_completions++;
     if(probe_count>=10||strncmp(fmt,"telemetry=texture_rgb ",22))return;
@@ -247,9 +252,22 @@ int main(void){
         v.rc_set=1;v.rc_fcw0=0x04200000;v.rc_fcw1=0x00001400;
         Nv2aCombiner rc={.final0=v.rc_fcw0,.final1=v.rc_fcw1};float col[4]={.2f,.4f,.6f,.8f},zero[4]={0},tex[4][4]={{0}},out[4];
         nv2a_rc_eval(&rc,col,zero,zero,tex,out);CHECK(fabsf(out[0]-.2f)<.001f&&fabsf(out[3]-.8f)<.001f);
+        /* Two clears, then geometry. Clear-only frames must not allocate
+         * a texture. Later untextured frames must reuse the white pixel. */
+        HalDisplayState state=hal_display_init();
+        unsigned textures=texture_allocations;
+        for(unsigned i=0;i<2;i++){
+            hooks->on_clear(0xf0);hooks->on_flip(16,2560);
+            CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+        }
+        CHECK(preparations==2&&draw_starts==0&&texture_allocations==textures);
         hooks->on_clear(0xf0);hooks->on_draw(&d);hooks->on_flip(16,2560);
-        HalXrNvStats s=hal_xr_nv2a_stats();CHECK(s.accepted==1&&s.frames==1&&s.rejected==0);
-        HalDisplayState state=hal_display_init();CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+        HalXrNvStats s=hal_xr_nv2a_stats();CHECK(s.accepted==1&&s.frames==3&&s.rejected==0);
+        CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+        CHECK(preparations==3&&draw_completions==1&&texture_allocations==textures+1);
+        hooks->on_draw(&d);hooks->on_flip(16,2560);
+        CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+        CHECK(preparations==3&&draw_completions==2&&texture_allocations==textures+1);
         /* Observe actual converted GX2 base levels, including palette
          * lookup. Use distinct channels so a double swap cannot pass. */
         float rgba[4];nv2a_rc_unpack(0x7fe14315u,rgba);
@@ -295,7 +313,7 @@ int main(void){
         rc.color_icw[0]=v.rc_cicw[0];rc.alpha_icw[0]=v.rc_aicw[0];rc.color_ocw[0]=rc.alpha_ocw[0]=0xc0;
         tex[0][0]=.5f;tex[0][1]=.25f;tex[0][2]=1;tex[0][3]=.5f;
         nv2a_rc_eval(&rc,col,zero,zero,tex,out);CHECK(fabsf(out[0]-.1f)<.001f&&fabsf(out[3]-.4f)<.001f);
-        hooks->on_draw(&d);hooks->on_flip(16,2560);s=hal_xr_nv2a_stats();CHECK(s.accepted==2&&s.frames==2&&s.rejected==0);
+        hooks->on_draw(&d);hooks->on_flip(16,2560);s=hal_xr_nv2a_stats();CHECK(s.accepted==3&&s.frames==5&&s.rejected==0);
         CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
         CHECK(probe_count==1&&strstr(probes[0],"r=255 g=128 b=64"));
         /* Four draws share one GPU offset. An interior byte changes in

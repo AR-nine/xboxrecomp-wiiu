@@ -69,7 +69,7 @@ static bool rd(void *ctx,uint32_t off,unsigned n,uint64_t *out){
 }
 static bool wr(void *ctx,uint32_t off,unsigned n,uint64_t v){
     XrAc97 *a=ctx;if(!access_ok(off,n))return false;OSLockMutex(&a->lock);
-    if(a->traces++<48)xr_telemetry_note("telemetry=ac97_write off=%04x size=%u data=%08x",off,n,(uint32_t)v);
+    if(xr_boot_trace_write(a->traces++,48))xr_telemetry_note("telemetry=ac97_write off=%04x size=%u data=%08x",off,n,(uint32_t)v);
     for(unsigned i=0;i<n;i++)write_byte(a,off+i,(uint8_t)(v>>(8*i)));
     OSUnlockMutex(&a->lock);return true;
 }

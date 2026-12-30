@@ -426,9 +426,19 @@ directory, SD write access and free space first.
   `GX2SwapScanBuffers.ready` confirms the first WHB swap and completion
   fence. The owner can swap an empty display while the guest starts.
   `guest_frame.presented` confirms a guest frame, which can still be a
-  clear. Check the first three pairs of `gx2_first_draw` and
-  `gx2_draw_retired` records for actual geometry. The extra per-draw
-  waits and SD checkpoints stop after those three draws.
+  clear. `gx2_prepare` records the surface, queue depth and first draw
+  before WHB setup and texture uploads. The first three queued frames
+  and the first frame with geometry get a checkpoint. Clear-only frames
+  allocate no fallback texture. Untextured draws share one immutable
+  white pixel until adapter shutdown.
+* `boot_scanout` captures the latest DMA PUT, GET and completed walk
+  counters on the tick after the first guest frame and after frames two
+  and three. `ticked=0` means the owner skipped a busy PFIFO lock.
+  `pending=1` means the last submission has no recorded result yet.
+  Check the following doorbell and walk counters for progress.
+* Check the first three pairs of `gx2_first_draw` and `gx2_draw_retired`
+  records for actual geometry. The extra per-draw waits and SD
+  checkpoints stop after those three draws.
 * `shader.clip_exports_normalized` identifies an older 32-byte vertex
   shader that marked both parameter exports as final. The loader fixes
   only the matching program in memory before flushing it to GX2.
@@ -454,12 +464,15 @@ creation. If the SD device reports an I/O error, keep the existing image
 and look for `telemetry=partition0_io` with the operation, host `errno` and
 guest status. A successful later asset open means execution continued.
 
-The default SD log keeps bounded tracing on a partition0 open. It writes
-ordinary records one line at a time, including escaped paths. Allocation
-tracing ends at the initial swap. Startup stage checkpoints continue
-through the first guest presentation. The runtime also requests filesystem
-sync at each startup heartbeat and about every five seconds afterwards.
-A hard reset may still lose the tail of the log.
+The unbuffered SD log keeps bounded tracing on a partition0 open. Each
+OHCI, AC97, APU and NVNet device logs its first two routine register
+writes. Dedicated fault and device events retain their own limits.
+Allocation tracing ends at the initial swap. The display owner requests
+filesystem sync at the startup checkpoints above and on early heartbeats
+while fewer than four guest frames have appeared in the first ten
+seconds. After startup the usual interval is five seconds. Check the
+system log for flush or sync failures. A hard reset can still lose the
+tail of the file.
 
 ### GPU memory budgets
 
@@ -488,20 +501,23 @@ not validate physical SD persistence or Espresso cache behavior.
 
 ## Verification
 
-All 9,407 checks in 11 Cemu 2.6 suites passed. The startup tests cover
-reopening partition0 after a write, the exact little-endian clip shader
-exports and a shared arena with draws of 42, 12 and 34 vertices. The
-adapter fixture held 512 MiB and completed 435 frames without a GX2 fault.
+All 9,445 checks in 11 Cemu 2.6 suites passed. Startup tests cover
+encoder output, partition0 reopening, clip shader exports, pending and
+completed DMA snapshots, two clears without texture allocation and
+reuse of the fallback texture. The adapter fixture held 512 MiB and
+completed 438 frames without a GX2 fault.
 
-The release WUHB logged completion of the first three draws and reached
-the opening video with 179 frames presented in 10.1 seconds. The first
-draw used a 32-byte vertex shader and a 256 × 256 BC3 texture. The next
-two sampled the 1 × 1 fallback.
+The release WUHB presented 174 frames in 10.16 seconds and reached
+the opening video. The first two guest frames cleared alternating
+surfaces. The third frame used a 256 × 256 BC3 texture followed by two
+draws with the 1 × 1 fallback. GX2 confirmed all three draws.
 
 A separate instrumented game run reserved 512 MiB before pool selection.
 Cemu reported no reliable MEM2 budget, so the adapter used the low tier.
-The run reached `crash1.rws` and presented 1,086 frames overall, including
-94 race frames in 18.396 seconds. It accepted 30,219,311 NV2A methods
+The run reached `crash1.rws` and presented 1,078 frames overall. The
+counter advanced from 974 to 1,078 in the 14.185 seconds following the
+first `ident0.awd` heartbeat. This short interval includes the start of
+the race. The run accepted 26,205,787 NV2A methods
 with zero rejections, dropped frames or renderer errors. Cemu also
 reported a host XAudio2 device enumeration error. These results cover
 emulation only. The first textured draws still need verification on

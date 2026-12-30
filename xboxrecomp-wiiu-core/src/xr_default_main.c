@@ -209,10 +209,16 @@ int main(int argc,char **argv){
     worker=xr_thread_start_affinity(guest_run,&job,2*1024*1024,16,OS_THREAD_ATTRIB_AFFINITY_CPU2);
     if(!worker){note(log,"error=thread_create");goto cleanup;}
     note(log,"guest_thread=started");HalDisplayState state=hal_display_init();uint64_t next_beat=xr_monotonic_ns()+UINT64_C(1000000000);
+    bool first_tick_after_present=false;
     xr_boot_stage("frame_loop.begin");
     for(;;){
         xr_kernel_data_update_clock(&memory);
-        xr_nv2a_try_tick(gpu);xr_ohci_tick(ohci);
+        bool ticked=xr_nv2a_try_tick(gpu);
+        if(first_tick_after_present){
+            xr_boot_scanout("next_tick",presented,ticked);
+            first_tick_after_present=false;
+        }
+        xr_ohci_tick(ohci);
         bool running=WHBProcIsRunning()!=0;
         if(!running||xr_nt_shutdown_pending(nt)){atomic_store_explicit(&stop_requested,true,memory_order_release);}
         uint64_t start=xr_monotonic_ns();
@@ -225,7 +231,10 @@ int main(int argc,char **argv){
             if(!audio_worker)audio_tick(&audio);
             xr_profile_audio(atomic_exchange_explicit(&audio.ticks,0,memory_order_relaxed));
             if(hal_xr_nv2a_present(plan,p->draw_extra,p->overlay,p->context)){
-                if(++presented==1)xr_boot_stage("guest_frame.presented");
+                if(++presented==1){
+                    xr_boot_stage("guest_frame.presented");
+                    first_tick_after_present=true;
+                }else if(presented<=3)xr_boot_scanout("presented",presented,ticked);
             }
             else if(!frames&&!hal_gx2_frame(plan,p->draw_extra,p->overlay,p->context))note(log,"error=gx2_initial_frame");
             if(!hal_gx2_healthy()){

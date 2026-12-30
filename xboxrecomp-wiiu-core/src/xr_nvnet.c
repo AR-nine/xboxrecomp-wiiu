@@ -59,7 +59,7 @@ static bool rd(void *ctx,uint32_t off,unsigned width,uint64_t *raw){
 }
 static bool wr(void *ctx,uint32_t off,unsigned width,uint64_t raw){
     XrNvNet *n=ctx;if(!good(off,width))return false;OSLockMutex(&n->lock);
-    if(n->trace++<80)xr_telemetry_note("telemetry=nvnet_write off=%04x width=%u value=%08x",off,width,(uint32_t)raw);
+    if(xr_boot_trace_write(n->trace++,80))xr_telemetry_note("telemetry=nvnet_write off=%04x width=%u value=%08x",off,width,(uint32_t)raw);
     for(unsigned i=0;i<width;){uint32_t p=off+i,a=p&~3u,mask=0,bits=0;
         do{unsigned shift=8*((off+i)&3);mask|=255u<<shift;bits|=(uint32_t)((raw>>(8*i))&255u)<<shift;i++;}
         while(i<width&&((off+i)&~3u)==a);

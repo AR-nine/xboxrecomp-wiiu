@@ -221,7 +221,7 @@ static bool wr(void *ctx,uint32_t off,unsigned n,uint64_t val){
     OSLockMutex(&h->lock);tick(h);
     uint32_t a=off&~3u,shift=8*(off&3),mask=(UINT32_MAX>>(32-8*n))<<shift,
         v=((uint32_t)val<<shift)&mask,old=a/4<25?h->reg[a/4]:0,next=(old&~mask)|v;
-    if(h->trace++<48)xr_telemetry_note("telemetry=ohci_write hc=%u offset=%04x val=%08x",h->index,off,(uint32_t)val);
+    if(xr_boot_trace_write(h->trace++,48))xr_telemetry_note("telemetry=ohci_write hc=%u offset=%04x val=%08x",h->index,off,(uint32_t)val);
     switch(a){
     case REV:case FR:case FN:case PERIOD:case DONE:break;
     case CMD:

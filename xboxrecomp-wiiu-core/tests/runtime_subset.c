@@ -537,7 +537,13 @@ int main(void){WHBProcInit();if(!WHBMountSdCard()){WHBProcShutdown();return 2;}
             xr_telemetry_vfs(false,190,"D:\\test\"\n",0);
             xr_boot_stage("guest_frame.presented");
             xr_boot_stage("too_late");
+            CHECK(xr_boot_trace_write(1,48)&&!xr_boot_trace_write(2,48));
+            xr_telemetry_nv_doorbell(0x10c,0xd0,0x11c,"submit","pending",0,0);
+            xr_boot_scanout("next_tick",1,false);
+            xr_telemetry_nv_doorbell(0x10c,0x10c,0x11c,"done","physical",15,0);
+            xr_boot_scanout("presented",2,true);
             xr_telemetry_end();fclose(out);
+            CHECK(xr_boot_trace_write(47,48)&&!xr_boot_trace_write(48,48));
             FILE *in=fopen(boot_path,"r");CHECK(in!=NULL);
             if(in){
                 CHECK(fgets(line,sizeof line,in)&&strstr(line,"stage=main.enter"));
@@ -553,6 +559,12 @@ int main(void){WHBProcInit();if(!WHBMountSdCard()){WHBProcShutdown();return 2;}
                 CHECK(fgets(line,sizeof line,in)&&strstr(line,"icall target=00123456"));
                 CHECK(fgets(line,sizeof line,in)&&strstr(line,"path=\"D:\\\\test\\\"\\x0a\""));
                 CHECK(fgets(line,sizeof line,in)&&strstr(line,"stage=guest_frame.presented"));
+                CHECK(fgets(line,sizeof line,in)&&strstr(line,"status=submit"));
+                CHECK(fgets(line,sizeof line,in)&&strstr(line,"phase=next_tick presented=1 ticked=0")&&
+                      strstr(line,"put=0000010c get=000000d0 pending=1"));
+                CHECK(fgets(line,sizeof line,in)&&strstr(line,"status=done"));
+                CHECK(fgets(line,sizeof line,in)&&strstr(line,"phase=presented presented=2 ticked=1")&&
+                      strstr(line,"put=0000010c get=0000010c pending=0 words=15"));
                 CHECK(!fgets(line,sizeof line,in));fclose(in);
             }
         }
