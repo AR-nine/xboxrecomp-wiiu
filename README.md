@@ -1475,7 +1475,7 @@ checks across 11 suites.
 
 ### Kelvin lighting, fog and texture reuse
 
-Two additional vertex program families use kelvin_lighting.vert. One
+Two additional vertex program families use specialized arithmetic. One
 computes a directional specular term with LIT. The other transforms a
 normal, evaluates a quadratic light term and computes an eye-relative
 cube reflection and Fresnel alpha. The recognizer checks the MAC/ILU
@@ -1483,9 +1483,8 @@ dependencies, write masks and swizzles and binds the current constants.
 It also supports pre-viewport linear, exponential and squared exponential
 fog for compatible programs. Flat lit primitives and unrecognized
 programs keep the software evaluator. This covers specific equations,
-not every point light or vertex program. The new vertex shader pairs
-with the existing extended combiner pixel shaders. Bake it with
-kelvin_diffuse.frag using CafeGLSL v0.2.0 and run embed_matrix.py.
+not every point light or vertex program. GX2 interpolates the material outputs and applies the selected register
+combiner, including any guest-requested scaling.
 
 The lit_vertices and fog_vertices counters count submitted vertices
 in presented frames. They can overlap. The three uniform rings retain
@@ -1540,8 +1539,8 @@ also logged two frames of material probes. The contract runs passed
 
 The lighting shader passes aPosition directly to gl_Position. The adapter
 computes the same position for basic, fog, specular and cube programs.
-The original object coordinates for lighting use UV3, secondary alpha and
-one lane unused by the selected lighting equation. Fog-only shaders receive
+The original lighting path reused material lanes for object coordinates.
+The updated lit path keeps position separate from primary color throughout. Fog-only shaders receive
 the pre-viewport depth separately. The contract compares the four uploaded
 coordinate components with nv2a_vsh_run for an asymmetric viewport and
 positive and negative W. It checks the vertex shader input, without relying
@@ -1602,3 +1601,16 @@ The runs used different desktop contexts. Thirteen seed misses per frame
 motivated the final capacity change. The Cemu contract cycles 13 targets
 twice and changes a byte, requiring 13 hits and 14 misses. All 8,826
 checks passed. The final capacity has no in-game FPS measurement yet.
+
+### Material outputs on recognized lighting programs
+
+The vertex packer evaluates the matched NV2A light rows on the CPU once
+per unique vertex, without invoking the full interpreter. D0 receives
+normalized diffuse RGB and Fresnel or LIT alpha. The cube vector travels
+in T1.xy and the spare T2.x lane. Object W can no longer become primary
+red. The lit_vertices counter tracks submitted vertices using these
+equations, independent of where the arithmetic runs.
+
+Cemu 2.6 passed 8,840 checks in 11 suites. The lighting cases compare
+directional D0 with the instruction interpreter and exercise diffuse
+levels 0.25, 0.50 and 0.75 with two reflection directions.

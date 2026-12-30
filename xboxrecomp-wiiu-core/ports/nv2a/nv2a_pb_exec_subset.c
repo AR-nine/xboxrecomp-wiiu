@@ -530,9 +530,9 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
         bool fog=interpolate_fog&&matrix->fog;
         uint32_t func=0,absolute=0,edge=0;
         if(fog&&!nv2a_fog_mode(v.fog_mode,&func,&absolute,&edge))fog=false;
-        bool supported=(lit||fog)&&hal_xr_lighting_ready&&hal_xr_lighting_ready();
+        bool supported=lit||(fog&&hal_xr_lighting_ready&&hal_xr_lighting_ready());
         /* Flat shading needs the provoking vertex's computed color. */
-        if((lit&&(!supported||flat))||(v.shader_prog==0x61&&matrix->effects[11][0]!=1.f))
+        if((lit&&flat)||(v.shader_prog==0x61&&matrix->effects[11][0]!=1.f))
             *accelerated=false;
         else if(supported){
             matrix->gpu_effects=true;
@@ -581,7 +581,7 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
             /* Avoid a tiny libc clear per vertex. */
             for(unsigned j=4;j<20;j++)dst[j]=0;
             dst[7]=dst[19]=as_word(1.f);
-            if(matrix->color)for(unsigned j=0;j<4;j++){
+            if(matrix->color&&!matrix->effects[11][0])for(unsigned j=0;j<4;j++){
                 float f=input[3][j];
                 dst[4+j]=as_word(f>0.f?(f<1.f?f:1.f):0.f);
             }
@@ -598,10 +598,12 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
                 }
             }
             if(matrix->effects[11][0]!=0.f){
-                memcpy(dst+10,input[2],16);
-                if(matrix->color)dst[7]=as_word(input[3][3]);
+                float d0[4],t1[3];
+                xr_vsh_light(matrix,input,d0,t1);
+                memcpy(dst+4,d0,sizeof d0);
+                if(v.shader_prog==0x61)memcpy(dst+10,t1,sizeof t1);
             }
-            if(interpolate_fog&&matrix->gpu_effects&&matrix->effects[11][3]>=0){
+            if(interpolate_fog&&matrix->gpu_effects&&!matrix->effects[11][0]&&matrix->effects[11][3]>=0){
                 for(unsigned j=0;j<3;j++)dst[16+j]=as_word(((v.fog_color>>(8*j))&255)/255.f);
             }else if(interpolate_fog){
                 float fog=0;

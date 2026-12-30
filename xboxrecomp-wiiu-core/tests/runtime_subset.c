@@ -117,6 +117,31 @@ static void test_directional_vsh(void){
             for(unsigned j=0;j<4;j++)CHECK(fabsf(clip[j]-expected[j])<1e-5f);
         }
     }
+    /* D0, including the LIT exponent and input alpha, must match
+     * the interpreter even when position.w is one. */
+    {
+        float in[16][4]={{4,0,4,1},[2]={0,1,0,1},[3]={.35f,.25f,.1f,.75f}};
+        Nv2aVshOut ref;
+        float d0[4],t1[3];
+        nv2a_vsh_run(code,0,c,0,in,&ref);
+        xr_vsh_light(&matrix,in,d0,t1);
+        CHECK(ref.ok&&d0[3]>.7f);
+        for(unsigned j=0;j<4;j++)CHECK(fabsf(d0[j]-ref.o[NV2A_VSH_O_D0][j])<1e-5f);
+        XrMatrixPlan cube={0};
+        float (*k)[4]=cube.effects;
+        k[11][0]=1.f;
+        k[0][0]=k[1][1]=k[2][2]=1.f;
+        k[3][3]=.25f;k[6][3]=.5f;
+        k[7][2]=4.f;k[8][0]=.125f;k[8][1]=.5f;k[8][2]=k[8][3]=1.f;
+        in[0][0]=in[0][2]=0.f;
+        for(int i=-1;i<=1;i++){
+            in[2][0]=(float)i;in[2][1]=0.f;in[2][2]=i?0.f:1.f;
+            xr_vsh_light(&cube,in,d0,t1);
+            CHECK(d0[0]==.5f+.25f*i&&d0[1]==d0[0]&&d0[2]==d0[0]);
+            CHECK(d0[3]==(i?.625f:.125f));
+            CHECK(t1[2]==(i?-1.f:1.f));
+        }
+    }
     /* The same shape with a different reflection source must fall back. */
     test_vsh_op(code[11],dp3,0,TR(4,xyzw),TR(7,xyzw),none,9,4,0,0,0,0);
     plan=xr_vsh_prepare(code,0);

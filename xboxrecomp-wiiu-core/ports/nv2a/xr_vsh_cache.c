@@ -351,3 +351,48 @@ bool xr_vsh_lower(const XrVshProgram *p,const float c[][4],XrMatrixPlan *o){
     }
     return true;
 }
+
+static inline float light_dp3(const float *a,const float *b){
+    return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+}
+static inline float light_dp4(const float *a,const float *b){
+    return light_dp3(a,b)+a[3]*b[3];
+}
+
+void xr_vsh_light(const XrMatrixPlan *plan,const float input[][4],float d0[4],float t1[3]){
+    const float (*k)[4]=plan->effects;
+    const float *p=input[0],*normal=input[2],*eye=k[7],*coeff=k[8];
+    const bool cube=k[11][0]==1.f;
+    float n[4],v[3];
+    for(unsigned j=0;j<3;j++){
+        n[j]=cube?light_dp3(k[j],normal):normal[j];
+        v[j]=cube?eye[j]-light_dp4(k[j],p):p[j]-eye[j];
+    }
+    n[3]=normal[3];
+    float len2=light_dp3(v,v);
+    float inv=len2>0.f?1.f/sqrtf(len2):0.f;
+    for(unsigned j=0;j<3;j++)v[j]*=inv;
+    if(cube){
+        /* The guest's quadratic light form already encodes material scale.
+         * Apply register-combiner scaling only in the pixel stage. */
+        float l[4];
+        for(unsigned j=0;j<4;j++)l[j]=light_dp4(k[3+j],n);
+        d0[0]=d0[1]=d0[2]=light_dp4(l,n);
+        float d=light_dp3(v,n),f=coeff[3]-fabsf(d),f2=f*f;
+        for(unsigned j=0;j<3;j++)t1[j]=(n[j]+n[j])*d-v[j];
+        float a=f2*f2*f*coeff[1]+coeff[0];
+        d0[3]=a<coeff[2]?a:coeff[2];
+    }else{
+        float d=light_dp3(n,k[3]),r[3];
+        for(unsigned j=0;j<3;j++){
+            float h=n[j]*d;
+            r[j]=h+h-k[3][j];
+            d0[j]=input[3][j];
+            t1[j]=0.f;
+        }
+        vec4 arg={{coeff[0],light_dp3(v,r),0.f,coeff[3]}};
+        int wr;
+        d0[3]=input[3][3]*run_ilu(ILU_LIT,&arg,&wr).v[2];
+    }
+    for(unsigned j=0;j<4;j++)d0[j]=d0[j]>0.f?(d0[j]<1.f?d0[j]:1.f):0.f;
+}

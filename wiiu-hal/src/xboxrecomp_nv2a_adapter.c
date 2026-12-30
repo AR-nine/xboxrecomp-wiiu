@@ -546,7 +546,7 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
     if(rows){
         c->matrix=true;
         if(effects){
-            if(!four||!lighting_ready)goto fail;
+            if(!four||(!effects[11][0]&&!lighting_ready))goto fail;
             c->lighting=true;
             memcpy(c->effects,effects,sizeof c->effects);
         }
@@ -615,18 +615,9 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
                 q[10]=zw[0];q[11]=zw[1];
             }
         }
-        /* UV1 and UV2 carry the raw normal to the lighting VS. */
-        if(effects&&effects[11][0]>0.f){
-            if(!packed){free(seen);goto fail;}
-            memcpy(q+10,src+10,16);
-            /* Lit variants never sample UV3. Fog overwrites secondary
-             * alpha. Reflection replaces primary RGB, directional uses
-             * only normal.xyz. Preserve object xyzw in these spare lanes. */
-            q[14]=p[0];q[15]=p[1];q[19]=p[2];
-            q[effects[11][0]==1.f?6:13]=p[3];
-        }else if(effects){
-            q[14]=hal_kelvin_dp4(effects[9],p);
-        }
+        /* D0 and T1 are already final for lit draws. Never overwrite
+         * material channels with object-space coordinates. */
+        if(effects&&!effects[11][0])q[14]=hal_kelvin_dp4(effects[9],p);
         uint8_t *vertex=c->vertices+(size_t)j*stride;
         for(unsigned k=0;k<stride/4;k++){
             uint32_t bits;
@@ -1306,8 +1297,9 @@ static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIM
             ok=hal_nv2a_draw(&mesh,&projected_group,&c->state,m);
             if(ok)p->projected_draws++;
         }else if(ok&&c->matrix){
-            WHBGfxShaderGroup variant=c->lighting?lighting_group:(c->four?a.four_shader[c->four-1]:*a.cfg.shader);
-            if(c->lighting)c->state.lighting=&c->effects[0][0];
+            bool gpu_fog=c->lighting&&!c->effects[11][0];
+            WHBGfxShaderGroup variant=gpu_fog?lighting_group:(c->four?a.four_shader[c->four-1]:*a.cfg.shader);
+            if(gpu_fog)c->state.lighting=&c->effects[0][0];
             if(c->four)variant.pixelShader=a.four_shader[c->four-1].pixelShader;
             ok=hal_nv2a_draw(&mesh,&variant,&c->state,m);
             if(ok){p->matrix_draws++;p->matrix_vertices+=c->vc;

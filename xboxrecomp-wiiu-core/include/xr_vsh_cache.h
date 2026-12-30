@@ -14,3 +14,6 @@ typedef struct {
     bool color,uv,fog,project_uv1,gpu_effects;
 } XrMatrixPlan;
 bool xr_vsh_lower(const XrVshProgram *,const float c[][4],XrMatrixPlan *);
+/* Evaluate a recognized lighting family, preserving the NV2A D0 and T1
+ * outputs independently of clip position. */
+void xr_vsh_light(const XrMatrixPlan *,const float input[][4],float d0[4],float t1[3]);
