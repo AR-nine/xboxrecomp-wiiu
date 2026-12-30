@@ -873,9 +873,29 @@ static void retire_textures(size_t limit){
         total-=old->bytes;discard_texture(old);
     }
 }
+/* Seed images are immutable snapshots, separate from writable color
+ * attachments. Bound retained guest data to 8 MiB and compare every byte. */
+enum { SEED_SLOTS=32, SEED_LIMIT=8*1024*1024 };
+typedef struct {
+    uint32_t addr,w,h,format;
+    size_t bytes;
+    uint8_t *source;
+    HalGX2Texture texture;
+} Seed;
+static Seed seeds[SEED_SLOTS];
+static size_t seed_bytes;
+static unsigned next_seed;
+static void drop_seed(Seed *s){
+    if(!s->source)return;
+    hal_gx2_texture_destroy(&s->texture);
+    seed_bytes-=s->bytes;
+    free(s->source);
+    memset(s,0,sizeof *s);
+}
 static void release_textures(void){
     if(hal_gx2_owner()&&hal_gx2_sync()){
         arena_pending=false;retire_textures(0);
+        for(unsigned i=0;i<SEED_SLOTS;i++)drop_seed(&seeds[i]);
         if(arena.buffer)GX2RDestroyBufferEx(&arena,GX2R_RESOURCE_BIND_NONE);
         memset(&arena,0,sizeof arena);
     }
@@ -1013,6 +1033,31 @@ static bool blit_color(const HalGX2Texture *tex,unsigned w,unsigned h,const floa
 static bool seed_color(const Cmd *c,const float m[16]){
     unsigned w=c->target_w,h=c->target_h,bpp=target_bpp(c->target_format);
     if(!w||!h||!bpp||!c->rt_initial)return false;
+    size_t bytes=(size_t)c->target_pitch*h;
+    Seed *slot=NULL;
+    if(bytes && bytes<=SEED_LIMIT/4 && c->target_pitch==w*bpp){
+        for(unsigned i=0;i<SEED_SLOTS;i++){
+            Seed *entry=&seeds[i];
+            if(entry->source && entry->addr==c->surface && entry->format==c->target_format &&
+               entry->w==w && entry->h==h && entry->bytes==bytes){
+                if(!memcmp(entry->source,c->rt_initial,bytes)){
+                    OSLockMutex(&a.lock);a.stats.seed_hits++;OSUnlockMutex(&a.lock);
+                    return blit_color(&entry->texture,w,h,m,false);
+                }
+                slot=entry;
+                break;
+            }
+        }
+        OSLockMutex(&a.lock);a.stats.seed_misses++;OSUnlockMutex(&a.lock);
+        if(!slot)slot=&seeds[next_seed++%SEED_SLOTS];
+        /* blit_color retires its mesh before returning. */
+        drop_seed(slot);
+        /* A six-face reflection and a second cube plus the primary
+         * attachment exceed eight distinct seeds every frame. Retain
+         * two sets and evict by bytes as well as by slot count. */
+        while(seed_bytes+bytes>SEED_LIMIT)
+            drop_seed(&seeds[next_seed++%SEED_SLOTS]);
+    }
     size_t n=(size_t)w*h*4;uint8_t *rgba=malloc(n);if(!rgba)return false;
     if(morton_target(c)&&bpp==4){
         HalTexImage source={HAL_TEX_BGRA8,w,h,c->rt_initial,n,0};
@@ -1031,6 +1076,15 @@ static bool seed_color(const Cmd *c,const float m[16]){
     }
     HalGX2Texture tex={0};HalTexImage image={HAL_TEX_RGBA8,w,h,rgba,n,w*4};
     bool ok=hal_gx2_texture_create(&tex,&image,false);free(rgba);
+    if(ok&&slot){
+        uint8_t *source=malloc(bytes);
+        if(source){
+            memcpy(source,c->rt_initial,bytes);
+            *slot=(Seed){c->surface,w,h,c->target_format,bytes,source,tex};
+            seed_bytes+=bytes;
+            return blit_color(&slot->texture,w,h,m,false);
+        }
+    }
     if(ok)ok=blit_color(&tex,w,h,m,false);
     hal_gx2_texture_destroy(&tex);return ok;
 }

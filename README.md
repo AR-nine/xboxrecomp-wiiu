@@ -1584,3 +1584,21 @@ ordinary draw submission (gx2_draw_us), the final HAL completion fence
 resolves, resource retirement, scanout and frame pacing. Texture binding
 stays in tex_bind_us. These are wall-clock costs on the presenter thread,
 including any nested stalls. They do not measure GPU execution in isolation.
+
+### Offscreen seed reuse
+
+Partial draws can require the original guest pixels. The presenter reuses
+a converted seed texture only after matching address, layout, dimensions
+and every guest byte. Rendered attachments remain separate. The cache
+holds up to 32 entries with an 8 MiB guest snapshot budget. GPU surface
+storage is additional. Track seed_hits and seed_misses in runtime_progress.
+
+Cemu 2.6 measured 82.3 ms of 94.6 ms in target preparation during the
+first 30 seconds of a background race. A visible run with eight slots
+showed the body, reflections and track silhouettes, with oversaturated
+paint and flat road and building colors. It measured 108.4 ms of 127.3 ms
+in target preparation and 2.32 FPS versus 3.96 in the background run.
+The runs used different desktop contexts. Thirteen seed misses per frame
+motivated the final capacity change. The Cemu contract cycles 13 targets
+twice and changes a byte, requiring 13 hits and 14 misses. All 8,826
+checks passed. The final capacity has no in-game FPS measurement yet.

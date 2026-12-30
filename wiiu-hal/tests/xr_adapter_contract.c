@@ -241,6 +241,26 @@ int main(void){
             CHECK(s.offscreen_passes==old.offscreen_passes+3&&s.offscreen_samples==old.offscreen_samples+1);
             CHECK(s.draws_presented==old.draws_presented+1&&!s.render_errors&&!s.rejected);
         }
+        /* A frame can seed two cube maps and a primary target. Cycle
+         * through 13 partial surfaces twice and mutate one guest texel. */
+        {
+            HalXrNvStats initial=hal_xr_nv2a_stats();
+            for(unsigned step=0;step<27;step++){
+                unsigned base=0x210000+(step%13)*0x1000;
+                if(step==26)guest[base+71]^=1;
+                g.color_offset=base;g.pitch=128;g.format=0x05050228;
+                g.clip_w=g.clip_h=32;g.tex.valid=0;v.rc_set=0;
+                hooks->on_draw(&d);
+                g.color_offset=16;g.format=0x128;g.pitch=2560;g.clip_w=640;g.clip_h=480;
+                g.tex=(Texture){.offset=base,.width=32,.height=32,.pitch=128,
+                     .color=6,.addr_u=3,.addr_v=3,.valid=1};
+                hooks->on_draw(&d);hooks->on_flip(16,2560);
+                CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+            }
+            s=hal_xr_nv2a_stats();
+            CHECK(s.seed_hits==initial.seed_hits+13);
+            CHECK(s.seed_misses==initial.seed_misses+14);
+        }
         /* Captured combiner program, synthetic textures & four independent UVs.
          * The adapter receives ordered quad triangulation as six indices. */
         {
