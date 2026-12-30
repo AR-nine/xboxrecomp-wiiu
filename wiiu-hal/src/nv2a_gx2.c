@@ -110,12 +110,14 @@ static void guest_blend(const HalNvDrawState *s){
     GX2SetBlendControl(GX2_RENDER_TARGET_0,b->src,b->dst,b->equation,TRUE,b->src_alpha,b->dst_alpha,b->equation);
 }
 static bool pixel_factors(const GX2PixelShader *ps,const float *f){
-    static float slots[2048][128] __attribute__((aligned(GX2_UNIFORM_BLOCK_ALIGNMENT)));
+    static uint32_t slots[2048][128] __attribute__((aligned(GX2_UNIFORM_BLOCK_ALIGNMENT)));
     static unsigned next;
     const GX2UniformBlock *b=GX2GetPixelUniformBlock(ps,"CombinerBlock");
     if(!b||b->size>sizeof slots[0]||b->size<19*16)return false;
     if(next==2048){if(!hal_gx2_sync())return false;next=0;}
-    float *dst=slots[next++];memset(dst,0,sizeof slots[0]);memcpy(dst,f,19*16);
+    uint32_t *dst=slots[next++];
+    hal_nv2a_pixel_constants(dst,f,19*4);
+    memset(dst+19*4,0,sizeof slots[0]-19*16);
     DCFlushRange(dst,b->size);GX2Invalidate(GX2_INVALIDATE_MODE_UNIFORM_BLOCK,dst,b->size);
     GX2SetPixelUniformBlock(b->offset,b->size,dst);return true;
 }

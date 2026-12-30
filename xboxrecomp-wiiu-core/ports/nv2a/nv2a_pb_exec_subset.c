@@ -432,11 +432,13 @@ static bool texture_span(unsigned levels){uint32_t w=g.tex.width,h=g.tex.height;
     else if(g.tex.color==12||g.tex.color==14||g.tex.color==15){row=((w+3)/4)*(g.tex.color==12?8u:16u);rows=(h+3)/4;}else return false;
     uint64_t bytes=row*rows;
     if(levels>1){
-        if(g.tex.color!=0x28&&g.tex.color!=12&&g.tex.color!=14&&g.tex.color!=15)return false;
+        bool bc=g.tex.color==12||g.tex.color==14||g.tex.color==15;
+        if(!bc&&g.tex.color!=0xb&&!nv2a_tex_size_from_format(g.tex.color))return false;
+        unsigned bpp=(unsigned)(row/w);
         for(unsigned i=1;i<levels;i++){
             if(w==1&&h==1)return false;
             w=w>1?w/2:1;h=h>1?h/2:1;
-            bytes+=g.tex.color==0x28?(uint64_t)w*h*2:(uint64_t)((w+3)/4)*((h+3)/4)*(g.tex.color==12?8u:16u);
+            bytes+=!bc?(uint64_t)w*h*bpp:(uint64_t)((w+3)/4)*((h+3)/4)*(g.tex.color==12?8u:16u);
         }
     }
     return bytes<=XR_RAM_BYTES&&xr_memory_access(mem,g.tex.offset,(size_t)bytes,XR_ACCESS_READ)&&xr_ram_span(mem,g.tex.offset,(size_t)bytes)!=NULL;

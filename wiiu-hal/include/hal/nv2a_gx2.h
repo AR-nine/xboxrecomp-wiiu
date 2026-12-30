@@ -4,6 +4,19 @@
 #include <whb/gfx.h>
 #include "hal/gx2_material.h"
 #include "hal/gx2_wiiu.h"
+#include <string.h>
+
+/* Unlike vertex attributes, Kelvin's std140 constant loads have no
+ * fetch-shader endian selector. Serialize each float once for Latte. */
+static inline void hal_nv2a_pixel_constants(uint32_t *dst,const float *src,unsigned words){
+    for(unsigned i=0;i<words;i++){
+        uint32_t x;memcpy(&x,src+i,4);
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+        x=__builtin_bswap32(x);
+#endif
+        dst[i]=x;
+    }
+}
 typedef struct { unsigned x,y,w,h; } HalNvRect;
 static inline HalNvRect hal_nv2a_fit_480(unsigned w,unsigned h){
     unsigned unit=w/4<h/3?w/4:h/3;

@@ -2,6 +2,7 @@
 #include "hal/xboxrecomp_adapter.h"
 #include "nv2a_pb_state.h"
 #include "hal/kelvin_texel.h"
+#include "hal/nv2a_gx2.h"
 #include "nv2a_combiner.h"
 #include "apu_xaudio2.h"
 #include "xbox_soundtrack.h"
@@ -72,6 +73,43 @@ int main(void){
         uint8_t dst[4];HalTexImage image={HAL_TEX_BGRA8,1,1,bgra,4,0};
         CHECK(hal_tex_copy_morton(&image,dst,4,4)&&!memcmp(dst,expected,4));
         CHECK(hal_tex_copy_linear(&image,dst,4,4)&&!memcmp(dst,expected,4));
+        float bm[4];
+        hal_kelvin_bump_matrix(bm,(const uint32_t[]){0x3f000000,0,0x3f000000,0});
+        CHECK(bm[0]==.5f&&bm[1]==0.f&&bm[2]==0.f&&bm[3]==.5f);
+        hal_kelvin_bump_matrix(bm,(const uint32_t[]){0x3f000000,0xbe800000,0x3e000000,0x3f800000});
+        CHECK(bm[0]-bm[2]==-.5f&&bm[1]-bm[3]==-.375f);
+        /* Verify actual GX2 memory, not just the format selector. BC2/3
+         * store alpha before their LE color endpoints. Check right edges,
+         * both rows and every sub-block tail down to 1x1. */
+        const HalTexFormat family[]={HAL_TEX_BC1,HAL_TEX_BC2,HAL_TEX_BC3};
+        for(unsigned k=0;k<3;k++){
+            HalGX2Texture upload={0};
+            HalTexMipLevel levels[5];
+            uint8_t blocks[5][128];
+            unsigned bytes=k?16:8;
+            for(unsigned i=0;i<5;i++){
+                unsigned w=16>>i,h=i<4?8>>i:1,n=((w+3)/4)*((h+3)/4);
+                for(unsigned b=0;b<n;b++){
+                    uint8_t *p=blocks[i]+b*bytes;
+                    memset(p,0x80+i+b,bytes);
+                    p+=bytes-8;
+                    p[0]=0x10;p[1]=0x84; /* neutral 565 */
+                    p[2]=b;p[3]=0xf8;   /* red, distinct from blue */
+                }
+                levels[i]=(HalTexMipLevel){{family[k],w,h,blocks[i],n*bytes,((w+3)/4)*bytes},false};
+            }
+            CHECK(hal_gx2_texture_create_mips(&upload,levels,5,true));
+            if(upload.valid){
+                GX2Surface *surface=&upload.texture.surface;
+                CHECK(surface->mipLevels==5&&surface->pitch>=4);
+                for(unsigned i=0;i<5;i++){
+                    const uint8_t *dst=i?(const uint8_t *)surface->mipmaps+(i==1?0:surface->mipLevelOffset[i-1]):surface->image;
+                    CHECK(!memcmp(dst,blocks[i],levels[i].image.row_bytes));
+                    if(!i)CHECK(!memcmp(dst+surface->pitch*bytes,blocks[0]+4*bytes,4*bytes));
+                }
+                hal_gx2_texture_destroy(&upload);
+            }
+        }
         GX2Sampler hud={0},ref={0};
         hal_kelvin_xy_filter(&hud,0x01020000);
         GX2InitSamplerXYFilter(&ref,GX2_TEX_XY_FILTER_MODE_POINT,GX2_TEX_XY_FILTER_MODE_LINEAR,GX2_TEX_ANISO_RATIO_NONE);
@@ -105,6 +143,20 @@ int main(void){
                 .final0=0x130c0300,.final1=0x1c80};
             float fog[4]={111/255.f,91/255.f,69/255.f,1},base[4]={.5f,.5f,.5f,1};
             float samples[4][4]={{0,0,0,1}},pixel[4];
+            /* At this sunlit road sample an unswapped 0x00fde4ac drives
+             * R/G negative and a 127/255 bloom weight becomes a NaN. */
+            float factor[4];uint32_t upload[4];
+            nv2a_rc_unpack(0x7ffde4ac,factor);
+            hal_nv2a_pixel_constants(upload,factor,4);
+            const uint8_t le[]={0xfe,0xfd,0x7d,0x3f,0xe5,0xe4,0x64,0x3f,
+                                0xad,0xac,0x2c,0x3f,0xff,0xfe,0xfe,0x3e};
+            CHECK(!memcmp(upload,le,sizeof le));
+            world.factor0[1]=0x00fde4ac;
+            float pavement[]={86/255.f,82/255.f,75/255.f,28/255.f};
+            float near[4][4]={{12/31.f,24/63.f,11/31.f,.5f}};
+            nv2a_rc_eval(&world,pavement,zero,fog,near,pixel);
+            CHECK(pixel[0]>.30f&&pixel[0]<.33f&&pixel[1]>.27f&&pixel[1]<.31f&&pixel[2]>.22f&&pixel[2]<.27f);
+            world.factor0[1]=0;
             for(unsigned j=0;j<3;j++){
                 fog[3]=1.f-.5f*j;
                 for(unsigned u=0;u<2;u++){
@@ -172,6 +224,34 @@ int main(void){
         s=hal_xr_nv2a_stats();
         CHECK(s.texture_uploads==hud_before.texture_uploads+2&&s.draws_presented==hud_before.draws_presented+2);
         g.tex.filter=0;g.tex.width=1;g.tex.pitch=4;
+        /* 8x4, 4x2, 2x1, 1x1 in guest Morton order. Vary only an
+         * index in mip 1 or a palette entry referenced by the final texel. */
+        {
+            Texture saved=g.tex;
+            const unsigned formats[]={0x0b,5,6,7};
+            const uint8_t colors[]={21,67,225,255, 200,64,5,255, 86,86,86,255};
+            memcpy(guest+0x91000,colors,sizeof colors);
+            for(unsigned i=0;i<4;i++){
+                unsigned addr=0x90000+256*i,bpp=i==0?1:i==1?2:4;
+                memset(guest+addr,0,43*bpp);
+                if(i==0)guest[addr+42]=1;
+                g.tex=(Texture){.offset=addr,.width=8,.height=4,.color=formats[i],
+                    .valid=1,.addr_u=3,.addr_v=2,.filter=0x02042000,
+                    .palette=0x91000,.pal_len=32};
+                tex_regs[1]=0x02340029|(formats[i]<<8);tex_regs[3]=0x4003ffc0;
+                HalXrNvStats initial=hal_xr_nv2a_stats();
+                hooks->on_draw(&d);hooks->on_draw(&d);
+                if(i==0){guest[0x91004]^=0x7f;hooks->on_draw(&d);}
+                guest[addr+35*bpp]=i==0?2:31;
+                hooks->on_draw(&d);hooks->on_flip(16,2560);
+                CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+                s=hal_xr_nv2a_stats();
+                CHECK(s.texture_uploads==initial.texture_uploads+(i==0?3:2));
+                CHECK(s.texture_hits==initial.texture_hits+1&&s.texture_snapshot_hits==initial.texture_snapshot_hits+1);
+                CHECK(s.draws_presented==initial.draws_presented+(i==0?4:3)&&!s.render_errors&&!s.rejected);
+            }
+            g.tex=saved;tex_regs[1]=tex_regs[3]=0;
+        }
         /* A BC3 chain has 256 level-zero bytes and 64 mip bytes.
          * A second draw in one walk must not read it again. A change in
          * the unsampled mip interior after a write must still upload. */

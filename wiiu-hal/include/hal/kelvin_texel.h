@@ -1,5 +1,13 @@
 #pragma once
 #include <gx2/sampler.h>
+#include <string.h>
+
+/* NV097 BUMP_ENV_MAT is stored 00,01,11,10. The shader evaluates
+ * bm.xy * ds + bm.zw * dt, so the two off-axis terms must not alias. */
+static inline void hal_kelvin_bump_matrix(float out[4],const uint32_t *regs){
+    uint32_t m[4]={regs[0],regs[1],regs[3],regs[2]};
+    memcpy(out,m,sizeof m);
+}
 #include "nv2a_backend_common.h"
 
 /* Xbox packed pixels are little-endian even on a big-endian GX2 host.

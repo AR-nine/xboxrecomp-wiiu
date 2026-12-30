@@ -2,6 +2,18 @@
 
 **Experimental, source-level porting toolkit.** xboxrecomp-wiiu is an open infrastructure project for independently authorized original Xbox software. It combines a static-recompiler-compatible CafeOS runtime with a native Wii U graphics, input and audio HAL. It does not contain commercial games, XBE images, generated title source code, game assets, proprietary soundtracks, firmware or SDK binaries.
 
+## Bring-Up Showcase
+
+![Car selection with real-time lighting and reflections in Cemu](docs/screenshots/select-car-bringup.png)
+
+Kelvin pixel uniforms are packed as little-endian float words at the GX2
+upload boundary. This preserves the sunlit material tint and the fractional
+bloom weights when the CPU supplies big-endian floats. Vertex data still
+uses the fetch shader's own byte order. The renderer unpacks the NV097
+bump matrix from register order 00, 01, 11, 10.
+Contracts cover independent S and T offsets and palette and lower-level changes
+in rectangular Morton mip chains alongside BC1, BC2 and BC3 uploads.
+
 ## Architecture
 
 ```
@@ -1292,7 +1304,7 @@ Two independent UV sets feed a SPARE1 alpha-weighted crossfade. The contract bin
 Projective 2D and cube stages ignore the stored bump matrix and luminance parameters. The contract changes from bump to dual 2D sampling without clearing the matrix first, including nonzero methods 0x1b68 and 0x1b70.
 
 ### Passthrough lines and P8 frame memory
-The streak program consumes all four T0 coordinates without sampling an image, clamps them and interpolates fog. P8 snapshots can reuse a previous frame-local allocation after byte comparison of expanded colors, including palette changes. The per-frame limit is 48 MiB and the pending queue remains capped at 64 MiB. The connected contract covers repeated P8 draws followed by passthrough lines.
+The streak program consumes all four T0 coordinates without sampling an image, clamps them and interpolates fog. P8 snapshots can reuse a previous frame-local allocation after comparing the palette and the complete index chain before expansion. Source snapshots count against the 48 MiB frame and 128 MiB pending queue budgets. The connected contract covers repeated P8 draws followed by passthrough lines.
 
 ### Three-stage P8 and cube reflection
 The lacquer variant modulates cube RGB by C0 alpha, doubles the diffuse texture × vertex color and interpolates the two by vertex alpha. Texture alpha survives the final combiner. The connected test exercises a 19-index strip with a 512×256 P8 image and six 128×128 faces.
