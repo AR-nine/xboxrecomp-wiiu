@@ -26,6 +26,17 @@ updates (`rt_preserved`), CPU reseeding (`rt_reseeds`) and sampling a
 previous target (`rt_feedback`). The adapter contract cycles A/B/A/B
 against a separate scene target and changes a single byte of the snapshot.
 
+### Reflection maps
+
+The three cube combiners project the interpolated direction onto its
+dominant axis. Vanishing directions select the center of the negative X
+face. The six separate 2D views use linear edge clamping and only LOD 0.
+Ordinary 2D bindings keep their own samplers. A separate pool retains up
+to twelve rendered Morton faces up to 512 by 512 pixels across flips.
+A clear replaces the old contents. A partial update can reuse the previous
+color when the complete guest image matches. The adapter contract renders
+six different clears, updates one depth buffer and changes one face in RAM.
+
 ### Vertex and DMA submission
 
 The synchronous Kelvin walker validates the DMA aperture before reading

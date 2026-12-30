@@ -21,7 +21,7 @@ extern uint64_t nv2a_pb_ram_epoch(void) __attribute__((weak));
 /* All pushbuffer data is copied on the ack thread. Only the presenter calls GX2. */
 enum { BUDGET=48*1024*1024, MAX_COMMANDS=4096, MAX_PENDING=96, QUEUE_BUDGET=128*1024*1024 };
 typedef enum { COLOR, DEPTH, DRAW } Kind;
-typedef struct Cmd {struct Cmd *next,*tex_next,*surface_next;uint64_t validated_epoch,tex_epoch;bool matrix,lighting,fogged,projected,native;float mvp[16];Kind kind;uint32_t surface,target_w,target_h,target_pitch,target_format,target_zeta;struct Cmd *rt_owner,*rt_source,*extra[6];unsigned four;float factors[19][4];uint8_t *rt_initial;bool rt_needed,rt_seed;float rgba[4],depth;HalNvDrawState state;uint8_t *vertices,*indices,*tex;size_t arena_v,arena_i;uint32_t vc,ic,texture_offset,texture_guest_format,texture_fail;HalTexMipLevel mip;unsigned mip_count;size_t texture_bytes,p8_bytes;uint8_t *p8_source;uint32_t mip_filter,mip_control;bool filtered,guest_draw,yuv,shared_tex,force_alpha;GX2TexBorderType border;GX2TexClampMode clamp_u,clamp_v;} Cmd;
+typedef struct Cmd {struct Cmd *next,*tex_next,*surface_next;uint64_t validated_epoch,tex_epoch;bool matrix,lighting,fogged,projected,native,cube_face,cube_target;float mvp[16];Kind kind;uint32_t surface,target_w,target_h,target_pitch,target_format,target_zeta;struct Cmd *rt_owner,*rt_source,*extra[6];unsigned four;float factors[19][4];uint8_t *rt_initial;bool rt_needed,rt_seed;float rgba[4],depth;HalNvDrawState state;uint8_t *vertices,*indices,*tex;size_t arena_v,arena_i;uint32_t vc,ic,texture_offset,texture_guest_format,texture_fail;HalTexMipLevel mip;unsigned mip_count;size_t texture_bytes,p8_bytes;uint8_t *p8_source;uint32_t mip_filter,mip_control;bool filtered,guest_draw,yuv,shared_tex,force_alpha;GX2TexBorderType border;GX2TexClampMode clamp_u,clamp_v;} Cmd;
 typedef struct {Cmd *head,*tail;size_t bytes;unsigned count;bool bad,video;uint32_t surface;
     uint64_t guest_ticks,dma_ticks,decode_ticks,phases[9];
 } Frame;
@@ -531,7 +531,10 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
             stages[i+1]=stages[1];
             stages[i+1].offset=regs[16]+i*stages[1].face_stride;
         }
-        for(unsigned i=1;i<=6;i++)stages[i].face_stride=0;
+        for(unsigned i=1;i<=6;i++){
+            stages[i].face_stride=0;
+            stages[i].addr_u=stages[i].addr_v=3;
+        }
     }
     unsigned lo=65535,hi=0;for(unsigned i=0;i<d->idx_count;i++){unsigned x=d->idx[i];if(x<lo)lo=x;if(x>hi)hi=x;}
     Cmd *c=calloc(1,sizeof *c);if(!c){reject(REJECT_ALLOC,0);return;}c->kind=DRAW;c->guest_draw=true;c->four=four;c->surface=g->color_offset;capture_target(c,g,v);c->vc=hi-lo+1;c->ic=d->idx_count;
@@ -693,6 +696,10 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
                 x->border=same->border;x->filtered=same->filtered;x->clamp_u=same->clamp_u;x->clamp_v=same->clamp_v;
                 x->texture_offset=same->texture_offset;x->texture_guest_format=same->texture_guest_format;
             }else if(!texture(x,&stages[t],false,regs+16*(cube?1:t))){free_cmd(c);reject(REJECT_TEXTURE,t);return;}
+            if(cube){
+                x->cube_face=true;
+                if(x->rt_source)x->rt_source->cube_target=true;
+            }
             if(!x->shared_tex)bytes+=x->p8_bytes+(x->texture_bytes?x->texture_bytes:x->mip.image.length);
         }
         for(unsigned i=0;i<8;i++){nv2a_rc_unpack(v->rc_f0[i],c->factors[2*i]);nv2a_rc_unpack(v->rc_f1[i],c->factors[2*i+1]);}
@@ -916,7 +923,8 @@ static void drop_seed(Seed *s){
  * it (alternating scanouts, partial updates, feedback from the last flip).
  * Never sample a live RAM pointer here: rt_initial and tex are immutable
  * producer snapshots, so queued frames are replayed in FIFO order. */
-enum { HISTORY_COUNT=4, HISTORY_MAX_BYTES=2*1024*1024 };
+/* Keep two partial six-face updates separate from the swap chain. */
+enum { DISPLAY_COUNT=4, HISTORY_COUNT=DISPLAY_COUNT+12, HISTORY_MAX_BYTES=2*1024*1024 };
 typedef struct {
     uint32_t addr,pitch,format;
     size_t bytes;
@@ -938,6 +946,11 @@ static bool full_attachment(const Cmd *c){
         c->target_pitch<=HISTORY_MAX_BYTES/c->target_h&&
         ((c->target_w==640&&c->target_h==480)||
          (c->target_w==a.cfg.width&&c->target_h==a.cfg.height));
+}
+static bool retainable(const Cmd *c){
+    if(!c->cube_target)return full_attachment(c);
+    return c->rt_owner==c&&c->rt_initial&&morton_target(c)&&
+           c->target_w==c->target_h&&c->target_w<=512&&c->target_pitch==c->target_w*4u;
 }
 static History *previous_color(uint32_t address){
     for(unsigned i=0;i<HISTORY_COUNT;i++)
@@ -967,8 +980,10 @@ static bool take_color(const Cmd *c,HalGX2Offscreen *dst,Present *p){
     return keep;
 }
 static void retain_color(Cmd *c,HalGX2Offscreen *target){
-    History *s=history;
-    for(unsigned i=0;i<HISTORY_COUNT;i++)
+    unsigned first=c->cube_target?DISPLAY_COUNT:0;
+    unsigned limit=c->cube_target?HISTORY_COUNT:DISPLAY_COUNT;
+    History *s=history+first;
+    for(unsigned i=first+1;i<limit;i++)
         if(history[i].stamp<s->stamp)s=&history[i];
     forget_color(s);
     *s=(History){c->surface,c->target_pitch,c->target_format,
@@ -977,9 +992,11 @@ static void retain_color(Cmd *c,HalGX2Offscreen *target){
     memset(target,0,sizeof *target);
 }
 static HalGX2Offscreen *prior_texture(const Cmd *x){
-    if(x->texture_guest_format!=0x12&&x->texture_guest_format!=0x1e)return NULL;
+    bool face=x->cube_face&&x->texture_guest_format==6&&x->mip.morton;
+    if(!face&&x->texture_guest_format!=0x12&&x->texture_guest_format!=0x1e)return NULL;
     History *s=previous_color(x->texture_offset);
-    if(!s||x->mip.image.length!=s->bytes||x->mip.image.row_bytes!=s->pitch||
+    if(!s||((s->format&0xff00)==0x200)!=face||x->mip.image.length!=s->bytes||
+       (face?x->mip.image.width*4u:x->mip.image.row_bytes)!=s->pitch||
        x->mip.image.width!=s->target.color.surface.width||
        x->mip.image.height!=s->target.color.surface.height)return NULL;
     if(memcmp(x->tex,s->marker,s->bytes)){
@@ -1360,7 +1377,7 @@ static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIM
             for(unsigned i=0;i<HISTORY_COUNT;i++){
                 History *s=&history[i];
                 if(!s->marker||!overlap(s->addr,s->bytes,c->surface,(size_t)c->target_pitch*c->target_h))continue;
-                if(s->addr!=c->surface||!full_attachment(c)||!c->rt_needed)forget_color(s);
+                if(s->addr!=c->surface||!retainable(c)||!c->rt_needed)forget_color(s);
             }
         }
         /* Trace a bounded sample at the point of surface selection. */
@@ -1376,7 +1393,7 @@ static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIM
             unsigned i;for(i=0;i<RT_SLOTS&&rt[i].owner!=c->rt_owner&&rt[i].owner;i++){}
             if(i==RT_SLOTS){p->errors++;continue;}
             if(!rt[i].owner){
-                if(full_attachment(c))rt[i].preserve=take_color(c,&rt[i].target,p);
+                if(retainable(c))rt[i].preserve=take_color(c,&rt[i].target,p);
                 if(c!=c->rt_owner||(!rt[i].target.valid&&!hal_gx2_offscreen_create(&rt[i].target,c->target_w,c->target_h,target_gx2_format(c->target_format)))){p->errors++;continue;}
                 rt[i].owner=c->rt_owner;
             }
@@ -1392,7 +1409,8 @@ static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIM
             /* First-use draw targets can leave edge pixels uncovered.
              * Never expose recycled MEM2 contents through the next filter. */
             const float black[4]={0,0,0,0};
-            hal_nv2a_clear(view,c->kind==DRAW&&!c->rt_seed,true,black,1.f);
+            bool initialize=c->cube_target&&!preserve&&c->kind!=COLOR;
+            hal_nv2a_clear(view,initialize||(c->kind==DRAW&&!c->rt_seed),true,black,1.f);
         }
         if(dest&&c->rt_owner==c&&c->rt_seed&&!preserve&&!seed_color(c,m)){p->errors++;continue;}
         if(c->kind!=DRAW){hal_nv2a_clear(view,c->kind==COLOR,c->kind==DEPTH,c->rgba,c->depth);if(!display)p->offscreen_passes++;phase[6]+=OSGetSystemTime()-target_start;continue;}
@@ -1421,8 +1439,24 @@ static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIM
                 }
             }else if(!t&&!c->four)tex=&white_tex;
             else break;
+            if(t&&x->cube_face){
+                /* Never change a shared cache entry's 2D sampler. */
+                if(tex!=&more[t-1])more[t-1]=*tex;
+                tex=&more[t-1];
+                hal_kelvin_face_sampler(&tex->sampler);
+            }
             if(t)c->state.extra_texture[t-1]=tex;
             else c->state.texture=tex;
+        }
+        if(count==7&&t==count){
+            static unsigned logged_faces;
+            if(xr_telemetry_note&&logged_faces<3){
+                unsigned rendered=0;
+                for(unsigned i=0;i<6;i++)if(c->extra[i]->rt_source)rendered|=1u<<i;
+                xr_telemetry_note("telemetry=gx2_cube base=%08x size=%u rendered_mask=%02x lod=0",
+                    c->extra[0]->texture_offset,more[0].texture.surface.width,rendered);
+                logged_faces++;
+            }
         }
         p->bind_ticks+=OSGetSystemTime()-bind_start;
         /* The extended HAL binds four slots. Unused slots share t0. */
@@ -1489,7 +1523,7 @@ static void render(HalView view,void *ctx){Present *p=ctx;if(view!=HAL_VIEW_PRIM
      * write in the same frame supersedes the earlier attachment. */
     for(unsigned i=0;i<RT_SLOTS&&rt[i].owner;i++){
         Cmd *owner=rt[i].owner;
-        bool keep=!p->errors&&full_attachment(owner);
+        bool keep=!p->errors&&retainable(owner);
         if(keep)for(Cmd *q=owner->next;q;q=q->next){
             if(q->rt_owner!=owner&&overlap(owner->surface,owner->target_pitch*owner->target_h,
                                          q->surface,(size_t)q->target_pitch*q->target_h)){

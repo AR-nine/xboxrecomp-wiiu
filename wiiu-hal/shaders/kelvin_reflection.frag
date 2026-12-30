@@ -33,9 +33,12 @@ vec4 r14=vec4(0.0);
 vec4 r15=vec4(0.0);
 r4=vColor; r5=vSecondary;
 r8=texture(t0,vUV0);
-vec3 dir=vec3(vUV1,vUV2.x);
-vec3 mag=abs(dir);
+vec3 raw=vec3(vUV1,vUV2.x);
+vec3 mag=abs(raw);
 float major=max(max(mag.x,mag.y),mag.z);
+vec3 dir=raw/max(major,1.0e-12);
+if(!(major>1.0e-12)) dir=vec3(-1.0,0.0,0.0);
+mag=abs(dir);
 vec2 st;
 int face;
 if(mag.x>=mag.y && mag.x>=mag.z){
@@ -48,7 +51,7 @@ if(mag.x>=mag.y && mag.x>=mag.z){
     face=dir.z>0.0?4:5;
     st=vec2(dir.z>0.0?dir.x:-dir.x,-dir.y);
 }
-st=0.5*(st/(major==0.0?1.0:major)+1.0);
+st=clamp(0.5*(st+1.0),vec2(0.0),vec2(1.0));
 if(face==0) r9=textureLod(t1,st,0.0);
 if(face==1) r9=textureLod(t2,st,0.0);
 if(face==2) r9=textureLod(t3,st,0.0);

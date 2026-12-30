@@ -38,10 +38,16 @@ def generate(p):
                  "vec4 bm=factors[14];",
                  "r9=texture(t1,vUV1+bm.xy*dsdt.x+bm.zw*dsdt.y);"]
     if modes==0x61:
-        # Same dominant axis and UV orientation as nv2a_cube_face.
-        frag += ["""vec3 dir=vec3(vUV1,vUV2.x);
-vec3 mag=abs(dir);
+        # Normalize by the dominant magnitude, exactly as nv2a_cube_face.
+        # The scale cancels in a cube lookup. Use the -X center for a
+        # degenerate interpolant, even if the GPU flushes it to zero.
+        # Clamp before filtering to guard reciprocal rounding at ties.
+        frag += ["""vec3 raw=vec3(vUV1,vUV2.x);
+vec3 mag=abs(raw);
 float major=max(max(mag.x,mag.y),mag.z);
+vec3 dir=raw/max(major,1.0e-12);
+if(!(major>1.0e-12)) dir=vec3(-1.0,0.0,0.0);
+mag=abs(dir);
 vec2 st;
 int face;
 if(mag.x>=mag.y && mag.x>=mag.z){
@@ -54,7 +60,7 @@ if(mag.x>=mag.y && mag.x>=mag.z){
     face=dir.z>0.0?4:5;
     st=vec2(dir.z>0.0?dir.x:-dir.x,-dir.y);
 }
-st=0.5*(st/(major==0.0?1.0:major)+1.0);"""]
+st=clamp(0.5*(st+1.0),vec2(0.0),vec2(1.0));"""]
         frag += [f"if(face=={i}) r9=textureLod(t{i+1},st,0.0);" for i in range(6)]
     # Single-texture fog programs reserve secondary RGBA for fog color and factor.
     if p.get("fog_secondary"):frag += ["r3=vSecondary;"]

@@ -46,3 +46,12 @@ static inline void hal_kelvin_xy_filter(GX2Sampler *sampler,uint32_t filter){
         nv2a_tex_filter_linear(filter,0)?GX2_TEX_XY_FILTER_MODE_LINEAR:GX2_TEX_XY_FILTER_MODE_POINT,
         GX2_TEX_ANISO_RATIO_NONE);
 }
+
+/* A cubemap is exposed as six independent single-level GX2 textures.
+ * Neither a border tap nor a wrapped tap can represent a neighbour. */
+static inline void hal_kelvin_face_sampler(GX2Sampler *s){
+    GX2InitSampler(s,GX2_TEX_CLAMP_MODE_CLAMP,GX2_TEX_XY_FILTER_MODE_LINEAR);
+    GX2InitSamplerClamping(s,GX2_TEX_CLAMP_MODE_CLAMP,GX2_TEX_CLAMP_MODE_CLAMP,GX2_TEX_CLAMP_MODE_CLAMP);
+    GX2InitSamplerZMFilter(s,GX2_TEX_Z_FILTER_MODE_NONE,GX2_TEX_MIP_FILTER_MODE_NONE);
+    GX2InitSamplerLOD(s,0.f,0.f,0.f);
+}

@@ -416,6 +416,56 @@ int main(void){
             CHECK(hal_xr_nv2a_stats().texture_uploads==s.texture_uploads+1);
             g.color_offset=16;
         }
+        /* Six Morton render targets sampled by a cubemap combiner. First
+         * initialize all faces, then touch only +X depth. A CPU write to
+         * the last byte of -Z must invalidate just that face. */
+        {
+            GX2Sampler face={0},edge={0};
+            hal_kelvin_face_sampler(&face);
+            GX2InitSampler(&edge,GX2_TEX_CLAMP_MODE_CLAMP,GX2_TEX_XY_FILTER_MODE_LINEAR);
+            GX2InitSamplerZMFilter(&edge,GX2_TEX_Z_FILTER_MODE_NONE,GX2_TEX_MIP_FILTER_MODE_NONE);
+            GX2InitSamplerLOD(&edge,0,0,0);
+            CHECK(!memcmp(&face,&edge,sizeof face));
+            const unsigned base=0x320000;
+            const uint32_t colors[6]={0xffff0000,0xff00ff00,0xff0000ff,0xffffff00,0xff00ffff,0xffff00ff};
+            uint32_t *reg=tex_regs+16;
+            /* Ask for WRAP/BORDER and a mip filter. Face views override them. */
+            reg[0]=base;reg[1]=0x0551062d;reg[2]=0x10401;reg[3]=0x4003ffc0;reg[5]=0x02062000;
+            VertexAttr ca[16]={0};
+            ca[0]=attrs[0];ca[9]=attrs[9];
+            ca[10]=(VertexAttr){0x7300,2,2,12};ca[11]=(VertexAttr){0x7308,2,2,12};
+            struct nv2a_pb_draw draw=d;draw.attr=ca;
+            const float directions[3][3]={{1,1,1},{-1,-1,-1},{0,0,0}};
+            for(unsigned i=0;i<3;i++)for(unsigned k=0;k<3;k++)putf(0x7300+i*12+k*4,directions[i][k]);
+            for(unsigned pass=0;pass<3;pass++){
+                HalXrNvStats before=hal_xr_nv2a_stats();
+                g.format=0x05050228;g.pitch=128;g.clip_w=g.clip_h=32;
+                g.color_offset=base;g.tex.valid=0;v=(struct nv2a_pb_vsh){0};
+                if(!pass)for(unsigned i=0;i<6;i++){
+                    g.color_offset=base+4096*i;g.clear_color=colors[i];hooks->on_clear(0xf0);
+                }
+                if(pass==1)hooks->on_zclear(1);
+                if(pass==2)guest[base+6*4096-1]^=0x80;
+                g.color_offset=16;g.pitch=2560;g.format=0x128;g.clip_w=640;g.clip_h=480;
+                g.tex=(Texture){.offset=128,.width=1,.height=1,.pitch=4,.color=0x12,.valid=1,.addr_u=3,.addr_v=3};
+                v.rc_set=v.shader_set=1;v.shader_prog=0x61;v.rc_ctl=0x11103;
+                v.rc_fcw0=12;v.rc_fcw1=0x1c80;v.rc_f0[0]=0xffffffff;
+                v.rc_cicw[0]=0xc9d10000;v.rc_aicw[0]=0xd9d11010;
+                v.rc_cocw[0]=v.rc_aocw[0]=0xd0;
+                v.rc_cicw[1]=0xc8c40000;v.rc_aicw[1]=0xd8301010;
+                v.rc_cocw[1]=0x100c0;v.rc_aocw[1]=0xc0;
+                v.rc_cicw[2]=0x14cdcc34;v.rc_cocw[2]=0xc00;
+                hooks->on_draw(&draw);hooks->on_flip(16,2560);
+                CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+                s=hal_xr_nv2a_stats();
+                CHECK(!s.rejected&&!s.dropped&&!s.render_errors&&s.draws_presented==before.draws_presented+1);
+                CHECK(s.offscreen_samples==before.offscreen_samples+(pass==0?6:pass==1?1:0));
+                CHECK(s.rt_feedback==before.rt_feedback+(pass?5:0));
+                if(pass==1)CHECK(s.rt_preserved>=before.rt_preserved+1);
+                if(pass==2)CHECK(s.texture_uploads==before.texture_uploads+1);
+            }
+            memset(tex_regs,0,sizeof tex_regs);
+        }
         /* Captured combiner program, synthetic textures & four independent UVs.
          * The adapter receives ordered quad triangulation as six indices. */
         {
