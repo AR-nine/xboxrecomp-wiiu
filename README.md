@@ -2285,3 +2285,5 @@ seconds. A separate emulator session was running at the same time.
 ## Measured runtime changes
 
 The decoded texture LRU has 512 entries. RGBA8 expansions may retain already allocated storage up to 64 MiB. Allocation pressure restores the original tier. A 64-bit fingerprint rejects mismatches early and matching entries still require exact source bytes, including mip levels.
+
+The BC1/2/3 compatibility decoder expands four native RGBA words per row, including clipped mip tails. Contract tests cover unaligned output, adjacent blocks and untouched row padding.

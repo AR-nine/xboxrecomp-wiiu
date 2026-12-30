@@ -347,6 +347,15 @@ int main(void){
         bc[8]=0;bc[9]=0;bc[12]=3;
         CHECK(hal_tex_expand_bc(&compressed,pixels,12,12)&&pixels[3]==0&&pixels[7]==255);
         CHECK(!hal_tex_expand_bc(&compressed,pixels,11,12));
+        {
+            const uint8_t blocks[16]={0,248,224,7,228,228,228,228,31,0,0,0,0,0,0,0};
+            HalTexImage pair={HAL_TEX_BC1,5,2,blocks,sizeof blocks,16};
+            uint8_t row[44];memset(row,0xa5,sizeof row);
+            const uint8_t colors[20]={255,0,0,255,0,255,0,255,170,85,0,255,85,170,0,255,0,0,255,255};
+            CHECK(hal_tex_expand_bc(&pair,row+1,42,22));
+            CHECK(!memcmp(row+1,colors,20)&&!memcmp(row+23,colors,20));
+            CHECK(row[0]==0xa5&&row[21]==0xa5&&row[22]==0xa5&&row[43]==0xa5);
+        }
         compressed.length=7;
         CHECK(!hal_tex_expand_bc(&compressed,pixels,12,12));
         GX2Sampler hud={0},ref={0};

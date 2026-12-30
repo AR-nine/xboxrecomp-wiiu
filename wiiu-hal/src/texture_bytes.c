@@ -46,18 +46,29 @@ bool hal_tex_expand_bc(const HalTexImage *src,void *dst,size_t length,size_t pit
             unsigned n=b[0]>b[1]?7:5;
             for(unsigned i=1;i<n;i++)alpha[i+1]=((n-i)*b[0]+i*b[1])/n;
         }
-        for(unsigned y=0;y<4&&4*by+y<src->height;y++){
+        /* Keep the table in native word order. memcpy also supports
+         * unaligned guest rows and leaves pitch padding untouched. */
+        uint32_t palette[4];
+        memcpy(palette,rgba,sizeof palette);
+        unsigned cols=src->width-4*bx,rows=src->height-4*by;
+        if(cols>4)cols=4;
+        if(rows>4)rows=4;
+        for(unsigned y=0;y<rows;y++){
             uint8_t *row=(uint8_t *)dst+(4*by+y)*pitch+16*bx;
-            unsigned selectors=0;
-            if(src->format==HAL_TEX_BC3){
+            unsigned bits=c[4+y];
+            uint32_t pixels[4]={palette[bits&3],palette[(bits>>2)&3],
+                                palette[(bits>>4)&3],palette[bits>>6]};
+            uint8_t *out=(uint8_t *)pixels;
+            if(src->format==HAL_TEX_BC2){
+                unsigned v=b[2*y]|(b[2*y+1]<<8);
+                for(unsigned x=0;x<4;x++)out[x*4+3]=17*((v>>(4*x))&15);
+            }else if(src->format==HAL_TEX_BC3){
                 unsigned k=2+3*(y/2);
-                selectors=(b[k]|(b[k+1]<<8)|(b[k+2]<<16))>>(12*(y%2));
+                unsigned v=(b[k]|(b[k+1]<<8)|(b[k+2]<<16))>>(12*(y&1));
+                for(unsigned x=0;x<4;x++)out[x*4+3]=alpha[(v>>(3*x))&7];
             }
-            for(unsigned x=0;x<4&&4*bx+x<src->width;x++){
-                memcpy(row+4*x,rgba[(c[4+y]>>(2*x))&3],4);
-                if(src->format==HAL_TEX_BC2)row[4*x+3]=17*((b[2*y+x/2]>>(4*(x%2)))&15);
-                if(src->format==HAL_TEX_BC3)row[4*x+3]=alpha[(selectors>>(3*x))&7];
-            }
+            if(cols==4)memcpy(row,pixels,16);
+            else memcpy(row,pixels,cols*4);
         }
     }
     return true;
