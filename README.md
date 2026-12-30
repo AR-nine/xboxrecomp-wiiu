@@ -2295,3 +2295,5 @@ The CafeOS MMX pass combines six adjacent register operations into a two-lane bu
 Vertex unpacking shares signed CMP11/10 and normalized byte tables across array and inline paths. Sampling follows work dispatched after the bootstrap thread hands off execution.
 
 Streamed draws reuse shader, blend, alpha, depth and culling state only within a GX2 binding epoch. Context restores, probes, non-stream draws and failed submissions invalidate reuse. Texture slots, uniform uploads, target clipping and hardware cache maintenance remain independent.
+
+Banks of at least four segments qualify for bounded overlap at 48 ms. Single packets keep the original minimum. The first eight late refills report voice, elapsed VP periods, descriptor counts and margin after AX accepts the mix.

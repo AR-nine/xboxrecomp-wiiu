@@ -456,6 +456,7 @@ typedef struct {
     PcmStream next;
     uint16_t lag;
     uint8_t played;
+    uint16_t refill_gap;
     bool resumed,guard_started,burst;
 } StreamAdvance;
 
@@ -514,7 +515,10 @@ static bool ssl_guard(XrApuMmio *a,PcmStream *s,uint32_t cfg,unsigned frames,uin
     }
     if((length<<16)<=s->cursor)return false;
     uint64_t duration=((length<<16)-s->cursor)/step;
-    if(duration<SSL_MIN_FRAMES||duration>=320u*48+s->margin)return false;
+    /* Sustained multi-segment streams can switch to shorter banks
+     * between movies. Keep single packets and short tails unmodified. */
+    unsigned minimum=count>=4?48u*48:SSL_MIN_FRAMES;
+    if(duration<minimum||duration>=320u*48+s->margin)return false;
     /* Longer banks can bridge a slower presentation without stretching
      * short clips further. Cap extra coverage at 104 ms for these banks. */
     unsigned target=(unsigned)duration+104*48;
@@ -672,6 +676,7 @@ static unsigned stream_locked(XrApuMmio *a,const PeriodMix *slot){
                         if(late>s->margin)s->margin=(uint16_t)late;
                     }
                     s->missed=s->expired;
+                    p.refill_gap=(uint16_t)gap;
                     p.resumed=true;
                 }else{
                     s->margin=0;s->missed=false;
@@ -749,7 +754,9 @@ static unsigned stream_locked(XrApuMmio *a,const PeriodMix *slot){
         StreamAdvance *p=&changes[i];PcmStream *s=&a->streams[p->h];
         unsigned first=s->bank;
         *s=p->next;
-        if(p->resumed)a->clock.ssl_starvations++;
+        if(p->resumed&&++a->clock.ssl_starvations<=8)
+            xr_telemetry_note("telemetry=ssl_late voice=%04x periods=%u segments=%u alternate=%u margin=%u",
+                p->h,p->refill_gap,a->ssl[p->h][first]&255,a->ssl[p->h][first^1]&255,s->margin);
         SslCadence *cad=&a->cadence[p->h];
         if(cad->played<BURST_MAX){
             cad->played+=p->played;cad->held+=p->lag;

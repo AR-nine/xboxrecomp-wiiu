@@ -327,6 +327,14 @@ int main(void){WHBProcInit();unsigned checks=0,fail=0;
                 if(pass==2)CHECK(periods>prior_periods+64);
                 prior_periods=periods;
             }
+            /* Four 20 ms segments should cover a 150 ms handoff.
+             * Finite input still drains, with exactly two completions. */
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x2035c,4,1)&&
+                  xr_guest_store(&m,XR_APU_BASE+0x20320,4,0x104)&&xr_apu_clock(apu,&c0));
+            unsigned short_bank=0;
+            while(short_bank<420&&xr_apu_stream_step(apu)==32)short_bank++;
+            CHECK(short_bank>225&&short_bank<420&&xr_apu_clock(apu,&c1)&&
+                  c1.ssl_guarded_banks==c0.ssl_guarded_banks+1&&c1.ssl_packets==c0.ssl_packets+2);
             CHECK(xr_guest_store(&m,XR_APU_BASE+0x1000,4,0x61)&&!xr_apu_irq_pending(&m));
             CHECK(xr_guest_store(&m,0x987e,2,0x8000));
             pcm_frames=0;pcm_first=0;
