@@ -33,7 +33,16 @@ extern void xr_profile_flip(uint64_t *,uint64_t *,uint64_t *) __attribute__((wea
 extern void xr_profile_present(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,const uint64_t *) __attribute__((weak));
 typedef struct {uint32_t offset,format,w,h;} ProbeKey;
 static struct {Cmd *tex_head[256],*surface_head[256],*surface_tail[256];ProbeKey seen[10];unsigned probes;OSMutex lock;bool registered;HalXrNvConfig cfg;Frame pending[MAX_PENDING],build;unsigned pending_head,pending_count,video_frames;size_t pending_bytes;HalXrNvStats stats;WHBGfxShaderGroup four_shader[NV2A_GSH_COUNT];bool four_loaded[NV2A_GSH_COUNT];const struct nv2a_pb_backend *previous;} a;
-static void free_cmd(Cmd *c){if(c){for(unsigned i=0;i<6;i++)free_cmd(c->extra[i]);free(c->vertices);free(c->indices);free(c->rt_initial);free(c->p8_source);if(!c->shared_tex)free(c->tex);free(c);}}
+/* The immutable vertex and index snapshots have the same lifetime.
+ * Both strides are word aligned, including at the 65536 vertex limit. */
+static bool alloc_mesh(Cmd *c){
+    size_t n=(size_t)c->vc*(c->four?80:40);
+    c->vertices=malloc(n+2u*c->ic);
+    if(!c->vertices)return false;
+    c->indices=c->vertices+n;
+    return true;
+}
+static void free_cmd(Cmd *c){if(c){for(unsigned i=0;i<6;i++)free_cmd(c->extra[i]);free(c->vertices);free(c->rt_initial);free(c->p8_source);if(!c->shared_tex)free(c->tex);free(c);}}
 static void free_frame(Frame *f){Cmd *c=f->head;while(c){Cmd *next=c->next;free_cmd(c);c=next;}memset(f,0,sizeof *f);}
 enum {REJECT_BUDGET=1,REJECT_DRAW_STATE,REJECT_COMBINER,REJECT_SHADER,REJECT_CLIP,REJECT_ALLOC,REJECT_VERTEX,REJECT_TEXTURE,REJECT_CLEAR};
 static void reject(unsigned reason,uint32_t detail){
@@ -582,10 +591,11 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
     if(a.build.bad)return;
     const struct nv2a_pb_gpu *g=nv2a_pb_gpu_state();const struct nv2a_pb_vsh *v=nv2a_pb_vsh_state();
     HalNvBlend blend={0};
+    unsigned four=nv2a_wiiu_four_variant(v);
     if(!d||!d->attr||!d->idx||!d->idx_count||d->idx_count>NV_MAX_INDICES||d->program||d->attr[0].type!=2||d->attr[0].size<2||
-       (d->prim!=NV_PRIM_POINTS&&d->prim!=NV_PRIM_LINES&&d->prim!=NV_PRIM_TRIANGLES&&d->prim!=NV_PRIM_TRIANGLE_STRIP)||v->stencil_enable||(v->fog_enable&&!nv2a_wiiu_four_variant(v))||v->poly_offset||
+       (d->prim!=NV_PRIM_POINTS&&d->prim!=NV_PRIM_LINES&&d->prim!=NV_PRIM_TRIANGLES&&d->prim!=NV_PRIM_TRIANGLE_STRIP)||v->stencil_enable||(v->fog_enable&&!four)||v->poly_offset||
        (g->blend_enable&&!hal_nv2a_blend_decode(g->blend_sfactor,g->blend_dfactor,g->blend_equation,g->blend_color,&blend))){reject(REJECT_DRAW_STATE,0);return;}
-    unsigned four=nv2a_wiiu_four_variant(v);if(four&&!a.four_loaded[four-1])four=0;
+    if(four&&!a.four_loaded[four-1])four=0;
     if(v->fog_enable&&!four){reject(REJECT_SHADER,v->shader_prog);return;}
     /* Fold single-stage UNORM products into the clip shader. With
      * blending and dithering disabled the target clamps the product.
@@ -692,7 +702,7 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
     bytes+=mark_primary(c);
     if((four||morton_target(c))&&c->rt_owner&&c->target_w<a.cfg.width)c->rt_owner->rt_needed=true;
     if(bytes>BUDGET-a.build.bytes)goto fail;
-    c->vertices=malloc((size_t)c->vc*stride);c->indices=malloc((size_t)c->ic*2);if(!c->vertices||!c->indices)goto fail;
+    if(!alloc_mesh(c))goto fail;
     if(sprite){
         if(!sprite_vertices(c,d,point_size,nv2a_zmax(g->format)))goto fail;
         goto vertices_ready;
@@ -705,11 +715,13 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
         memset(c->vertices,0,(size_t)c->vc*stride);
         seen=calloc(c->vc,1);if(!seen)goto fail;
     }
-    /* program_batch owns a dense native stream (lo == 0). Keep it
-     * native all the way to the GX2 arena. The resolve shader and the
-     * generic upload API retain their public little-endian contract. */
-    c->native=packed&&four!=KELVIN_RESOLVE;
-    if(c->native)memcpy(c->indices,d->idx,(size_t)c->ic*2);
+    /* Store directly in the arena's native order, including fixed-function
+     * and sparse geometry. The resolve path still reads little-endian data. */
+    c->native=four!=KELVIN_RESOLVE;
+    if(c->native){
+        if(!lo)memcpy(c->indices,d->idx,(size_t)c->ic*2);
+        else for(unsigned i=0;i<c->ic;i++)((uint16_t *)c->indices)[i]=d->idx[i]-lo;
+    }
     else for(unsigned i=0;i<c->ic;i++){
         unsigned j=d->idx[i]-lo;
         c->indices[2*i]=(uint8_t)j;c->indices[2*i+1]=(uint8_t)(j>>8);
@@ -719,6 +731,15 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
         (packed_font(g->tex.color)&&!nv2a_tex_size_from_format(g->tex.color)));
     const float zmax=nv2a_zmax(g->format);
     const bool force_fog=!v->fog_enable&&(v->rc_fcw0==0x130c0300||v->rc_fcw0==0x13000300);
+    /* Resolve all layout decisions once for dense lit/fogged batches.
+     * Texel coordinates, color overrides and projected UVs stay below. */
+    if(rows&&packed&&c->native&&rc==RC_MODULATE&&!direct&&!twice&&!texels&&
+       v->shader_prog!=4&&units<=2&&
+       (units<2||(stages[1].color!=0x11&&stages[1].color!=0x12))){
+        if(!hal_kelvin_pack_matrix((uint32_t *)c->vertices,d->inline_buf,c->vc,c->mvp,
+                                   four!=0,cube?3:units==2?2:0,force_fog))goto fail;
+        goto vertices_ready;
+    }
     for(unsigned i=0;i<(packed?c->vc:c->ic);i++){
         unsigned j=packed?i:d->idx[i]-lo;
         float p[4],uv[4],col[4]={1,1,1,1};
@@ -778,7 +799,7 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
         uint8_t *vertex=c->vertices+(size_t)j*stride;
         if(c->native){
             if(!(four?hal_kelvin_store_vertex(vertex,q,20):
-                       hal_kelvin_store_vertex(vertex,q,10)))goto fail;
+                       hal_kelvin_store_vertex(vertex,q,10))){free(seen);goto fail;}
             continue;
         }
         for(unsigned k=0;k<stride/4;k++){
@@ -892,8 +913,7 @@ static void queue_clear(bool depth,uint32_t mask){
     /* GX2 native clear is whole-surface. Partial clear uses a rectangle
      * with depth ALWAYS and the precise channel write mask. */
     c->kind=DRAW;c->vc=4;c->ic=6;
-    c->vertices=malloc(160);c->indices=malloc(12);
-    if(!c->vertices||!c->indices){free_cmd(c);reject(REJECT_ALLOC,0);return;}
+    if(!alloc_mesh(c)){free_cmd(c);reject(REJECT_ALLOC,0);return;}
     const unsigned idx[]={0,1,2,0,2,3};
     for(unsigned i=0;i<6;i++){c->indices[2*i]=idx[i];c->indices[2*i+1]=0;}
     for(unsigned i=0;i<4;i++){
@@ -945,8 +965,8 @@ bool hal_xr_pvideo_submit(void *unused,uint8_t *rgba,unsigned w,unsigned h,unsig
     unsigned cw=w<a.cfg.width-x?w:a.cfg.width-x,ch=h<a.cfg.height-y?h:a.cfg.height-y;
     size_t bytes=(size_t)w*h*4+172;if(bytes>BUDGET)return false;
     Cmd *c=calloc(1,sizeof *c);if(!c)return false;
-    c->kind=DRAW;c->vc=4;c->ic=6;c->vertices=malloc(160);c->indices=malloc(12);
-    if(!c->vertices||!c->indices){free_cmd(c);return false;}
+    c->kind=DRAW;c->vc=4;c->ic=6;
+    if(!alloc_mesh(c)){free_cmd(c);return false;}
     const unsigned indices[]={0,1,2,0,2,3};
     for(unsigned i=0;i<6;i++){c->indices[2*i]=indices[i];c->indices[2*i+1]=0;}
     for(unsigned i=0;i<4;i++){

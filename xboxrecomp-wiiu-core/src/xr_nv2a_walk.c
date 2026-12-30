@@ -15,7 +15,7 @@ static inline XrPbResult fetch(XrMemory *m,const uint8_t *ram,uint32_t *get,uint
 }
 XrPbResult xr_nv2a_walk_streams(NV2AState *d,XrMemory *mem,uint32_t lo,uint32_t hi,
     uint32_t get,uint32_t put,uint32_t budget,uint32_t *words,bool relative,
-    XrNv2aMethodSink owner,XrNv2aStreamSink stream){
+    XrNv2aMethodSink owner,XrNv2aStreamSink stream,XrNv2aStateSink state){
     uint32_t n=0,ret=0;bool called=false;XrPbResult r=XR_PB_DONE;
     if(!d||!mem||lo>=hi||hi>XR_RAM_BYTES||((lo|hi|get|put)&3)||get<lo||get>hi||put<lo||put>hi||!xr_memory_access(mem,lo,hi-lo,XR_ACCESS_READ)){r=XR_PB_BAD_ADDRESS;goto end;}
     /* Only the synchronous executor guarantees ownership of the checked,
@@ -29,6 +29,11 @@ XrPbResult xr_nv2a_walk_streams(NV2AState *d,XrMemory *mem,uint32_t lo,uint32_t 
             uint32_t count=(w>>18)&0x7ff,sub=(w>>13)&7,method=w&0x1ffc;
             if(count&&(mode==0&&method+4*(count-1)>=0x2000)){r=XR_PB_BAD_COMMAND;break;}
             if(count>(hi-get)/4||(!called&&get<=put&&count>(put-get)/4)){r=XR_PB_BAD_ADDRESS;break;}
+            if(ram&&state&&!mode&&count>=4&&count<=budget-n&&
+               get+4*count<=XR_KERNEL_DATA_BASE&&
+               state(sub,method,ram+get,count,d->pgraph.regs+method/4)){
+                n+=count;get+=4*count;count=0;
+            }
             /* Dispatch the head to validate the channel, class and primitive
              * and the tail to commit the final register and PGRAPH values.
              * A short budget or full destination falls back without skipping
@@ -52,5 +57,5 @@ XrPbResult xr_nv2a_walk_streams(NV2AState *d,XrMemory *mem,uint32_t lo,uint32_t 
 end:if(words)*words=n;return r;
 }
 
-XrPbResult xr_nv2a_walk(NV2AState *d,XrMemory *m,uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words){return xr_nv2a_walk_streams(d,m,lo,hi,get,put,budget,words,false,NULL,NULL);}
-XrPbResult xr_nv2a_walk_dma(NV2AState *d,XrMemory *m,uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words){return xr_nv2a_walk_streams(d,m,lo,hi,get,put,budget,words,true,NULL,NULL);}
+XrPbResult xr_nv2a_walk(NV2AState *d,XrMemory *m,uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words){return xr_nv2a_walk_streams(d,m,lo,hi,get,put,budget,words,false,NULL,NULL,NULL);}
+XrPbResult xr_nv2a_walk_dma(NV2AState *d,XrMemory *m,uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words){return xr_nv2a_walk_streams(d,m,lo,hi,get,put,budget,words,true,NULL,NULL,NULL);}

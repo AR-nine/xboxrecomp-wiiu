@@ -87,6 +87,40 @@ int main(void){
             CHECK(!hal_kelvin_store_vertex(native,lanes,20));
             lanes[i]=saved;
         }
+        /* The matrix batch must match scalar clipping and the GX2 lane
+         * order for compact, one-UV, two-UV and reflection draws. */
+        {
+            const float rows[16]={1,2,0,-.25f,0,1,-1,1,.5f,0,.25f,0,0,0,-1,0};
+            float in[2][20];
+            uint32_t source[40],actual[41];
+            for(unsigned i=0;i<2;i++){
+                for(unsigned k=0;k<20;k++)in[i][k]=(float)(i*20+k)/32.f;
+                in[i][2]=i?2.f:-2.f;
+            }
+            memcpy(source,in,sizeof source);
+            for(unsigned variant=0;variant<4;variant++){
+                const unsigned words=variant?20:10,extra=variant>1?variant:0;
+                const bool force=variant==1;
+                actual[2*words]=0x12345678u;
+                CHECK(hal_kelvin_pack_matrix(actual,source,2,rows,variant!=0,extra,force));
+                CHECK(actual[2*words]==0x12345678u);
+                for(unsigned i=0;i<2;i++){
+                    float ref[20]={0};
+                    hal_kelvin_clip(ref,rows,in[i]);
+                    memcpy(ref+4,in[i]+8,8);
+                    memcpy(ref+6,in[i]+4,16);
+                    memcpy(ref+10,in[i]+10,4*extra);
+                    memcpy(ref+16,in[i]+16,16);
+                    if(force)ref[19]=1.f;
+                    CHECK(!memcmp(actual+i*words,ref,4*words));
+                }
+            }
+            source[32]=0x7fc00000u;
+            CHECK(hal_kelvin_pack_matrix(actual,source,2,rows,true,2,false));
+            CHECK(!hal_kelvin_pack_matrix(actual,source,2,rows,true,3,false));
+            source[27]=0xff800000u;
+            CHECK(!hal_kelvin_pack_matrix(actual,source,2,rows,false,0,false));
+        }
         /* Pitched and Morton inputs, with asymmetric channels and alpha. */
         static const uint8_t packed[][7]={
             {5,0x00,0xf8,255,0,0,255},{0x11,0xe0,0x07,0,255,0,255},

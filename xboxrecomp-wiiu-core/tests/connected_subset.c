@@ -313,13 +313,23 @@ static void render_test(void){
         /* Four DP4 writes and the viewport MUL/RCC + MAD pair. Use an
          * independent program slot so the next test retains its state. */
         pos=0x4000;cmd(0x1e9c,64);cmd(0x1ea0,64);cmd(0x1ea4,12);
+        /* Incrementing uploads, then scalar instructions in the same
+         * program. Inspect both the row cursors and method shadow. */
+        push((24u<<18)|0xb80);
         for(unsigned row=0;row<6;row++)for(unsigned j=0;j<4;j++)
-            cmd(0xb80+4*j,word(row==4?1.f:row==j?1.f:0.f));
+            push(word(row==4?1.f:row==j?1.f:0.f));
+        push((16u<<18)|0xb00);
         for(unsigned row=0;row<4;row++){
-            cmd(0xb00,0);cmd(0xb04,(7u<<21)|((12+row)<<13)|0x1b);
-            cmd(0xb08,(2u<<26)|(0x1bu<<17)|(3u<<11));
-            cmd(0xb0c,(0x8000u>>row)|0x800);
+            push(0);push((7u<<21)|((12+row)<<13)|0x1b);
+            push((2u<<26)|(0x1bu<<17)|(3u<<11));
+            push((0x8000u>>row)|0x800);
         }
+        CHECK(run());
+        CHECK(nv2a_pb_vsh_state()->load==68&&nv2a_pb_vsh_state()->cload==18);
+        CHECK(nv2a_pb_vsh_state()->c[16][3]==1.f&&nv2a_pb_vsh_state()->c[17][3]==0.f);
+        CHECK(xr_pb_method_state(0,0xb3c,&retained)&&retained==0x1800);
+        CHECK(xr_pb_method_state(0,0xbcc,&retained)&&retained==word(1.f));
+        pos=0x4000;
         cmd(0xb00,0);cmd(0xb04,(2u<<21)|(3u<<25)|(16u<<13)|0x1b);
         cmd(0xb08,(12u<<28)|(1u<<26)|(0x1bu<<17)|(3u<<11)|(255u<<2)|3);
         cmd(0xb0c,(1u<<28)|(8u<<16)|0xe800);
@@ -540,7 +550,8 @@ static void render_test(void){
             cmd(0x304,1);cmd(0x344,0x302);cmd(0x348,1);cmd(0x350,0x8006);
             cmd(0x358,0x01010101);cmd(0x310,0);cmd(0x300,0);cmd(0x2a4,0);
             for(unsigned i=0;i<16;i++)cmd(0x1760+4*i,0);
-            cmd(0x1760,0x32);cmd(0x176c,0x40);
+            push((4u<<18)|0x1720);push(0x8000);push(0);push(0);push(0x8100);
+            push((4u<<18)|0x1760);push(0x32);push(0);push(0);push(0x40);
             cmd(0x1b0c,0);cmd(0x1e70,0);cmd(0x1e60,0);cmd(0x288,4);cmd(0x28c,0x1400);
             cmd(0x43c,20);cmd(0x17fc,1);push(0x40000000u|(4u<<18)|0x1818);
             push(word(100.f));push(word(200.f));push(word(1.f));push(0x80ff8040);
@@ -560,6 +571,8 @@ static void render_test(void){
                 complete=run();
             }
             CHECK(complete&&!xr_pb_faulted());
+            CHECK(xr_pb_method_state(0,0x172c,&retained)&&retained==0x8100);
+            CHECK(xr_pb_method_state(0,0x176c,&retained)&&retained==0x40);
             CHECK(xr_pb_method_state(0,0x1a0c,&retained)&&retained==0x3f800000);
             pos=0x4000;cmd(0x17fc,0);
             /* The ordinary indexed array following END must be unaffected. */

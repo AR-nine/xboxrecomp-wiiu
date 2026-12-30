@@ -326,6 +326,17 @@ void xr_telemetry_nv_method(uint32_t sub,uint32_t klass,uint32_t method,uint32_t
 void xr_telemetry_nv_repeated(uint32_t accepted){
     if(xr_telemetry_active())atomic_fetch_add_explicit(&nv_pending,accepted,memory_order_relaxed);
 }
+/* Preserve first-seen method diagnostics until the per-run budget is
+ * exhausted. Then charge all words with one atomic counter operation. */
+void xr_telemetry_nv_kelvin_range(uint32_t sub,uint32_t method,const uint32_t *values,uint32_t count){
+    if(!xr_telemetry_active())return;
+    if(atomic_load_explicit(&nv_quiet,memory_order_relaxed)){
+        atomic_fetch_add_explicit(&nv_pending,count,memory_order_relaxed);
+        return;
+    }
+    for(uint32_t i=0;i<count;i++)
+        xr_telemetry_nv_method(sub,0x97,method+i*4,values[i],true,false);
+}
 void xr_telemetry_nv_walk(unsigned result,uint32_t words){
     if(!xr_telemetry_active())return;
     OSLockMutex(&lock);s.walk_result=result;if(result){s.pb_fail++;if(first(WALK_FAIL,result))line("telemetry=nv2a_walk_rejected result=%u words=%u",result,words);}else s.pb_ok++;

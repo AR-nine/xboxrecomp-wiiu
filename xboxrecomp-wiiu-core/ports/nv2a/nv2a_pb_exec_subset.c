@@ -82,12 +82,21 @@ enum {METHOD_WORDS=0x2000/4,DMA_FIRST=0x180,DMA_LAST=0x1a8};
 typedef struct {
     XrNv2aObject object,dma[(DMA_LAST-DMA_FIRST)/4+1];
     uint32_t value[METHOD_WORDS];
-    uint8_t valid[METHOD_WORDS], deferred[METHOD_WORDS];
+    uint8_t valid[METHOD_WORDS];
+    uint32_t deferred[METHOD_WORDS/32];
     bool bound;
     uint32_t dma_mask,sem_offset;
     bool sem_set;
 } Subchannel;
 static Subchannel subs[8];
+/* Indexed by register, not by writes. END must still check the current
+ * enables on every draw, even when this packet did not touch the bit. */
+static inline void defer_state(Subchannel *s,uint32_t method,bool active){
+    unsigned i=method/4;
+    uint32_t mask=0x80000000u>>(i&31);
+    if(active)s->deferred[i/32]|=mask;
+    else s->deferred[i/32]&=~mask;
+}
 static bool addr(uint32_t a);
 /* GX2 uses a depth-only host surface. Keep a separate logical stencil plane
  * for each Z24S8 surface rather than scribbling over tiled/compressed guest
@@ -353,7 +362,11 @@ static bool render_state_supported(const Subchannel *s){
     }
     bool deferred=false;unsigned logged=0;
     bool program=(v.mode&3)==2;
-    for(unsigned i=0;i<METHOD_WORDS;i++)if(s->deferred[i]){
+    for(unsigned group=0;group<METHOD_WORDS/32;group++){
+      uint32_t bits=s->deferred[group];
+      while(bits){
+        unsigned bit=__builtin_clz(bits),i=group*32+bit;
+        bits&=~(0x80000000u>>bit);
         uint32_t m=i*4;
         /* Fixed-function matrix / texgen state is not read by a vertex program. */
         if(program&&((m>=0x440&&m<0x7c0)||(m>=0x840&&m<0x940)||
@@ -423,6 +436,7 @@ static bool render_state_supported(const Subchannel *s){
         }
         deferred=true;
         if(logged++<32)xr_telemetry_note("telemetry=nv2a_draw_deferred method=%04x data=%08x",4*i,s->value[i]);
+      }
     }
     if(deferred)return false;
     /* GX2 currently substitutes white when there is no diffuse array.
@@ -767,7 +781,7 @@ static bool blend_equation_supported(uint32_t p){
     return p==0x8006||p==0x8007||p==0x8008||p==0x800a||p==0x800b;
 }
 /* Unfiltered, flushed telemetry for the first rejected BEGIN or END. */
-static void log_draw_rejected(const Subchannel *s,const char *phase,uint32_t prim){
+static __attribute__((noinline)) void log_draw_rejected(const Subchannel *s,const char *phase,uint32_t prim){
             xr_telemetry_note("telemetry=nv2a_draw_rejected phase=%s prim=%u active_prim=%u indices=%u inline_words=%u clip=%u,%u,%u,%u mode=%08x stencil=%u cull=%u fog=%u color_keep=%08x blend=%u sf=%08x df=%08x eq=%08x matrix_mask=%04x pos_type=%u pos_size=%u tex_enabled=%u tex_format=%u",
                 phase,prim,g.prim,g.idx_count,g.inline_count,g.clip_x,g.clip_y,g.clip_w,g.clip_h,v.mode,v.stencil_enable,v.cull_enable,v.fog_enable,g.color_keep,g.blend_enable,g.blend_sfactor,g.blend_dfactor,g.blend_equation,matrix_mask,g.attr[0].type,g.attr[0].size,texture_enabled,g.tex.color);
             xr_telemetry_note("telemetry=nv2a_draw_state depth=%u depth_write=%u zmin=%08x zmax=%08x control0=%08x shader=%08x texture_fmt=%08x texture_ctrl=%08x texture_address=%08x texture_filter=%08x texture_size=%ux%u rc_ctl=%08x rc_final0=%08x rc_final1=%08x",
@@ -920,7 +934,7 @@ static bool immediate_attr(uint32_t m,uint32_t p){
     g.inline_count+=IMM_WORDS;
     return true;
 }
-static bool finish_primitive(const Subchannel *s){
+static __attribute__((noinline)) bool finish_primitive(const Subchannel *s){
     /* BEGIN/END with no vertex submissions has no raster work. Keep
      * deferred state intact for validation on the next populated draw. */
     if(!g.idx_count&&!g.inline_count)return true;
@@ -944,7 +958,7 @@ static bool finish_primitive(const Subchannel *s){
 static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
     if(m>=0x1720&&m<0x1760){if(g.prim||!addr(p))return false;g.attr[(m-0x1720)/4].offset=p;return true;}
     if(m>=0x1760&&m<0x17a0){if(g.prim)return false;VertexAttr *a=&g.attr[(m-0x1760)/4];a->type=p&15;a->size=(p>>4)&15;a->stride=(p>>8)&255;return !a->size||attr_bytes(*a);}
-    if(m>=0x680&&m<0x6c0){if(g.prim)return false;unsigned i=(m-0x680)/4;float f=as_float(p);if(!isfinite(f))return false;matrix[i/4][i%4]=f;matrix_mask|=1u<<i;return xf_context(m,p);}
+    if(m>=0x680&&m<0x6c0){if(g.prim)return false;unsigned i=(m-0x680)/4;float f=as_float(p);if(!isfinite(f))return false;matrix[i/4][i%4]=f;matrix_mask|=1u<<i;v.c[i/4][i%4]=f;return true;}
     if(g.prim&&((m>=0x1880&&m<0x1b00)||(m>=0x1500&&m<=0x1508)||(m>=0x1518&&m<=0x1524)))
         return immediate_attr(m,p);
     if(g.prim&&immediate&&m!=0x17fc)return false;
@@ -952,7 +966,7 @@ static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
     /* 32 rows of the polygon stipple bitmap are inert when stipple is
      * disabled. Only the enable state gates this non-stipple renderer. */
     if(m>=0x1480&&m<0x1500)return true;
-    if(inline_attr(m,p))return true;
+    if(m>=0x1880&&m<0x1b00)return inline_attr(m,p);
     /* The program and constant upload windows advance their current row
      * after component W (including repeated packet method addresses). */
     if(m>=0xb00&&m<0xb80){unsigned k=((m-0xb00)/4)&3;if(v.load>=NV2A_VSH_SLOTS)return false;
@@ -966,7 +980,7 @@ static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
     if(m>=0xaa0&&m<0xac0){v.rc_aocw[(m-0xaa0)/4]=p;return true;}
     if(m>=0xac0&&m<0xae0){v.rc_cicw[(m-0xac0)/4]=p;return true;}
     if(m>=0x1e40&&m<0x1e60){v.rc_cocw[(m-0x1e40)/4]=p;return true;}
-    if(xf_context(m,p)){s->deferred[m/4]=p!=0;return true;}
+    if(m>=0x440&&m<0xb00&&xf_context(m,p)){defer_state(s,m,p!=0);return true;}
     switch(m){
     /* NV20 VTXBUF_VALIDATE (0x1710): vertex fetch reads guest RAM
      * directly on every draw, so no cached vertex array needs invalidation.
@@ -977,8 +991,8 @@ static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
     case 0x1e60:v.rc_ctl=p;v.rc_set=1;return true;
     case 0x1e70:v.shader_prog=p;v.shader_set=1;return true;
     case 0x1e20:case 0x1e24:v.rc_sf[(m-0x1e20)/4]=p;return true;
-    case 0x290:v.control0=p;s->deferred[m/4]=(p&0x1000)!=0;return true;
-    case 0x1d78:v.zminmax=p;s->deferred[m/4]=(p&0xf0u)!=0;return true;
+    case 0x290:v.control0=p;defer_state(s,m,(p&0x1000)!=0);return true;
+    case 0x1d78:v.zminmax=p;defer_state(s,m,(p&0xf0u)!=0);return true;
     case 0x394:v.clip_min=p;v.clip_set=1;return true;
     case 0x398:v.clip_max=p;v.clip_set=1;return true;
     case 0x200:g.clip_x=p&65535;g.clip_w=p>>16;return true;
@@ -1009,8 +1023,8 @@ static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
     case NV097_SET_POINT_SIZE:return true; /* latched in Subchannel.value */
     case NV097_SET_POINT_PARAMS_ENABLE:case NV097_SET_POINT_SMOOTH_ENABLE:return p<=1;
     case 0x380:return true;
-    case 0x37c:if(p!=0x1d00&&p!=0x1d01)return false;s->deferred[m/4]=p==0x1d00;return true;
-    case 0x38c:case 0x390:if(p<0x1b00||p>0x1b02)return false;s->deferred[m/4]=p!=0x1b02;return true;
+    case 0x37c:if(p!=0x1d00&&p!=0x1d01)return false;defer_state(s,m,p==0x1d00);return true;
+    case 0x38c:case 0x390:if(p<0x1b00||p>0x1b02)return false;defer_state(s,m,p!=0x1b02);return true;
     case 0x39c:if(p!=0x404&&p!=0x405&&p!=0x408)return false;v.cull_face=p;return true;
     case 0x3a0:if(p!=0x900&&p!=0x901)return false;v.front_face=p;return true;
     case 0x9c0:case 0x9c4:case 0x9c8:v.fog_param[(m-0x9c0)/4]=as_float(p);return true;
@@ -1021,18 +1035,18 @@ static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
      * primitives. Keep the selector in method state; GX2 tiles internally.
      * Restrict to the small encoded width field, not an arbitrary word. */
     case 0x9f8:return p<=4||p==0xf;
-    case 0x147c:if(p>1)return false;s->deferred[m/4]=p!=0;return true;
+    case 0x147c:if(p>1)return false;defer_state(s,m,p!=0);return true;
     /* NV20TCL_LIGHT_MODEL_TWO_SIDE_ENABLE. The current backend has no
      * fixed-function lighting evaluation; disabled is the neutral mode. */
-    case 0x17c4:if(p>1)return false;s->deferred[m/4]=p!=0;return true;
+    case 0x17c4:if(p>1)return false;defer_state(s,m,p!=0);return true;
     /* Kelvin edge flag (0x16bc): retain the boolean state. The filled
      * triangle subset has no edge-mask implementation; a disabled edge
      * therefore remains deferred rather than silently rendering it. */
-    case 0x16bc:if(p>1)return false;s->deferred[m/4]=p==0;return true;
+    case 0x16bc:if(p>1)return false;defer_state(s,m,p==0);return true;
     /* Setup can select fixed or program mode and the range bit. Actual
      * programmable drawing is rejected by emit(), not by register setup. */
     case 0x1e94:if((p&~6u)!=0)return false;v.mode=p;v.mode_sets++;return true;
-    case 0x1e98:if(p>1)return false;v.cxt_write=p!=0;s->deferred[m/4]=p!=0;return true;
+    case 0x1e98:if(p>1)return false;v.cxt_write=p!=0;defer_state(s,m,p!=0);return true;
     case 0x1e9c:if(p>=NV2A_VSH_SLOTS)return false;v.load=p;v.prog_loads++;return true;
     case 0x1ea0:if(p>=NV2A_VSH_SLOTS)return false;v.start=p;v.prog_starts++;return true;
     case 0x1ea4:if(p>=NV2A_VSH_CONSTANTS)return false;v.cload=p;v.const_loads++;return true;
@@ -1054,7 +1068,7 @@ static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
     /* NV097_SET_OCCLUDE_ZSTENCIL_EN accepts a two-bit state (observed
      * hardware selectors 0, 1, 3). Nonzero occlusion modes remain deferred
      * because the depth-only backend has no equivalent implementation. */
-    case 0x1d84:if(p&~3u)return false;s->deferred[m/4]=p!=0;return true;
+    case 0x1d84:if(p&~3u)return false;defer_state(s,m,p!=0);return true;
     case 0x1d8c:v.zclear=p;return true;case 0x1d90:g.clear_color=p;return true;
     case 0x1d98:g.clear_rect_h=p;g.clear_rect_set=1;return true;case 0x1d9c:g.clear_rect_v=p;g.clear_rect_set=1;return true;
     /* CLEAR_SURFACE color lanes are independent. GX2 implements partial clears with a masked rectangle. */
@@ -1079,7 +1093,7 @@ static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
     case 0x12c:if(flip_armed)return false;flip_armed=true;if(g.flip_modulo)g.flip_write=(g.flip_write+1)%g.flip_modulo;return true;
     case 0x130:if(!flip_armed||!surface_context_supported(s)||!backend||!backend->on_flip)return false;flip_armed=false;backend->on_flip(g.color_offset,g.pitch);xr_nt_cs_progress();return true;
     default:
-        if(setup_state(m)){s->deferred[m/4]=p!=0;return true;}
+        if(setup_state(m)){defer_state(s,m,p!=0);return true;}
         *unknown=true;return false;
     }
 }
@@ -1179,6 +1193,71 @@ static bool method(void *ctx,uint32_t sub,uint32_t m,uint32_t p){
     if(!ok&&m==0x17fc&&sub<8)log_draw_rejected(&subs[sub],p?"begin":"end",p?p:g.prim);
     xr_telemetry_nv_method(sub,klass,m,p,ok,unknown);return ok;
 }
+/* Collapse complete, incrementing Kelvin uploads. No action registers,
+ * flip, DMA writes or END in these ranges. Validate the entire destination
+ * before modifying anything so a bad packet can fault on its exact word. */
+static bool state_packet(uint32_t sub,uint32_t m,const uint8_t *src,
+                         uint32_t n,uint32_t *shadow){
+    if(n>32||fault||sub>=8)return false;
+    Subchannel *s=subs+sub;
+    if(s->bound){
+        if(s->object.klass!=0x97||sub!=kelvin_sub||s->object.instance!=kelvin_instance)return false;
+    }else if(sub||kelvin_bound)return false;
+    const uint32_t end=m+n*4;
+    bool rows=!(m&15)&&!(n&3);
+    bool code=rows&&m>=0xb00&&end<=0xb80;
+    bool constants=rows&&m>=0xb80&&end<=0xc00;
+    bool xyzw=m==0x1a00&&n==4;
+    bool offsets=m>=0x1720&&end<=0x1760;
+    bool formats=m>=0x1760&&end<=0x17a0;
+    if(!(code||constants||xyzw||offsets||formats)||(g.prim&&!xyzw)||
+       xr_nv2a_channel(device)!=channel)return false;
+    if((code&&v.load+n/4>NV2A_VSH_SLOTS)||
+       (constants&&(v.cload<4||v.cload+n/4>NV2A_VSH_CONSTANTS)))return false;
+    uint64_t start=OSGetSystemTime();
+    if(xyzw&&g.prim&&!reserve_immediate())return false;
+    if(offsets||formats){
+        for(unsigned i=0;i<n;i++){
+            uint32_t p=stream_word(src+4*i);
+            if(offsets){if(!addr(p))return false;}
+            else{
+                VertexAttr a={.type=p&15,.size=(p>>4)&15};
+                if(a.size&&!attr_bytes(a))return false;
+            }
+        }
+    }
+    uint32_t *data=s->value+m/4;
+    for(unsigned i=0;i<n;i++)shadow[i]=data[i]=stream_word(src+4*i);
+    memset(s->valid+m/4,1,n);
+    if(code){
+        memcpy(v.prog+v.load,data,n*4);
+        v.load+=n/4;v.prog_dwords+=n;
+    }else if(constants){
+        memcpy(v.c+v.cload,data,n*4);
+        v.cload+=n/4;v.const_dwords+=n;
+    }else if(xyzw){
+        memcpy(v.inl[0],data,16);
+        inline_attr_mask|=1;
+        if(g.prim){
+            memcpy(vertex_words()+g.inline_count,v.inl,sizeof v.inl);
+            g.inline_count+=IMM_WORDS;
+        }
+    }else{
+        VertexAttr *a=g.attr+(m-(offsets?0x1720:0x1760))/4;
+        for(unsigned i=0;i<n;i++){
+            uint32_t p=data[i];
+            if(offsets)a[i].offset=p;
+            else{
+                a[i].type=p&15;
+                a[i].size=(p>>4)&15;
+                a[i].stride=(p>>8)&255;
+            }
+        }
+    }
+    xr_profile_method(0,OSGetSystemTime()-start);
+    xr_telemetry_nv_kelvin_range(sub,m,data,n);
+    return true;
+}
 /* The scalar packet head has accepted this exact method. Reserve room for
  * the scalar tail as well. These two methods accept every 32-bit payload. */
 static bool stream_payload(uint32_t m,const uint8_t *src,uint32_t count){
@@ -1203,7 +1282,7 @@ static bool stream_payload(uint32_t m,const uint8_t *src,uint32_t count){
 }
 static XrPbResult execute(uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words,bool relative){if(words)*words=0;if(!device||fault)return XR_PB_SINK_REJECTED;uint32_t n=0;
     bool nested=walking;walking=true;++ram_epoch;
-    XrPbResult r=xr_nv2a_walk_streams(device,mem,lo,hi,get,put,budget,&n,relative,method,stream_payload);
+    XrPbResult r=xr_nv2a_walk_streams(device,mem,lo,hi,get,put,budget,&n,relative,method,stream_payload,state_packet);
     walking=nested;
     if(nested)++ram_epoch;
     if(words)*words=n;

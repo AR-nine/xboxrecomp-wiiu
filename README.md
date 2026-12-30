@@ -88,12 +88,19 @@ and live kernel exports keep the scalar path.
 
 Fixed-function and programmable draws share a read-only span check for
 each vertex stream. Sparse indices can skip protected pages, and a short
-final attribute never reads its padding. The GX2 adapter snapshots dense
-program output and indices in native order. It copies these into the frame
-arena with one invalidation, retaining the little-endian upload fallback
-for oversized frames. The native copy checks each binary32 exponent as it
-stores the word, rejecting nonfinite data once per vertex. No guest pointers
-survive submission.
+final attribute never reads its padding. The GX2 adapter snapshots vertices
+and indices in one allocation per mesh. Dense matrix batches transform
+positions and pack native GX2 attributes in one pass. The packer checks
+the exported lanes for nonfinite values. Sparse draws still validate
+each referenced vertex, and the resolve path keeps its little-endian
+layout. No guest pointers survive submission.
+
+The walker batches complete incrementing Kelvin packets for program rows,
+non-matrix constants, attribute offsets and formats, and XYZW positions.
+A packet must fit the DMA and instruction budgets. The walker validates
+the full range before updating PGRAPH and the method shadows. Partial
+or unsupported packets return to scalar dispatch for precise errors.
+Deferred render state uses a bit set to avoid scanning every register at END.
 
 ### Video and SIMD
 
@@ -147,6 +154,14 @@ The default entry point services the APU and AC97 on a CafeOS worker every
 table, accounting for pitch, loop bounds and the first two volume controls.
 It combines these samples with SSL audio in 32-frame periods, then clamps
 the sum to signed 16-bit stereo. The worker never runs inside the AX callback.
+
+The mixer walks bit sets of active and releasing voices. It caches pitch
+steps and gains, then processes packed PCM in runs of up to 32 output
+frames. Each run stops at a page boundary or the end of the voice buffer.
+Fractional pitch survives page changes and loop wrap. An SSL run stays
+within one descriptor. Fades, overlap and bank transitions keep their
+sample-accurate path. A rejected AX submission leaves the SSL cursor and
+completion notifications pending for retry.
 
 The sndcore2 app frame callback feeds two looping AX voices for TV and DRC
 from a 32,768-frame queue. Each device ring holds 8,192 samples per channel.
@@ -1559,7 +1574,24 @@ PVIDEO are excluded. The queue carries producer timings with the frame.
 Producer and presenter run concurrently. Adding the columns double-counts
 overlap. Measure FPS from changes in presented and elapsed_ms. GX2 times
 measure host-side elapsed time and do not isolate GPU execution.
-The Cemu contract run passed 8,326 checks across 11 suites.
+The audio worker runs concurrently with both graphics threads. Compare
+`apu_us` over similar presentation rates or divide accumulated worker time
+by elapsed time to measure its share of a second.
+The Cemu contract run passed 9,239 checks across 11 suites.
+
+A Cemu 2.6 replay measured the opening 365 race frames before steering.
+With dynamic immediate storage alone, the audio worker averaged 46.33 ms
+per presented frame and Kelvin state handling averaged 8.44 ms. With
+block mixing and packet batching these fell to 11.53 ms and 5.72 ms.
+Vertex submission rose from 36.54 to 38.16 ms at 3.6% more matrix vertices
+per frame. The two windows ran at 4.31 and 4.24 FPS. The lower worker time
+did not translate to a sustained frame rate gain in this window.
+
+Across the longer 782-frame race sample including a collision, average
+throughput went from 4.04 to 4.31 FPS. Audio worker time fell from 48.66
+to 10.91 ms per frame. Vertex submission was nearly unchanged at 36.92 ms
+versus 36.77 ms. AX reported no underruns. Late SSL refills went from 8 to
+23 in this interval. Playback still depends on timely guest refills.
 
 The NV2A total includes four non-overlapping producer measurements.
 `nv2a_vertex_us` covers END processing, vertex transforms and draw packing

@@ -1,6 +1,7 @@
 /* MCPX front-end register subset, based on upstream apu_core.c and apu_regs.h.
  * Stereo PCM subset for static and streamed voices. No GP DSP execution. */
 #include "xr_apu_mmio.h"
+#include "xr_ram_scalar.h"
 #include "xr_telemetry.h"
 #include "apu_regs.h"
 #include <stdlib.h>
@@ -10,7 +11,7 @@ typedef struct {
     unsigned bank,seg,high,budget,cooldown,spacing;
     uint64_t cursor,drained;
     uint16_t margin,fade_in;
-    bool live,handoff,guarded,expired,missed;
+    bool handoff,guarded,expired,missed;
 } PcmStream;
 /* Some persistent streams are submitted as a burst of short banks,
  * followed by VOICE_OFF and a restart on the next guest update. The
@@ -22,14 +23,19 @@ typedef struct {
     unsigned played,held,packets,observed,interval,source;
     bool carried;
 } SslCadence;
-enum { MIX_PERIODS=64 };
+enum { MIX_PERIODS=64, VOICE_WORDS=(MCPX_HW_MAX_VOICES+31)/32 };
 typedef struct {uint64_t period;int32_t pcm[64];} PeriodMix;
 struct XrApuMmio {
     PeriodMix mix[MIX_PERIODS];
     SslCadence cadence[MCPX_HW_MAX_VOICES];
+    /* Only scalar conversion results survive across ticks. Do not cache
+     * DMA mappings, output samples or guest-owned voice descriptors. */
+    uint32_t live_mask[VOICE_WORDS],release_mask[VOICE_WORDS];
+    uint16_t gain[4096];
+    struct {int16_t pitch;uint32_t step;} rate[MCPX_HW_MAX_VOICES];
     uint16_t pending[MCPX_HW_MAX_VOICES];
     unsigned pending_count;
-    XrMemory *m;OSMutex lock;uint64_t clock_start,clock_last;XrApuClock clock;uint32_t gp_stage[4096],gp_bad_cmd,gp_bad_sge;uint32_t reg[0x80000/4];unsigned trace;uint32_t vp_seen[0x1000/4/32];bool idle_dirty,idle_pending[MCPX_HW_MAX_VOICES],releasing[MCPX_HW_MAX_VOICES];uint64_t release_frame[MCPX_HW_MAX_VOICES],sample_frame[MCPX_HW_MAX_VOICES];uint32_t sample_fraction[MCPX_HW_MAX_VOICES];struct {uint32_t address,count;} polls[128];uint32_t hrtf[HRTF_ENTRY_COUNT][16],ssl[MCPX_HW_MAX_VOICES][2];bool voice_lock[MCPX_HW_MAX_VOICES];PcmStream streams[MCPX_HW_MAX_VOICES];XrApuStreamSubmit submit;uint64_t stream_period;unsigned stream_trace;};
+    XrMemory *m;OSMutex lock;uint64_t clock_start,clock_last;XrApuClock clock;uint32_t gp_stage[4096],gp_bad_cmd,gp_bad_sge;uint32_t reg[0x80000/4];unsigned trace;uint32_t vp_seen[0x1000/4/32];bool idle_dirty,idle_pending[MCPX_HW_MAX_VOICES];uint64_t release_frame[MCPX_HW_MAX_VOICES],sample_frame[MCPX_HW_MAX_VOICES];uint32_t sample_fraction[MCPX_HW_MAX_VOICES];struct {uint32_t address,count;} polls[128];uint32_t hrtf[HRTF_ENTRY_COUNT][16],ssl[MCPX_HW_MAX_VOICES][2];bool voice_lock[MCPX_HW_MAX_VOICES];PcmStream streams[MCPX_HW_MAX_VOICES];XrApuStreamSubmit submit;uint64_t stream_period;unsigned stream_trace;};
 /* Calculate scheduled periods from a fixed time origin; no drift,
  * no dependency on the UI thread's presentation frequency. */
 static void clock_locked(XrApuMmio *a){
@@ -91,9 +97,11 @@ static unsigned stream_locked(XrApuMmio *a,const PeriodMix *slot);
  * per-tick list so the next segment is eligible during the same tick. */
 static void pending_streams(XrApuMmio *a){
     a->pending_count=0;
-    for(unsigned h=0;h<MCPX_HW_MAX_VOICES;h++)
-        if(a->streams[h].live&&((a->ssl[h][0]|a->ssl[h][1])&255))
+    for(unsigned w=0;w<VOICE_WORDS;w++)for(uint32_t mask=a->live_mask[w];mask;mask&=mask-1){
+        unsigned h=w*32+__builtin_ctz(mask);
+        if((a->ssl[h][0]|a->ssl[h][1])&255)
             a->pending[a->pending_count++]=(uint16_t)h;
+    }
 }
 static void voice_service_locked(XrApuMmio *a);
 void xr_apu_tick(XrApuMmio *a){if(a){OSLockMutex(&a->lock);clock_locked(a);gp_service_locked(a);voice_service_locked(a);
@@ -168,7 +176,9 @@ static bool voice_off(XrApuMmio *a,unsigned h){
     uint64_t notify=(uint64_t)base+16ull*(MCPX_HW_NOTIFIER_BASE_OFFSET+h*MCPX_HW_NOTIFIER_COUNT+bank)+14;
     if(base&&(notify>XR_RAM_BYTES-2||!xr_ram_span(a->m,(uint32_t)notify,2)))return false;
     if(!xr_guest_store(a->m,va+NV_PAVS_VOICE_PAR_STATE,4,state&~NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE))return false;
-    a->streams[h].live=false;a->releasing[h]=false;a->idle_pending[h]=true;a->idle_dirty=true;
+    a->live_mask[h/32]&=~(1u<<(h%32));
+    a->release_mask[h/32]&=~(1u<<(h%32));
+    a->idle_pending[h]=true;a->idle_dirty=true;
     if(base){
         if(!xr_guest_store(a->m,(uint32_t)notify,2,0x0101))return false;
         a->reg[NV_PAPU_ISTS/4]|=NV_PAPU_ISTS_FEVINTSTS|NV_PAPU_ISTS_FENINTSTS;
@@ -182,7 +192,8 @@ static bool voice_release(XrApuMmio *a,unsigned h){
     uint32_t ef=(vg(a,va,NV_PAVS_VOICE_CFG_MISC)&NV_PAVS_VOICE_CFG_MISC_EF_RELEASERATE)*16;
     vs(a,va,NV_PAVS_VOICE_CUR_ECNT,UINT32_MAX,ea|(ef<<16));
     vs(a,va,NV_PAVS_VOICE_PAR_STATE,NV_PAVS_VOICE_PAR_STATE_EACUR|NV_PAVS_VOICE_PAR_STATE_EFCUR,0x66000000u);
-    clock_locked(a);a->release_frame[h]=a->clock.vp_frames;a->releasing[h]=true;return true;
+    clock_locked(a);a->release_frame[h]=a->clock.vp_frames;
+    a->release_mask[h/32]|=1u<<(h%32);return true;
 }
 /* VP buffer addresses index the input scatter/gather list. Cache a
  * translation only within a single locked voice update. */
@@ -218,9 +229,51 @@ static inline bool read_pcm(PcmReader *r,uint32_t off,unsigned sample,int *out){
     *out=(int16_t)(lo|((unsigned)*p<<8));
     return true;
 }
-static unsigned gain_q15(unsigned vol){
+static unsigned gain_q15(XrApuMmio *a,unsigned vol){
     if(vol==4095)return 0;
-    return vol?(unsigned)(32768.f*powf(10.f,-(float)vol/1280.f)+.5f):32768;
+    if(!vol)return 32768;
+    if(!a->gain[vol])a->gain[vol]=(uint16_t)(32768.f*powf(10.f,-(float)vol/1280.f)+.5f);
+    return a->gain[vol];
+}
+/* Q21 per output frame equals Q16 per 32-frame VP period. */
+static uint32_t pitch_step(XrApuMmio *a,unsigned h,int16_t pitch){
+    if(!pitch)return 1u<<21;
+    if(a->rate[h].pitch!=pitch){
+        a->rate[h].pitch=pitch;
+        a->rate[h].step=(uint32_t)(exp2f(pitch/4096.f)*2097152.f);
+    }
+    return a->rate[h].step;
+}
+/* voice_addr just validated the full 128-byte DMA span. */
+static inline uint32_t voice_field(const uint8_t *base,unsigned off){
+    uint32_t value;
+    memcpy(&value,base+off,4);
+    return __builtin_bswap32(value);
+}
+
+static inline int32_t *period_pcm(PeriodMix *slot,uint64_t t){
+    if(slot->period!=t){
+        memset(slot->pcm,0,sizeof slot->pcm);
+        slot->period=t;
+    }
+    return slot->pcm;
+}
+
+/* This run fits a single input page and ends before the loop or EBO.
+ * The source is packed and aligned. Integer Q21 phase preserves the
+ * VP's exact nearest-sample selection at non-integer pitch. */
+static inline void mix_packed(int32_t *dst,const uint8_t *src,unsigned n,
+                              uint32_t phase,uint32_t step,int gl,int gr,
+                              unsigned bytes,unsigned sample,unsigned ch){
+    if(!(gl|gr))return;
+    unsigned shift=(sample-1)*8;
+    for(unsigned i=0;i<n;i++,phase+=step){
+        const uint8_t *p=src+(phase>>21)*bytes*ch;
+        int left=(int16_t)(xr_ram_scalar_read(p,bytes)>>shift);
+        int right=ch==1?left:(int16_t)(xr_ram_scalar_read(p+bytes,bytes)>>shift);
+        dst[2*i]+=left*gl/32768;
+        dst[2*i+1]+=right*gr/32768;
+    }
 }
 
 /* BA is a byte offset. CBO, LBO and inclusive EBO are source frames.
@@ -248,29 +301,56 @@ static void mix_buffer_locked(XrApuMmio *a,uint32_t va,uint32_t fmt,
         start=lbo+(start-end)%(end-lbo);
     }
     uint32_t pos=(uint32_t)start,phase=((uint32_t)base&65535)<<5;
-    uint32_t ba=vg(a,va,NV_PAVS_VOICE_CUR_PSL_START)&0xffffffu;
+    uint32_t ba=voice_field(a->m->ram+va,NV_PAVS_VOICE_CUR_PSL_START)&0xffffffu;
     unsigned bytes=cs==3?4:cs+1;
-    uint32_t vol=vg(a,va,NV_PAVS_VOICE_TAR_VOLA);
-    int gl=(int)gain_q15((vol>>4)&4095),gr=(int)gain_q15(vol>>20);
+    uint32_t vol=voice_field(a->m->ram+va,NV_PAVS_VOICE_TAR_VOLA);
+    int gl=(int)gain_q15(a,(vol>>4)&4095),gr=(int)gain_q15(a,vol>>20);
     PcmReader reader={.memory=a->m,.table=table,.index=UINT32_MAX};
+    /* Keep phase + 32 * step within 32 bits on the hot path. Padded
+     * frames, byte PCM, odd bases and extreme pitches stay on the
+     * checked reader, as do stereo pairs straddling a page boundary. */
+    bool packed=sample&&spb==ch&&!(ba&(bytes-1))&&step<=(UINT32_MAX-0x1fffffu)/32;
+    unsigned frame_shift=(bytes==4?2u:1u)+(ch-1);
     for(uint64_t t=now-dt+1;t<=now;t++){
         PeriodMix *slot=&a->mix[t%MIX_PERIODS];
-        for(unsigned i=0;i<32;i++){
+        for(unsigned i=0;i<32;){
             if(pos>=end){
                 if(!loop)return;
-                pos=lbo+(pos-end)%(end-lbo);
+                pos=lbo+(pos==end?0:(pos-end)%(end-lbo));
             }
             uint32_t address=ba+pos*spb*bytes;
+            if(packed){
+                unsigned span=(4096-(address&4095))>>frame_shift;
+                if(end-pos<span)span=end-pos;
+                if(span){
+                    const uint8_t *src=pcm_pointer(&reader,address);
+                    if(!src)return;
+                    unsigned n=32-i;
+                    if(((phase+(n-1)*step)>>21)>=span)
+                        n=1+(((span-1)<<21)+0x1fffffu-phase)/step;
+                    int32_t *dst=period_pcm(slot,t)+i*2;
+                    if(bytes==2){
+                        if(ch==1)mix_packed(dst,src,n,phase,step,gl,gr,2,1,1);
+                        else mix_packed(dst,src,n,phase,step,gl,gr,2,1,2);
+                    }else{
+                        if(ch==1)mix_packed(dst,src,n,phase,step,gl,gr,4,sample,1);
+                        else mix_packed(dst,src,n,phase,step,gl,gr,4,sample,2);
+                    }
+                    phase+=n*step;
+                    pos+=phase>>21;
+                    phase&=0x1fffffu;
+                    i+=n;
+                    continue;
+                }
+            }
             int left,right;
             if(!read_pcm(&reader,address,sample,&left))return;
             right=left;
             if(ch==2&&!read_pcm(&reader,address+bytes,sample,&right))return;
-            if(slot->period!=t){
-                memset(slot->pcm,0,sizeof slot->pcm);
-                slot->period=t;
-            }
-            slot->pcm[2*i]+=left*gl/32768;
-            slot->pcm[2*i+1]+=right*gr/32768;
+            int32_t *dst=period_pcm(slot,t);
+            dst[2*i]+=left*gl/32768;
+            dst[2*i+1]+=right*gr/32768;
+            i++;
             phase+=step;
             pos+=phase>>21;
             phase&=0x1fffffu;
@@ -289,20 +369,20 @@ static bool timed_format(uint32_t fmt){
 }
 static void buffer_voice_clock_locked(XrApuMmio *a,unsigned h){
     if(h>=MCPX_HW_MAX_VOICES)return;
-        if(!a->streams[h].live)return;
+        if(!(a->live_mask[h/32]&(1u<<(h%32))))return;
         uint64_t dt=a->clock.vp_frames-a->sample_frame[h];
         a->sample_frame[h]=a->clock.vp_frames;
         uint32_t va;if(!dt||a->voice_lock[h]||!voice_addr(a,h,&va))return;
-        uint32_t state=vg(a,va,NV_PAVS_VOICE_PAR_STATE),fmt=vg(a,va,NV_PAVS_VOICE_CFG_FMT);
+        uint32_t state=voice_field(a->m->ram+va,NV_PAVS_VOICE_PAR_STATE),fmt=voice_field(a->m->ram+va,NV_PAVS_VOICE_CFG_FMT);
         if(!(state&NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE)||state&NV_PAVS_VOICE_PAR_STATE_PAUSED||!timed_format(fmt))return;
-        uint32_t cbo=vg(a,va,NV_PAVS_VOICE_PAR_OFFSET)&0xffffffu;
-        uint32_t ebo=vg(a,va,NV_PAVS_VOICE_PAR_NEXT)&0xffffffu;
-        uint32_t lbo=vg(a,va,NV_PAVS_VOICE_CUR_PSH_SAMPLE)&0xffffffu;
+        uint32_t cbo=voice_field(a->m->ram+va,NV_PAVS_VOICE_PAR_OFFSET)&0xffffffu;
+        uint32_t ebo=voice_field(a->m->ram+va,NV_PAVS_VOICE_PAR_NEXT)&0xffffffu;
+        uint32_t lbo=voice_field(a->m->ram+va,NV_PAVS_VOICE_CUR_PSH_SAMPLE)&0xffffffu;
         if(cbo>ebo)return;
-        int16_t pitch=(int16_t)(vg(a,va,NV_PAVS_VOICE_TAR_PITCH_LINK)>>16);
+        int16_t pitch=(int16_t)(voice_field(a->m->ram+va,NV_PAVS_VOICE_TAR_PITCH_LINK)>>16);
         /* 32 samples per VP period, pitch is signed log2(rate) / 4096.
          * Keep fractional samples across ticks, including low pitch. */
-        uint64_t step=(uint64_t)(exp2f(pitch/4096.f)*2097152.f);
+        uint64_t step=pitch_step(a,h,pitch);
         /* Saturation is unnecessary for normal uptime; bound elapsed time
          * before multiplication to prevent an integer rollover. */
         if(step&&dt>(UINT64_MAX-a->sample_fraction[h])/step)dt=(UINT64_MAX-a->sample_fraction[h])/step;
@@ -324,13 +404,15 @@ static void buffer_voice_clock_locked(XrApuMmio *a,unsigned h){
         vs(a,va,NV_PAVS_VOICE_PAR_OFFSET,0xffffffu,(uint32_t)next);
 }
 static void buffer_clock_locked(XrApuMmio *a){
-    for(unsigned h=0;h<MCPX_HW_MAX_VOICES;h++)buffer_voice_clock_locked(a,h);
+    for(unsigned w=0;w<VOICE_WORDS;w++)for(uint32_t mask=a->live_mask[w];mask;mask&=mask-1)
+        buffer_voice_clock_locked(a,w*32+__builtin_ctz(mask));
 }
 static void voice_service_locked(XrApuMmio *a){
     uint32_t *r=a->reg;
     buffer_clock_locked(a);
-    for(unsigned h=0;h<MCPX_HW_MAX_VOICES;h++)if(a->releasing[h]){
-        uint32_t va;if(!voice_addr(a,h,&va)){a->releasing[h]=false;continue;}
+    for(unsigned w=0;w<VOICE_WORDS;w++)for(uint32_t mask=a->release_mask[w];mask;mask&=mask-1){
+        unsigned h=w*32+__builtin_ctz(mask);
+        uint32_t va;if(!voice_addr(a,h,&va)){a->release_mask[w]&=~(1u<<(h%32));continue;}
         uint64_t dt=a->clock.vp_frames-a->release_frame[h];if(!dt)continue;
         a->release_frame[h]=a->clock.vp_frames;
         if(a->voice_lock[h]||(vg(a,va,NV_PAVS_VOICE_PAR_STATE)&NV_PAVS_VOICE_PAR_STATE_PAUSED))continue;
@@ -384,7 +466,32 @@ static inline int ssl_interp(const uint8_t *pcm,unsigned frames,unsigned ch,unsi
     int x=ssl_sample(pcm,k);
     if(!(cur&65535)||i+1>=frames)return x;
     int delta=ssl_sample(pcm,k+ch)-x;
-    return x+(int)((int64_t)delta*(int)(cur&65535)/65536);
+    /* Product magnitude fits 32 unsigned bits. Preserve truncation
+     * toward zero even for a falling edge from +32767 to -32768. */
+    int diff=(int)(((unsigned)abs(delta)*((unsigned)cur&65535))>>16);
+    return delta<0?x-diff:x+diff;
+}
+/* Common case with no crossfade, lag or bank transition. Keep the local
+ * cursor in 32 bits while every source index is inside this descriptor. */
+static inline void ssl_mix_run(int32_t *mix,const uint8_t *pcm,unsigned n,
+                               unsigned frames,unsigned ch,uint32_t cur,uint32_t step){
+    if(step==65536&&!(cur&65535)){
+        pcm+=2*(cur>>16)*ch;
+        if(ch==2){
+            for(unsigned i=0;i<2*n;i++)mix[i]+=ssl_sample(pcm,i);
+        }else{
+            for(unsigned i=0;i<n;i++){
+                int x=ssl_sample(pcm,i);
+                mix[2*i]+=x;mix[2*i+1]+=x;
+            }
+        }
+        return;
+    }
+    for(unsigned i=0;i<n;i++,cur+=step){
+        int left=ssl_interp(pcm,frames,ch,0,cur);
+        mix[2*i]+=left;
+        mix[2*i+1]+=ch==1?left:ssl_interp(pcm,frames,2,1,cur);
+    }
 }
 
 /* The producer can only recycle A after its completion, so B must
@@ -435,13 +542,24 @@ static unsigned ssl_overlap(const uint8_t *pcm,unsigned ch,uint64_t cur,uint32_t
     unsigned last=budget>256?256:budget;
     if(cur<(uint64_t)last*step)last=(unsigned)(cur/step);
     if(last<96)return 0;
+    /* All 65 candidates compare to the same eight positions. The caller
+     * guarantees a full period in the 16-bit-length SSL descriptor, so
+     * Q16 indices and all lag offsets fit a word. Keep first-match ties. */
+    int reference[8][2];
+    unsigned stride=step*4;
+    for(unsigned i=0;i<8;i++){
+        unsigned k=(((uint32_t)cur+i*stride)>>16)*ch;
+        for(unsigned c=0;c<ch;c++)reference[i][c]=ssl_sample(pcm,k+c);
+    }
     unsigned best=0,cost=UINT32_MAX;
-    for(unsigned lag=last;lag>=last-64;lag--){
+    uint32_t start=(uint32_t)cur-step*last;
+    for(unsigned lag=last;lag>=last-64;lag--,start+=step){
         unsigned error=0;
-        for(unsigned j=0;j<32;j+=4){
-            unsigned k=(unsigned)((cur+step*j)>>16)*ch;
-            unsigned l=(unsigned)((cur+step*j-step*lag)>>16)*ch;
-            for(unsigned c=0;c<ch;c++)error+=(unsigned)abs(ssl_sample(pcm,k+c)-ssl_sample(pcm,l+c));
+        for(unsigned i=0;i<8;i++){
+            unsigned k=((start+i*stride)>>16)*ch;
+            error+=(unsigned)abs(reference[i][0]-ssl_sample(pcm,k));
+            if(ch==2)error+=(unsigned)abs(reference[i][1]-ssl_sample(pcm,k+1));
+            if(error>=cost)break;
         }
         if(error<cost){cost=error;best=lag;if(!cost)break;}
     }
@@ -490,17 +608,18 @@ static unsigned ssl_burst_lag(const SslCadence *c,const uint8_t *pcm,unsigned ch
 }
 static unsigned stream_locked(XrApuMmio *a,const PeriodMix *slot){
     if(!a->submit)return 0;
-    StreamAdvance changes[MCPX_HW_MAX_VOICES];unsigned count=0;int32_t mix[64]={0};
+    StreamAdvance changes[MCPX_HW_MAX_VOICES];unsigned count=0;int32_t mix[64];
     if(slot)memcpy(mix,slot->pcm,sizeof mix);
+    else memset(mix,0,sizeof mix);
     for(unsigned id=0;id<a->pending_count;id++){
         unsigned h=a->pending[id];uint32_t va;
-        if(!a->streams[h].live||a->voice_lock[h]||!voice_addr(a,h,&va))continue;
-        uint32_t state=vg(a,va,NV_PAVS_VOICE_PAR_STATE),fmt=vg(a,va,NV_PAVS_VOICE_CFG_FMT);
+        if(a->voice_lock[h]||!voice_addr(a,h,&va))continue;
+        uint32_t state=voice_field(a->m->ram+va,NV_PAVS_VOICE_PAR_STATE),fmt=voice_field(a->m->ram+va,NV_PAVS_VOICE_CFG_FMT);
         if(!(state&NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE)||(state&NV_PAVS_VOICE_PAR_STATE_PAUSED)||!stream_format(fmt))continue;
         unsigned ch=(fmt&NV_PAVS_VOICE_CFG_FMT_STEREO)?2:1;
-        int16_t pitch=(int16_t)(vg(a,va,NV_PAVS_VOICE_TAR_PITCH_LINK)>>16);
+        int16_t pitch=(int16_t)(voice_field(a->m->ram+va,NV_PAVS_VOICE_TAR_PITCH_LINK)>>16);
         if(pitch< -12288||pitch>12288)continue;
-        uint32_t step=pitch?(uint32_t)(exp2f(pitch/4096.f)*65536.f):65536;
+        uint32_t step=pitch_step(a,h,pitch)>>5;
         StreamAdvance p={.h=h,.va=va,.next=a->streams[h]};
         PcmStream *s=&p.next;
         const SslCadence *cad=&a->cadence[h];
@@ -575,6 +694,15 @@ static unsigned stream_locked(XrApuMmio *a,const PeriodMix *slot){
                 }
                 p.lag=(uint16_t)lag;
                 s->cursor-=(uint64_t)lag*step;
+            }
+            unsigned run=32-j;
+            uint64_t final=s->cursor+(run-1)*step;
+            if(!lag&&!s->fade_in&&final<end&&
+               (!s->guarded||!notify||end-final>SSL_RAMP*step)){
+                ssl_mix_run(mix+2*j,pcm,run,frames,ch,(uint32_t)s->cursor,step);
+                s->cursor+=run*step;
+                s->cooldown=s->cooldown>run?s->cooldown-run:0;
+                j+=run;
             }
             for(;j<32&&s->cursor<end;j++,s->cursor+=step){
                 int sample[2]={0};
@@ -679,7 +807,8 @@ static bool voice_on(XrApuMmio *a,uint32_t arg){
     /* Some drivers restart the persistent voice after a late refill.
      * Keep the drain time separate from the restart cadence. */
     uint64_t drained=a->streams[h].drained;
-    a->streams[h]=(PcmStream){.live=true};a->idle_pending[h]=false;a->releasing[h]=false;
+    a->streams[h]=(PcmStream){0};a->idle_pending[h]=false;
+    a->live_mask[h/32]|=1u<<(h%32);a->release_mask[h/32]&=~(1u<<(h%32));
     clock_locked(a);a->sample_frame[h]=a->clock.vp_frames;a->sample_fraction[h]=0;
     uint32_t fmt=vg(a,va,NV_PAVS_VOICE_CFG_FMT);
     ssl_restart(&a->cadence[h],stream_format(fmt)?fmt:0,a->clock.vp_frames);

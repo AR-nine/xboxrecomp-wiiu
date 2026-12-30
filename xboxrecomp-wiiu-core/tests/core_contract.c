@@ -14,6 +14,12 @@ static OSMutex mutex;static int counter;
 static int worker(void *p){xr_mutex_lock(&mutex);counter+=*(int *)p;xr_mutex_unlock(&mutex);return 17;}
 static int pcm_reject(const int16_t *s,int n){(void)s;(void)n;return 0;}
 static int16_t pcm_pair[4];static int pcm_frames;static int16_t pcm_first;static int pcm_submit(const int16_t *s,int n){if(n>=2)memcpy(pcm_pair,s,sizeof pcm_pair);pcm_first=s[0];pcm_frames+=n;return 1;}
+static int16_t pcm_block[64];
+static int pcm_capture(const int16_t *s,int n){
+    if(n!=32)return 0;
+    memcpy(pcm_block,s,sizeof pcm_block);
+    return 1;
+}
 static unsigned xid_reports;
 static bool xid_test_input(void *ctx,uint8_t report[20]){
     (void)ctx;memset(report,0,20);report[1]=20;report[2]=0x10;report[4]=255;
@@ -445,6 +451,48 @@ int main(void){WHBProcInit();unsigned checks=0,fail=0;
                 CHECK(xr_guest_load(&m,va+0x54,4,&v)&&!(v&0x200000));
             }
             pcm_frames=0;pcm_first=0;
+            /* A half-rate mono bank spans disjoint physical pages. Every
+             * Q21 source index must be used twice in the VP block. */
+            {
+                const unsigned h=8,va=0x7400,notify=0x9a2e;
+                bool ok=true;
+                for(unsigned i=0;i<16;i++){
+                    uint32_t address=i<8?0xcff0+2*i:0xe000+2*(i-8);
+                    if(!xr_guest_store(&m,address,2,(uint16_t)(i*4000-30000)))ok=false;
+                }
+                CHECK(ok);
+                CHECK(xr_guest_store(&m,XR_APU_BASE+0x2054,4,0xffff)&&
+                      xr_guest_store(&m,XR_APU_BASE+0x202f8,4,h));
+                CHECK(xr_guest_store(&m,va+4,4,0x5000e0cb)&&xr_guest_store(&m,va+0x20,4,4080)&&
+                      xr_guest_store(&m,va+0x5c,4,15)&&xr_guest_store(&m,va+0x7c,4,0xf0000000));
+                xr_apu_stream_set_sink(apu,pcm_capture);
+                CHECK(xr_guest_store(&m,XR_APU_BASE+0x20124,4,0x22000000|h));
+                xr_sleep_ns(5000000);xr_apu_tick(apu);
+                for(int j=0;j<64;j++)if(pcm_block[j]!=j/4*4000-30000)ok=false;
+                CHECK(ok&&xr_guest_load(&m,va+0x54,4,&v)&&!(v&0x200000));
+
+                /* Opposite full-scale ramps exercise signed SSL interpolation.
+                 * Rejecting the mix leaves bank A intact. */
+                for(unsigned i=0;i<16;i++)
+                    if(!xr_guest_store(&m,0xe000+4*i,4,i&1?0x7fff8000:0x80007fff))ok=false;
+                CHECK(ok&&xr_guest_store(&m,va+4,4,0x59810000)&&
+                      xr_guest_store(&m,0x9000,4,0xe000)&&xr_guest_store(&m,0x9004,4,0x850010));
+                CHECK(xr_guest_store(&m,XR_APU_BASE+0x2054,4,0xffff)&&
+                      xr_guest_store(&m,XR_APU_BASE+0x20124,4,0x22000000|h)&&
+                      xr_guest_store(&m,XR_APU_BASE+0x20320,4,1)&&xr_guest_store(&m,notify,2,0x8000));
+                xr_apu_stream_set_sink(apu,pcm_reject);
+                CHECK(!xr_apu_stream_step(apu)&&xr_guest_load(&m,notify,2,&v)&&v==0x8000);
+                xr_apu_stream_set_sink(apu,pcm_capture);
+                CHECK(xr_apu_stream_step(apu)==32&&xr_guest_load(&m,notify,2,&v)&&v==0x0101);
+                for(unsigned j=0;j<32;j++){
+                    int left=j&2?-32768:32767,right=-1-left;
+                    if((j&1)&&j<31){left=j&2?-1:0;right=-1-left;}
+                    if(pcm_block[2*j]!=left||pcm_block[2*j+1]!=right)ok=false;
+                }
+                CHECK(ok&&!xr_apu_stream_step(apu));
+                CHECK(xr_guest_store(&m,XR_APU_BASE+0x20128,4,h));
+                xr_apu_stream_set_sink(apu,pcm_submit);
+            }
             /* Looping ADPCM must never emit a premature completion. */
             CHECK(xr_guest_store(&m,XR_APU_BASE+0x1000,4,0x71)&&xr_guest_store(&m,XR_APU_BASE+0x1100,4,0));
             CHECK(xr_guest_store(&m,XR_APU_BASE+0x2054,4,0xffff));

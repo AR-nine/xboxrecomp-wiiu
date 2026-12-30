@@ -36,3 +36,45 @@ static inline bool hal_kelvin_store_vertex(uint8_t *dst,const float *q,unsigned 
     }
     return !(flags>>31);
 }
+
+/* Lowered matrix programs already supply D0, normalized UVs and D1/fog
+ * in native order. Move them directly into the GX2 layout while applying
+ * the same four clip rows as the general packer. Only exported lanes
+ * participate in the finite check. A bad batch is discarded as a unit. */
+/* Keep this loop out of the state dispatcher. Inlining there forces
+ * Espresso GCC to spill through CTR/LR for each vertex. */
+static __attribute__((noinline,unused)) bool hal_kelvin_pack_matrix(uint32_t *restrict dst,
+        const uint32_t *restrict src,unsigned count,const float *restrict rows,
+        bool extended,unsigned extra_uv,bool force_fog){
+    if(extra_uv>3||(!extended&&extra_uv))return false;
+    uint32_t flags=0;
+    for(unsigned i=0;i<count;i++,src+=20,dst+=extended?20:10){
+        /* The source is word aligned native storage. Load float lanes
+         * directly with lfs instead of spilling integer words to the stack. */
+        typedef float NativeLane __attribute__((may_alias));
+        const NativeLane *p=(const NativeLane *)src;
+        const float pos[4]={p[0],p[1],p[2],p[3]};
+        #pragma GCC unroll 4
+        for(unsigned k=0;k<4;k++){
+            float clip=hal_kelvin_dp4(rows+4*k,pos);
+            memcpy(dst+k,&clip,sizeof clip);
+        }
+        dst[4]=src[8];dst[5]=src[9];
+        memcpy(dst+6,src+4,16);
+        #pragma GCC unroll 10
+        for(unsigned k=0;k<10;k++)flags|=(dst[k]&0x7fffffffu)+0x00800000u;
+        if(extended){
+            dst[10]=extra_uv>=1?src[10]:0;
+            dst[11]=extra_uv>=2?src[11]:0;
+            dst[12]=extra_uv>=3?src[12]:0; /* cube direction Z */
+            dst[13]=dst[14]=dst[15]=0;
+            memcpy(dst+16,src+16,12);
+            dst[19]=force_fog?0x3f800000u:src[19];
+            #pragma GCC unroll 3
+            for(unsigned k=10;k<13;k++)flags|=(dst[k]&0x7fffffffu)+0x00800000u;
+            #pragma GCC unroll 4
+            for(unsigned k=16;k<20;k++)flags|=(dst[k]&0x7fffffffu)+0x00800000u;
+        }
+    }
+    return !(flags>>31);
+}
