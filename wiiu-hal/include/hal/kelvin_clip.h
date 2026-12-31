@@ -176,6 +176,10 @@ static __attribute__((noinline,unused)) bool hal_kelvin_pack_matrix(uint32_t *re
             return hal_kelvin_pack_loop(dst,src,count,rows,false,0,false,HAL_PACK_PRIMARY);
         return hal_kelvin_pack_loop(dst,src,count,rows,false,0,false,color_mode);
     }
+    /* Single-UV world draws have no secondary coordinates. Specialize
+     * the lane layout once per batch rather than branching per vertex. */
+    if(color_mode==HAL_PACK_PRIMARY&&!extra_uv&&!force_fog)
+        return hal_kelvin_pack_loop(dst,src,count,rows,true,0,false,HAL_PACK_PRIMARY);
     if(color_mode==HAL_PACK_PRIMARY)
         return hal_kelvin_pack_loop(dst,src,count,rows,true,extra_uv,force_fog,HAL_PACK_PRIMARY);
     return hal_kelvin_pack_loop(dst,src,count,rows,true,extra_uv,force_fog,color_mode);

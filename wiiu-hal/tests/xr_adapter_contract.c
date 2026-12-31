@@ -319,6 +319,21 @@ int main(void){
                     CHECK(!memcmp(actual+i*words,ref,4*words));
                 }
             }
+            /* Single-UV fog exports the fog vector but ignores UV1.
+             * Poison the inactive lane and check both output vertices. */
+            source[10]=0x7fc00000u;
+            CHECK(hal_kelvin_pack_matrix(actual,source,2,rows,true,0,false,HAL_PACK_PRIMARY));
+            for(unsigned i=0;i<2;i++){
+                float ref[20]={0};
+                hal_kelvin_clip(ref,rows,in[i]);
+                memcpy(ref+4,in[i]+8,8);
+                memcpy(ref+6,in[i]+4,16);
+                memcpy(ref+16,in[i]+16,16);
+                CHECK(!memcmp(actual+i*20,ref,sizeof ref));
+            }
+            source[39]=0x7f800000u;
+            CHECK(!hal_kelvin_pack_matrix(actual,source,2,rows,true,0,false,HAL_PACK_PRIMARY));
+            memcpy(source,in,sizeof source);
             for(unsigned mode=HAL_PACK_OPAQUE;mode<=HAL_PACK_DOUBLE;mode++){
                 CHECK(hal_kelvin_pack_matrix(actual,source,2,rows,false,0,false,mode));
                 for(unsigned i=0;i<2;i++){

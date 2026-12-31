@@ -2486,3 +2486,9 @@ Publish tightly packed, even planes up to 640×480 with `hal_xr_yuv420_publish` 
 ### Espresso vertex submission
 
 Dense matrix draws pack up to 32 vertices at a time. The adapter uses PowerPC dcbz only on entire 32-byte cache lines inside its own MEM2 output slice. The existing run-level flush, GX2 attribute invalidation and retirement fence still protect the GPU. Clip and scaled color stores use ordered float range checks. Cemu run 516 passed 10,092 checks across 11 suites including matrix parity, nonfinite input and two queued YUV generations.
+
+### Indexed fog geometry
+
+The lowered array path stores a 16-bit generation and a 16-bit dense vertex slot together for each guest index. It clears the 256 KiB table on wrap. This removes the previous-index and remap lookups on repeated corners. Single-UV diffuse geometry with fog writes the 20 native lanes directly. Projected UVs, cube lighting, flat shading and unsupported layouts retain the general paths.
+
+Cemu run 522 compared the 80-byte output of 262,144 fog vertices with the general matrix calculation, with no differences. This comparison ran only in the validation executable. The regular build keeps the original frame fence and cache publication. Run 523 passed 10,096 checks in 11 suites, including ignored and nonfinite attributes on the specialized GX2 path.

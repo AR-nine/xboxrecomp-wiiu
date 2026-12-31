@@ -740,7 +740,13 @@ static bool matrix_stream_layout(const struct nv2a_pb_draw *d,unsigned inputs,
  * even a nonzero first element requires no pointer before the span. */
 static __attribute__((noinline)) unsigned matrix_stream_batch(
         const struct nv2a_pb_draw *d,const XrMatrixPlan *m,const float fog[3],
-        uint16_t *restrict previous,uint16_t *restrict remap){
+        uint16_t *restrict remap){
+    /* A tagged dense slot is one load on a cache hit. Never follow a
+     * previous draw's index through two dependent reads. On generation
+     * wrap, clear tags before reusing the first nonzero generation. */
+    static uint32_t slots[65536],tag;
+    tag+=0x10000u;
+    if(!tag){memset(slots,0,sizeof slots);tag=0x10000u;}
     const VertexAttr *a=d->attr;
     const uint8_t *pos=streams[0],*normal=m->light?streams[2]:NULL;
     const uint8_t *color=m->color?streams[3]:NULL,*uv=m->uv?streams[9]:NULL;
@@ -748,18 +754,20 @@ static __attribute__((noinline)) unsigned matrix_stream_batch(
     const unsigned ps=a[0].stride,ns=a[2].stride,cs=a[3].stride,ts=a[9].stride;
     const unsigned low=stream_first;
     const bool cube=v.shader_prog==0x61;
+    const bool world=fog&&m->fog&&!normal&&color&&uv&&!cube&&!m->project_uv1;
     uint32_t *const output=program_vertices;
     unsigned unique=0;
     float input[16][4];
     /* Quadratic lighting consumes normal.w as well as position.w. */
     input[0][3]=input[2][3]=1.f;
     for(unsigned i=0;i<d->idx_count;i++){
-        unsigned index=d->idx[i],prior=previous[index];
-        if(prior<i&&d->idx[prior]==index){
-            remap[i]=remap[prior];
+        unsigned index=d->idx[i];
+        uint32_t cached=slots[index];
+        if((cached&0xffff0000u)==tag){
+            remap[i]=(uint16_t)cached;
             continue;
         }
-        previous[index]=i;
+        slots[index]=tag|unique;
         uint32_t *dst=output+20*unique;
         remap[i]=unique++;
         unsigned j=index-low;
@@ -782,7 +790,22 @@ static __attribute__((noinline)) unsigned matrix_stream_batch(
                                 ((w&0x7f800000u)==0x7f800000u),0))return 0;
             memcpy(input[9],&u,4);memcpy(input[9]+1,&w,4);
         }
-        if(!matrix_output(m,input,fog,true,cube,dst))return 0;
+        if(world){
+            /* Packed diffuse + UV0 + linear position-based fog. Keep the
+             * common array layout in native lanes, without the light,
+             * projected-coordinate or general attribute dispatcher. */
+            float u=input[9][0]+m->uv_add[0],t=input[9][1]+m->uv_add[1];
+            const float *r=m->rows[2],*q=input[0];
+            float z=r[0]*q[0]+r[1]*q[1]+r[2]*q[2]+r[3];
+            float distance=z<m->fog_max?z:m->fog_max;
+            float alpha=nv2a_fog_factor(1,v.fog_mode,v.fog_param[0],v.fog_param[1],distance);
+            if(!isfinite(u)||!isfinite(t)||!isfinite(alpha))return 0;
+            dst[0]=px;dst[1]=py;dst[2]=pz;dst[3]=0x3f800000u;
+            memcpy(dst+4,input[3],16);
+            memcpy(dst+8,&u,4);memcpy(dst+9,&t,4);
+            memset(dst+10,0,24);
+            memcpy(dst+16,fog,12);memcpy(dst+19,&alpha,4);
+        }else if(!matrix_output(m,input,fog,true,cube,dst))return 0;
     }
     return unique;
 }
@@ -812,7 +835,7 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
     const float *fog=interpolate_fog?fog_rgb:NULL;
     unsigned inputs=xr_vsh_inputs(plan);
     if(*accelerated&&compact&&matrix_stream_layout(d,inputs,matrix))
-        unique=matrix_stream_batch(d,matrix,fog,previous,remap);
+        unique=matrix_stream_batch(d,matrix,fog,remap);
     /* A nonfinite value retries scalar decoding for its exact diagnostic.
      * No remap is published before the complete batch succeeds. */
     float input[16][4];
