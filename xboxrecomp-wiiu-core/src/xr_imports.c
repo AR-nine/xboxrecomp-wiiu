@@ -228,7 +228,7 @@ static uint32_t invoke(XrImports *r,unsigned ord,const uint32_t *a){
          * Keep the underlying allocator strict, including its ownership,
          * pinning and alignment checks. Never relax malformed ranges. */
         if(a[2]>=0x01000000u||a[1]>a[2]||!a[0]||a[0]>a[2]-a[1]+1u)return 0;
-        if(!xr_pages_alloc_contiguous_range(r->pages,a[0],a[1],XR_RAM_BYTES-1u,a[3],&v))return 0;
+        if(!xr_pages_alloc_low_spill(r->pages,a[0],a[1],a[3],&v))return 0;
         xr_telemetry_note("telemetry=mm_contiguous_fallback bytes=%u low=%08x high=%08x address=%08x",
                           a[0],a[1],a[2],v);
         return v;

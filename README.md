@@ -34,6 +34,18 @@ These counters overlap existing guest and texture timings. The optional
 `xr_yuv420_argb` helper processes four luma samples per word and emits
 little-endian ARGB pixels for disjoint 4:2:0 planes.
 
+## High-memory Z-pass reports
+
+A low-window contiguous allocation can spill above 16 MiB. On a flat
+PCI report descriptor the guest can then send GET_REPORT with the upper
+address bits overlapping the report type. For the observed high byte
+`03`, preserve all address bits only for a live allocation made by the
+low-window fallback. Pin the record until completion, retaining the DMA
+limit, permission, alignment and size checks. Ordinary type-1 reports
+keep their relative 24-bit offsets. The runtime test checks that writing
+to `03f97000` leaves `00f97000` untouched and that reuse by an unrelated
+allocation revokes the exception. The pixel count remains an estimate.
+
 ## Contiguous guest memory
 
 Import 166 first honors the requested inclusive physical range. For valid

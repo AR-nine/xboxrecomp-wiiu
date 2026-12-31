@@ -2,6 +2,8 @@
  * Registers/packet layout checked against upstream nv2a_pb_exec.c. This is
  * deliberately a subset, NOT a replacement for its complete semantics. */
 #include "xr_pb_exec.h"
+#include "nv2a_state.h"
+#include "xr_guest_pages.h"
 #include "xr_nv2a_walk_internal.h"
 #include "xr_profile.h"
 #include <coreinit/time.h>
@@ -297,20 +299,34 @@ static bool zpass_method(Subchannel *s,uint32_t method,uint32_t p){
     }
     const unsigned slot=(NV097_SET_CONTEXT_DMA_REPORT-DMA_FIRST)/4;
     uint32_t address,off=p&0xffffffu;
-    if((p>>24)!=1||(off&15u)||!(s->dma_mask&(1u<<slot))||
-       !dma_range(&s->dma[slot],off,16,true,&address)||(address&15u))return false;
+    if((off&15u)||!(s->dma_mask&(1u<<slot)))return false;
+    const XrNv2aObject *dma=&s->dma[slot];
+    XrGuestPages *pinned=NULL;
+    /* The low-memory compatibility allocator may return a high page.
+     * Only accept the observed tag collision for a live spill allocation
+     * through a flat system-memory descriptor. Never truncate to 24 bits. */
+    if((p>>24)==3&&dma->target==2&&!dma->base&&device){
+        off=p;
+        pinned=device->guest_pages;
+        if(!xr_pages_pin_spill_report(pinned,off))return false;
+    }else if((p>>24)!=1)return false;
+    bool ok=false;
+    if(!dma_range(dma,off,16,true,&address)||(address&15u))goto done;
     uint32_t count=hal_xr_zpass_estimate?hal_xr_zpass_estimate(backend):0;
     if(!count&&(s->zpass_enabled||s->zpass_count))count=1;
     uint64_t stamp=OSGetSystemTime();
     if(!xr_guest_store(mem,address,4,(uint32_t)stamp)||
        !xr_guest_store(mem,address+4,4,stamp>>32)||
-       !xr_guest_store(mem,address+8,4,count))return false;
+       !xr_guest_store(mem,address+8,4,count))goto done;
     __atomic_thread_fence(__ATOMIC_RELEASE);
-    if(!xr_guest_store(mem,address+12,4,0))return false;
+    if(!xr_guest_store(mem,address+12,4,0))goto done;
     ++ram_epoch;
     static unsigned logs;
-    if(logs++<8)xr_telemetry_note("telemetry=nv2a_zpass dma=%08x offset=%08x address=%08x estimate=%u",s->dma[slot].base,off,address,count);
-    return true;
+    if(logs++<8)xr_telemetry_note("telemetry=nv2a_zpass dma=%08x offset=%08x address=%08x estimate=%u",dma->base,off,address,count);
+    ok=true;
+done:
+    if(pinned)xr_pages_pin(pinned,off,16,true);
+    return ok;
 }
 static bool semaphore(Subchannel *s,bool release,uint32_t p){
     unsigned i=(NV097_SET_CONTEXT_DMA_SEMAPHORE-DMA_FIRST)/4;

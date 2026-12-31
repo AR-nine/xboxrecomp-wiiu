@@ -24,6 +24,9 @@ XrNtStatus xr_pages_vm_free(XrGuestPages *pages,uint32_t *base,uint32_t *bytes,u
 bool xr_pages_vm_query(XrGuestPages *pages,uint32_t address,uint32_t out[7]);
 /* Bounded physical allocation and separately owned pool/stack allocations. */
 bool xr_pages_alloc_contiguous_range(XrGuestPages *pages,uint32_t bytes,uint32_t low,uint32_t high,uint32_t alignment,uint32_t *address);
+/* Track low-window spill allocations separately from ordinary DMA pages. */
+bool xr_pages_alloc_low_spill(XrGuestPages *,uint32_t bytes,uint32_t low,uint32_t alignment,uint32_t *out);
+bool xr_pages_pin_spill_report(XrGuestPages *,uint32_t phys);
 bool xr_pages_alloc_pool(XrGuestPages *pages,uint32_t bytes,uint32_t *address);
 bool xr_pages_free_pool(XrGuestPages *pages,uint32_t address);
 uint32_t xr_pages_pool_size(XrGuestPages *pages,uint32_t address);

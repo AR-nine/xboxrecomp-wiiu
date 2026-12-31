@@ -426,6 +426,31 @@ static void object_setup_test(XrMemory *mem,XrGuestPages *pages,const char *root
     CHECK(!xr_pb_method_state(0,0x18c,&stored));
     if(report)fprintf(report,"nv2a_setup_words=%u dma_get=%08x dma_put=%08x\n",(pos-phys)/4,(uint32_t)(xr_guest_load(mem,0xfd800044,4,&v)?v:0),pos);
     if(tracing)xr_telemetry_heartbeat(0,0,0,false,true);
+    /* Reproduce the high report address from a low-window spill. */
+    XrGuestPages *high=xr_pages_create(mem,0x03f97000,4096);
+    CHECK(high!=NULL);
+    if(high){
+        uint32_t page=0;
+        xr_nv2a_set_guest_pages(gpu,high);
+        CHECK(xr_guest_store(mem,0xfd700220,4,0x2003d));
+        CHECK(xr_nv2a_method(gpu,0,0x1a8,0x0f));
+        CHECK(!xr_nv2a_method(gpu,0,0x17d0,0x03f97000));
+        CHECK(xr_pages_alloc_low_spill(high,4096,0,4096,&page)&&page==0x83f97000);
+        CHECK(xr_guest_store(mem,0x00f9700c,4,0xabcdef01));
+        CHECK(xr_guest_store(mem,page+12,4,0xffffffff));
+        CHECK(xr_nv2a_method(gpu,0,0x17c8,1)&&xr_nv2a_method(gpu,0,0x17cc,1));
+        CHECK(xr_nv2a_method(gpu,0,0x17d0,0x03f97000));
+        CHECK(xr_guest_load(mem,page+12,4,&v)&&!v);
+        CHECK(xr_guest_load(mem,page+8,4,&v)&&v);
+        CHECK(xr_guest_load(mem,0x00f9700c,4,&v)&&v==0xabcdef01);
+        CHECK(xr_pages_free(high,page,true));
+        CHECK(xr_pages_alloc_contiguous_range(high,4096,0,XR_RAM_BYTES-1,4096,&page));
+        CHECK(!xr_nv2a_method(gpu,0,0x17d0,0x03f97000));
+        CHECK(xr_pages_free(high,page,true));
+        xr_nv2a_set_guest_pages(gpu,pages);
+        xr_pages_destroy(high);
+        CHECK(xr_guest_store(mem,0xfd700220,4,0x3d)&&xr_nv2a_method(gpu,0,0x1a8,0x0f));
+    }
     /* Kelvin REPORT is 1a8, independent of the color DMA at 194. */
     CHECK(xr_guest_store(mem,0x511c,4,0xffffffff));
     CHECK(xr_nv2a_method(gpu,0,0x17c8,1));
