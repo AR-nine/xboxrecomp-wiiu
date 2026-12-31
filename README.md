@@ -2489,6 +2489,8 @@ Dense matrix draws pack up to 32 vertices at a time. The adapter uses PowerPC dc
 
 ### Indexed fog geometry
 
-The lowered array path stores a 16-bit generation and a 16-bit dense vertex slot together for each guest index. It clears the 256 KiB table on wrap. This removes the previous-index and remap lookups on repeated corners. Single-UV diffuse geometry with fog writes the 20 native lanes directly. Projected UVs, cube lighting, flat shading and unsupported layouts retain the general paths.
+The lowered array path stores a 16-bit generation and a 16-bit dense vertex slot together for each guest index. It clears the 256 KiB table on wrap. This removes the previous-index and remap lookups on repeated corners. All matrix draws use the same vertex math as the reference implementation. The GX2 packing loop specializes the single-UV case with fog enabled.
 
-Cemu run 522 compared the 80-byte output of 262,144 fog vertices with the general matrix calculation, with no differences. This comparison ran only in the validation executable. The regular build keeps the original frame fence and cache publication. Run 523 passed 10,096 checks in 11 suites, including ignored and nonfinite attributes on the specialized GX2 path.
+A separate CPU fog branch matched 262,144 vertices byte for byte in Cemu run 522. It was removed after alternating both implementations on the same draws in run 525 revealed a slowdown. The regular build keeps the original frame fence and cache publication.
+
+Cemu run 527 alternated the tagged remapper and the previous implementation on identical draws. After loading the track it compared 57 groups of 512 batches without a mismatch. Timings were within 1% of each other. This is not a measurement of console frame rate. Run 526 passed 10,096 checks in 11 suites. Neither the dual execution nor scripted input is included in the release packages.

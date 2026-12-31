@@ -754,7 +754,6 @@ static __attribute__((noinline)) unsigned matrix_stream_batch(
     const unsigned ps=a[0].stride,ns=a[2].stride,cs=a[3].stride,ts=a[9].stride;
     const unsigned low=stream_first;
     const bool cube=v.shader_prog==0x61;
-    const bool world=fog&&m->fog&&!normal&&color&&uv&&!cube&&!m->project_uv1;
     uint32_t *const output=program_vertices;
     unsigned unique=0;
     float input[16][4];
@@ -790,22 +789,7 @@ static __attribute__((noinline)) unsigned matrix_stream_batch(
                                 ((w&0x7f800000u)==0x7f800000u),0))return 0;
             memcpy(input[9],&u,4);memcpy(input[9]+1,&w,4);
         }
-        if(world){
-            /* Packed diffuse + UV0 + linear position-based fog. Keep the
-             * common array layout in native lanes, without the light,
-             * projected-coordinate or general attribute dispatcher. */
-            float u=input[9][0]+m->uv_add[0],t=input[9][1]+m->uv_add[1];
-            const float *r=m->rows[2],*q=input[0];
-            float z=r[0]*q[0]+r[1]*q[1]+r[2]*q[2]+r[3];
-            float distance=z<m->fog_max?z:m->fog_max;
-            float alpha=nv2a_fog_factor(1,v.fog_mode,v.fog_param[0],v.fog_param[1],distance);
-            if(!isfinite(u)||!isfinite(t)||!isfinite(alpha))return 0;
-            dst[0]=px;dst[1]=py;dst[2]=pz;dst[3]=0x3f800000u;
-            memcpy(dst+4,input[3],16);
-            memcpy(dst+8,&u,4);memcpy(dst+9,&t,4);
-            memset(dst+10,0,24);
-            memcpy(dst+16,fog,12);memcpy(dst+19,&alpha,4);
-        }else if(!matrix_output(m,input,fog,true,cube,dst))return 0;
+        if(!matrix_output(m,input,fog,true,cube,dst))return 0;
     }
     return unique;
 }
