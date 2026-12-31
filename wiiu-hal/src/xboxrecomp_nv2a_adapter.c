@@ -236,7 +236,7 @@ static bool snapshot_matches(Cmd *old,const Texture *t,size_t bytes){
     if(epoch&&old->tex_epoch==epoch)return true;
     const uint8_t *ram=guest_span(t->offset,bytes);
     if(ram){
-        if(memcmp(ram,old->tex,bytes))return false;
+        if(!hal_texture_equal(ram,old->tex,bytes))return false;
         old->tex_epoch=epoch;
         return true;
     }
@@ -1124,7 +1124,7 @@ enum { DRAW_TEXTURE_SLOTS=512 };
 /* Only the GX2 owner touches these entries. Snapshot identities expire
  * at frame retirement. Across frames compare every byte, including mips. */
 typedef struct DrawTexture {
-    struct DrawTexture *next;
+    struct DrawTexture *next,*older,*newer;
     Cmd key;
     const uint8_t *snapshot;
     uint64_t fingerprint;
@@ -1134,9 +1134,28 @@ typedef struct DrawTexture {
     HalGX2Texture texture;
 } DrawTexture;
 static DrawTexture slots[DRAW_TEXTURE_SLOTS],*texture_bucket[256];
+static DrawTexture *hot[4096],*lru,*mru,*vacant;
+static unsigned allocated_slots,resident_bytes;
+static unsigned hot_index(uint32_t offset){return ((offset>>4)*2654435761u)>>20;}
+static void unlink_age(DrawTexture *s){
+    if(s->older)s->older->newer=s->newer;else lru=s->newer;
+    if(s->newer)s->newer->older=s->older;else mru=s->older;
+}
+static void touch_texture(DrawTexture *s){
+    if(s==mru)return;
+    if(s->older||s->newer||s==lru)unlink_age(s);
+    s->older=mru;s->newer=NULL;
+    if(mru)mru->newer=s;else lru=s;
+    mru=s;
+}
 static uint64_t draw_id;
 static bool cache_pressure;
 static void discard_texture(DrawTexture *s){
+    if(!s->bytes)return;
+    unsigned i=hot_index(s->key.texture_offset);
+    if(hot[i]==s)hot[i]=NULL;
+    unlink_age(s);
+    resident_bytes-=s->bytes;
     /* Unlink before releasing the retained copy, including on LRU reuse. */
     if(s->key.tex){
         DrawTexture **link=&texture_bucket[bucket(s->key.texture_offset)];
@@ -1146,24 +1165,21 @@ static void discard_texture(DrawTexture *s){
     if(s->texture.valid)GX2RDestroySurfaceEx(&s->texture.texture.surface,GX2R_RESOURCE_BIND_NONE);
     if(!s->image_key)free(s->key.tex);
     memset(s,0,sizeof *s);
+    s->next=vacant;vacant=s;
 }
-static DrawTexture *oldest_texture(void){
-    DrawTexture *old=NULL;
-    for(unsigned i=0;i<DRAW_TEXTURE_SLOTS;i++){
-        DrawTexture *s=&slots[i];
-        if(!s->texture.valid)return s;
-        if(s->used!=draw_id&&(!old||s->used<old->used))old=s;
-    }
-    return old;
+static bool evict_oldest(void){
+    if(!lru||lru->used==draw_id)return false;
+    if(lru->snapshot&&!hal_gx2_sync())return false;
+    discard_texture(lru);
+    return true;
 }
 static void retire_textures(size_t limit){
-    size_t total=0;
     unsigned extra=0;
     for(unsigned i=0;i<DRAW_TEXTURE_SLOTS;i++){
         DrawTexture *s=&slots[i];s->snapshot=NULL;
         if(!s->key.tex||!limit)discard_texture(s);
         else{
-            total+=s->bytes;
+
             if(s->key.mip.image.format>=HAL_TEX_BC1&&
                s->texture.texture.surface.format==GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8){
                 size_t source=s->key.mip_count>1?s->key.texture_bytes:s->key.mip.image.length;
@@ -1174,13 +1190,7 @@ static void retire_textures(size_t limit){
     }
     limit=hal_xr_texture_retention(limit,extra,cache_pressure);
     if(!limit)cache_pressure=false;
-    while(total>limit){
-        DrawTexture *old=NULL;
-        for(unsigned i=0;i<DRAW_TEXTURE_SLOTS;i++)
-            if(slots[i].bytes&&(!old||slots[i].used<old->used))old=&slots[i];
-        if(!old)break;
-        total-=old->bytes;discard_texture(old);
-    }
+    while(resident_bytes>limit&&lru)discard_texture(lru);
 }
 /* Seed images are immutable snapshots, separate from writable color
  * attachments. Bound retained guest data to 8 MiB and compare every byte. */
@@ -1390,28 +1400,38 @@ static void probe_texture(const Cmd *c,const GX2Texture *tex){
     xr_telemetry_note("telemetry=texture_rgb offset=%08x format=%02x width=%u height=%u r=%u g=%u b=%u",
         k.offset,k.format,k.w,k.h,(unsigned)(sum[0]/n),(unsigned)(sum[1]/n),(unsigned)(sum[2]/n));
 }
+static bool texture_key(const DrawTexture *s,const Cmd *c,size_t bytes){
+    const Cmd *old=&s->key;
+    if(!old->tex||old->texture_guest_format!=c->texture_guest_format||old->force_alpha!=c->force_alpha||!same_layout(old,c)||old->mip_count!=c->mip_count)return false;
+    if(c->mip_count>1&&(old->texture_bytes!=bytes||old->mip_control!=c->mip_control))return false;
+    if(old->border!=c->border||old->mip_filter!=c->mip_filter||old->filtered!=c->filtered||old->clamp_u!=c->clamp_u||old->clamp_v!=c->clamp_v)return false;
+    return true;
+}
 static HalGX2Texture *draw_texture(const Cmd *c,unsigned *hits,unsigned *uploads,unsigned *refreshes){
     const size_t bytes=c->mip_count>1?c->texture_bytes:c->mip.image.length;
     uint64_t hash=0;bool hashed=false,changed=false;
     unsigned h=bucket(c->texture_offset);
+    unsigned direct=hot_index(c->texture_offset);
+    DrawTexture *fast=hot[direct];
+    /* Snapshot storage is immutable until frame retirement. Compare
+     * identity only inside that generation, never across allocator reuse. */
+    if(fast&&fast->snapshot==c->tex&&texture_key(fast,c,bytes)){
+        touch_texture(fast);fast->used=draw_id;(*hits)++;return &fast->texture;
+    }
     for(DrawTexture *s=texture_bucket[h];s;s=s->next){
+        if(!texture_key(s,c,bytes))continue;
         const Cmd *old=&s->key;
-        if(!old->tex||old->texture_guest_format!=c->texture_guest_format||old->force_alpha!=c->force_alpha||!same_layout(old,c)||old->mip_count!=c->mip_count)continue;
-        if(c->mip_count>1&&(old->texture_bytes!=bytes||old->mip_control!=c->mip_control))continue;
-        if(old->border!=c->border||old->mip_filter!=c->mip_filter||old->filtered!=c->filtered||old->clamp_u!=c->clamp_u||old->clamp_v!=c->clamp_v)continue;
         if(s->snapshot!=c->tex){
             if(!hashed){hash=texture_fingerprint(c,bytes);hashed=true;}
-            if(s->fingerprint!=hash||memcmp(old->tex,c->tex,bytes)){changed=true;continue;}
+            if(s->fingerprint!=hash||!hal_texture_equal(old->tex,c->tex,bytes)){changed=true;continue;}
         }
-        s->snapshot=c->tex;s->used=draw_id;(*hits)++;return &s->texture;
+        hot[direct]=s;touch_texture(s);s->snapshot=c->tex;s->used=draw_id;(*hits)++;return &s->texture;
     }
     /* A later sampler must never evict a slot already bound by this draw. */
-    DrawTexture *s=oldest_texture();
-    if(!s)return NULL;
-    if(s->texture.valid){
-        if(s->snapshot&&!hal_gx2_sync())return NULL;
-        discard_texture(s);
-    }
+    if(!vacant&&allocated_slots==DRAW_TEXTURE_SLOTS&&!evict_oldest())return NULL;
+    /* Reserve only after successful upload. A pressure retry can free
+     * other slots during upload. */
+    DrawTexture temporary={0},*s=&temporary;
     const HalTexImage *image=&c->mip.image;
     bool bgra=!c->mip.morton&&c->mip_count<=1&&image->format==HAL_TEX_BGRA8;
     if(c->mip_count>1){
@@ -1455,14 +1475,24 @@ static HalGX2Texture *draw_texture(const Cmd *c,unsigned *hits,unsigned *uploads
     s->image_key=(bgra||c->yuv)&&surface->pitch==image->width&&
         image->row_bytes==4u*image->width&&bytes==image->row_bytes*image->height&&
         bytes<=surface->imageSize;
+    uint64_t cost=(uint64_t)surface->imageSize+surface->mipmapSize+(s->image_key?0:bytes);
+    if(cost>HAL_TEXTURE_CACHE_MAX)goto reject;
+    while(!hal_texture_fits(resident_bytes,(unsigned)cost))
+        if(!evict_oldest())goto reject;
     s->key.tex=s->image_key?surface->image:malloc(bytes);
-    if(s->key.tex){
-        if(!s->image_key)memcpy(s->key.tex,c->tex,bytes);
-        s->next=texture_bucket[h];texture_bucket[h]=s;
-    }
+    if(!s->key.tex)goto reject;
+    if(!s->image_key)memcpy(s->key.tex,c->tex,bytes);
+    if(vacant){s=vacant;vacant=s->next;}
+    else s=&slots[allocated_slots++];
+    *s=temporary;
     s->key.mip.image.data=s->key.tex;
-    s->bytes=(s->image_key?0:bytes)+surface->imageSize+surface->mipmapSize;
+    s->bytes=(unsigned)cost;resident_bytes+=s->bytes;
+    s->next=texture_bucket[h];texture_bucket[h]=s;
+    hot[direct]=s;touch_texture(s);
     s->used=draw_id;s->snapshot=c->tex;s->fingerprint=hash;(*uploads)++;if(changed)(*refreshes)++;return &s->texture;
+reject:
+    hal_gx2_texture_destroy(&temporary.texture);
+    return NULL;
 }
 static bool draw_quad(const HalGX2Texture *tex,unsigned w,unsigned h,const float m[16],bool display,bool indexed,bool coverage){
     HalNvMesh mesh={0};uint8_t vertices[160];const uint8_t indices[]={0,0,1,0,2,0,0,0,2,0,3,0};

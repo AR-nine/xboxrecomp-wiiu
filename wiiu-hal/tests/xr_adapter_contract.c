@@ -191,6 +191,16 @@ int main(void){
     const unsigned mib=1024u*1024u;
     HalXrPoolLimits high=hal_xr_pool_limits(512*mib),mid=hal_xr_pool_limits(256*mib),low=hal_xr_pool_limits(192*mib);
     CHECK(hal_xr_texture_retention(0,48*mib,0)==0);
+    CHECK(hal_texture_fits(63*mib,mib)&&!hal_texture_fits(63*mib,mib+1));
+    CHECK(!hal_texture_fits(UINT32_MAX,1));
+    {
+        uint32_t x[19]={0},y[19]={0};
+        CHECK(hal_texture_equal(x,y,sizeof x));
+        y[11]=1;
+        CHECK(!hal_texture_equal(x,y,sizeof x));
+        y[11]=0;((uint8_t *)y)[74]=3;
+        CHECK(hal_texture_equal(x,y,74)&&!hal_texture_equal(x,y,75));
+    }
     CHECK(hal_xr_texture_retention(low.texture_bytes,24*mib,0)==36*mib);
     CHECK(hal_xr_texture_retention(low.texture_bytes,24*mib,1)==low.texture_bytes);
     CHECK(hal_xr_texture_retention(high.texture_bytes,64*mib,0)==64*mib);

@@ -1,5 +1,32 @@
 #ifndef HAL_XR_POOL_LIMITS_H
 #define HAL_XR_POOL_LIMITS_H
+#include <stdint.h>
+#include <string.h>
+
+enum { HAL_TEXTURE_CACHE_MAX=64u*1024u*1024u };
+static inline int hal_texture_fits(unsigned resident,unsigned added){
+    return resident<=HAL_TEXTURE_CACHE_MAX && added<=HAL_TEXTURE_CACHE_MAX-resident;
+}
+/* Comparison only needs equality. Avoid a byte search after the first
+ * differing word. The tail never touches the next mip or guest page. */
+static inline int hal_texture_equal(const void *a,const void *b,size_t n){
+    const uint8_t *x=a,*y=b;
+    if(!(((uintptr_t)x|(uintptr_t)y)&3)){
+        while(n>=32){
+            uint32_t diff=0;
+#pragma GCC unroll 8
+            for(unsigned j=0;j<32;j+=4){
+                uint32_t u,v;
+                memcpy(&u,__builtin_assume_aligned(x+j,4),4);
+                memcpy(&v,__builtin_assume_aligned(y+j,4),4);
+                diff|=u^v;
+            }
+            if(diff)return 0;
+            x+=32;y+=32;n-=32;
+        }
+    }
+    return !n||!memcmp(x,y,n);
+}
 
 /* Budget only optional storage. Keep active target dimensions, the
  * guest address space and the per-frame command limits independent. */

@@ -2303,3 +2303,7 @@ A 16-segment SSL bank can reserve up to 368 ms of coverage before learned margin
 Run `python tools/xr_scene_check.py TRACE MARKER [MARKER ...]` to check ordered scene markers, presentation progress and draw error counters. A particle event can mark a collision test. Verify the exit status and inspect the rendered image separately.
 
 Run `python tools/xr_check_release.py BUILD.rpx PRESSURE.log` with the adjacent ELF and WUHB and a separate RGBA8 test trace. It checks packaging, test markers, a 512 MiB reservation, first-draw alignment and shader storage. Cemu passed 9,628 checks and an 851-frame race on native BC. Forced RGBA8 completed one 852-frame race but other extended emulator runs exited early with an access violation. Hardware validation and visual inspection remain open.
+
+## Espresso runtime checks
+
+An offset index accelerates repeated bindings of an immutable DMA snapshot. New snapshots still undergo exact byte verification before reuse. The GX2 owner evicts least recently used textures before admission at 64 MiB including retained source copies. In-flight readers are fenced before eviction. Transient uploads and render targets are separate.
