@@ -59,6 +59,25 @@ static void test(XrMemory *m,const char *root){
     xr_mmx_store_ctx(&c,0x106c,g_mm0);
     CHECK(xr_xmm_load_ctx(&c,0x80001064u).q[1]==0x12345678);
     CHECK(xr_vector_span(&c,0x1ffc,8,XR_ACCESS_READ)==NULL);
+    {
+        RecompMmx low=MMX_FROM32(0x11223344),high=MMX_FROM32(0x55667788);
+        xr_mmx_store_pair(&c,0x1104,low,high);
+        CHECK(MEM64(0x1104)==low.q&&MEM64(0x110c)==high.q);
+        xr_mmx_store_pair(&c,0x1ff8,high,low);
+        CHECK(MEM64(0x1ff8)==high.q&&MEM64(0x2000)==low.q);
+        bool equal=true;
+        for(unsigned k=0;k<256;k++){
+            RecompMmx raw=MMX_FROM32(k*0x97d8e451u),fill=MMX_FROM32(k*0x201ef873u);
+            RecompMmx bias,saved;bias.q=UINT64_C(0xffffffff80000001);
+            RecompMmx u=MMX_PUNPCKLBW(raw,fill);
+            RecompMmx w=MMX_PADDD(MMX_PUNPCKLWD(u,fill),bias);
+            RecompXmm ref=XMM_FROM_PI(XMM_ZERO(),w),out;
+            ref=XMM_SHUFFLE(ref,ref,0x50);
+            xr_mmx_chroma(&raw,&saved,&out,fill,bias);
+            equal&=u.q==saved.q&&raw.q==w.q&&!memcmp(&ref,&out,16);
+        }
+        CHECK(equal);
+    }
     CHECK(xr_vector_span(&c,0x84001000u,8,XR_ACCESS_READ)==NULL);
     MMX_STORE(0x1051,g_mm0);CHECK(MEM64(0x1051)==g_mm0.q);
     CHECK(MMX_PSHUFW(g_mm0,0x55).uw[3]==0x1234);

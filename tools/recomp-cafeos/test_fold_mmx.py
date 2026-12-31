@@ -28,6 +28,17 @@ class PackTests(unittest.TestCase):
             bad = block.replace(a, b)
             self.assertEqual(fold(bad), bad)
 
+    def test_row_pair(self):
+        block = CODE.split('    mm1 =')[0] + """    xr_mmx_color4(_xr_cpu->mm, _xr_cpu->xmm, 1);
+    MMX_STORE(edi + ebx, mm0); /* movq */
+    MMX_STORE(edi + ebx + 8, mm1); /* movq */
+"""
+        self.assertIn('xr_mmx_store_pair(_xr_cpu, edi + ebx, mm0, mm1)', fold(block))
+        for old, new in [('ebx + 8', 'ecx + 8'), ('ebx + 8', 'ebx + 9'),
+                         ('/* movq */', '/* movq */\\nloc_12: ;')]:
+            bad = block.replace(old, new)
+            self.assertEqual(fold(bad), bad)
+
     def test_pair(self):
         result = fold(CODE)
         self.assertIn('mm1 = xr_mmx_expand_u8(xmm3.f[0], xmm3.f[1], 15u, mm4);', result)

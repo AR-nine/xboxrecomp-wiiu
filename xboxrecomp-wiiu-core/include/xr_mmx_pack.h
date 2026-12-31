@@ -34,6 +34,34 @@ static inline uint32_t xr_pack_q15(float v){
 #endif
 }
 
+/* Combine adjacent MOVQ writes only inside a checked guest page.
+ * Keep the original bus order for MMIO, faults and page crossings. */
+static inline void xr_mmx_store_pair(CPUContext *cpu,uint32_t dest,RecompMmx lo,RecompMmx hi){
+    uint8_t *dst=xr_vector_span(cpu,dest,16,XR_ACCESS_WRITE);
+    if(dst){
+        memcpy(__builtin_assume_aligned(dst,4),&lo,8);
+        memcpy(__builtin_assume_aligned(dst+8,4),&hi,8);
+    }else{
+        xr_mmx_store_ctx(cpu,dest,lo);
+        xr_mmx_store_ctx(cpu,dest+8,hi);
+    }
+}
+
+/* Replicated chroma lanes. Keep both intermediate MMX registers
+ * live for the subsequent high-word unpack. */
+static inline void xr_mmx_chroma(RecompMmx *value,RecompMmx *saved,
+                                 RecompXmm *out,RecompMmx fill,RecompMmx bias){
+    uint32_t x=value->ud[0],f=fill.ud[0];
+    uint32_t a=(x&255)|((f&255)<<8);
+    uint32_t b=((x>>8)&255)|(f&0xff00);
+    saved->ud[0]=a|(b<<16);
+    saved->ud[1]=((x>>16)&255)|((f>>8)&0xff00)|((x>>8)&0xff0000)|(f&0xff000000);
+    value->ud[0]=(a|(f<<16))+bias.ud[0];
+    value->ud[1]=(b|(f&0xffff0000))+bias.ud[1];
+    out->f[0]=out->f[1]=(float)value->d[0];
+    out->f[2]=out->f[3]=(float)value->d[1];
+}
+
 /* Both lanes use the unmodified dword inputs. Keep the shifted sum
  * for subsequent instructions as well as the two masked results. */
 static inline void xr_mmx_butterfly(RecompMmx *__restrict__ tmp,RecompMmx *__restrict__ left,

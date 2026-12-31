@@ -90,11 +90,42 @@ def _butterfly(m):
     return f'    xr_mmx_butterfly(&{t}, &{a}, &{b}, {mask});'
 
 
+
+# Match only in a recognized color conversion unit. Do not cross labels
+# or combine addresses that contain calls, memory reads or side effects.
+_STORE_PAIR = re.compile(
+    r'^    MMX_STORE\((?P<base>e(?:ax|bx|cx|dx|si|di|bp|sp)(?: \+ e(?:ax|bx|cx|dx|si|di|bp|sp))?)'
+    r'(?P<off> \+ 0x10)?, (?P<lo>mm[0-7])\); /\* movq \*/\n'
+    r'    MMX_STORE\((?P=base) \+ (?(off)0x18|8), (?P<hi>mm[0-7])\); /\* movq \*/$', re.MULTILINE)
+
+
+def _fold_rows(code):
+    if 'xr_mmx_color4(' not in code:
+        return code
+
+    def pair(match):
+        address = match['base'] + (match['off'] or '')
+        return f"    xr_mmx_store_pair(_xr_cpu, {address}, {match['lo']}, {match['hi']});"
+
+    code = _STORE_PAIR.sub(pair, code)
+    for saved, out in [('mm3', 'xmm1'), ('mm1', 'xmm2')]:
+        old = f"""    mm0 = MMX_PUNPCKLBW(mm0, mm4); /* punpcklbw */
+    {saved} = mm0; /* movq */
+    mm0 = MMX_PUNPCKLWD(mm0, mm4); /* punpcklwd */
+    mm0 = MMX_PADDD(mm0, mm6); /* paddd */
+    {out} = XMM_FROM_PI({out}, mm0); /* cvtpi2ps */
+    {out} = XMM_SHUFFLE({out}, {out}, 0x50); /* shufps */
+"""
+        code = code.replace(old, f'    xr_mmx_chroma(&mm0, &{saved}, &{out}, mm4, mm6);\n')
+    return code
+
+
 def fold(code):
     if ('#define XR_RECOMP_CACHED_CONTEXT 1\n' not in code or
-            _HEADER not in code or ('MMX_PACKSSDW(' not in code and 'xr_mmx_expand_u8(' not in code and 'MMX_PADDD(' not in code)):
+            _HEADER not in code or ('MMX_PACKSSDW(' not in code and 'xr_mmx_expand_u8(' not in code and 'MMX_PADDD(' not in code and 'xr_mmx_color4(' not in code)):
         return code
     result = _BUTTERFLY.sub(_butterfly, _fold_color(_PACK.sub(_replace, code)))
+    result = _fold_rows(result)
     if result != code and _HELPER not in result:
         result = result.replace(_HEADER, _HEADER + _HELPER, 1)
     return result
@@ -108,7 +139,7 @@ def main():
         parser.error('expected a generated source directory')
     for path in sorted(directory.glob('recomp_[0-9]*.c')):
         raw = path.read_bytes()
-        if b'MMX_PACKSSDW(' not in raw and b'xr_mmx_expand_u8(' not in raw and b'MMX_PADDD(' not in raw:
+        if b'MMX_PACKSSDW(' not in raw and b'xr_mmx_expand_u8(' not in raw and b'MMX_PADDD(' not in raw and b'xr_mmx_color4(' not in raw:
             continue
         newline = '\r\n' if b'\r\n' in raw else '\n'
         code = raw.decode('utf-8').replace('\r\n', '\n')
