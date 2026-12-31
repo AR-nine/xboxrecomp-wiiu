@@ -1,4 +1,7 @@
 #pragma once
+#ifndef XR_PROFILE_TOP10
+#define XR_PROFILE_TOP10 0
+#endif
 #include <stdint.h>
 #include <coreinit/time.h>
 #include <stddef.h>

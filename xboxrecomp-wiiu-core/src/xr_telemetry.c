@@ -37,15 +37,16 @@ static _Atomic uint32_t nv_pending;
 static struct {uint64_t flip,start,busy,state,vertex,batch,interp;} producer;
 static XrFrameProfile interval;
 static uint64_t audio_ticks;
-static uint32_t dma_clock;
 
 void xr_profile_dma_begin(void){
-    if(xr_telemetry_active()){producer.start=OSGetSystemTime();dma_clock=xr_hot_clock();}
+    if(xr_telemetry_active()){producer.start=OSGetSystemTime();}
 }
 void xr_profile_dma_end(void){
     if(!producer.start)return;
+#if XR_PROFILE_TOP10
     uint32_t *counter=xr_hot_thread_counter();
-    if(counter)*counter+=xr_hot_clock()-dma_clock;
+    if(counter)*counter+=xr_hot_clock()-(uint32_t)producer.start;
+#endif
     producer.busy+=OSGetSystemTime()-producer.start;
     producer.start=0;
 }

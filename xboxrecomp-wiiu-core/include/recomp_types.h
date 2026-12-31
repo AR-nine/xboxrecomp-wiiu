@@ -233,9 +233,13 @@ static inline uint32_t *xr_recomp_reg_ctx(CPUContext *ctx,unsigned reg){
 /* Every opted-in function declares a thread-local context pointer at entry.
  * The context object remains stable through nested calls and callbacks, even
  * when registers are saved/restored or the CafeOS worker migrates. */
+#if XR_PROFILE_TOP10
 #define XR_RECOMP_CONTEXT() CPUContext *const _xr_cpu __attribute__((unused))=(xr_recomp_current)(); \
     static XrHotSite _xr_site={.name=__func__}; \
     XrHotCall _xr_call __attribute__((cleanup(xr_hot_leave)))=xr_hot_begin(&_xr_site,&_xr_cpu->hot_accounted)
+#else
+#define XR_RECOMP_CONTEXT() CPUContext *const _xr_cpu __attribute__((unused))=(xr_recomp_current)()
+#endif
 #define xr_recomp_current() (_xr_cpu)
 /* The non-generated ABI still resolves TLS. Inside a translated function
  * the same attached context is already live, including for FP transfers. */

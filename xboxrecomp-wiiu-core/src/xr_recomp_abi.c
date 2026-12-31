@@ -328,9 +328,13 @@ static bool try_call(CPUContext *c,uint32_t a,bool mandatory){
     if(kernel){
         /* Do not charge a sleeping or blocked kernel wait to its caller.
          * Any nested callback still reports its own guest work. */
+#if XR_PROFILE_TOP10
         uint32_t before=c->hot_accounted,start=xr_hot_clock();
+#endif
         dispatched=xr_icall(c->calls,c->imports,t,a);
+#if XR_PROFILE_TOP10
         c->hot_accounted=before+(xr_hot_clock()-start);
+#endif
     }
     else{
         c->last_guest_va=a;

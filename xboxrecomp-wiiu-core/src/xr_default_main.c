@@ -308,7 +308,11 @@ int main(int argc,char **argv){
                               rs.arena_draws,rs.attrib_binds,rs.arena_draws-rs.attrib_binds,rs.arena_flushes);
             xr_lan_frame(presented,"profile");
             XrFrameProfile avg=xr_profile_interval();
+#if XR_PROFILE_TOP10
             char hot[512];xr_hot_report(hot,sizeof hot);
+#else
+            const char *hot="top10=off";
+#endif
             xr_lan_frame(presented,"nt_stats");
             uint32_t yields=xr_nt_cs_yields(nt);
             xr_lan_frame(presented,"stats_log");

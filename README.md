@@ -2333,3 +2333,9 @@ Texture preparation includes producer-side comparisons and snapshot construction
 The CafeOS fold pass recognizes complete SSE plane tests and 64-byte MMX streaming copies. It keeps intermediate registers, loads before stores, and falls back to individual accesses across page boundaries. The Q15 video helper specializes zero fill with replicated scale and bias. Raw 32-bit Morton sources can share exact snapshots like compressed data. The historical bc_pins and bc_verify_us counters now cover both raw paths.
 
 Cemu passed 9,673 checks across 11 suites. With a 512 MiB reservation and expanded RGBA8 uploads, two instrumented race samples (102 and 101 frames) measured 6.30 and 7.13 FPS. Guest time changed from 87.78 to 69.41 ms and texture preparation plus binding from 31.17 to 31.02 ms. The intro sample slowed from 7.74 to 7.11 FPS. These single runs include profiler overhead and do not establish hardware performance.
+
+### Optional guest profiling and texture reuse
+
+Retail and LAN builds default to `top10=off`. To collect guest self time, add `-DXR_PROFILE_TOP10=1` to the C compiler flags for the entire build including generated chunks, core and default entry. Rebuild them together. Frame phase timers stay enabled in either mode.
+
+Texture source buckets retain colliding addresses until the last owning sampler is evicted. Packed Morton mip chains and signed bump maps can reuse decoded pixels after exact validation of their original bytes. Additional retained storage counts against the cache budget. The Cemu regression passed 9,682 checks including collision and mip mutation tests.

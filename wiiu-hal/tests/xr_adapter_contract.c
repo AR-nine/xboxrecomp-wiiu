@@ -633,6 +633,23 @@ int main(void){
             CHECK(hal_xr_nv2a_stats().texture_uploads==s.texture_uploads);
             CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
             CHECK(hal_xr_nv2a_stats().texture_uploads==s.texture_uploads+1);
+            /* Same hash bucket as BC_BASE. Both sources must remain
+             * addressable, including the older BC3 mip tail. */
+            g.tex.offset=0x12b080;
+            test_epoch++;hooks->on_draw(&d);hooks->on_flip(16,2560);
+            CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+            g.tex.offset=BC_BASE;
+            test_epoch++;hooks->on_draw(&d);hooks->on_flip(16,2560);
+            CHECK(bc_reads==4);
+            CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+            /* RGB565 Morton levels retain packed input for exact reuse. */
+            g.tex.color=5;tex_regs[1]=0x04420529;
+            for(unsigned j=0;j<3;j++){
+                if(j==2)guest[BC_BASE+537]^=0x31;
+                test_epoch++;hooks->on_draw(&d);hooks->on_flip(16,2560);
+                CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+                CHECK(bc_reads==(j<2?5u:6u));
+            }
             map_bc=false;
             test_epoch=0;g.tex=saved;tex_regs[1]=tex_regs[3]=0;
         }
