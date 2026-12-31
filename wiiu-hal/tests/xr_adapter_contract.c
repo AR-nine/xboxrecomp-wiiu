@@ -125,6 +125,10 @@ int main(void){
     }
     CHECK(loaded);
     CHECK(loaded&&group_ok(&shader));
+    WHBGfxShaderGroup movie={0};
+    bool planar=hal_xr_yuv_shader_load(&movie);
+    CHECK(planar&&group_ok(&movie)&&movie.pixelShader->samplerVarCount==3);
+    if(planar)hal_xr_shader_free(&movie);
     const GX2VertexShader *direct=loaded?hal_xr_identity_variant(shader.vertexShader):NULL;
     CHECK(direct&&direct->program!=shader.vertexShader->program&&direct->size==192&&
           direct->mode==shader.vertexShader->mode);
@@ -557,6 +561,27 @@ int main(void){
         hooks->on_draw(&d);hooks->on_flip(16,2560);s=hal_xr_nv2a_stats();CHECK(s.accepted==3&&s.frames==5&&s.rejected==0);
         CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
         CHECK(probe_count==1&&strstr(probes[0],"r=255 g=128 b=64"));
+        /* Queue two generations of a movie at the same guest address.
+         * Neither draw may use the ordinary single-texture cache. */
+        {
+            Texture old=g.tex;
+            uint8_t y[16]={16,235,81,145},u[4]={90,128,128,128},vplane[4]={240,128,128,128};
+            const uint8_t *planes[]={y,u,vplane};
+            g.tex.offset=4096;g.tex.width=g.tex.height=4;g.tex.pitch=16;
+            HalXrNvStats prior=hal_xr_nv2a_stats();
+            CHECK(!hal_xr_yuv420_publish(4096,3,4,12,planes));
+            for(unsigned k=0;k<2;k++){
+                y[0]=k?235:16;
+                CHECK(hal_xr_yuv420_publish(0xf0001000,4,4,16,planes));
+                hooks->on_draw(&d);
+            }
+            hooks->on_flip(16,2560);
+            CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+            s=hal_xr_nv2a_stats();
+            CHECK(s.yuv_draws_presented==prior.yuv_draws_presented+2&&!s.render_errors);
+            CHECK(s.texture_uploads==prior.texture_uploads);
+            g.tex=old;
+        }
         /* Four draws share one GPU offset. An interior byte changes in
          * this dynamic linear image, so the next draw must force upload. */
         g.tex.width=g.tex.height=4;g.tex.pitch=16;memset(guest+128,0xff,64);

@@ -2478,3 +2478,7 @@ measured 5.69 FPS versus 5.70 previously. SSL starvation events rose from
 8 in each run. These are single runs. The physical console stall near
 LoadScrn.bin remains to be retested. A stationary last callback address
 does not establish ownership of any host lock.
+
+### Display-only YUV420p
+
+Publish tightly packed, even planes up to 640×480 with `hal_xr_yuv420_publish` only when the guest does not read the RGB result. The matching linear 0x12 modulate draw consumes three flushed R8 surfaces and a limited-range BT.601 pixel shader. Commands pin separate generations until retirement. Storage grows on demand up to 100 slots (about 44 MiB of payload at 640×480). Fall back to CPU conversion if publication fails. The adapter contract submits two generations at one offset.

@@ -164,7 +164,7 @@ bool hal_nv2a_draw_aligned(const HalNvMesh *m,const WHBGfxShaderGroup *shader,
        (m->index_count&&!m->indices.buffer)||
        (s->texture&&(!s->texture->valid||!hal_gx2_surface_aligned(&s->texture->texture.surface)))||
        s->sampler_slot>15)return false;
-    if(s->combiner_factors){
+    if(s->extra_count){
         if(s->extra_count>HAL_GX2_FACE_COUNT)return false;
         for(unsigned i=0;i<s->extra_count;i++){
             const HalGX2Texture *t=s->extra_texture[i];
@@ -270,8 +270,8 @@ bool hal_nv2a_draw_aligned(const HalNvMesh *m,const WHBGfxShaderGroup *shader,
         GX2SetTargetChannelMasks((GX2ChannelMask)mask,0,0,0,0,0,0,0);
     }
     if(s->texture)hal_gx2_texture_bind(s->texture,s->sampler_slot);
-    if(s->combiner_factors){
-        if(!pixel_factors(shader->pixelShader,s->combiner_factors))return false;
+    if(s->combiner_factors||s->extra_count){
+        if(s->combiner_factors&&!pixel_factors(shader->pixelShader,s->combiner_factors))return false;
         unsigned first=s->extra_count==HAL_GX2_FACE_COUNT?HAL_GX2_FACE_FIRST:1;
         for(unsigned i=0;i<s->extra_count;i++){
             hal_gx2_texture_bind(s->extra_texture[i],first+i);

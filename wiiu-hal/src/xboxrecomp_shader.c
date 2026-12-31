@@ -30,6 +30,7 @@
 #include "kelvin_bright2_gsh.h"
 #include "kelvin_rear_gsh.h"
 #include "kelvin_rear_alpha_gsh.h"
+#include "kelvin_yuv420_gsh.h"
 #include <stddef.h>
 #include <string.h>
 #include <gx2/event.h>
@@ -221,6 +222,7 @@ bool hal_xr_whb_scene(WHBGfxShaderGroup *s){
     }
     return true;
 }
+bool hal_xr_yuv_shader_load(WHBGfxShaderGroup *s){return load_basic(s,kelvin_yuv420_gsh);}
 bool hal_xr_shader_load(WHBGfxShaderGroup *s){return load_basic(s,bridge_gsh);}
 static bool load_extended(WHBGfxShaderGroup *s,unsigned variant,bool lighting){
     if(!hal_gx2_owner()||!s)return false;

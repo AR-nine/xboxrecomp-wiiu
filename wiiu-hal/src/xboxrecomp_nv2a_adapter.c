@@ -63,7 +63,19 @@ static unsigned hot_index(uint32_t offset){return ((offset>>4)*2654435761u)>>20;
 static void source_drop(TextureSource *s){
     if(atomic_fetch_sub_explicit(&s->refs,1,memory_order_acq_rel)==1)free(s);
 }
-typedef struct Cmd {TextureSource *pin;struct Cmd *next,*tex_next,*surface_next,*checked_tail;uint64_t validated_epoch,tex_epoch;bool matrix,lighting,fogged,projected,native,cube_face,cube_target,pooled;float mvp[16];Kind kind;uint32_t surface,target_w,target_h,target_pitch,target_format,target_zeta;struct Cmd *rt_owner,*rt_source,*extra[6];unsigned four;float factors[19][4];uint8_t *rt_initial;bool rt_needed,rt_seed;float rgba[4],depth;HalNvDrawState state;uint8_t *vertices,*indices,*tex;MeshRun *run;unsigned view,base_vertex;uint32_t vc,ic,texture_offset,texture_guest_format,texture_fail;HalTexMipLevel mip;unsigned mip_count,p8_length;uint32_t p8_palette;size_t texture_bytes,packed_bytes;uint8_t *packed_source;uint32_t mip_filter,mip_control;bool filtered,guest_draw,yuv,shared_tex,force_alpha;GX2TexBorderType border;GX2TexClampMode clamp_u,clamp_v;} Cmd;
+typedef struct {
+    HalGX2Texture planes[3];
+    atomic_uint refs;
+    unsigned offset,w,h,pitch;
+    uint8_t edges[16];
+    bool published,dirty;
+    OSTime staging;
+} Movie;
+enum { MOVIE_SLOTS=MAX_PENDING+4 };
+static Movie movies[MOVIE_SLOTS];
+static WHBGfxShaderGroup movie_shader;
+static bool movie_ready;
+typedef struct Cmd {Movie *movie;TextureSource *pin;struct Cmd *next,*tex_next,*surface_next,*checked_tail;uint64_t validated_epoch,tex_epoch;bool matrix,lighting,fogged,projected,native,cube_face,cube_target,pooled;float mvp[16];Kind kind;uint32_t surface,target_w,target_h,target_pitch,target_format,target_zeta;struct Cmd *rt_owner,*rt_source,*extra[6];unsigned four;float factors[19][4];uint8_t *rt_initial;bool rt_needed,rt_seed;float rgba[4],depth;HalNvDrawState state;uint8_t *vertices,*indices,*tex;MeshRun *run;unsigned view,base_vertex;uint32_t vc,ic,texture_offset,texture_guest_format,texture_fail;HalTexMipLevel mip;unsigned mip_count,p8_length;uint32_t p8_palette;size_t texture_bytes,packed_bytes;uint8_t *packed_source;uint32_t mip_filter,mip_control;bool filtered,guest_draw,yuv,shared_tex,force_alpha;GX2TexBorderType border;GX2TexClampMode clamp_u,clamp_v;} Cmd;
 /* Only the push-buffer producer allocates from these zeroed pages.
  * Frame ownership transfers intact to the presentation queue. */
 enum { DRAW_PAGE=32 };
@@ -174,6 +186,7 @@ static Cmd *alloc_draw(unsigned n){
 }
 static void free_cmd(Cmd *c){
     if(!c)return;
+    if(c->movie)atomic_fetch_sub(&c->movie->refs,1);
     for(unsigned i=0;i<6&&c->extra[i];i++)release_sampler(c->extra[i]);
     if(!c->run)free(c->vertices);
     free(c->rt_initial);
@@ -304,6 +317,109 @@ static uint64_t snapshot_epoch(unsigned color){
 static const uint8_t *guest_span(uint32_t address,size_t bytes){
     if(!a.cfg.read_span||!bytes||bytes-1>UINT32_MAX-address)return NULL;
     return a.cfg.read_span(a.cfg.context,address,bytes);
+}
+/* Full-frame, display-only producer. Publication and draw capture share the
+ * queue mutex. A draw pins all planes through the frame retirement fence. */
+static void movie_free(Movie *m){
+    for(unsigned i=0;i<3;i++){
+        GX2Surface *s=&m->planes[i].texture.surface;
+        if(s->image)MEMFreeToDefaultHeap(s->image);
+        m->planes[i]=(HalGX2Texture){0};
+    }
+    m->published=false;
+}
+static bool movie_plane(HalGX2Texture *t,unsigned w,unsigned h,const uint8_t *src){
+    GX2Texture *tex=&t->texture;
+    GX2Surface *s=&tex->surface;
+    if(!s->image){
+        s->dim=GX2_SURFACE_DIM_TEXTURE_2D;
+        s->width=w;s->height=h;s->depth=s->mipLevels=1;
+        s->format=GX2_SURFACE_FORMAT_UNORM_R8;
+        s->tileMode=GX2_TILE_MODE_LINEAR_ALIGNED;
+        s->use=GX2_SURFACE_USE_TEXTURE;
+        GX2CalcSurfaceSizeAndAlignment(s);
+        if(s->pitch<w||s->imageSize/h<s->pitch)return false;
+        s->image=MEMAllocFromDefaultHeapEx(s->imageSize,s->alignment<256?256:s->alignment);
+        if(!s->image)return false;
+        memset(s->image,0,s->imageSize);
+        tex->viewNumMips=tex->viewNumSlices=1;
+        tex->compMap=GX2_COMP_MAP(0,0,0,5);
+    }
+    if(s->pitch==w)memcpy(s->image,src,w*h);
+    else for(unsigned y=0;y<h;y++)memcpy((uint8_t*)s->image+y*s->pitch,src+y*w,w);
+    DCFlushRange(s->image,s->imageSize);
+    return true;
+}
+bool hal_xr_yuv420_publish(uint32_t dst,unsigned w,unsigned h,unsigned pitch,const uint8_t *const planes[3]){
+    if(!a.registered||!movie_ready)return false;
+    unsigned off=dst&0x03ffffff;
+    OSTime start=OSGetSystemTime();
+    OSLockMutex(&a.lock);
+    Movie *m=NULL;
+    for(unsigned i=0;i<MOVIE_SLOTS;i++){
+        Movie *q=movies+i;
+        if(q->offset==off)q->published=false;
+        if(!q->published&&!atomic_load(&q->refs)&&(!m||q->offset==off))m=q;
+    }
+    bool ok=false;
+    if(m&&w>=2&&h>=2&&w<=640&&h<=480&&!((w|h)&1)&&pitch==4*w&&planes){
+        const uint8_t *ram=guest_span(off,pitch*h);
+        if(!ram)goto done;
+        if(m->w!=w||m->h!=h)movie_free(m);
+        m->offset=off;m->w=w;m->h=h;m->pitch=pitch;
+        for(unsigned i=0;i<3;i++){
+            unsigned shift=i!=0;
+            if(!planes[i]||!movie_plane(m->planes+i,w>>shift,h>>shift,planes[i])){
+                movie_free(m);goto done;
+            }
+        }
+        memcpy(m->edges,ram,8);memcpy(m->edges+8,ram+pitch*h-8,8);
+        m->staging=OSGetSystemTime()-start;
+        m->dirty=m->published=ok=true;
+    }
+done:
+    OSUnlockMutex(&a.lock);
+    return ok;
+}
+static Movie *movie_get(const Texture *t){
+    if(t->color!=0x12||!movie_ready)return NULL;
+    Movie *found=NULL;
+    OSLockMutex(&a.lock);
+    for(unsigned i=0;i<MOVIE_SLOTS;i++){
+        Movie *m=movies+i;
+        if(!m->published||m->offset!=t->offset)continue;
+        unsigned n=m->pitch*m->h;
+        const uint8_t *ram=guest_span(m->offset,n);
+        if(t->width!=m->w||t->height!=m->h||t->pitch!=m->pitch||
+           !ram||memcmp(m->edges,ram,8)||memcmp(m->edges+8,ram+n-8,8))m->published=false;
+        else{atomic_fetch_add(&m->refs,1);found=m;}
+        break;
+    }
+    OSUnlockMutex(&a.lock);
+    return found;
+}
+static void movie_bind(Cmd *c){
+    Movie *m=c->movie;
+    if(m->dirty){
+        OSTime start=OSGetSystemTime();
+        for(unsigned i=0;i<3;i++){
+            HalGX2Texture *t=m->planes+i;
+            GX2Surface *s=&t->texture.surface;
+            GX2Invalidate(GX2_INVALIDATE_MODE_TEXTURE,s->image,s->imageSize);
+            GX2InitTextureRegs(&t->texture);
+            GX2InitSampler(&t->sampler,GX2_TEX_CLAMP_MODE_CLAMP,GX2_TEX_XY_FILTER_MODE_LINEAR);
+            t->valid=true;
+        }
+        hal_gx2_reset_texture_bindings();
+        m->dirty=false;
+        if(xr_profile_video_upload)xr_profile_video_upload(m->offset,m->staging+OSGetSystemTime()-start);
+        static unsigned reports;
+        if(xr_telemetry_note&&reports++<4)xr_telemetry_note("telemetry=xmv_gpu offset=%08x size=%ux%u",m->offset,m->w,m->h);
+    }
+    c->state.texture=m->planes;
+    c->state.extra_count=2;
+    c->state.extra_texture[0]=m->planes+1;
+    c->state.extra_texture[1]=m->planes+2;
 }
 static TextureSource *pin_source(uint32_t offset,size_t bytes,unsigned entries){
     OSLockMutex(&a.lock);
@@ -1085,7 +1201,9 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
         }
     }
 vertices_ready:
-    if(rc!=RC_COLOR){if(!texture(c,&stages[0],!four&&!g->blend_enable&&!v->atest_enable&&(g->color_keep&0xff000000u)==0xff000000u,regs)){OSLockMutex(&a.lock);a.stats.texture_fail_reason=c->texture_fail;a.stats.texture_fail_format=g->tex.color;a.stats.texture_fail_width=g->tex.width;a.stats.texture_fail_height=g->tex.height;a.stats.texture_fail_offset=g->tex.offset;a.stats.texture_fail_frame_bytes=a.build.bytes;OSUnlockMutex(&a.lock);free_cmd(c);reject(REJECT_TEXTURE,g->tex.filter);return;}if(!c->shared_tex)bytes+=c->packed_bytes+(c->texture_bytes?c->texture_bytes:c->mip.image.length);}
+    if(rc==RC_MODULATE&&!four&&!rows&&!c->projected)c->movie=movie_get(stages);
+    if(c->movie){c->yuv=true;c->texture_offset=stages[0].offset;}
+    else if(rc!=RC_COLOR){if(!texture(c,&stages[0],!four&&!g->blend_enable&&!v->atest_enable&&(g->color_keep&0xff000000u)==0xff000000u,regs)){OSLockMutex(&a.lock);a.stats.texture_fail_reason=c->texture_fail;a.stats.texture_fail_format=g->tex.color;a.stats.texture_fail_width=g->tex.width;a.stats.texture_fail_height=g->tex.height;a.stats.texture_fail_offset=g->tex.offset;a.stats.texture_fail_frame_bytes=a.build.bytes;OSUnlockMutex(&a.lock);free_cmd(c);reject(REJECT_TEXTURE,g->tex.filter);return;}if(!c->shared_tex)bytes+=c->packed_bytes+(c->texture_bytes?c->texture_bytes:c->mip.image.length);}
     /* A8 scene storage sometimes doubles as an opaque scan image. Only
      * reinterpret the zero-cleared, RGB-only scene during a separate
      * source-over composite. Leave genuine A8 masks and bloom taps intact. */
@@ -1344,6 +1462,7 @@ bool hal_xr_nv2a_register(const HalXrNvConfig *cfg){
     a.limits=hal_xr_pool_limits(heap);
     if(xr_telemetry_note)xr_telemetry_note("telemetry=gx2_pool heap_bytes=%u texture_bytes=%u arena_bytes=%u seed_bytes=%u display_slots=%u cube_slots=%u",
         heap,a.limits.texture_bytes,a.limits.arena_bytes,a.limits.seed_bytes,a.limits.display_slots,a.limits.cube_slots);
+    movie_ready=hal_xr_yuv_shader_load(&movie_shader);
     a.previous=nv2a_pb_get_backend();a.registered=true;nv2a_pb_set_backend(&backend);
     return true;
 }
@@ -1352,7 +1471,13 @@ static MeshRun *unfenced;
 void hal_xr_nv2a_unregister(void){if(!a.registered)return;hal_nv2a_identity_override(NULL,NULL);hal_gx2_matrix_swap_shader(NULL);
     hal_gx2_expand_bc_uploads(false);
     if(a.native_loaded&&hal_gx2_sync())WHBGfxFreeShaderGroup(&a.native_owner);
-    release_textures();if(projected_ready){hal_xr_shader_free(&projected_group);projected_ready=false;}if(matrix_ready){matrix_ready=false;hal_xr_shader_free(&matrix_groups[0]);hal_xr_shader_free(&matrix_groups[1]);}nv2a_pb_set_backend(a.previous);for(unsigned i=0;i<MAX_PENDING;i++)free_frame(&a.pending[i]);free_frame(&a.build);for(unsigned i=0;i<NV2A_GSH_COUNT;i++)if(a.four_loaded[i])hal_xr_shader_free(&a.four_shader[i]);a.registered=false;}
+    release_textures();if(projected_ready){hal_xr_shader_free(&projected_group);projected_ready=false;}if(matrix_ready){matrix_ready=false;hal_xr_shader_free(&matrix_groups[0]);hal_xr_shader_free(&matrix_groups[1]);}nv2a_pb_set_backend(a.previous);for(unsigned i=0;i<MAX_PENDING;i++)free_frame(&a.pending[i]);free_frame(&a.build);for(unsigned i=0;i<NV2A_GSH_COUNT;i++)if(a.four_loaded[i])hal_xr_shader_free(&a.four_shader[i]);a.registered=false;
+    if(movie_ready&&hal_gx2_sync()){
+        for(unsigned i=0;i<MOVIE_SLOTS;i++)movie_free(movies+i);
+        hal_xr_shader_free(&movie_shader);
+    }
+    movie_ready=false;
+}
 HalXrNvStats hal_xr_nv2a_stats(void){if(!a.registered)return (HalXrNvStats){0};OSLockMutex(&a.lock);HalXrNvStats r=a.stats;OSUnlockMutex(&a.lock);return r;}
 typedef struct {Frame frame;uint64_t bind_ticks;HalDrawView extra;HalDrawOverlay overlay;void *context;unsigned errors,draws,yuv_draws,offscreen_passes,offscreen_samples,four,matrix_draws,matrix_vertices,lit_vertices,fog_vertices,projected_draws,reused,preserved,reseeds,feedback,cube_groups,cube_rebinds,cube_deferred,cube_hits;} Present;
 enum { DRAW_TEXTURE_SLOTS=2048 };
@@ -2236,6 +2361,7 @@ static void render(HalView view,void *ctx){
         }
         unsigned face_uploads=uploads;
         for(t=0;t<count;t++){
+            if(c->movie){movie_bind(c);t=count;break;}
             if(t==1&&count==7){
                 /* A new base paint map on unit zero cannot dirty a face. */
                 face_uploads=uploads;
@@ -2350,7 +2476,7 @@ static void render(HalView view,void *ctx){
         bool uploaded=packed||(c->four?hal_nv2a_mesh_upload_extended(&mesh,c->vertices,(size_t)c->vc*80,c->vc,c->indices,(size_t)c->ic*2,c->ic,2):hal_nv2a_mesh_upload(&mesh,c->vertices,(size_t)c->vc*40,c->vc,c->indices,(size_t)c->ic*2,c->ic,2));
         bool ok=uploaded&&t==count;
         if(ok){
-            const WHBGfxShaderGroup *shader=c->projected?&projected_group:
+            const WHBGfxShaderGroup *shader=c->movie?&movie_shader:c->projected?&projected_group:
                 c->four?&a.four_shader[c->four-1]:a.cfg.shader;
             /* Clear-only frames do not exercise the fetch/texture path.
              * Separate the first few submissions once, never in steady state. */
@@ -2451,6 +2577,7 @@ static void render(HalView view,void *ctx){
         release_runs(unfenced);unfenced=NULL;retire_textures(cache_limit);
     }else{
         /* A failed fence does not grant permission to free GPU input. */
+        for(Cmd *q=p->frame.head;q;q=q->next)q->movie=NULL;
         while(p->frame.runs){
             MeshRun *run=p->frame.runs;p->frame.runs=run->next;
             run->next=unfenced;unfenced=run;
