@@ -311,12 +311,14 @@ int main(int argc,char **argv){
             uint32_t yields=xr_nt_cs_yields(nt);
             xr_lan_frame(presented,"stats_log");
             xr_telemetry_note("telemetry=runtime_progress texture_hits=%u texture_uploads=%u texture_refreshes=%u cs_poll_yields=%u texture_snapshot_hits=%u"
-                              " matrix_draws=%u matrix_vertices=%u lit_vertices=%u fog_vertices=%u projected_draws=%u profile_frames=%u guest_us=%llu nv2a_us=%llu tex_us=%llu gx2_us=%llu apu_us=%llu tex_decode_us=%llu tex_bind_us=%llu"
+                              " matrix_draws=%u matrix_vertices=%u lit_vertices=%u fog_vertices=%u projected_draws=%u profile_frames=%u guest_us=%llu nv2a_us=%llu tex_us=%llu gx2_us=%llu apu_us=%llu tex_decode_us=%llu tex_bind_us=%llu tex_lookup_us=%llu tex_snapshot_us=%llu tex_cube_us=%llu tex_flush_us=%llu tex_upload_us=%llu"
                               " nv2a_pb_parse_us=%llu nv2a_vertex_us=%llu nv2a_state_us=%llu nv2a_gx2_wait_us=%llu vsh_interp_us=%llu vtx_unpack_us=%llu vtx_submit_us=%llu gx2_pack_us=%llu gx2_target_us=%llu gx2_draw_us=%llu gx2_fence_us=%llu gx2_other_us=%llu seed_hits=%u seed_misses=%u",
                               rs.texture_hits,rs.texture_uploads,rs.texture_refreshes,yields,rs.texture_snapshot_hits,
                               rs.matrix_draws,rs.matrix_vertices,rs.lit_vertices,rs.fog_vertices,rs.projected_draws,avg.frames,(unsigned long long)avg.guest,(unsigned long long)avg.nv2a,
                               (unsigned long long)avg.tex,(unsigned long long)avg.gx2,(unsigned long long)avg.apu,
                               (unsigned long long)avg.decode,(unsigned long long)avg.bind,
+                              (unsigned long long)avg.lookup,(unsigned long long)avg.snapshot,(unsigned long long)avg.cube,
+                              (unsigned long long)avg.flush,(unsigned long long)avg.upload,
                               (unsigned long long)avg.parse,(unsigned long long)avg.vertex,
                               (unsigned long long)avg.state,(unsigned long long)avg.wait,
                               (unsigned long long)avg.interp,(unsigned long long)avg.unpack,(unsigned long long)avg.submit,

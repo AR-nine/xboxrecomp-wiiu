@@ -74,7 +74,7 @@ void xr_profile_flip(uint64_t *guest,uint64_t *dma,uint64_t phases[9]){
 }
 void xr_profile_audio(uint64_t ticks){audio_ticks+=ticks;}
 void xr_profile_present(uint64_t guest,uint64_t dma,uint64_t decode,
-                        uint64_t submit,uint64_t bind,const uint64_t phases[9]){
+                        uint64_t submit,uint64_t bind,const uint64_t phases[13]){
     uint64_t audio=audio_ticks;
     audio_ticks=0;
     if(!guest&&!dma)return;
@@ -103,6 +103,14 @@ void xr_profile_present(uint64_t guest,uint64_t dma,uint64_t decode,
     interval.tex+=decode+bind;
     interval.decode+=decode;
     interval.bind+=bind;
+    interval.snapshot+=phases[9];
+    interval.cube+=phases[10];
+    interval.flush+=phases[11];
+    /* Upload timing includes the CPU -> GX2 publication. */
+    uint64_t upload=phases[12]>phases[11]?phases[12]-phases[11]:0;
+    interval.upload+=upload;
+    uint64_t classified=phases[9]+phases[10]+phases[11]+upload;
+    if(bind>classified)interval.lookup+=bind-classified;
     interval.gx2+=submit-bind;
     interval.pack+=phases[5];
     interval.target+=phases[6];
@@ -128,6 +136,9 @@ XrFrameProfile xr_profile_interval(void){
         .draw=average_us(t.draw,t.frames),.fence=average_us(t.fence,t.frames),
         .other=average_us(t.other,t.frames),.parse=average_us(t.parse,t.frames),.vertex=average_us(t.vertex,t.frames),
         .state=average_us(t.state,t.frames),.wait=average_us(t.wait,t.frames),
+        .lookup=average_us(t.lookup,t.frames),.snapshot=average_us(t.snapshot,t.frames),
+        .cube=average_us(t.cube,t.frames),.flush=average_us(t.flush,t.frames),
+        .upload=average_us(t.upload,t.frames),
         .decode=average_us(t.decode,t.frames),.bind=average_us(t.bind,t.frames)};
 }
 static OSMutex lock;

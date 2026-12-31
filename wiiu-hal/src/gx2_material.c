@@ -4,6 +4,9 @@
 #include <gx2/draw.h>
 #include <gx2/event.h>
 #include <coreinit/cache.h>
+#include <coreinit/time.h>
+static uint64_t flush_ticks;
+uint64_t hal_gx2_flush_ticks(void){return flush_ticks;}
 #include <gx2/registers.h>
 #include <gx2/utils.h>
 #include <gx2r/surface.h>
@@ -75,10 +78,12 @@ bool hal_gx2_texture_create_mips(HalGX2Texture *out,const HalTexMipLevel *levels
     }
     /* Publish only the two CPU-written allocations, including pitch padding.
      * GPU-written offscreen views use their own color-to-texture barrier. */
+    OSTime flush_start=OSGetSystemTime();
     DCFlushRange(s->image,s->imageSize);
     if(count>1)DCFlushRange(s->mipmaps,s->mipmapSize);
     GX2Invalidate(GX2_INVALIDATE_MODE_TEXTURE,s->image,s->imageSize);
     if(count>1)GX2Invalidate(GX2_INVALIDATE_MODE_TEXTURE,s->mipmaps,s->mipmapSize);
+    flush_ticks+=OSGetSystemTime()-flush_start;
     out->texture.viewNumMips=count;out->texture.viewNumSlices=1;
     out->texture.compMap=GX2_COMP_MAP(0,1,2,3);
     GX2InitTextureRegs(&out->texture);

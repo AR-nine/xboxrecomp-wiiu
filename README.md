@@ -2306,7 +2306,7 @@ Run `python tools/xr_check_release.py BUILD.rpx PRESSURE.log` with the adjacent 
 
 ## Espresso runtime checks
 
-An offset index accelerates repeated bindings of an immutable DMA snapshot. New snapshots still undergo exact byte verification before reuse. The GX2 owner evicts least recently used textures before admission at 64 MiB including retained source copies. In-flight readers are fenced before eviction. Transient uploads and render targets are separate.
+An offset index accelerates repeated bindings of an immutable DMA snapshot. New snapshots still undergo exact byte verification before reuse. The GX2 owner evicts least recently used textures before admission at half the available MEM2 measured during setup, capped at 384 MiB including retained source copies. In-flight readers are fenced before eviction. Transient uploads and render targets are separate.
 
 Scalar loads and stores specialize the common protection codes and retain acquire ordering, live exports and device fallbacks. The PFB processes every flush. Repeated identical diagnostic values skip the log lock. The vector suite checks all 256 protection bytes.
 
@@ -2315,3 +2315,5 @@ The CafeOS MMX pass recognizes repeated chroma lanes and paired MOVQ stores in c
 Checked synchronous DMA packets share a payload bounds check. Fetch stays ordered with method dispatch. Aligned index pairs use native word stores. Matrix packing skips the fourth multiply for unit W only.
 
 Cemu passed 9,643 checks across 11 suites. With forced RGBA8 and a 512 MiB MEM2 reservation, one run exited with 0xC0000005 after 383 race frames. A repeat completed 853 race frames with zero rejected NV2A methods, dropped frames or AX underruns and six SSL starvation events. Both logs reported CPU mode 3. Long-run stability and timing on hardware still need verification.
+
+When MEM2 accounting is unavailable, simultaneous temporary blocks establish a conservative lower bound before guest startup. The cache can retain 256 MiB with 512 MiB available. Allocation pressure reduces that limit. The 2,048 entries are populated on demand. The tex_cache eviction total includes retired movie images. Compare its delta during a stable scene. The runtime_progress breakdown separates exact snapshot checks, cube publication, upload work and publication flushes from remaining lookup and view setup. With 512 MiB held in Cemu the measured allowance was 196 MiB and the 9,645 checks passed.

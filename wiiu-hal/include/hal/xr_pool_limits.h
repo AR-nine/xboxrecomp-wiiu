@@ -3,9 +3,12 @@
 #include <stdint.h>
 #include <string.h>
 
-enum { HAL_TEXTURE_CACHE_MAX=64u*1024u*1024u };
-static inline int hal_texture_fits(unsigned resident,unsigned added){
-    return resident<=HAL_TEXTURE_CACHE_MAX && added<=HAL_TEXTURE_CACHE_MAX-resident;
+enum { HAL_TEXTURE_CACHE_MAX=384u*1024u*1024u };
+static inline unsigned hal_texture_budget(unsigned available){
+    return available/2u>HAL_TEXTURE_CACHE_MAX?HAL_TEXTURE_CACHE_MAX:available/2u;
+}
+static inline int hal_texture_fits(unsigned resident,unsigned added,unsigned budget){
+    return resident<=budget && added<=budget-resident;
 }
 /* Comparison only needs equality. Avoid a byte search after the first
  * differing word. The tail never touches the next mip or guest page. */
@@ -43,14 +46,6 @@ static inline HalXrPoolLimits hal_xr_pool_limits(unsigned heap_bytes){
         return (HalXrPoolLimits){24*mib,24*mib,4*mib,4,6};
     /* Keep the scene, both scanouts and one complete reflection cube. */
     return (HalXrPoolLimits){12*mib,12*mib,2*mib,3,6};
-}
-
-/* Already allocated BC surfaces may need eight times the source bytes.
- * Borrow only the resident expansion cost and release it under pressure. */
-static inline unsigned hal_xr_texture_retention(unsigned base,unsigned extra,int pressure){
-    const unsigned cap=64u*1024u*1024u;
-    if(!base||pressure||base>=cap)return base;
-    return base+(extra>cap-base?cap-base:extra);
 }
 
 /* Halve speculative headroom on fragmentation. Always give the exact

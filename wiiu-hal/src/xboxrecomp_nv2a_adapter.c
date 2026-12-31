@@ -26,6 +26,8 @@ extern uint64_t nv2a_pb_ram_epoch(void) __attribute__((weak));
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+static unsigned cache_limit,evictions;
+static uint64_t snapshot_ticks,upload_ticks;
 /* All pushbuffer data is copied on the ack thread. Only the presenter calls GX2. */
 enum { BUDGET=48*1024*1024, MAX_COMMANDS=4096, MAX_PENDING=96, QUEUE_BUDGET=128*1024*1024 };
 typedef enum { COLOR, DEPTH, DRAW } Kind;
@@ -38,7 +40,7 @@ typedef struct MeshRun {
 } MeshRun;
 typedef struct Cmd {struct Cmd *next,*tex_next,*surface_next,*checked_tail;uint64_t validated_epoch,tex_epoch;bool matrix,lighting,fogged,projected,native,cube_face,cube_target;float mvp[16];Kind kind;uint32_t surface,target_w,target_h,target_pitch,target_format,target_zeta;struct Cmd *rt_owner,*rt_source,*extra[6];unsigned four;float factors[19][4];uint8_t *rt_initial;bool rt_needed,rt_seed;float rgba[4],depth;HalNvDrawState state;uint8_t *vertices,*indices,*tex;MeshRun *run;unsigned view,base_vertex;uint32_t vc,ic,texture_offset,texture_guest_format,texture_fail;HalTexMipLevel mip;unsigned mip_count,p8_length;uint32_t p8_palette;size_t texture_bytes,p8_bytes;uint8_t *p8_source;uint32_t mip_filter,mip_control;bool filtered,guest_draw,yuv,shared_tex,force_alpha;GX2TexBorderType border;GX2TexClampMode clamp_u,clamp_v;} Cmd;
 typedef struct {Cmd *head,*tail;MeshRun *runs;unsigned reserved,payload,used;size_t bytes;unsigned count;bool bad,video;uint32_t surface;
-    uint64_t guest_ticks,dma_ticks,decode_ticks,phases[9];
+    uint64_t guest_ticks,dma_ticks,decode_ticks,phases[13];
     unsigned snapshot_hits;
 } Frame;
 /* The standalone adapter contract does not require a core telemetry sink. */
@@ -1105,7 +1107,32 @@ bool hal_xr_nv2a_register(const HalXrNvConfig *cfg){
     init_matrix_groups();
     /* Sample after the mandatory guest and WHB allocations. Keep this
      * immutable while producer and presenter share in-flight frames. */
+    /* The default allocator can own the entire base heap. If the
+     * reported capacity is unknown, prove a lower bound once, without
+     * writing to the probe or holding it across guest startup. */
     unsigned heap=hal_gx2_heap_budget();
+    HalGX2HeapInfo info=hal_gx2_heap_info(true);
+    unsigned available=info.free_bytes==UINT32_MAX?0:info.free_bytes;
+    bool probed=!available;
+    if(probed){
+        /* A single large allocation underestimates fragmented MEM2.
+         * Hold the blocks together so no free range is counted twice.
+         * No guest threads or texture uploads are running yet. */
+        void *blocks[24];
+        unsigned count=0;
+        for(unsigned step=64u*1024u*1024u;step>=8u*1024u*1024u;step/=2){
+            while(count<24&&available+step<=2u*HAL_TEXTURE_CACHE_MAX){
+                void *block=MEMAllocFromDefaultHeapEx(step,4096);
+                if(!block)break;
+                blocks[count++]=block;
+                available+=step;
+            }
+        }
+        while(count)MEMFreeToDefaultHeap(blocks[--count]);
+    }
+    cache_limit=hal_texture_budget(available);
+    evictions=0;
+    if(xr_telemetry_note)xr_telemetry_note("telemetry=tex_budget available=%u limit=%u probed=%u",available,cache_limit,probed);
     a.limits=hal_xr_pool_limits(heap);
     if(xr_telemetry_note)xr_telemetry_note("telemetry=gx2_pool heap_bytes=%u texture_bytes=%u arena_bytes=%u seed_bytes=%u display_slots=%u cube_slots=%u",
         heap,a.limits.texture_bytes,a.limits.arena_bytes,a.limits.seed_bytes,a.limits.display_slots,a.limits.cube_slots);
@@ -1120,7 +1147,7 @@ void hal_xr_nv2a_unregister(void){if(!a.registered)return;hal_nv2a_identity_over
     release_textures();if(projected_ready){hal_xr_shader_free(&projected_group);projected_ready=false;}if(matrix_ready){matrix_ready=false;hal_xr_shader_free(&matrix_groups[0]);hal_xr_shader_free(&matrix_groups[1]);}nv2a_pb_set_backend(a.previous);for(unsigned i=0;i<MAX_PENDING;i++)free_frame(&a.pending[i]);free_frame(&a.build);for(unsigned i=0;i<NV2A_GSH_COUNT;i++)if(a.four_loaded[i])hal_xr_shader_free(&a.four_shader[i]);a.registered=false;}
 HalXrNvStats hal_xr_nv2a_stats(void){if(!a.registered)return (HalXrNvStats){0};OSLockMutex(&a.lock);HalXrNvStats r=a.stats;OSUnlockMutex(&a.lock);return r;}
 typedef struct {Frame frame;uint64_t bind_ticks;HalDrawView extra;HalDrawOverlay overlay;void *context;unsigned errors,draws,yuv_draws,offscreen_passes,offscreen_samples,four,matrix_draws,matrix_vertices,lit_vertices,fog_vertices,projected_draws,reused,preserved,reseeds,feedback,cube_groups,cube_rebinds,cube_deferred,cube_hits;} Present;
-enum { DRAW_TEXTURE_SLOTS=512 };
+enum { DRAW_TEXTURE_SLOTS=2048 };
 /* Only the GX2 owner touches these entries. Snapshot identities expire
  * at frame retirement. Across frames compare every byte, including mips. */
 typedef struct DrawTexture {
@@ -1149,12 +1176,13 @@ static void touch_texture(DrawTexture *s){
     mru=s;
 }
 static uint64_t draw_id;
-static bool cache_pressure;
+
 static void discard_texture(DrawTexture *s){
     if(!s->bytes)return;
     unsigned i=hot_index(s->key.texture_offset);
     if(hot[i]==s)hot[i]=NULL;
     unlink_age(s);
+    evictions++;
     resident_bytes-=s->bytes;
     /* Unlink before releasing the retained copy, including on LRU reuse. */
     if(s->key.tex){
@@ -1174,22 +1202,7 @@ static bool evict_oldest(void){
     return true;
 }
 static void retire_textures(size_t limit){
-    unsigned extra=0;
-    for(unsigned i=0;i<DRAW_TEXTURE_SLOTS;i++){
-        DrawTexture *s=&slots[i];s->snapshot=NULL;
-        if(!s->key.tex||!limit)discard_texture(s);
-        else{
-
-            if(s->key.mip.image.format>=HAL_TEX_BC1&&
-               s->texture.texture.surface.format==GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8){
-                size_t source=s->key.mip_count>1?s->key.texture_bytes:s->key.mip.image.length;
-                if(s->bytes>2*source&&extra<64u*1024*1024)
-                    extra+=(unsigned)(s->bytes-2*source);
-            }
-        }
-    }
-    limit=hal_xr_texture_retention(limit,extra,cache_pressure);
-    if(!limit)cache_pressure=false;
+    for(DrawTexture *s=mru;s&&s->snapshot;s=s->older)s->snapshot=NULL;
     while(resident_bytes>limit&&lru)discard_texture(lru);
 }
 /* Seed images are immutable snapshots, separate from writable color
@@ -1216,7 +1229,7 @@ static void drop_seed(Seed *s){
  * or the only copy of rendered color. Discard only reproducible caches
  * after a fence has retired the previous consumers. */
 static bool trim_optional_storage(void){
-    cache_pressure=true;
+    if(cache_limit>32u*1024*1024)cache_limit/=2;
     if(!hal_gx2_sync())return false;
     bool freed=false;
     for(unsigned i=0;i<DRAW_TEXTURE_SLOTS;i++){
@@ -1251,6 +1264,7 @@ typedef struct {
     uint8_t *marker;
     HalGX2Offscreen target;
     uint64_t stamp;
+    const void *verified;
 } History;
 static History history[HISTORY_COUNT];
 static uint64_t stamp;
@@ -1316,7 +1330,7 @@ static void retain_color(Cmd *c,HalGX2Offscreen *target){
         if(history[i].stamp<s->stamp)s=&history[i];
     forget_color(s);
     *s=(History){c->surface,c->target_pitch,c->target_format,
-        c->target_pitch*c->target_h,c->rt_initial,*target,++stamp};
+        c->target_pitch*c->target_h,c->rt_initial,*target,++stamp,NULL};
     c->rt_initial=NULL;
     memset(target,0,sizeof *target);
 }
@@ -1328,10 +1342,15 @@ static HalGX2Offscreen *prior_texture(const Cmd *x){
        (face?x->mip.image.width*4u:x->mip.image.row_bytes)!=s->pitch||
        x->mip.image.width!=s->target.color.surface.width||
        x->mip.image.height!=s->target.color.surface.height)return NULL;
-    if(memcmp(x->tex,s->marker,s->bytes)){
+    if(s->verified==x->tex)return &s->target;
+    OSTime start=OSGetSystemTime();
+    bool equal=hal_texture_equal(x->tex,s->marker,s->bytes);
+    snapshot_ticks+=OSGetSystemTime()-start;
+    if(!equal){
         forget_color(s);
         return NULL;
     }
+    s->verified=x->tex;
     return &s->target;
 }
 static void release_textures(void){
@@ -1412,7 +1431,7 @@ static HalGX2Texture *draw_texture(const Cmd *c,unsigned *hits,unsigned *uploads
     uint64_t hash=0;bool hashed=false,changed=false;
     unsigned h=bucket(c->texture_offset);
     unsigned direct=hot_index(c->texture_offset);
-    DrawTexture *fast=hot[direct];
+    DrawTexture *fast=hot[direct],*obsolete=NULL;
     /* Snapshot storage is immutable until frame retirement. Compare
      * identity only inside that generation, never across allocator reuse. */
     if(fast&&fast->snapshot==c->tex&&texture_key(fast,c,bytes)){
@@ -1422,11 +1441,21 @@ static HalGX2Texture *draw_texture(const Cmd *c,unsigned *hits,unsigned *uploads
         if(!texture_key(s,c,bytes))continue;
         const Cmd *old=&s->key;
         if(s->snapshot!=c->tex){
+            OSTime check=OSGetSystemTime();
             if(!hashed){hash=texture_fingerprint(c,bytes);hashed=true;}
-            if(s->fingerprint!=hash||!hal_texture_equal(old->tex,c->tex,bytes)){changed=true;continue;}
+            bool equal=s->fingerprint==hash&&hal_texture_equal(old->tex,c->tex,bytes);
+            snapshot_ticks+=OSGetSystemTime()-check;
+            if(!equal){
+                /* Do not retain a movie's entire history at one offset.
+                 * A NULL snapshot means all GPU readers already retired. */
+                if(s->image_key&&!s->snapshot)obsolete=s;
+                changed=true;continue;
+            }
         }
         hot[direct]=s;touch_texture(s);s->snapshot=c->tex;s->used=draw_id;(*hits)++;return &s->texture;
     }
+    OSTime miss=OSGetSystemTime();
+    if(obsolete)discard_texture(obsolete);
     /* A later sampler must never evict a slot already bound by this draw. */
     if(!vacant&&allocated_slots==DRAW_TEXTURE_SLOTS&&!evict_oldest())return NULL;
     /* Reserve only after successful upload. A pressure retry can free
@@ -1476,8 +1505,8 @@ static HalGX2Texture *draw_texture(const Cmd *c,unsigned *hits,unsigned *uploads
         image->row_bytes==4u*image->width&&bytes==image->row_bytes*image->height&&
         bytes<=surface->imageSize;
     uint64_t cost=(uint64_t)surface->imageSize+surface->mipmapSize+(s->image_key?0:bytes);
-    if(cost>HAL_TEXTURE_CACHE_MAX)goto reject;
-    while(!hal_texture_fits(resident_bytes,(unsigned)cost))
+    if(cost>cache_limit)goto reject;
+    while(!hal_texture_fits(resident_bytes,(unsigned)cost,cache_limit))
         if(!evict_oldest())goto reject;
     s->key.tex=s->image_key?surface->image:malloc(bytes);
     if(!s->key.tex)goto reject;
@@ -1489,6 +1518,7 @@ static HalGX2Texture *draw_texture(const Cmd *c,unsigned *hits,unsigned *uploads
     s->bytes=(unsigned)cost;resident_bytes+=s->bytes;
     s->next=texture_bucket[h];texture_bucket[h]=s;
     hot[direct]=s;touch_texture(s);
+    upload_ticks+=OSGetSystemTime()-miss;
     s->used=draw_id;s->snapshot=c->tex;s->fingerprint=hash;(*uploads)++;if(changed)(*refreshes)++;return &s->texture;
 reject:
     hal_gx2_texture_destroy(&temporary.texture);
@@ -1876,6 +1906,8 @@ static void render(HalView view,void *ctx){
     unsigned hits=0,uploads=0,refreshes=0;
     RenderSlot rt[RT_SLOTS]={0};
     MeshBatch batch={0};
+    for(unsigned i=0;i<HISTORY_COUNT;i++)history[i].verified=NULL;
+    snapshot_ticks=upload_ticks=0;
     uint64_t *phase=p->frame.phases;
     OSTime start=OSGetSystemTime();
     unsigned flushes=0,streamed=0,binds=0;
@@ -1953,6 +1985,7 @@ static void render(HalView view,void *ctx){
         if(c->extra[5])count=7;
         c->state.extra_count=count?count-1:0;
         OSTime bind_start=OSGetSystemTime();
+        uint64_t prior_flush=hal_gx2_flush_ticks();
         HalGX2Texture *more=count==7?faces:ordinary;
         bool reuse=count==7&&same_cube_views(cached_cube,c);
         if(count==7&&!reuse){
@@ -2003,6 +2036,7 @@ static void render(HalView view,void *ctx){
         if(count==7&&t==count){
             /* Do not publish a partial set. Reuploads can recycle the
              * address of a retired texture with the same dimensions. */
+            OSTime cube_start=OSGetSystemTime();
             bool changed=hal_gx2_prepare_cube(more,cube_written||uploads!=face_uploads);
             cube_written=dest&&c->rt_owner->cube_target;
             if(!cube_written&&!snapshot.valid){
@@ -2011,6 +2045,7 @@ static void render(HalView view,void *ctx){
                     if(!c->extra[i]->rt_source)complete=false;
                 if(complete)cached_cube=c;
             }
+            phase[10]+=OSGetSystemTime()-cube_start;
             p->cube_groups++;
             if(changed)p->cube_rebinds++;
             static unsigned logged_faces;
@@ -2024,6 +2059,7 @@ static void render(HalView view,void *ctx){
                 logged_faces++;
             }
         }
+        phase[11]+=hal_gx2_flush_ticks()-prior_flush;
         p->bind_ticks+=OSGetSystemTime()-bind_start;
         /* Unused sampler slots do not need duplicate T0 descriptors. */
         if(!count){
@@ -2153,11 +2189,14 @@ static void render(HalView view,void *ctx){
             else hal_gx2_offscreen_destroy(&rt[i].target);
         }
     }
+    phase[9]+=snapshot_ticks;phase[12]+=upload_ticks;
+    if(xr_telemetry_note&&!(hal_gx2_frames()%60))
+        xr_telemetry_note("telemetry=tex_cache resident=%u limit=%u evictions=%u uploads=%u",resident_bytes,cache_limit,evictions,uploads);
     start=OSGetSystemTime();
     bool synced=hal_gx2_sync_at("render");
     phase[8]+=OSGetSystemTime()-start;
     if(synced){
-        release_runs(unfenced);unfenced=NULL;retire_textures(a.limits.texture_bytes);
+        release_runs(unfenced);unfenced=NULL;retire_textures(cache_limit);
     }else{
         /* A failed fence does not grant permission to free GPU input. */
         while(p->frame.runs){

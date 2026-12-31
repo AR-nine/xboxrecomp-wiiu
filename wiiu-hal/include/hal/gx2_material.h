@@ -9,6 +9,7 @@
 typedef struct { GX2Texture texture; GX2Sampler sampler; bool valid,borrowed; } HalGX2Texture;
 typedef struct { HalTexImage image; bool morton; } HalTexMipLevel;
 /* Owner-thread upload policy, configured before guest texture uploads. */
+uint64_t hal_gx2_flush_ticks(void);
 void hal_gx2_expand_bc_uploads(bool enable);
 bool hal_gx2_texture_create_mips(HalGX2Texture *out,const HalTexMipLevel *levels,unsigned count,bool linear_filter);
 bool hal_gx2_texture_create(HalGX2Texture *out,const HalTexImage *src,bool linear_filter);
