@@ -252,7 +252,13 @@ void xr_recomp_rep_store(unsigned n){
  * Aligned, single-word operations additionally use hardware CAS, so they
  * are indivisible against native aligned word stores. Cross-word operations
  * are atomic relative to other helpers only, not unsynchronized MEM stores. */
-static uint32_t atomic_gate;
+/* A polling waiter can repeatedly preempt the guest that owns the
+ * gate. Let CafeOS schedule the owner. Keep address validation and any
+ * guest faults outside the gate. No callbacks run in this critical section. */
+static OSMutex atomic_gate;
+__attribute__((constructor)) static void atomic_gate_init(void){
+    OSInitMutex(&atomic_gate);
+}
 static uint64_t replacement(unsigned op,uint64_t old,uint64_t c,uint64_t v,uint64_t mask){
     switch(op){case XR_AT_ADD:return (old+v)&mask;case XR_AT_OR:return (old|v)&mask;case XR_AT_AND:return old&v;
     case XR_AT_XOR:return (old^v)&mask;case XR_AT_XCHG:return v;case XR_AT_CAS:return old==c?v:old;default:abort();}
@@ -261,7 +267,7 @@ uint64_t xr_recomp_atomic(uintptr_t p,unsigned n,unsigned op,uint64_t c,uint64_t
     if(n!=1&&n!=2&&n!=4&&n!=8)abort();
     uint8_t *bytes=xr_recomp_host_span(p,n);
     uint64_t mask=n==8?UINT64_MAX:((UINT64_C(1)<<(8*n))-1);c&=mask;v&=mask;
-    for(;;){uint32_t expected=0;if(__atomic_compare_exchange_n(&atomic_gate,&expected,1,false,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED))break;xr_sleep_ns(1000);}
+    OSLockMutex(&atomic_gate);
     uint64_t old;
     unsigned offset=(unsigned)(p&3);
     if(n<=4&&offset+n<=4){
@@ -278,7 +284,7 @@ uint64_t xr_recomp_atomic(uintptr_t p,unsigned n,unsigned op,uint64_t c,uint64_t
         for(unsigned i=0;i<n;i++)bytes[i]=(uint8_t)(next>>(8*i));
         __atomic_thread_fence(__ATOMIC_SEQ_CST);
     }
-    __atomic_store_n(&atomic_gate,0,__ATOMIC_RELEASE);return old;
+    OSUnlockMutex(&atomic_gate);return old;
 }
 uint32_t xbox_MmioLoad(uint32_t a,int n){return (uint32_t)xr_recomp_load(a,(unsigned)n);}
 void xbox_MmioStore(uint32_t a,uint32_t v,int n){xr_recomp_store(a,(unsigned)n,v);}

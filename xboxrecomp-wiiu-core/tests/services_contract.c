@@ -1,4 +1,5 @@
 #include "recomp_types.h"
+#include <stdatomic.h>
 #include "xr_worker_lifecycle.h"
 #include "xr_nt_guest.h"
 #include "xr_nv2a_port.h"
@@ -100,7 +101,47 @@ static void gpu_isr(void){
     MEM_WRITE32(0x7698,MEM_READ8(g_fs_base+0x24));
     MEM_WRITE32(0xfd400100,0x10000);MEM_WRITE32(0x76a4,1);g_eax=1;g_esp+=12;
 }
-static void interrupt_sync(void){MEM32(0x7680)=MEM8(g_fs_base+0x24);MEM32(0x7684)=MEM32(g_esp+4);g_eax=1;g_esp+=8;}
+/* Deliberately overlap a real ordinal 153 call with an APU IRQ pump.
+ * Deadlines turn an accidentally blocking pump into a failed check. */
+enum { IRQ_ROUNDS=32, IRQ_WORD=0x76f0 };
+static atomic_uint irq_entered,irq_release,irq_done,irq_ack;
+static bool irq_wait(atomic_uint *counter,unsigned value){
+    uint64_t start=xr_monotonic_ns();
+    while(atomic_load(counter)<value){
+        if(xr_monotonic_ns()-start>1000000000ull)return false;
+        xr_sleep_ns(100000);
+    }
+    return true;
+}
+static void interrupt_sync(void){
+    uint32_t arg=MEM32(g_esp+4);
+    if(arg==IRQ_WORD){
+        unsigned round=atomic_fetch_add(&irq_entered,1)+1;
+        bool ok=MEM8(g_fs_base+0x24)==5 && irq_wait(&irq_release,round);
+        uint32_t expected=MEM_READ32(arg);
+        uint32_t old=RECOMP_ATOMIC_CAS32(XBOX_PTR(arg),expected,0);
+        g_eax=ok && expected==round && old==round && MEM_READ32(arg)==0;
+    }else{
+        MEM32(0x7680)=MEM8(g_fs_base+0x24);MEM32(0x7684)=arg;g_eax=1;
+    }
+    g_esp+=8;
+}
+typedef struct { XrGuestThread *thread; XrImports *imports; XrIcallTable *calls; } SyncJob;
+static int sync_worker(void *arg){
+    SyncJob *job=arg;
+    CPUContext cpu={0};
+    if(!xr_recomp_attach(&cpu,job->thread,job->imports,job->calls))return 1;
+    uint32_t sp=g_esp;
+    bool ok=true;
+    for(unsigned n=1;n<=IRQ_ROUNDS && ok;n++){
+        MEM_WRITE32(IRQ_WORD,n);
+        PUSH32(g_esp,IRQ_WORD);PUSH32(g_esp,0x1101c);PUSH32(g_esp,0x7700);PUSH32(g_esp,0);
+        ok=xr_recomp_try_icall(0xfe000000u+153*4)&&g_eax==1&&g_esp==sp&&MEM8(g_fs_base+0x24)==0;
+        atomic_store(&irq_done,n);
+        if(ok)ok=irq_wait(&irq_ack,n);
+    }
+    return xr_recomp_detach(&cpu)&&ok?0:2;
+}
 static void bugcheck_entry(void){PUSH32(g_esp,0x1234);PUSH32(g_esp,0);xr_recomp_icall(0xfe000000u+95*4);MEM32(0x7688)=1;g_esp+=4;}
 static void shutdown_note(void){uint32_t count=MEM32(0x7a00);MEM32(0x7a04+4*count)=MEM32(g_esp+4);MEM32(0x7a00)=count+1;g_esp+=8;}
 static void seh_handler(void){uint32_t record=MEM32(g_esp+4),frame=MEM32(g_esp+8);MEM32(0x7a20)=MEM32(record+4);MEM32(0x7a24)=frame;g_eax=(MEM32(record+4)&2)?1:0;g_esp+=4;}
@@ -368,6 +409,32 @@ static void run(XrMemory *m,const char *root){
             xr_set_interrupts_enabled(1);
             CHECK(apu_isr_calls==1&&apu_isr_irql==5&&apu_idle_handle==0&&usb_isr_calls==0);
             CHECK(!xr_apu_irq_pending(m)&&MEM_READ8(g_fs_base+0x24)==0&&g_esp==sp);
+            SyncJob sync={&other,&imports,calls};
+            XrThread *irq_thread=xr_thread_start(sync_worker,&sync,128*1024,16);
+            CHECK(irq_thread!=NULL);
+            if(irq_thread){
+                for(unsigned round=1;round<=IRQ_ROUNDS;round++){
+                    bool entered=irq_wait(&irq_entered,round);
+                    CHECK(entered);
+                    if(!entered)break;
+                    /* The ISR acknowledges the trap but does not unlink
+                     * the retired head. Reset TVL2D before reusing voice 0. */
+                    MEM_WRITE32(0xfe802054,0xffff);
+                    MEM_WRITE32(0x905c,31);MEM_WRITE32(0x907c,0);
+                    MEM_WRITE32(0xfe820120,0x10000);MEM_WRITE32(0xfe820124,0x22000000);
+                    xr_sleep_ns(3000000);xr_apu_tick(audio);
+                    CHECK(xr_apu_irq_pending(m));
+                    CHECK(xr_dispatch_pending_irq() && xr_apu_irq_pending(m) && apu_isr_calls==round);
+                    atomic_store(&irq_release,round);
+                    CHECK(irq_wait(&irq_done,round));
+                    CHECK(xr_dispatch_pending_irq() && !xr_apu_irq_pending(m));
+                    CHECK(apu_isr_calls==round+1 && apu_isr_irql==5 && !usb_isr_calls);
+                    CHECK(MEM_READ32(IRQ_WORD)==0 && MEM8(g_fs_base+0x24)==0 && g_esp==sp);
+                    atomic_store(&irq_ack,round);
+                }
+                int rc=-1;
+                CHECK(xr_thread_join(&irq_thread,&rc)&&rc==0);
+            }
             CHECK(xr_nt_interrupt_connect(nt,m,0x7700,false)&&xr_nt_interrupt_connect(nt,m,0x7780,false));
             xr_apu_mmio_destroy(audio);
         }

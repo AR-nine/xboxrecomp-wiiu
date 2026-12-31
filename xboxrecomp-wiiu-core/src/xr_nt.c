@@ -1489,7 +1489,11 @@ bool xr_nt_interrupt_enter(XrNt *nt,XrMemory *m,uint32_t address,uint32_t *irql)
 }
 bool xr_nt_interrupt_next(XrNt *nt,unsigned vector,unsigned *cursor,XrInterruptCall *call){
     if(!nt||!cursor||!call||vector>=32)return false;
-    OSLockMutex(&nt->interrupt_lock);
+    /* A cooperative pump may run on a guest holding other resources.
+     * Never make that worker wait for KeSynchronizeExecution. The device
+     * keeps its level asserted until the ISR acknowledges it. A later
+     * pump retries delivery and checks the level again under the lock. */
+    if(!OSTryLockMutex(&nt->interrupt_lock))return false;
     while(*cursor<32){Interrupt *i=&nt->interrupts[(*cursor)++];
         if(i->connected&&i->vector==vector){*call=(XrInterruptCall){i->address,i->routine,i->context,i->irql};return true;}}
     OSUnlockMutex(&nt->interrupt_lock);return false;

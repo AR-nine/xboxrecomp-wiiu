@@ -52,7 +52,7 @@ void xr_nt_dpc_finish(XrNt *nt,uint32_t va);
 void xr_nt_dpc_end(XrNt *nt);
 /* Cooperative interrupt registry. No physical interrupt delivery. */
 typedef struct {uint32_t address,routine,context,irql;} XrInterruptCall;
-/* Enumerate a vector's connected ISR; returns with interrupt_lock held. */
+/* Try to enumerate a level IRQ. Success holds interrupt_lock; busy defers without advancing cursor. */
 bool xr_nt_interrupt_next(XrNt *nt,unsigned vector,unsigned *cursor,XrInterruptCall *call);
 XrNtStatus xr_nt_interrupt_init(XrNt *nt,XrMemory *m,const uint32_t *args);
 bool xr_nt_interrupt_connect(XrNt *nt,XrMemory *m,uint32_t address,bool connect);
