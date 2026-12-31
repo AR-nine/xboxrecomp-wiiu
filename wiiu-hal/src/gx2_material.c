@@ -120,10 +120,12 @@ bool hal_gx2_bind_attrib(const void *base,unsigned bytes,unsigned stride){
     attrib.base=base;attrib.bytes=bytes;attrib.stride=stride;
     return true;
 }
-static unsigned binding_epoch;
+static unsigned binding_epoch,cube_epoch;
+unsigned hal_gx2_cube_epoch(void){return cube_epoch;}
 unsigned hal_gx2_binding_epoch(void){return binding_epoch;}
 void hal_gx2_reset_texture_bindings(void){
     ++binding_epoch;
+    ++cube_epoch;
     hal_gx2_reset_attrib_binding();
     for(unsigned i=0;i<HAL_GX2_FACE_FIRST+HAL_GX2_FACE_COUNT;i++)last_bound_tex[i].valid=false;
 }
@@ -138,6 +140,7 @@ bool hal_gx2_prepare_cube(const HalGX2Texture faces[6],bool rewritten){
             memcmp(&last_bound_tex[slot].sampler,&faces[i].sampler,sizeof(GX2Sampler));
     }
     if(!rewritten)return false;
+    ++cube_epoch;
     for(unsigned i=0;i<6;i++){
         /* Borrowed faces have already crossed COLOR_BUFFER -> TEXTURE
          * via hal_gx2_offscreen_sample in this draw's ordered stream. */
@@ -150,6 +153,7 @@ bool hal_gx2_prepare_cube(const HalGX2Texture faces[6],bool rewritten){
 void hal_gx2_texture_bind(const HalGX2Texture *t,unsigned unit){
     if(!hal_gx2_owner()||!t||!t->valid)return;
     if(unit>=HAL_GX2_FACE_FIRST+HAL_GX2_FACE_COUNT){GX2SetPixelTexture(&t->texture,unit);GX2SetPixelSampler(&t->sampler,unit);return;}
+    if(unit>=HAL_GX2_FACE_FIRST)++cube_epoch;
     if(!last_bound_tex[unit].valid||memcmp(&last_bound_tex[unit].image,&t->texture,sizeof t->texture)){
         GX2SetPixelTexture(&t->texture,unit);
         last_bound_tex[unit].image=t->texture;

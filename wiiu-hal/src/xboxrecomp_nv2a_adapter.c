@@ -24,6 +24,7 @@ extern uint64_t nv2a_pb_ram_epoch(void) __attribute__((weak));
 #include <gx2/event.h>
 #include <gx2/mem.h>
 #include <stdlib.h>
+#include <stdatomic.h>
 #include <string.h>
 #include <math.h>
 static unsigned cache_limit,evictions;
@@ -38,10 +39,25 @@ typedef struct MeshRun {
     unsigned capacity,used,view,stride;
     uint8_t data[] __attribute__((aligned(GX2_VERTEX_BUFFER_ALIGNMENT)));
 } MeshRun;
-typedef struct Cmd {struct Cmd *next,*tex_next,*surface_next,*checked_tail;uint64_t validated_epoch,tex_epoch;bool matrix,lighting,fogged,projected,native,cube_face,cube_target;float mvp[16];Kind kind;uint32_t surface,target_w,target_h,target_pitch,target_format,target_zeta;struct Cmd *rt_owner,*rt_source,*extra[6];unsigned four;float factors[19][4];uint8_t *rt_initial;bool rt_needed,rt_seed;float rgba[4],depth;HalNvDrawState state;uint8_t *vertices,*indices,*tex;MeshRun *run;unsigned view,base_vertex;uint32_t vc,ic,texture_offset,texture_guest_format,texture_fail;HalTexMipLevel mip;unsigned mip_count,p8_length;uint32_t p8_palette;size_t texture_bytes,p8_bytes;uint8_t *p8_source;uint32_t mip_filter,mip_control;bool filtered,guest_draw,yuv,shared_tex,force_alpha;GX2TexBorderType border;GX2TexClampMode clamp_u,clamp_v;} Cmd;
+/* Only immutable texture input is shared. A queued command pins
+ * the bytes, never a GX2 allocation. Removal and acquisition serialize
+ * through the short queue lock. Release can run under that lock. */
+typedef struct {
+    atomic_uint refs;
+    uint32_t offset;
+    size_t length;
+    unsigned palette_entries;
+    uint8_t data[] __attribute__((aligned(8)));
+} TextureSource;
+static TextureSource *source_index[4096];
+static unsigned hot_index(uint32_t offset){return ((offset>>4)*2654435761u)>>20;}
+static void source_drop(TextureSource *s){
+    if(atomic_fetch_sub_explicit(&s->refs,1,memory_order_acq_rel)==1)free(s);
+}
+typedef struct Cmd {TextureSource *pin;struct Cmd *next,*tex_next,*surface_next,*checked_tail;uint64_t validated_epoch,tex_epoch;bool matrix,lighting,fogged,projected,native,cube_face,cube_target;float mvp[16];Kind kind;uint32_t surface,target_w,target_h,target_pitch,target_format,target_zeta;struct Cmd *rt_owner,*rt_source,*extra[6];unsigned four;float factors[19][4];uint8_t *rt_initial;bool rt_needed,rt_seed;float rgba[4],depth;HalNvDrawState state;uint8_t *vertices,*indices,*tex;MeshRun *run;unsigned view,base_vertex;uint32_t vc,ic,texture_offset,texture_guest_format,texture_fail;HalTexMipLevel mip;unsigned mip_count,p8_length;uint32_t p8_palette;size_t texture_bytes,p8_bytes;uint8_t *p8_source;uint32_t mip_filter,mip_control;bool filtered,guest_draw,yuv,shared_tex,force_alpha;GX2TexBorderType border;GX2TexClampMode clamp_u,clamp_v;} Cmd;
 typedef struct {Cmd *head,*tail;MeshRun *runs;unsigned reserved,payload,used;size_t bytes;unsigned count;bool bad,video;uint32_t surface;
     uint64_t guest_ticks,dma_ticks,decode_ticks,phases[13];
-    unsigned snapshot_hits;
+    unsigned snapshot_hits,bc_pins,p8_pins;
 } Frame;
 /* The standalone adapter contract does not require a core telemetry sink. */
 extern void xr_profile_flip(uint64_t *,uint64_t *,uint64_t *) __attribute__((weak));
@@ -112,7 +128,19 @@ static bool alloc_stream(Cmd *c){
     f->payload+=vb+ib;f->used+=end-run->used;run->used=end;
     return true;
 }
-static void free_cmd(Cmd *c){if(c){for(unsigned i=0;i<6;i++)free_cmd(c->extra[i]);if(!c->run)free(c->vertices);free(c->rt_initial);free(c->p8_source);if(!c->shared_tex)free(c->tex);free(c);}}
+static void release_sampler(Cmd *c){
+    if(!c->pin)free(c->p8_source);
+    if(c->pin)source_drop(c->pin);
+    else if(!c->shared_tex)free(c->tex);
+}
+static void free_cmd(Cmd *c){
+    if(!c)return;
+    for(unsigned i=0;i<6&&c->extra[i];i++)release_sampler(c->extra[i]);
+    if(!c->run)free(c->vertices);
+    free(c->rt_initial);
+    release_sampler(c);
+    free(c);
+}
 static void free_frame(Frame *f){Cmd *c=f->head;while(c){Cmd *next=c->next;free_cmd(c);c=next;}release_runs(f->runs);memset(f,0,sizeof *f);}
 enum {REJECT_BUDGET=1,REJECT_DRAW_STATE,REJECT_COMBINER,REJECT_SHADER,REJECT_CLIP,REJECT_ALLOC,REJECT_VERTEX,REJECT_TEXTURE,REJECT_CLEAR};
 static void reject(unsigned reason,uint32_t detail){
@@ -232,6 +260,26 @@ static uint64_t snapshot_epoch(unsigned color){
 static const uint8_t *guest_span(uint32_t address,size_t bytes){
     if(!a.cfg.read_span||!bytes||bytes-1>UINT32_MAX-address)return NULL;
     return a.cfg.read_span(a.cfg.context,address,bytes);
+}
+static TextureSource *pin_source(uint32_t offset,size_t bytes,unsigned entries){
+    OSLockMutex(&a.lock);
+    TextureSource *s=source_index[hot_index(offset)];
+    if(s&&s->offset==offset&&s->length==bytes&&s->palette_entries==entries)
+        atomic_fetch_add_explicit(&s->refs,1,memory_order_relaxed);
+    else s=NULL;
+    OSUnlockMutex(&a.lock);
+    return s;
+}
+static bool borrow_bc(Cmd *c,uint32_t offset,size_t bytes){
+    const uint8_t *ram=guest_span(offset,bytes);
+    if(!ram)return false;
+    TextureSource *s=pin_source(offset,bytes,0);
+    if(!s)return false;
+    /* Validate every byte, including sublevels. Compare on the producer
+     * instead of copying RAM and reading it back on the GX2 owner. */
+    if(!hal_texture_equal(ram,s->data,bytes)){source_drop(s);return false;}
+    c->pin=s;c->tex=s->data;a.build.bc_pins++;
+    return true;
 }
 static bool snapshot_matches(Cmd *old,const Texture *t,size_t bytes){
     uint64_t epoch=snapshot_epoch(t->color);
@@ -461,8 +509,10 @@ static bool snapshot_texture(Cmd *c,const Texture *t,bool opaque,const uint32_t 
             bytes+=l.rows*l.row_bytes;
         }
         if(!bytes||bytes>BUDGET-a.build.bytes)return false;
-        c->tex=malloc(bytes);
-        if(!c->tex||!read_guest(t->offset,c->tex,bytes))return false;
+        if(!borrow_bc(c,t->offset,bytes)){
+            c->tex=malloc(bytes);
+            if(!c->tex||!read_guest(t->offset,c->tex,bytes))return false;
+        }
         c->mip=(HalTexMipLevel){{fmt,t->width,t->height,c->tex,lay.rows*lay.row_bytes,lay.row_bytes},false};
         c->mip_count=levels;c->texture_bytes=bytes;c->mip_control=regs[3];
         return true;
@@ -507,6 +557,24 @@ static bool snapshot_texture(Cmd *c,const Texture *t,bool opaque,const uint32_t 
             }
             c->p8_length=t->pal_len;c->p8_palette=t->palette;
             c->p8_bytes=1024+count;
+            /* The packed chain is a quarter of the expanded RGBA size.
+             * Compare its exact indices and all live palette entries.
+             * Retain both so later walks can still verify RAM changes. */
+            if(compared){
+                TextureSource *source=pin_source(t->offset,4*count,t->pal_len);
+                if(source){
+                    uint8_t *packed=source->data+4*count;
+                    if(hal_texture_equal(palette,packed,4*t->pal_len)&&
+                       hal_texture_equal(indices,packed+1024,count)){
+                        c->pin=source;c->tex=source->data;c->p8_source=packed;
+                        c->mip=(HalTexMipLevel){{fmt,t->width,t->height,c->tex,lay.row_bytes*lay.rows,0},true};
+                        c->mip_count=levels;c->texture_bytes=count*4;c->mip_control=regs[3];
+                        a.build.p8_pins++;
+                        return true;
+                    }
+                    source_drop(source);
+                }
+            }
             c->p8_source=malloc(c->p8_bytes);
             if(!c->p8_source||!read_guest(t->palette,c->p8_source,t->pal_len*4)||
                !read_guest(t->offset,c->p8_source+1024,count))return false;
@@ -598,8 +666,10 @@ static bool snapshot_texture(Cmd *c,const Texture *t,bool opaque,const uint32_t 
         }
     }
     if(bytes>BUDGET-a.build.bytes){c->texture_fail=2;return false;}
-    c->tex=malloc(bytes);if(!c->tex){c->texture_fail=3;return false;}
-    if(!read_guest(t->offset,c->tex,bytes)){c->texture_fail=4;return false;}
+    if(fmt<HAL_TEX_BC1||!borrow_bc(c,t->offset,bytes)){
+        c->tex=malloc(bytes);if(!c->tex){c->texture_fail=3;return false;}
+        if(!read_guest(t->offset,c->tex,bytes)){c->texture_fail=4;return false;}
+    }
     if(t->color==0x12||t->color==0x1e){
         unsigned zero=0,colored=0,samples=0;
         for(unsigned y=0;y<t->height;y+=16)for(unsigned x=0;x<t->width;x+=16){
@@ -742,7 +812,10 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
         }
     }
     unsigned lo=65535,hi=0;for(unsigned i=0;i<d->idx_count;i++){unsigned x=d->idx[i];if(x<lo)lo=x;if(x>hi)hi=x;}
-    Cmd *c=calloc(1,sizeof *c);if(!c){reject(REJECT_ALLOC,0);return;}c->kind=DRAW;c->guest_draw=true;c->four=four;c->surface=g->color_offset;capture_target(c,g,v);c->vc=hi-lo+1;c->ic=d->idx_count;
+    /* One lifetime for the mesh and all of its sampler records. */
+    unsigned records=cube?7u:four&&units?units:1u;
+    if(records>7){reject(REJECT_TEXTURE,records);return;}
+    Cmd *c=calloc(records,sizeof *c);if(!c){reject(REJECT_ALLOC,0);return;}c->kind=DRAW;c->guest_draw=true;c->four=four;c->surface=g->color_offset;capture_target(c,g,v);c->vc=hi-lo+1;c->ic=d->idx_count;
     /* RGB-only T0 has no vertex-color dependency. Pass Q in the unused
      * alpha varying and divide in the fragment shader, after interpolation. */
     c->projected=direct==KELVIN_OPAQUE_RGB&&d->attr[9].size==4&&!rows;
@@ -799,8 +872,7 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
     if(c->native){
         /* Adjust once during the snapshot. Local windows keep the bias
          * and the largest referenced element representable as U16. */
-        if(lo==c->base_vertex)memcpy(c->indices,d->idx,(size_t)c->ic*2);
-        else for(unsigned i=0;i<c->ic;i++)((uint16_t *)c->indices)[i]=d->idx[i]-lo+c->base_vertex;
+        hal_kelvin_rebase(c->indices,d->idx,c->ic,lo,c->base_vertex);
     }
     else for(unsigned i=0;i<c->ic;i++){
         unsigned j=d->idx[i]-lo;
@@ -911,7 +983,7 @@ vertices_ready:
     }
     if(four){
         for(unsigned t=1;t<(cube?7:units);t++){
-            Cmd *x=calloc(1,sizeof *x);if(!x)goto fail;c->extra[t-1]=x;
+            Cmd *x=c+t;c->extra[t-1]=x;
             x->four=four;x->surface=c->surface;x->rt_owner=c->rt_owner;x->target_pitch=c->target_pitch;x->target_h=c->target_h;
             Cmd *same=NULL;
             for(unsigned k=0;!cube&&k<t;k++)if(!memcmp(&stages[k],&stages[t],sizeof(Texture))&&
@@ -1163,7 +1235,6 @@ typedef struct DrawTexture {
 static DrawTexture slots[DRAW_TEXTURE_SLOTS],*texture_bucket[256];
 static DrawTexture *hot[4096],*lru,*mru,*vacant;
 static unsigned allocated_slots,resident_bytes;
-static unsigned hot_index(uint32_t offset){return ((offset>>4)*2654435761u)>>20;}
 static void unlink_age(DrawTexture *s){
     if(s->older)s->older->newer=s->newer;else lru=s->newer;
     if(s->newer)s->newer->older=s->older;else mru=s->older;
@@ -1191,7 +1262,12 @@ static void discard_texture(DrawTexture *s){
         if(*link)*link=s->next;
     }
     if(s->texture.valid)GX2RDestroySurfaceEx(&s->texture.texture.surface,GX2R_RESOURCE_BIND_NONE);
-    if(!s->image_key)free(s->key.tex);
+    if(s->key.pin){
+        OSLockMutex(&a.lock);
+        if(source_index[i]==s->key.pin)source_index[i]=NULL;
+        OSUnlockMutex(&a.lock);
+        source_drop(s->key.pin);
+    }else if(!s->image_key)free(s->key.tex);
     memset(s,0,sizeof *s);
     s->next=vacant;vacant=s;
 }
@@ -1440,7 +1516,7 @@ static HalGX2Texture *draw_texture(const Cmd *c,unsigned *hits,unsigned *uploads
     for(DrawTexture *s=texture_bucket[h];s;s=s->next){
         if(!texture_key(s,c,bytes))continue;
         const Cmd *old=&s->key;
-        if(s->snapshot!=c->tex){
+        if(s->snapshot!=c->tex&&old->tex!=c->tex){
             OSTime check=OSGetSystemTime();
             if(!hashed){hash=texture_fingerprint(c,bytes);hashed=true;}
             bool equal=s->fingerprint==hash&&hal_texture_equal(old->tex,c->tex,bytes);
@@ -1505,12 +1581,29 @@ static HalGX2Texture *draw_texture(const Cmd *c,unsigned *hits,unsigned *uploads
         image->row_bytes==4u*image->width&&bytes==image->row_bytes*image->height&&
         bytes<=surface->imageSize;
     uint64_t cost=(uint64_t)surface->imageSize+surface->mipmapSize+(s->image_key?0:bytes);
+    size_t packed=c->p8_source&&c->p8_length&&c->p8_bytes==1024+bytes/4?c->p8_bytes:0;
+    bool share=image->format>=HAL_TEX_BC1||packed;
+    if(share)cost+=sizeof(TextureSource)+packed;
     if(cost>cache_limit)goto reject;
     while(!hal_texture_fits(resident_bytes,(unsigned)cost,cache_limit))
         if(!evict_oldest())goto reject;
-    s->key.tex=s->image_key?surface->image:malloc(bytes);
-    if(!s->key.tex)goto reject;
-    if(!s->image_key)memcpy(s->key.tex,c->tex,bytes);
+    if(share){
+        TextureSource *source=malloc(sizeof *source+bytes+packed);
+        if(!source)goto reject;
+        atomic_init(&source->refs,1);
+        source->offset=c->texture_offset;source->length=bytes;
+        source->palette_entries=packed?c->p8_length:0;
+        memcpy(source->data,c->tex,bytes);
+        if(packed)memcpy(source->data+bytes,c->p8_source,packed);
+        s->key.pin=source;s->key.tex=source->data;
+        OSLockMutex(&a.lock);
+        source_index[direct]=source;
+        OSUnlockMutex(&a.lock);
+    }else{
+        s->key.tex=s->image_key?surface->image:malloc(bytes);
+        if(!s->key.tex)goto reject;
+        if(!s->image_key)memcpy(s->key.tex,c->tex,bytes);
+    }
     if(vacant){s=vacant;vacant=s->next;}
     else s=&slots[allocated_slots++];
     *s=temporary;
@@ -1920,6 +2013,8 @@ static void render(HalView view,void *ctx){
     HalGX2Offscreen *active=NULL,*output=NULL;
     bool scene_frame=false,cube_written=true;
     const Cmd *cached_cube=NULL;
+    unsigned published_epoch=0;
+    bool published=false;
     HalGX2Texture faces[HAL_GX2_FACE_COUNT]={0};
     for(Cmd *q=p->frame.head;q;q=q->next)
         if(full_attachment(q)&&q->rt_needed){scene_frame=true;break;}
@@ -1989,6 +2084,7 @@ static void render(HalView view,void *ctx){
         HalGX2Texture *more=count==7?faces:ordinary;
         bool reuse=count==7&&same_cube_views(cached_cube,c);
         if(count==7&&!reuse){
+            published=false;
             cached_cube=NULL;
             memset(faces,0,sizeof faces);
         }
@@ -2037,7 +2133,13 @@ static void render(HalView view,void *ctx){
             /* Do not publish a partial set. Reuploads can recycle the
              * address of a retired texture with the same dimensions. */
             OSTime cube_start=OSGetSystemTime();
-            bool changed=hal_gx2_prepare_cube(more,cube_written||uploads!=face_uploads);
+            /* Only T0 may change between these draws. The epoch also
+             * covers context restores, pressure retries and writes to
+             * any of the six reserved units. Never skip a first bind. */
+            bool ready=reuse&&published&&!cube_written&&published_epoch==hal_gx2_cube_epoch();
+            bool changed=!ready&&hal_gx2_prepare_cube(more,cube_written||uploads!=face_uploads);
+            if(ready)c->state.extra_count=0;
+            published=false;
             cube_written=dest&&c->rt_owner->cube_target;
             if(!cube_written&&!snapshot.valid){
                 bool complete=true;
@@ -2155,6 +2257,10 @@ static void render(HalView view,void *ctx){
             }
         }
         phase[7]+=OSGetSystemTime()-draw_start;
+        if(ok&&count==7&&cached_cube){
+            published_epoch=hal_gx2_cube_epoch();
+            published=true;
+        }
         if(ok&&count==4)p->four++;
         if(!ok)p->errors++;else if(!display)p->offscreen_passes++;else if(c->guest_draw){p->draws++;if(c->yuv)p->yuv_draws++;}
         if(uploaded&&!packed){
@@ -2191,7 +2297,7 @@ static void render(HalView view,void *ctx){
     }
     phase[9]+=snapshot_ticks;phase[12]+=upload_ticks;
     if(xr_telemetry_note&&!(hal_gx2_frames()%60))
-        xr_telemetry_note("telemetry=tex_cache resident=%u limit=%u evictions=%u uploads=%u",resident_bytes,cache_limit,evictions,uploads);
+        xr_telemetry_note("telemetry=tex_cache resident=%u limit=%u evictions=%u uploads=%u bc_pins=%u p8_pins=%u",resident_bytes,cache_limit,evictions,uploads,p->frame.bc_pins,p->frame.p8_pins);
     start=OSGetSystemTime();
     bool synced=hal_gx2_sync_at("render");
     phase[8]+=OSGetSystemTime()-start;

@@ -71,11 +71,12 @@ static uint8_t guest[4*1024*1024];
 static uint64_t test_epoch;
 enum {BC_BASE=0x80000};
 static unsigned bc_reads,p8_reads,p8_spans;
+static bool map_bc;
 static const uint8_t *guest_span(void *unused,uint32_t p,size_t n){
     (void)unused;
     /* Leave BC on the bounded-copy fallback for its read-count contract. */
     if(p==0x90000)p8_spans++;
-    if(p==BC_BASE||p>sizeof guest||n>sizeof guest-p)return NULL;
+    if((p==BC_BASE&&!map_bc)||p>sizeof guest||n>sizeof guest-p)return NULL;
     return guest+p;
 }
 uint64_t nv2a_pb_ram_epoch(void){return test_epoch;}
@@ -236,6 +237,15 @@ int main(void){
             lanes[i]=(i&1)?-INFINITY:INFINITY;
             CHECK(!hal_kelvin_store_vertex(native,lanes,20));
             lanes[i]=saved;
+        }
+        {
+            _Alignas(4) uint16_t ids[]={5,65535,6,17,12},out[6]={0,0,0,0,0,0xface};
+            hal_kelvin_rebase((uint8_t *)out,ids,5,5,0);
+            CHECK(out[0]==0&&out[1]==65530&&out[2]==1&&out[3]==12&&out[4]==7&&out[5]==0xface);
+            hal_kelvin_rebase((uint8_t *)out,ids+2,3,6,65524);
+            CHECK(out[0]==65524&&out[1]==65535&&out[2]==65530);
+            hal_kelvin_rebase((uint8_t *)out,ids+1,3,5,1);
+            CHECK(out[0]==65531&&out[1]==2&&out[2]==13);
         }
         /* The matrix batch must match scalar clipping and the GX2 lane
          * order for compact, one-UV, two-UV and reflection draws. */
@@ -568,6 +578,17 @@ int main(void){
                 CHECK(s.texture_uploads==initial.texture_uploads+(i==0?3:2));
                 CHECK(s.texture_hits==initial.texture_hits+(i==0?2:1)&&s.texture_snapshot_hits==initial.texture_snapshot_hits+(i==0?2:1));
                 CHECK(s.draws_presented==initial.draws_presented+(i==0?5:3)&&!s.render_errors&&!s.rejected);
+                if(i==0){
+                    hooks->on_draw(&d);hooks->on_flip(16,2560);
+                    CHECK(p8_reads==3);
+                    CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+                    CHECK(hal_xr_nv2a_stats().texture_uploads==s.texture_uploads);
+                    guest[0x92008]^=1;
+                    hooks->on_draw(&d);hooks->on_flip(16,2560);
+                    CHECK(p8_reads==4);
+                    CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+                    CHECK(hal_xr_nv2a_stats().texture_uploads==s.texture_uploads+1);
+                }
             }
             g.tex=saved;tex_regs[1]=tex_regs[3]=0;
         }
@@ -593,6 +614,19 @@ int main(void){
             CHECK(s.texture_uploads==initial.texture_uploads+2&&s.texture_hits==initial.texture_hits+2);
             CHECK(s.texture_snapshot_hits==initial.texture_snapshot_hits+2);
             CHECK(s.draws_presented==initial.draws_presented+4&&!s.render_errors&&!s.rejected);
+            /* Pin the matching immutable BC chain, then mutate a mip
+             * before presentation. Both queued versions must survive. */
+            map_bc=true;
+            test_epoch++;hooks->on_draw(&d);hooks->on_flip(16,2560);
+            CHECK(bc_reads==3);
+            guest[BC_BASE+289]^=1;
+            test_epoch++;hooks->on_draw(&d);hooks->on_flip(16,2560);
+            CHECK(bc_reads==4);
+            CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+            CHECK(hal_xr_nv2a_stats().texture_uploads==s.texture_uploads);
+            CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+            CHECK(hal_xr_nv2a_stats().texture_uploads==s.texture_uploads+1);
+            map_bc=false;
             test_epoch=0;g.tex=saved;tex_regs[1]=tex_regs[3]=0;
         }
         /* First geometry batch after clear-only swaps. Switch from BC3

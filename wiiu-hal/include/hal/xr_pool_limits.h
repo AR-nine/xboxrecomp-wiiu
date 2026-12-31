@@ -16,6 +16,14 @@ static inline int hal_texture_equal(const void *a,const void *b,size_t n){
     const uint8_t *x=a,*y=b;
     if(!(((uintptr_t)x|(uintptr_t)y)&3)){
         while(n>=32){
+#if defined(__powerpc__)
+            /* Two sequential streams compete for the Espresso data cache.
+             * Hint four lines ahead without crossing the input span. */
+            if(n>=160){
+                __builtin_prefetch(x+128,0,1);
+                __builtin_prefetch(y+128,0,1);
+            }
+#endif
             uint32_t diff=0;
 #pragma GCC unroll 8
             for(unsigned j=0;j<32;j+=4){

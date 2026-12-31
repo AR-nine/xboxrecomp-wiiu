@@ -37,6 +37,28 @@ static inline bool hal_kelvin_store_vertex(uint8_t *dst,const float *q,unsigned 
     return !(flags>>31);
 }
 
+/* Bounds are known from the index scan. Each biased half remains
+ * in [0,65535], so adding the signed delta twice cannot carry/borrow
+ * across the low half. Works in either native byte order. */
+static inline void hal_kelvin_rebase(uint8_t *restrict out,const uint16_t *restrict in,
+                                     unsigned n,unsigned low,unsigned base){
+    if(low==base){memcpy(out,in,n*2u);return;}
+    uint32_t delta=base-low,both=delta*65537u;
+    unsigned i=0;
+    if(!(((uintptr_t)out|(uintptr_t)in)&3u)){
+        #pragma GCC unroll 4
+        for(;i+1<n;i+=2){
+            uint32_t x;
+            memcpy(&x,__builtin_assume_aligned(in+i,4),4);
+            x+=both;
+            memcpy(__builtin_assume_aligned(out+i*2,4),&x,4);
+        }
+    }
+    for(;i<n;i++){
+        uint16_t x=(uint16_t)(in[i]+delta);
+        memcpy(out+2*i,&x,2);
+    }
+}
 enum {HAL_PACK_PRIMARY,HAL_PACK_OPAQUE,HAL_PACK_DIFFUSE,HAL_PACK_DOUBLE};
 /* Lowered matrix programs already supply D0, normalized UVs and D1/fog
  * in native order. Move them directly into the GX2 layout while applying
