@@ -55,10 +55,21 @@ static __attribute__((noinline,unused)) bool hal_kelvin_pack_matrix(uint32_t *re
         typedef float NativeLane __attribute__((may_alias));
         const NativeLane *p=(const NativeLane *)src;
         const float pos[4]={p[0],p[1],p[2],p[3]};
-        #pragma GCC unroll 4
-        for(unsigned k=0;k<4;k++){
-            float clip=hal_kelvin_dp4(rows+4*k,pos);
-            memcpy(dst+k,&clip,sizeof clip);
+        /* FLOAT3 streams synthesize W=1. Keep the original DP4 order
+         * and accept arbitrary signed homogeneous W on the general path. */
+        if(src[3]==0x3f800000u){
+            #pragma GCC unroll 4
+            for(unsigned k=0;k<4;k++){
+                const float *r=rows+4*k;
+                float clip=r[0]*pos[0]+r[1]*pos[1]+r[2]*pos[2]+r[3];
+                memcpy(dst+k,&clip,sizeof clip);
+            }
+        }else{
+            #pragma GCC unroll 4
+            for(unsigned k=0;k<4;k++){
+                float clip=hal_kelvin_dp4(rows+4*k,pos);
+                memcpy(dst+k,&clip,sizeof clip);
+            }
         }
         dst[4]=src[8];dst[5]=src[9];
         if(color_mode==HAL_PACK_OPAQUE){

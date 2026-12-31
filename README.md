@@ -2311,3 +2311,7 @@ An offset index accelerates repeated bindings of an immutable DMA snapshot. New 
 Scalar loads and stores specialize the common protection codes and retain acquire ordering, live exports and device fallbacks. The PFB processes every flush. Repeated identical diagnostic values skip the log lock. The vector suite checks all 256 protection bytes.
 
 The CafeOS MMX pass recognizes repeated chroma lanes and paired MOVQ stores in color conversion units. Stores share a page check only on contiguous aligned RAM. Split and protected destinations use the original ordered bus operations. Contracts compare all intermediate lanes against scalar operations.
+
+Checked synchronous DMA packets share a payload bounds check. Fetch stays ordered with method dispatch. Aligned index pairs use native word stores. Matrix packing skips the fourth multiply for unit W only.
+
+Cemu passed 9,643 checks across 11 suites. With forced RGBA8 and a 512 MiB MEM2 reservation, one run exited with 0xC0000005 after 383 race frames. A repeat completed 853 race frames with zero rejected NV2A methods, dropped frames or AX underruns and six SSL starvation events. Both logs reported CPU mode 3. Long-run stability and timing on hardware still need verification.

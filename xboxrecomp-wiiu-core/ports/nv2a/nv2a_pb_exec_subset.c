@@ -712,8 +712,11 @@ static __attribute__((noinline)) unsigned matrix_stream_batch(
         remap[i]=unique++;
         unsigned j=index-low;
         const uint8_t *p=pos+j*ps;
-        if(!stream_float(p,input[0])||!stream_float(p+4,input[0]+1)||
-           !stream_float(p+8,input[0]+2))return 0;
+        uint32_t px=stream_word(p),py=stream_word(p+4),pz=stream_word(p+8);
+        if(__builtin_expect(((px&0x7f800000u)==0x7f800000u)|
+                            ((py&0x7f800000u)==0x7f800000u)|
+                            ((pz&0x7f800000u)==0x7f800000u),0))return 0;
+        memcpy(input[0],&px,4);memcpy(input[0]+1,&py,4);memcpy(input[0]+2,&pz,4);
         if(color){
             const uint8_t *c=color+j*cs;
             input[3][0]=unorm8[c[red]];input[3][1]=unorm8[c[1]];
@@ -722,7 +725,10 @@ static __attribute__((noinline)) unsigned matrix_stream_batch(
         if(normal)stream_normal(stream_word(normal+j*ns),input[2]);
         if(uv){
             const uint8_t *t=uv+j*ts;
-            if(!stream_float(t,input[9])||!stream_float(t+4,input[9]+1))return 0;
+            uint32_t u=stream_word(t),w=stream_word(t+4);
+            if(__builtin_expect(((u&0x7f800000u)==0x7f800000u)|
+                                ((w&0x7f800000u)==0x7f800000u),0))return 0;
+            memcpy(input[9],&u,4);memcpy(input[9]+1,&w,4);
         }
         if(!matrix_output(m,input,fog,true,cube,dst))return 0;
     }
@@ -1362,7 +1368,19 @@ static bool stream_payload(uint32_t m,const uint8_t *src,uint32_t count){
     if(m==0x1800){
         if(count+1>(NV_MAX_INDICES-g.idx_count)/2)return false;
         uint16_t *dst=g.idx+g.idx_count;
-        for(uint32_t i=0;i<count;i++){
+        /* On Espresso one byte-reversed word load and a halfword
+         * rotation supply both U16 indices. Odd destinations keep the
+         * halfword stores, with no reads beyond the packet. */
+        if(!((uintptr_t)dst&3)){
+#pragma GCC unroll 4
+            for(uint32_t i=0;i<count;i++){
+                uint32_t pair=stream_word(src+4*i);
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+                pair=(pair>>16)|(pair<<16);
+#endif
+                memcpy(__builtin_assume_aligned(dst+2*i,4),&pair,4);
+            }
+        }else for(uint32_t i=0;i<count;i++){
             uint32_t pair=stream_word(src+4*i);
             dst[2*i]=(uint16_t)pair;
             dst[2*i+1]=(uint16_t)(pair>>16);
@@ -1371,6 +1389,7 @@ static bool stream_payload(uint32_t m,const uint8_t *src,uint32_t count){
     }else if(m==0x1818){
         if(count+1>NV_MAX_INLINE-g.inline_count)return false;
         uint32_t *dst=g.inline_buf+g.inline_count;
+#pragma GCC unroll 4
         for(uint32_t i=0;i<count;i++)dst[i]=stream_word(src+4*i);
         g.inline_count+=count;
     }else return false;

@@ -67,6 +67,14 @@ static void render_test(void){
         CHECK(!hal_xr_nv2a_stats().accepted&&!hal_xr_nv2a_stats().rejected);
         uint32_t retained=0;
         CHECK(xr_pb_method_state(0,0x294,&retained)&&retained==0x00020001);
+        /* Both method modes use the checked payload loop. Check the
+         * increment and the final non-incrementing register value. */
+        pos=0x4000;push((2u<<18)|0x200);push(320u<<16);push(240u<<16);
+        push(0x40000000u|(3u<<18)|0x294);push(0);push(0x00020001);push(0);
+        CHECK(run());
+        CHECK(xr_pb_method_state(0,0x200,&retained)&&retained==(320u<<16));
+        CHECK(xr_pb_method_state(0,0x204,&retained)&&retained==(240u<<16));
+        CHECK(xr_pb_method_state(0,0x294,&retained)&&!retained);
         pos=0x4000;cmd(0x294,0);cmd(0x43c,0);CHECK(run());
         pos=0x4000;cmd(0x200,640u<<16);cmd(0x204,480u<<16);cmd(0x208,0x128);cmd(0x20c,0x0a000a00);cmd(0x210,0x10000);cmd(0x214,0x200000);cmd(0x1d8c,0xffffff5a);cmd(0x1d94,3);cmd(0x1d90,0xff123456);cmd(0x1d94,0xf0);cmd(0x1d8c,0xffffff5a);cmd(0x1d90,0x00123456);cmd(0x1d94,0x83);
         cmd(0x1720,0x8000);cmd(0x1760,0x1042);cmd(0x172c,0x8100);cmd(0x176c,0x440);cmd(0x1744,0x8200);cmd(0x1784,0x822);

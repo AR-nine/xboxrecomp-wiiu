@@ -47,6 +47,20 @@ XrPbResult xr_nv2a_walk_streams(NV2AState *d,XrMemory *mem,uint32_t lo,uint32_t 
                     get+=4*(count-1);n+=count-1;count=1;
                 }
             }
+            /* The entire payload is within the checked DMA span. Keep
+             * reads interleaved with dispatch: a method can write a later
+             * word. Preserve precise fault position and the scalar path
+             * for short budgets, live exports and arbitrary callbacks. */
+            if(ram&&count&&count<=budget-n&&get+4*count<=XR_KERNEL_DATA_BASE){
+                uint32_t end=get+4*count,increment=mode?0:4;
+                do{
+                    uint32_t value=(uint32_t)xr_ram_scalar_read(ram+get,4);
+                    get+=4;n++;
+                    if(!xr_nv2a_method(d,sub,method,value)){r=XR_PB_SINK_REJECTED;goto end;}
+                    method+=increment;
+                }while(get<end);
+                count=0;
+            }
             for(uint32_t i=0;i<count;i++){uint32_t v;r=fetch(mem,ram,&get,lo,hi,budget,&n,&v);if(r)goto end;
                 if(!xr_nv2a_method(d,sub,method,v)){r=XR_PB_SINK_REJECTED;goto end;}
                 if(!mode)method+=4;
