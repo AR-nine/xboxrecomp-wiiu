@@ -2353,3 +2353,9 @@ The example is not linked into the sample builds. Cemu passed 9,698 checks acros
 After two consecutive exact checks on separate frames, eligible sources of 4 KiB or more use five word probes. Full comparisons are staggered every 16 frames and resume after gaps. Interior edits outside these probes may take up to 15 frames to appear. Current and previous color target tiles, single-level uncompressed images and palettes retain exact comparisons. The diagnostic `static_hits` counts sampled checks. The per-frame `bc_verify_us` sample is already included in producer texture preparation.
 
 Cemu passed 9,705 checks and 93 race frames under 512 MiB pressure with expanded uploads. The final zero-upload frame had 99 sampled checks and 89 microseconds of raw verification. Average race texture time did not improve in that run.
+
+### Vertex submission on CafeOS
+
+Dense matrix draws validate and rebase indices in one pass. The producer uses a reusable bitset for sparse draws and allocates draw records in frame-owned pages of 32. Vertex fetch views span up to 128 KiB for adjacent compatible draws. The producer still flushes each arena run before publication, and GX2 invalidates the run before use.
+
+Cemu passed 9,712 checks across 11 suites. With 512 MiB held and forced RGBA8 uploads the final race window covered 90 frames at 7.43 FPS. Compared with the pre-cycle run, mean vertex submission fell from 17.26 to 13.42 ms and attribute binds per thousand arena draws fell from 203 to 74. Both runs used one arena flush per race frame. Mean texture time changed from 30.55 to 29.12 ms. The final run recorded one SSL starvation, zero AX underruns and no dropped frames. These are separate emulator runs with varying workloads. Hardware timings require another console run.

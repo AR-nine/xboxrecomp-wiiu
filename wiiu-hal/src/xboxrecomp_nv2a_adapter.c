@@ -57,8 +57,12 @@ static unsigned hot_index(uint32_t offset){return ((offset>>4)*2654435761u)>>20;
 static void source_drop(TextureSource *s){
     if(atomic_fetch_sub_explicit(&s->refs,1,memory_order_acq_rel)==1)free(s);
 }
-typedef struct Cmd {TextureSource *pin;struct Cmd *next,*tex_next,*surface_next,*checked_tail;uint64_t validated_epoch,tex_epoch;bool matrix,lighting,fogged,projected,native,cube_face,cube_target;float mvp[16];Kind kind;uint32_t surface,target_w,target_h,target_pitch,target_format,target_zeta;struct Cmd *rt_owner,*rt_source,*extra[6];unsigned four;float factors[19][4];uint8_t *rt_initial;bool rt_needed,rt_seed;float rgba[4],depth;HalNvDrawState state;uint8_t *vertices,*indices,*tex;MeshRun *run;unsigned view,base_vertex;uint32_t vc,ic,texture_offset,texture_guest_format,texture_fail;HalTexMipLevel mip;unsigned mip_count,p8_length;uint32_t p8_palette;size_t texture_bytes,packed_bytes;uint8_t *packed_source;uint32_t mip_filter,mip_control;bool filtered,guest_draw,yuv,shared_tex,force_alpha;GX2TexBorderType border;GX2TexClampMode clamp_u,clamp_v;} Cmd;
-typedef struct {Cmd *head,*tail;MeshRun *runs;unsigned reserved,payload,used;size_t bytes;unsigned count;bool bad,video;uint32_t surface;
+typedef struct Cmd {TextureSource *pin;struct Cmd *next,*tex_next,*surface_next,*checked_tail;uint64_t validated_epoch,tex_epoch;bool matrix,lighting,fogged,projected,native,cube_face,cube_target,pooled;float mvp[16];Kind kind;uint32_t surface,target_w,target_h,target_pitch,target_format,target_zeta;struct Cmd *rt_owner,*rt_source,*extra[6];unsigned four;float factors[19][4];uint8_t *rt_initial;bool rt_needed,rt_seed;float rgba[4],depth;HalNvDrawState state;uint8_t *vertices,*indices,*tex;MeshRun *run;unsigned view,base_vertex;uint32_t vc,ic,texture_offset,texture_guest_format,texture_fail;HalTexMipLevel mip;unsigned mip_count,p8_length;uint32_t p8_palette;size_t texture_bytes,packed_bytes;uint8_t *packed_source;uint32_t mip_filter,mip_control;bool filtered,guest_draw,yuv,shared_tex,force_alpha;GX2TexBorderType border;GX2TexClampMode clamp_u,clamp_v;} Cmd;
+/* Only the push-buffer producer allocates from these zeroed pages.
+ * Frame ownership transfers intact to the presentation queue. */
+enum { DRAW_PAGE=32 };
+typedef struct DrawPage {struct DrawPage *next;unsigned used;Cmd records[DRAW_PAGE];} DrawPage;
+typedef struct {Cmd *head,*tail;MeshRun *runs;DrawPage *pages;unsigned reserved,payload,used;size_t bytes;unsigned count;bool bad,video;uint32_t surface;
     uint64_t guest_ticks,dma_ticks,decode_ticks,phases[13];
     unsigned snapshot_hits,bc_pins,p8_pins,static_hits;
     uint64_t verify_ticks;
@@ -95,7 +99,7 @@ static void release_runs(MeshRun *run){
 /* Keep fetch ranges local. A whole-frame binding makes drivers validate
  * megabytes of unrelated geometry for every small draw. Larger meshes
  * always get a dedicated view with a zero base and the full U16 range. */
-enum { FETCH_WINDOW=32*1024 };
+enum { FETCH_WINDOW=128*1024 };
 static bool alloc_stream(Cmd *c){
     Frame *f=&a.build;
     const unsigned stride=c->four?80:40;
@@ -139,15 +143,33 @@ static void release_sampler(Cmd *c){
     if(c->pin)source_drop(c->pin);
     else if(!c->shared_tex)free(c->tex);
 }
+static Cmd *alloc_draw(unsigned n){
+    Frame *f=&a.build;
+    DrawPage *p=f->pages;
+    if(!p||n>DRAW_PAGE-p->used){
+        if(sizeof *p>BUDGET-f->bytes)return calloc(n,sizeof(Cmd));
+        p=calloc(1,sizeof *p);
+        if(!p)return calloc(n,sizeof(Cmd));
+        p->next=f->pages;f->pages=p;f->bytes+=sizeof *p;
+    }
+    Cmd *c=p->records+p->used;
+    p->used+=n;c->pooled=true;
+    return c;
+}
 static void free_cmd(Cmd *c){
     if(!c)return;
     for(unsigned i=0;i<6&&c->extra[i];i++)release_sampler(c->extra[i]);
     if(!c->run)free(c->vertices);
     free(c->rt_initial);
     release_sampler(c);
-    free(c);
+    if(!c->pooled)free(c);
 }
-static void free_frame(Frame *f){Cmd *c=f->head;while(c){Cmd *next=c->next;free_cmd(c);c=next;}release_runs(f->runs);memset(f,0,sizeof *f);}
+static void free_frame(Frame *f){
+    Cmd *c=f->head;
+    while(c){Cmd *next=c->next;free_cmd(c);c=next;}
+    while(f->pages){DrawPage *next=f->pages->next;free(f->pages);f->pages=next;}
+    release_runs(f->runs);memset(f,0,sizeof *f);
+}
 enum {REJECT_BUDGET=1,REJECT_DRAW_STATE,REJECT_COMBINER,REJECT_SHADER,REJECT_CLIP,REJECT_ALLOC,REJECT_VERTEX,REJECT_TEXTURE,REJECT_CLEAR};
 static void reject(unsigned reason,uint32_t detail){
     a.build.bad=true;OSLockMutex(&a.lock);
@@ -880,11 +902,19 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
             stages[i].addr_u=stages[i].addr_v=3;
         }
     }
-    unsigned lo=65535,hi=0;for(unsigned i=0;i<d->idx_count;i++){unsigned x=d->idx[i];if(x<lo)lo=x;if(x>hi)hi=x;}
+    unsigned count=d->inline_bytes/80;
+    bool dense=rows&&count&&count<=65536u&&four!=KELVIN_RESOLVE&&packed_program(d,0,count-1);
+    unsigned lo=0,hi=count-1;
+    if(!dense){
+        lo=65535;hi=0;
+        for(unsigned i=0;i<d->idx_count;i++){
+            unsigned x=d->idx[i];if(x<lo)lo=x;if(x>hi)hi=x;
+        }
+    }
     /* One lifetime for the mesh and all of its sampler records. */
     unsigned records=cube?7u:four&&units?units:1u;
     if(records>7){reject(REJECT_TEXTURE,records);return;}
-    Cmd *c=calloc(records,sizeof *c);if(!c){reject(REJECT_ALLOC,0);return;}c->kind=DRAW;c->guest_draw=true;c->four=four;c->surface=g->color_offset;capture_target(c,g,v);c->vc=hi-lo+1;c->ic=d->idx_count;
+    Cmd *c=alloc_draw(records);if(!c){reject(REJECT_ALLOC,0);return;}c->kind=DRAW;c->guest_draw=true;c->four=four;c->surface=g->color_offset;capture_target(c,g,v);c->vc=hi-lo+1;c->ic=d->idx_count;
     /* RGB-only T0 has no vertex-color dependency. Pass Q in the unused
      * alpha varying and divide in the fragment shader, after interpolation. */
     c->projected=direct==KELVIN_OPAQUE_RGB&&d->attr[9].size==4&&!rows;
@@ -929,11 +959,12 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
     }
     /* Decode only indexed vertices, including sparse buffers. Position 0 is
      * already screen-space; reconstruct clip w from D3D RHW when present. */
-    const bool packed=packed_program(d,lo,hi);
-    uint8_t *seen=NULL;
+    const bool packed=dense||packed_program(d,lo,hi);
+    /* Single producer, one bit per U16 vertex. No draw owns this scratch. */
+    static uint32_t seen[65536/32];
     if(!packed){
         memset(c->vertices,0,(size_t)c->vc*stride);
-        seen=calloc(c->vc,1);if(!seen)goto fail;
+        memset(seen,0,((c->vc+31u)/32u)*sizeof *seen);
     }
     /* Store directly in the arena's native order, including fixed-function
      * and sparse geometry. The resolve path still reads little-endian data. */
@@ -941,7 +972,9 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
     if(c->native){
         /* Adjust once during the snapshot. Local windows keep the bias
          * and the largest referenced element representable as U16. */
-        hal_kelvin_rebase(c->indices,d->idx,c->ic,lo,c->base_vertex);
+        if(dense){
+            if(!hal_kelvin_dense_indices(c->indices,d->idx,c->ic,c->vc,c->base_vertex))goto fail;
+        }else hal_kelvin_rebase(c->indices,d->idx,c->ic,lo,c->base_vertex);
     }
     else for(unsigned i=0;i<c->ic;i++){
         unsigned j=d->idx[i]-lo;
@@ -970,9 +1003,10 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
         if(packed){
             memcpy(p,src,16);memcpy(col,src+4,16);memcpy(uv,src+8,8);
         }else{
-            if(seen[j])continue;
-            seen[j]=1;
-            if(!attr(d,0,j+lo,p)||!attr(d,uv_slot,j+lo,uv)||(d->attr[3].size&&!attr(d,3,j+lo,col))){free(seen);goto fail;}
+            uint32_t bit=1u<<(j&31);
+            if(seen[j>>5]&bit)continue;
+            seen[j>>5]|=bit;
+            if(!attr(d,0,j+lo,p)||!attr(d,uv_slot,j+lo,uv)||(d->attr[3].size&&!attr(d,3,j+lo,col))){goto fail;}
         }
         if(rc==RC_TEXTURE||rc==RC_TEXTURE_CONSTANT_ALPHA){
             col[0]=col[1]=col[2]=1.f;
@@ -986,7 +1020,7 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
         else{
             float w=1.f;
             if(d->attr[0].size==4){
-                if(p[3]==0||!isfinite(1/p[3])){free(seen);goto fail;}
+                if(p[3]==0||!isfinite(1/p[3])){goto fail;}
                 w=1.f/p[3];
             }
             q[0]=(2*p[0]/c->target_w-1)*w;q[1]=(1-2*p[1]/c->target_h)*w;
@@ -998,41 +1032,41 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
         if(four){
             for(unsigned k=10;k<16;k++)q[k]=0;
             for(unsigned t=1;t<units;t++){
-                float u[4];if(packed)memcpy(u,src+8+2*t,8);else if(!attr(d,9+t,j+lo,u)){free(seen);goto fail;}
+                float u[4];if(packed)memcpy(u,src+8+2*t,8);else if(!attr(d,9+t,j+lo,u)){goto fail;}
                 bool linear=stages[t].color==0x11||stages[t].color==0x12;
                 q[8+2*t]=linear?u[0]/stages[t].width:u[0];q[9+2*t]=linear?u[1]/stages[t].height:u[1];
             }
             if(cube){
                 if(packed)memcpy(q+12,src+12,4);
                 else{
-                    float z[4];if(!attr(d,11,j+lo,z)){free(seen);goto fail;}
+                    float z[4];if(!attr(d,11,j+lo,z)){goto fail;}
                     q[12]=z[0];
                 }
             }
             if(packed)memcpy(q+16,src+16,16);
             else if(!d->attr[4].size)memset(q+16,0,16);
-            else if(!attr(d,4,j+lo,q+16)){free(seen);goto fail;}
+            else if(!attr(d,4,j+lo,q+16)){goto fail;}
             if(force_fog)q[19]=1.f;
             if(v->shader_prog==4){
                 float zw[4];
-                if(!d->attr[10].size||!attr(d,10,j+lo,zw)){free(seen);goto fail;}
+                if(!d->attr[10].size||!attr(d,10,j+lo,zw)){goto fail;}
                 q[10]=zw[0];q[11]=zw[1];
             }
         }
         uint8_t *vertex=c->vertices+(size_t)j*stride;
         if(c->native){
             if(!(four?hal_kelvin_store_vertex(vertex,q,20):
-                       hal_kelvin_store_vertex(vertex,q,10))){free(seen);goto fail;}
+                       hal_kelvin_store_vertex(vertex,q,10))){goto fail;}
             continue;
         }
         for(unsigned k=0;k<stride/4;k++){
             uint32_t bits;
             memcpy(&bits,q+k,4);
-            if((bits&0x7f800000u)==0x7f800000u){free(seen);goto fail;}
+            if((bits&0x7f800000u)==0x7f800000u){goto fail;}
             bits=__builtin_bswap32(bits);
             memcpy(vertex+4*k,&bits,4);
         }
-    }free(seen);
+    }
 vertices_ready:
     if(rc!=RC_COLOR){if(!texture(c,&stages[0],!four&&!g->blend_enable&&!v->atest_enable&&(g->color_keep&0xff000000u)==0xff000000u,regs)){OSLockMutex(&a.lock);a.stats.texture_fail_reason=c->texture_fail;a.stats.texture_fail_format=g->tex.color;a.stats.texture_fail_width=g->tex.width;a.stats.texture_fail_height=g->tex.height;a.stats.texture_fail_offset=g->tex.offset;a.stats.texture_fail_frame_bytes=a.build.bytes;OSUnlockMutex(&a.lock);free_cmd(c);reject(REJECT_TEXTURE,g->tex.filter);return;}if(!c->shared_tex)bytes+=c->packed_bytes+(c->texture_bytes?c->texture_bytes:c->mip.image.length);}
     /* A8 scene storage sometimes doubles as an opaque scan image. Only

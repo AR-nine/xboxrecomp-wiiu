@@ -266,6 +266,13 @@ int main(void){
             CHECK(out[0]==65524&&out[1]==65535&&out[2]==65530);
             hal_kelvin_rebase((uint8_t *)out,ids+1,3,5,1);
             CHECK(out[0]==65531&&out[1]==2&&out[2]==13);
+            CHECK(hal_kelvin_dense_indices((uint8_t *)out,ids,5,65536,0));
+            CHECK(!memcmp(out,ids,sizeof ids)&&out[5]==0xface);
+            CHECK(!hal_kelvin_dense_indices((uint8_t *)out,ids,5,65535,0));
+            CHECK(!hal_kelvin_dense_indices((uint8_t *)out,ids,5,65536,1));
+            CHECK(hal_kelvin_dense_indices((uint8_t *)out,ids+2,3,18,65518));
+            CHECK(out[0]==65524&&out[1]==65535&&out[2]==65530);
+            CHECK(!hal_kelvin_dense_indices((uint8_t *)out,ids+1,1,99,0));
         }
         /* The matrix batch must match scalar clipping and the GX2 lane
          * order for compact, one-UV, two-UV and reflection draws. */

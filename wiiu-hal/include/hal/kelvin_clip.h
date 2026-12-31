@@ -59,6 +59,35 @@ static inline void hal_kelvin_rebase(uint8_t *restrict out,const uint16_t *restr
         memcpy(out+2*i,&x,2);
     }
 }
+/* Program batches have dense zero-based vertex storage. Validate each
+ * index while writing it, without a separate min/max pass. Caller
+ * discards the entire unpublished command if any index is invalid. */
+static inline bool hal_kelvin_dense_indices(uint8_t *restrict out,
+        const uint16_t *restrict in,unsigned n,unsigned count,unsigned base){
+    if(!count||count>65536u||base>65536u-count)return false;
+    unsigned invalid=0;
+    /* Both halfwords fit after base addition for every valid input. */
+    unsigned i=0;
+    if(!(((uintptr_t)out|(uintptr_t)in)&3u)){
+        uint32_t delta=base*65537u;
+        #pragma GCC unroll 4
+        for(;i+1<n;i+=2){
+            uint32_t pair;
+            memcpy(&pair,__builtin_assume_aligned(in+i,4),4);
+            invalid|=(count-1u)-(pair>>16);
+            invalid|=(count-1u)-(pair&65535u);
+            pair+=delta;
+            memcpy(__builtin_assume_aligned(out+2*i,4),&pair,4);
+        }
+    }
+    for(;i<n;i++){
+        invalid|=(count-1u)-in[i];
+        uint16_t index=in[i]+base;
+        memcpy(out+2*i,&index,2);
+    }
+    return !(invalid>>31);
+}
+
 enum {HAL_PACK_PRIMARY,HAL_PACK_OPAQUE,HAL_PACK_DIFFUSE,HAL_PACK_DOUBLE};
 /* Lowered matrix programs already supply D0, normalized UVs and D1/fog
  * in native order. Move them directly into the GX2 layout while applying
