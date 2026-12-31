@@ -2347,3 +2347,9 @@ Copy [game_hle_hooks.c.example](tools/recomp-cafeos/game_hle_hooks.c.example) to
 The native function has the generated `void(void)` ABI. Preserve guest registers and stack cleanup, including the return address. Indirect calls retain the dispatcher's execute permission checks. Direct C calls bypass that table. To cover them, run `python tools/recomp-cafeos/prepare_hle.py path/to/gen 00012340` after code generation for the selected hexadecimal addresses. Rebuild the changed chunks. Guards fall through to translated code when no replacement is installed. Leave unrelated entries untouched. Only register implementations validated for the exact guest build and calling convention.
 
 The example is not linked into the sample builds. Cemu passed 9,698 checks across 11 suites. A separate run with expanded RGBA8 and 512 MiB held completed 105 race frames with no render errors or AX underruns and one SSL starvation. All 188 progress samples reported `top10=off`.
+
+### Static texture verification
+
+After two consecutive exact checks on separate frames, eligible sources of 4 KiB or more use five word probes. Full comparisons are staggered every 16 frames and resume after gaps. Interior edits outside these probes may take up to 15 frames to appear. Current and previous color target tiles, single-level uncompressed images and palettes retain exact comparisons. The diagnostic `static_hits` counts sampled checks. The per-frame `bc_verify_us` sample is already included in producer texture preparation.
+
+Cemu passed 9,705 checks and 93 race frames under 512 MiB pressure with expanded uploads. The final zero-upload frame had 99 sampled checks and 89 microseconds of raw verification. Average race texture time did not improve in that run.

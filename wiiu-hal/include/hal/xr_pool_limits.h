@@ -57,6 +57,31 @@ static inline int hal_texture_rows_equal(const void *a,const void *b,size_t n,si
     return hal_texture_equal(a,b,n);
 }
 
+/* Producer-only history. Two consecutive exact frames qualify a static
+ * source. Audit every 16 frames, staggered by address. Interior changes
+ * outside the probes may remain visible until the next audit. */
+typedef struct {uint32_t frame;unsigned stable;} HalSourceAge;
+static inline int hal_static_equal(HalSourceAge *age,uint32_t frame,unsigned phase,
+                                   int eligible,const uint8_t *ram,const uint8_t *copy,
+                                   size_t n,unsigned *fast){
+    unsigned gap=frame-age->frame;
+    if(!eligible||n<4096||gap>1)age->stable=0;
+    if(age->stable>=2&&((frame+phase)&15u)){
+        size_t offsets[]={0,4,((n-4)/2)&~3u,n-8,n-4};
+        for(unsigned i=0;i<5;i++){
+            uint32_t a,b;
+            memcpy(&a,ram+offsets[i],4);memcpy(&b,copy+offsets[i],4);
+            if(a!=b){age->stable=0;return 0;}
+        }
+        age->frame=frame;(*fast)++;
+        return 1;
+    }
+    if(!hal_texture_rows_equal(ram,copy,n,128)){age->stable=0;return 0;}
+    if(eligible&&n>=4096&&(gap||!age->stable)&&age->stable<2)age->stable++;
+    age->frame=frame;
+    return 1;
+}
+
 /* Budget only optional storage. Keep active target dimensions, the
  * guest address space and the per-frame command limits independent. */
 typedef struct {
