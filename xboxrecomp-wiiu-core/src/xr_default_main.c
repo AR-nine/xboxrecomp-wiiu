@@ -1,4 +1,6 @@
 #include "xr_default_main.h"
+#include "xr_game_hle.h"
+extern bool game_hle_hooks(void) __attribute__((weak));
 #include "xr_boot.h"
 #include "xr_lan.h"
 #include <whb/log.h>
@@ -182,7 +184,9 @@ int main(int argc,char **argv){
     note(log,"entry=%08x thunks=%u tls=%08x",image.entry,image.thunk_count,image.tls);
     xr_boot_stage("dispatch.begin");
     calls=xr_icall_create(p->function_capacity);
-    if(!calls||!p->register_functions(&image,calls)||!xr_icall_seal(calls)){note(log,"error=dispatch_registration");goto cleanup;}
+    if(!calls||!p->register_functions(&image,calls)||
+       (game_hle_hooks&&!xr_icall_install_hle(calls,game_hle_hooks))||
+       !xr_icall_seal(calls)){note(log,"error=dispatch_registration");goto cleanup;}
     note(log,"dispatch=sealed");
     heap_snapshot(log,"before_gx2");
     bool handler=WHBAddLogHandler(whb_startup_message);

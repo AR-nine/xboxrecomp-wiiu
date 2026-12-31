@@ -1,5 +1,6 @@
 #include "recomp_types.h"
 #include "xr_mmx_pack.h"
+#include "xr_game_hle.h"
 #include <whb/proc.h>
 #include <whb/sdcard.h>
 static FILE *report;static unsigned checks,fail;
@@ -28,6 +29,48 @@ static __attribute__((noinline)) void test_page_rights(XrMemory *m){
         CHECK(!xr_ram_scalar_ptr(&local,0xfd100410,4,XR_ACCESS_WRITE));
     }
 }
+static unsigned hle_result;
+static void replacement(void){hle_result=17;}
+static void translated(void){hle_result=1;}
+static bool generated_bridge(XrGuestThread *thread,void *opaque){
+    (void)thread;(void)opaque;translated();return true;
+}
+static bool duplicate_hooks(void){
+    if(!xr_register_hle_hook(0x1201,replacement))return false;
+    return xr_register_hle_hook(0x1201,replacement);
+}
+static bool bad_hooks(void){
+    (void)xr_register_hle_hook(0x1201,NULL);
+    (void)xr_register_hle_hook(0x1202,replacement);
+    (void)xr_register_hle_hook(0xfe000004,replacement);
+    return true;
+}
+static bool install_hooks(void){return xr_register_hle_hook(0x1201,replacement);}
+static __attribute__((noipa)) void test_hooks(CPUContext *c){
+    XrIcallTable *table=xr_icall_create(2);
+    CHECK(table!=NULL);if(!table)return;
+    CHECK(!xr_register_hle_hook(0x1201,replacement));
+    CHECK(xr_icall_add(table,0x1201,generated_bridge,NULL));
+    CHECK(xr_icall_add_manual(table,0x1203,translated));
+    CHECK(!xr_icall_install_hle(table,duplicate_hooks));
+    CHECK(!xr_icall_install_hle(table,bad_hooks));
+    CHECK(xr_icall_install_hle(table,install_hooks));
+    CHECK(!xr_lookup_hle_hook(table,0x1201));
+    CHECK(xr_icall_seal(table));
+    CHECK(!xr_icall_install_hle(table,install_hooks));
+    CHECK(!xr_register_hle_hook(0x1203,replacement));
+    CHECK(xr_lookup_hle_hook(table,0x1201)==replacement);
+    CHECK(!xr_lookup_hle_hook(table,0x1202)&&!xr_lookup_hle_hook(table,0x1203));
+    uint8_t *page=c->thread->memory->page_protect+1;
+    uint8_t saved=*page;*page=0x40;
+    hle_result=0;
+    CHECK(xr_icall(table,c->imports,c->thread,0x1201)&&hle_result==17);
+    CHECK(xr_icall(table,c->imports,c->thread,0x1203)&&hle_result==1);
+    *page=4;
+    CHECK(!xr_icall(table,c->imports,c->thread,0x1201)&&hle_result==1);
+    *page=saved;
+    xr_icall_destroy(table);
+}
 static void test(XrMemory *m,const char *root){
     XrGuestPages *pages=xr_pages_create(m,0x200000,0x200000);XrMounts mounts={root,root,root,root};XrNt *nt=xr_nt_create(&mounts);
     XrGuestThread t={0},worker={0};CPUContext c={0};XrImports imports={m,nt,pages};
@@ -35,6 +78,7 @@ static void test(XrMemory *m,const char *root){
     CHECK(xr_thread_guest_init(&t,m,pages,65536,0,0,0));CHECK(xr_thread_guest_init(&worker,m,pages,65536,0,0,0));
     bool attached=xr_recomp_attach(&c,&t,&imports,NULL);CHECK(attached);if(!attached)goto done;
     test_page_rights(m);
+    test_hooks(&c);
     {
         static XrHotSite outer={.name="sub_00010001"},inner={.name="sub_00010002"};
         uint32_t time=0;

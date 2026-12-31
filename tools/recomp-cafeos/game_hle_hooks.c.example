@@ -1,0 +1,14 @@
+/* Copy into your port's extra sources as game_hle_hooks.c.
+ * Replace the illustrative address and ABI with the ones for your binary.
+ * This example returns a constant from a no-argument cdecl function. */
+#include "xr_game_hle.h"
+#include "recomp_types.h"
+
+static void return_constant(void){
+    g_eax=42;
+    g_esp+=4; /* consume guest return address */
+}
+
+bool game_hle_hooks(void){
+    return xr_register_hle_hook(0x00012340u,return_constant);
+}

@@ -1,5 +1,7 @@
 #include "xr_boot.h"
 #include "xr_icall.h"
+#include "xr_game_hle.h"
+#include <stdatomic.h>
 #include "xr_kernel_data.h"
 #include "xr_ram_scalar.h"
 #include "xr_telemetry.h"
@@ -56,14 +58,14 @@ void xr_thread_guest_destroy(XrGuestThread *t){if(t&&t->fs){xr_pages_free(t->pag
 static bool fs_ok(XrGuestThread *t,uint32_t o,unsigned n){return t&&t->fs&&(n==1||n==2||n==4||n==8)&&o<=0x400-n;}
 bool xr_fs_load(XrGuestThread *t,uint32_t o,unsigned n,uint64_t *v){return fs_ok(t,o,n)&&xr_guest_load(t->memory,t->fs+o,n,v);}
 bool xr_fs_store(XrGuestThread *t,uint32_t o,unsigned n,uint64_t v){return fs_ok(t,o,n)&&xr_guest_store(t->memory,t->fs+o,n,v);}
-typedef struct {uint32_t address;XrNativeGuestFn fn;void *context;XrManualGuestFn manual;} Entry;
+typedef struct {uint32_t address;XrNativeGuestFn fn;void *context;XrManualGuestFn manual,hook;} Entry;
 /* x86 entries can start at any byte. A populated page holds relative
  * indices into the sealed entry array. A single-target page needs only
  * its base pointer. No host targets are written to guest memory. */
 enum { PAGE_BITS=12, PAGE_SLOTS=1u<<PAGE_BITS };
 typedef struct {Entry *base;uint16_t *slots;} CallPage;
 struct XrIcallTable{
-    unsigned capacity,count;bool sealed;Entry *entries;
+    unsigned capacity,count;bool sealed,installed;Entry *entries;
     CallPage *pages;
     uint32_t first_page,page_count;
 };
@@ -75,6 +77,42 @@ XrIcallTable *xr_icall_create(unsigned cap){if(!cap||cap>1000000)return NULL;XrI
 void xr_icall_destroy(XrIcallTable *t){if(t){free_pages(t);free(t->entries);free(t);}}
 bool xr_icall_add(XrIcallTable *t,uint32_t a,XrNativeGuestFn f,void *ctx){if(!t||t->sealed||!f||!a||a>=TOKEN||t->count==t->capacity)return false;t->entries[t->count++]=(Entry){.address=a,.fn=f,.context=ctx};return true;}
 bool xr_icall_add_manual(XrIcallTable *t,uint32_t a,XrManualGuestFn f){if(!t||t->sealed||!f||!a||a>=TOKEN||t->count==t->capacity)return false;t->entries[t->count++]=(Entry){.address=a,.manual=f};return true;}
+/* Registration is a short, exclusive startup transaction. Runtime
+ * lookups use only the sealed per-program table. No global hook cache. */
+static _Atomic(OSThread *) installer;
+static XrIcallTable *install_table;
+static bool invalid_hook;
+bool xr_register_hle_hook(uint32_t va,XrManualGuestFn native_fn){
+    OSThread *self=OSGetCurrentThread();
+    if(!self||atomic_load(&installer)!=self||!install_table)return false;
+    if(va&&va<TOKEN&&native_fn){
+        for(unsigned i=0;i<install_table->count;i++){
+            Entry *e=&install_table->entries[i];
+            if(e->address!=va)continue;
+            if(e->hook)break;
+            e->hook=native_fn;
+            return true;
+        }
+    }
+    invalid_hook=true;
+    return false;
+}
+bool xr_icall_install_hle(XrIcallTable *t,bool (*install)(void)){
+    if(!t||!install||t->sealed||t->installed)return false;
+    OSThread *expected=NULL,*self=OSGetCurrentThread();
+    if(!self||!atomic_compare_exchange_strong(&installer,&expected,self))return false;
+    install_table=t;invalid_hook=false;
+    bool ok=install()&&!invalid_hook;
+    install_table=NULL;
+    for(unsigned i=0;i<t->count;i++){
+        Entry *e=&t->entries[i];
+        if(!ok)e->hook=NULL;
+        else if(e->hook)e->manual=e->hook;
+    }
+    t->installed=ok;
+    atomic_store(&installer,NULL);
+    return ok;
+}
 static int cmp(const void *a,const void *b){uint32_t x=((const Entry *)a)->address,y=((const Entry *)b)->address;return x<y?-1:x!=y;}
 bool xr_icall_seal(XrIcallTable *t){
     if(!t||t->sealed)return false;
@@ -110,6 +148,10 @@ static inline Entry *find(XrIcallTable *t,uint32_t a){
     Entry *e=p->base;
     if(p->slots)e+=p->slots[a&(PAGE_SLOTS-1)];
     return e&&e->address==a?e:NULL;
+}
+XrManualGuestFn xr_lookup_hle_hook(XrIcallTable *t,uint32_t a){
+    Entry *e=find(t,a);
+    return e?e->hook:NULL;
 }
 bool xr_icall_has_target(XrIcallTable *t,uint32_t a){return find(t,a)!=NULL;}
 XrManualGuestFn xr_icall_lookup_manual(XrIcallTable *t,uint32_t a){Entry *e=find(t,a);return e?e->manual:NULL;}

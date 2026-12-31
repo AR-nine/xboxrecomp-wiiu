@@ -2339,3 +2339,11 @@ Cemu passed 9,673 checks across 11 suites. With a 512 MiB reservation and expand
 Retail and LAN builds default to `top10=off`. To collect guest self time, add `-DXR_PROFILE_TOP10=1` to the C compiler flags for the entire build including generated chunks, core and default entry. Rebuild them together. Frame phase timers stay enabled in either mode.
 
 Texture source buckets retain colliding addresses until the last owning sampler is evicted. Packed Morton mip chains and signed bump maps can reuse decoded pixels after exact validation of their original bytes. Additional retained storage counts against the cache budget. The Cemu regression passed 9,682 checks including collision and mip mutation tests.
+
+### Optional game HLE hooks
+
+Copy [game_hle_hooks.c.example](tools/recomp-cafeos/game_hle_hooks.c.example) to the port's extra C sources as `game_hle_hooks.c`. Link that object directly. Default main calls the optional `bool game_hle_hooks(void)` after generated functions register and before sealing. Custom launchers can call `xr_icall_install_hle(table, game_hle_hooks)` at the same point. Inside the callback use `xr_register_hle_hook(va, native_fn)`. A missing VA, kernel token, null function, duplicate or failed callback aborts the entire transaction. Each table owns its replacements. The callback must finish synchronously on its installer thread.
+
+The native function has the generated `void(void)` ABI. Preserve guest registers and stack cleanup, including the return address. Indirect calls retain the dispatcher's execute permission checks. Direct C calls bypass that table. To cover them, run `python tools/recomp-cafeos/prepare_hle.py path/to/gen 00012340` after code generation for the selected hexadecimal addresses. Rebuild the changed chunks. Guards fall through to translated code when no replacement is installed. Leave unrelated entries untouched. Only register implementations validated for the exact guest build and calling convention.
+
+The example is not linked into the sample builds. Cemu passed 9,698 checks across 11 suites. A separate run with expanded RGBA8 and 512 MiB held completed 105 race frames with no render errors or AX underruns and one SSL starvation. All 188 progress samples reported `top10=off`.
