@@ -22,7 +22,14 @@ static inline uint8_t *xr_ram_scalar_ptr(XrMemory *m,uint32_t a,unsigned n,unsig
     }
     if(m->page_protect){
         uint8_t p=__atomic_load_n(m->page_protect+(off>>12),__ATOMIC_ACQUIRE);
-        if(p!=0&&p!=4&&p!=0x40&&(xr_ram_protection_rights(p)&access)!=access)return NULL;
+        /* Default and read/write pages share one test. Specialize the
+         * constant access modes emitted for guest loads and stores. */
+        if(__builtin_expect((p&~4u)!=0,0)&&p!=0x40){
+            if(access==XR_ACCESS_WRITE)return NULL;
+            if(access==XR_ACCESS_READ){
+                if(p!=2&&p!=0x20)return NULL;
+            }else if((xr_ram_protection_rights(p)&access)!=access)return NULL;
+        }
     }
     return m->ram+off;
 }

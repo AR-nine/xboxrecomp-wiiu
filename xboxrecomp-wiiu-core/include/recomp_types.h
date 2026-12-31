@@ -55,11 +55,11 @@ void xr_recomp_rep_store(unsigned width);
  * Faults, unaligned/cross-page accesses, and devices use the original bus. */
 static inline uint64_t xr_recomp_fast_load_ctx(CPUContext *ctx,uint32_t a,unsigned n){
     const uint8_t *p=a>=4096?xr_ram_scalar_ptr(ctx->thread->memory,a,n,XR_ACCESS_READ):NULL;
-    return p?xr_ram_scalar_read(p,n):xr_recomp_load(a,n);
+    return __builtin_expect(p!=NULL,1)?xr_ram_scalar_read(p,n):xr_recomp_load(a,n);
 }
 static inline void xr_recomp_fast_store_ctx(CPUContext *ctx,uint32_t a,unsigned n,uint64_t v){
     uint8_t *p=a>=4096?xr_ram_scalar_ptr(ctx->thread->memory,a,n,XR_ACCESS_WRITE):NULL;
-    if(p)xr_ram_scalar_write(p,n,v);else xr_recomp_store(a,n,v);
+    if(__builtin_expect(p!=NULL,1))xr_ram_scalar_write(p,n,v);else xr_recomp_store(a,n,v);
 }
 static inline uint64_t xr_recomp_fast_load(uint32_t a,unsigned n){return xr_recomp_fast_load_ctx(xr_recomp_current(),a,n);}
 static inline void xr_recomp_fast_store(uint32_t a,unsigned n,uint64_t v){xr_recomp_fast_store_ctx(xr_recomp_current(),a,n,v);}

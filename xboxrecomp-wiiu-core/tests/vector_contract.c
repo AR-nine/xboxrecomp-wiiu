@@ -10,12 +10,31 @@ static int increment(void *p){
     for(unsigned i=0;i<1000;i++)(void)RECOMP_ATOMIC_ADD32(XBOX_PTR(0x2000),1);
     return xr_recomp_detach(&c);
 }
+static __attribute__((noinline)) void test_page_rights(XrMemory *m){
+    {
+        uint8_t rights[2]={0};
+        XrMemory local={.ram=m->ram,.page_protect=rights};
+        bool valid=true;
+        for(unsigned k=0;k<256;k++){
+            rights[1]=(uint8_t)k;
+            unsigned mask=xr_ram_protection_rights(k);
+            valid&=(xr_ram_scalar_ptr(&local,0x1000,4,XR_ACCESS_READ)!=NULL)==!!(mask&XR_ACCESS_READ);
+            valid&=(xr_ram_scalar_ptr(&local,0x80001000,4,XR_ACCESS_WRITE)!=NULL)==!!(mask&XR_ACCESS_WRITE);
+            valid&=(xr_ram_scalar_ptr(&local,0xf0001000,4,XR_ACCESS_READ)!=NULL)==!!(mask&XR_ACCESS_READ);
+        }
+        CHECK(valid);
+        rights[1]=4;
+        CHECK(!xr_ram_scalar_ptr(&local,0x1ffe,4,XR_ACCESS_READ));
+        CHECK(!xr_ram_scalar_ptr(&local,0xfd100410,4,XR_ACCESS_WRITE));
+    }
+}
 static void test(XrMemory *m,const char *root){
     XrGuestPages *pages=xr_pages_create(m,0x200000,0x200000);XrMounts mounts={root,root,root,root};XrNt *nt=xr_nt_create(&mounts);
     XrGuestThread t={0},worker={0};CPUContext c={0};XrImports imports={m,nt,pages};
     CHECK(pages&&nt);if(!pages||!nt)goto done;
     CHECK(xr_thread_guest_init(&t,m,pages,65536,0,0,0));CHECK(xr_thread_guest_init(&worker,m,pages,65536,0,0,0));
     bool attached=xr_recomp_attach(&c,&t,&imports,NULL);CHECK(attached);if(!attached)goto done;
+    test_page_rights(m);
     g_xmm0=XMM_SCALAR_BITS(0x3f800000);CHECK(g_xmm0.f[0]==1&&g_xmm0.q[0]==0x3f800000&&g_xmm0.ub[3]==0x3f);
     g_xmm1=_mm_set_ps(4,3,2,1);__m128 a=_mm_add_ps(g_xmm1,_mm_set1_ps(2));CHECK(a.f[0]==3&&a.f[3]==6);
     a=_mm_mul_ps(a,g_xmm1);CHECK(a.f[0]==3&&a.f[1]==8&&a.f[2]==15&&a.f[3]==24);

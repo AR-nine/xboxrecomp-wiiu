@@ -133,6 +133,8 @@ XrFrameProfile xr_profile_interval(void){
 static OSMutex lock;
 static atomic_bool enabled,full_trace,icall_quiet;
 static _Atomic uint32_t last_guest_va;
+static _Atomic uint32_t logged_wbc;
+static atomic_bool have_wbc;
 enum { THREAD_TRACE_SLOTS=64 };
 static struct __attribute__((aligned(32))) { _Atomic uint32_t thread,va,esp,calls; } thread_trace[THREAD_TRACE_SLOTS];
 enum { PROFILE_SLOTS=64 };
@@ -226,6 +228,7 @@ bool xr_telemetry_begin(FILE *log){
     if(!log||xr_telemetry_active())return false;
     atomic_store(&nv_quiet,false);atomic_store(&nv_pending,0);
     memset(&producer,0,sizeof producer);interval=(XrFrameProfile){0};audio_ticks=0;
+    atomic_store(&have_wbc,false);
     memset(&s,0,sizeof s);for(unsigned i=0;i<PROFILE_SLOTS;i++){atomic_store(&profile[i].va,0);atomic_store(&profile[i].calls,0);profile[i].samples=0;profile[i].ns=0;}for(unsigned i=0;i<THREAD_TRACE_SLOTS;i++){atomic_store(&thread_trace[i].thread,0);atomic_store(&thread_trace[i].va,0);atomic_store(&thread_trace[i].esp,0);atomic_store(&thread_trace[i].calls,0);}atomic_store_explicit(&full_trace,false,memory_order_relaxed);atomic_store_explicit(&icall_quiet,false,memory_order_relaxed);atomic_store_explicit(&last_guest_va,0,memory_order_relaxed);OSInitMutex(&lock);s.log=log;s.start=xr_monotonic_ns();s.last_beat=s.start;
     s.last_sync=s.start;s.sd_log=atomic_load(&boot_active);
     atomic_store_explicit(&enabled,true,memory_order_release);return true;
@@ -526,7 +529,14 @@ void xr_boot_scanout(const char *phase,unsigned presented,bool ticked){
 }
 void xr_telemetry_nv_pfb_wbc(uint32_t value){
     if(!xr_telemetry_active())return;
-    OSLockMutex(&lock);if(first(WBC,value))line("telemetry=nv2a_pfb_wbc val=%08" PRIx32,value);OSUnlockMutex(&lock);
+    /* Skip duplicate diagnostics only. PFB still handles each flush. */
+    if(atomic_load_explicit(&have_wbc,memory_order_acquire)&&
+       atomic_load_explicit(&logged_wbc,memory_order_relaxed)==value)return;
+    OSLockMutex(&lock);
+    if(first(WBC,value))line("telemetry=nv2a_pfb_wbc val=%08" PRIx32,value);
+    atomic_store_explicit(&logged_wbc,value,memory_order_relaxed);
+    atomic_store_explicit(&have_wbc,true,memory_order_release);
+    OSUnlockMutex(&lock);
 }
 void xr_telemetry_spin_wait(uint32_t va){
     if(!xr_telemetry_active())return;
