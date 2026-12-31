@@ -2374,3 +2374,25 @@ Cemu passed 9,705 checks and 93 race frames under 512 MiB pressure with expanded
 Dense matrix draws validate and rebase indices in one pass. The producer uses a reusable bitset for sparse draws and allocates draw records in frame-owned pages of 32. Vertex fetch views span up to 128 KiB for adjacent compatible draws. The producer still flushes each arena run before publication, and GX2 invalidates the run before use.
 
 Cemu passed 9,712 checks across 11 suites. With 512 MiB held and forced RGBA8 uploads the final race window covered 90 frames at 7.43 FPS. Compared with the pre-cycle run, mean vertex submission fell from 17.26 to 13.42 ms and attribute binds per thousand arena draws fell from 203 to 74. Both runs used one arena flush per race frame. Mean texture time changed from 30.55 to 29.12 ms. The final run recorded one SSL starvation, zero AX underruns and no dropped frames. These are separate emulator runs with varying workloads. Hardware timings require another console run.
+
+### Level IRQ contention on CafeOS
+
+The cooperative interrupt pump defers a busy interrupt lock without
+acknowledging the device. The next pump checks the pending level again.
+KeSynchronizeExecution still runs its callback under the interrupt lock.
+Explicit guest LOCK operations now wait on a scheduler mutex instead of
+polling. The single-word PowerPC CAS retains sequential consistency.
+
+The services test uses a second guest thread for ordinal 153. It verifies
+32 rounds of voice completion on APU vector 5, deferred delivery during
+the callback, exactly one ISR after release, guest CAS and stack and IRQL
+restoration. Cemu passed 9,958 checks in 11 suites.
+
+A separate game fixture with a 512 MiB MEM2 reservation passed loading
+and ran 542 race frames with 80,750,648 accepted NV2A methods, no rejected
+methods, dropped frames, render errors or AX underruns. The race window
+measured 5.69 FPS versus 5.70 previously. SSL starvation events rose from
+8 to 48 overall, including 40 before the race. The race window alone had
+8 in each run. These are single runs. The physical console stall near
+LoadScrn.bin remains to be retested. A stationary last callback address
+does not establish ownership of any host lock.
