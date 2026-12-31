@@ -120,12 +120,51 @@ def _fold_rows(code):
     return code
 
 
+_PLANES = """    xmm1 = xmm0; /* movaps */
+    xmm1 = XMM_SHUFFLE(xmm1, xmm1, 0); /* shufps */
+    xmm1 = XMM_MUL(xmm1, xmm4); /* mulps */
+    xmm2 = xmm0; /* movaps */
+    xmm2 = XMM_SHUFFLE(xmm2, xmm2, 0x55); /* shufps */
+    xmm2 = XMM_MUL(xmm2, xmm5); /* mulps */
+    xmm3 = xmm0; /* movaps */
+    xmm3 = XMM_SHUFFLE(xmm3, xmm3, 0xAA); /* shufps */
+    xmm3 = XMM_MUL(xmm3, xmm6); /* mulps */
+    xmm1 = XMM_ADD(xmm1, xmm2); /* addps */
+    xmm1 = XMM_ADD(xmm1, xmm3); /* addps */
+    xmm1 = XMM_SUB(xmm1, xmm7); /* subps */
+    eax = XMM_MOVEMASK(xmm1); /* movmskps */
+"""
+
+_STREAM = """    mm0 = MMX_MEM(esi); /* movq */
+    mm1 = MMX_MEM(esi + 8); /* movq */
+    mm2 = MMX_MEM(esi + 0x10); /* movq */
+    mm3 = MMX_MEM(esi + 0x18); /* movq */
+    mm4 = MMX_MEM(esi + 0x20); /* movq */
+    mm5 = MMX_MEM(esi + 0x28); /* movq */
+    mm6 = MMX_MEM(esi + 0x30); /* movq */
+    mm7 = MMX_MEM(esi + 0x38); /* movq */
+    /* nop */
+    /* nop */
+    MMX_STORE(edi, mm0); /* movntq */
+    MMX_STORE(edi + 8, mm1); /* movntq */
+    MMX_STORE(edi + 0x10, mm2); /* movntq */
+    MMX_STORE(edi + 0x18, mm3); /* movntq */
+    MMX_STORE(edi + 0x20, mm4); /* movntq */
+    MMX_STORE(edi + 0x28, mm5); /* movntq */
+    MMX_STORE(edi + 0x30, mm6); /* movntq */
+    MMX_STORE(edi + 0x38, mm7); /* movntq */
+"""
+
+
 def fold(code):
     if ('#define XR_RECOMP_CACHED_CONTEXT 1\n' not in code or
-            _HEADER not in code or ('MMX_PACKSSDW(' not in code and 'xr_mmx_expand_u8(' not in code and 'MMX_PADDD(' not in code and 'xr_mmx_color4(' not in code)):
+            _HEADER not in code or ('MMX_PACKSSDW(' not in code and 'xr_mmx_expand_u8(' not in code and 'MMX_PADDD(' not in code and 'xr_mmx_color4(' not in code
+            and _PLANES not in code and _STREAM not in code)):
         return code
     result = _BUTTERFLY.sub(_butterfly, _fold_color(_PACK.sub(_replace, code)))
     result = _fold_rows(result)
+    result = result.replace(_PLANES, '    eax = xr_xmm_plane_mask(_xr_cpu->xmm);\n')
+    result = result.replace(_STREAM, '    xr_mmx_copy64(_xr_cpu, edi, esi);\n')
     if result != code and _HELPER not in result:
         result = result.replace(_HEADER, _HEADER + _HELPER, 1)
     return result
@@ -139,7 +178,7 @@ def main():
         parser.error('expected a generated source directory')
     for path in sorted(directory.glob('recomp_[0-9]*.c')):
         raw = path.read_bytes()
-        if b'MMX_PACKSSDW(' not in raw and b'xr_mmx_expand_u8(' not in raw and b'MMX_PADDD(' not in raw and b'xr_mmx_color4(' not in raw:
+        if b'MMX_PACKSSDW(' not in raw and b'xr_mmx_expand_u8(' not in raw and b'MMX_PADDD(' not in raw and b'xr_mmx_color4(' not in raw and b'movntq' not in raw and b'movmskps' not in raw:
             continue
         newline = '\r\n' if b'\r\n' in raw else '\n'
         code = raw.decode('utf-8').replace('\r\n', '\n')

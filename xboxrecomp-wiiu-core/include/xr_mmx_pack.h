@@ -74,11 +74,56 @@ static inline void xr_mmx_butterfly(RecompMmx *__restrict__ tmp,RecompMmx *__res
     }
 }
 
+/* Four planes in structure-of-arrays form. Preserve all temporary
+ * registers and round each SSE arithmetic instruction separately. */
+static __attribute__((noipa,unused,optimize("fp-contract=off"))) uint32_t
+xr_xmm_plane_mask(RecompXmm x[8]){
+    float a=x[0].f[0],b=x[0].f[1],c=x[0].f[2];
+#pragma GCC unroll 4
+    for(unsigned i=0;i<4;i++){
+        x[2].f[i]=b*x[5].f[i];
+        x[3].f[i]=c*x[6].f[i];
+        x[1].f[i]=((a*x[4].f[i]+x[2].f[i])+x[3].f[i])-x[7].f[i];
+    }
+    return XMM_MOVEMASK(x[1]);
+}
+
+/* All loads precede all stores, including for overlapping spans. */
+static inline void xr_mmx_copy64(CPUContext *cpu,uint32_t dest,uint32_t source){
+    const uint8_t *s=xr_vector_span(cpu,source,64,XR_ACCESS_READ);
+    if(s)memcpy(cpu->mm,__builtin_assume_aligned(s,4),64);
+    else for(unsigned i=0;i<8;i++)cpu->mm[i]=xr_mmx_load_ctx(cpu,source+8*i);
+    uint8_t *d=xr_vector_span(cpu,dest,64,XR_ACCESS_WRITE);
+    if(d)memcpy(__builtin_assume_aligned(d,4),cpu->mm,64);
+    else for(unsigned i=0;i<8;i++)xr_mmx_store_ctx(cpu,dest+8*i,cpu->mm[i]);
+}
+
 /* Four-lane Q15 color matrix. The recognizer checks the entire register
  * sequence, including the optional OR mask. No assumptions about the
  * guest coefficients, filler bytes, image dimensions or memory layout. */
 static __attribute__((noinline,unused,optimize("fp-contract=off"))) void
 xr_mmx_color4(RecompMmx m[8],RecompXmm x[8],int mask){
+    /* With zero unpack fill and replicated constants there is no
+     * need to materialize the four unpack/shuffle intermediates. */
+    if(!m[4].q&&m[5].ud[0]==m[5].ud[1]&&m[7].ud[0]==m[7].ud[1]&&m[7].uw[0]==m[7].uw[1]){
+        uint32_t pixels=m[0].ud[0],bias=m[7].uw[0];
+        uint32_t scale=(uint32_t)(m[5].w[0]+m[5].w[1]);
+        uint32_t base=mask?(m[7].ud[0]<<20):0;
+        RecompXmm sum;
+#pragma GCC unroll 4
+        for(unsigned i=0;i<4;i++){
+            int16_t y=(int16_t)(((pixels>>(8*i))&255)+bias);
+            float l=(float)(int32_t)((uint32_t)y*scale);
+            float u=x[1].f[i],v=x[2].f[i];
+            x[3].f[i]=u*x[6].f[i];
+            sum.f[i]=(l+v*x[5].f[i])+x[3].f[i];
+            uint32_t g=xr_pack_q15(sum.f[i])<<8;
+            m[i>>1].ud[i&1]=base|xr_pack_q15(u*x[4].f[i]+l)|g|(xr_pack_q15(v*x[7].f[i]+l)<<16);
+            if(i>=2)m[2].ud[i&1]=g;
+        }
+        x[0]=XMM_SHUFFLE(sum,sum,0x2e);
+        return;
+    }
     RecompMmx y=MMX_PADDW(MMX_PUNPCKLBW(m[0],m[4]),m[7]);
     int scale[2]={m[5].w[0]+m[5].w[1],m[5].w[2]+m[5].w[3]};
     RecompMmx pad;

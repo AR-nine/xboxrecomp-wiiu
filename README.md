@@ -2327,3 +2327,9 @@ A forced RGBA8 Cemu run with 512 MiB reserved passed 9,660 checks in the accompa
 The CafeOS cached-context prologue records completed sub_* calls. The hot_scene label follows the most recent successful XMV, RWS or BGV open. Each top10 entry contains the function name, completed calls and accumulated self microseconds separated by colons. The interval covers all guest workers and can straddle a scene change. Nested translated calls, kernel dispatch and synchronous DMA are excluded. Scheduling stalls can still count. These wall times cannot be summed to reproduce guest_us. Rebuild all generated objects after changing the context ABI.
 
 Texture preparation includes producer-side comparisons and snapshot construction even on GPU cache hits. The tex_cache diagnostic now includes bc_verify_us for compressed source verification on the sampled frame. Row probes reject mismatches early. New source bytes must still pass exact validation, including mip tails. Different sampler views may pin the same immutable source. The pressure regression passed 9,668 checks.
+
+### Profile-guided vector paths
+
+The CafeOS fold pass recognizes complete SSE plane tests and 64-byte MMX streaming copies. It keeps intermediate registers, loads before stores, and falls back to individual accesses across page boundaries. The Q15 video helper specializes zero fill with replicated scale and bias. Raw 32-bit Morton sources can share exact snapshots like compressed data. The historical bc_pins and bc_verify_us counters now cover both raw paths.
+
+Cemu passed 9,673 checks across 11 suites. With a 512 MiB reservation and expanded RGBA8 uploads, two instrumented race samples (102 and 101 frames) measured 6.30 and 7.13 FPS. Guest time changed from 87.78 to 69.41 ms and texture preparation plus binding from 31.17 to 31.02 ms. The intro sample slowed from 7.74 to 7.11 FPS. These single runs include profiler overhead and do not establish hardware performance.

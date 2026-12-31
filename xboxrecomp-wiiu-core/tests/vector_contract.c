@@ -76,6 +76,15 @@ static void test(XrMemory *m,const char *root){
     CHECK(xr_vector_span(&c,0x1ffc,8,XR_ACCESS_READ)==NULL);
     {
         RecompMmx low=MMX_FROM32(0x11223344),high=MMX_FROM32(0x55667788);
+        RecompMmx saved_mm[8];memcpy(saved_mm,c.mm,64);
+        for(unsigned j=0;j<2;j++){
+            uint32_t start=j?0x1fe0:0x1600;
+            uint8_t orig[64];
+            for(unsigned i=0;i<64;i++)orig[i]=m->ram[start+i]=(uint8_t)(17*i+j);
+            xr_mmx_copy64(&c,start+4,start);
+            CHECK(!memcmp(orig,c.mm,64)&&!memcmp(orig,m->ram+start+4,64));
+        }
+        memcpy(c.mm,saved_mm,64);
         xr_mmx_store_pair(&c,0x1104,low,high);
         CHECK(MEM64(0x1104)==low.q&&MEM64(0x110c)==high.q);
         xr_mmx_store_pair(&c,0x1ff8,high,low);
@@ -178,6 +187,10 @@ static __attribute__((noinline)) void test_color4(void){
                 x[i].f[j]=(float)(int16_t)seed*(i<4?0.00390625f:1.f);
             }
             if(!(k&1)){a[4]=MMX_ZERO();a[5].q=UINT64_C(0x4000400040004000);a[7]=MMX_ZERO();}
+            if((k&3)==2){
+                a[5].ud[0]=a[5].ud[1]=0x400054fb;
+                a[7].q=UINT64_C(0xfff0fff0fff0fff0);
+            }
             if(!k){a[0]=MMX_ZERO();a[5].q=a[7].q=UINT64_C(0x8000800080008000);}
             memcpy(b,a,sizeof a);memcpy(y,x,sizeof x);
             color_reference(a,x,mask);xr_mmx_color4(b,y,mask);
@@ -212,10 +225,36 @@ static __attribute__((noinline)) void test_mmx_pair(void){
         }
     }
 }
+static __attribute__((noipa)) void test_planes(void){
+        RecompXmm x[8]={0};volatile float coeff[]={-1.f,2.f,5.5f};
+        for(unsigned i=0;i<4;i++){
+            x[0].f[i]=i+1;x[4].f[i]=i;x[5].f[i]=coeff[0];x[6].f[i]=coeff[1];x[7].f[i]=coeff[2];
+        }
+        uint32_t bits=xr_xmm_plane_mask(x);
+        if(bits!=3&&report)fprintf(report,"plane %x %08x %08x %08x %08x %08x %08x\n",bits,x[1].u[0],x[1].u[1],x[1].u[2],x[1].u[3],x[2].u[1],x[3].u[2]);
+        CHECK(bits==3);
+        CHECK(x[1].f[3]==1.5f&&x[2].f[1]==-2.f&&x[3].f[2]==6.f);
+        bool valid=true;
+        for(unsigned j=0;j<64;j++){
+            x[0].f[0]=(float)(int)(j%7)-3.f;
+            x[0].f[1]=(float)j*0.125f;
+            x[0].f[2]=1.f-(float)j;
+            RecompXmm a=XMM_MUL(XMM_SHUFFLE(x[0],x[0],0),x[4]);
+            RecompXmm b=XMM_MUL(XMM_SHUFFLE(x[0],x[0],0x55),x[5]);
+            RecompXmm d=XMM_MUL(XMM_SHUFFLE(x[0],x[0],0xaa),x[6]);
+            a=XMM_SUB(XMM_ADD(XMM_ADD(a,b),d),x[7]);
+            valid&=xr_xmm_plane_mask(x)==XMM_MOVEMASK(a)&&!memcmp(&a,&x[1],16)
+                &&!memcmp(&b,&x[2],16)&&!memcmp(&d,&x[3],16);
+        }
+        CHECK(valid);
+
+    }
+
 int main(void){WHBProcInit();if(!WHBMountSdCard()){WHBProcShutdown();return 2;}
     const char *root=WHBGetSdCardMountPath();char path[512];snprintf(path,sizeof path,"%s/xr-vector-contract.txt",root);
     report=fopen(path,"w");XrMemory mem={0};CHECK(xr_memory_init(&mem));if(mem.ram){test(&mem,root);xr_memory_shutdown(&mem);}
     test_mmx_pair();test_color4();
+    test_planes();
     {
         RecompMmx l,r,t,m;
         l.q=UINT64_C(0x12345678bbccddee);r.q=UINT64_C(0x80008000ffffffff);

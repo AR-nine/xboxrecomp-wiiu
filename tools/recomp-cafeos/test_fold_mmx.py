@@ -14,6 +14,15 @@ CODE = """#define XR_RECOMP_CACHED_CONTEXT 1
 
 
 class PackTests(unittest.TestCase):
+    def test_full_sequences(self):
+        from fold_mmx import _PLANES, _STREAM
+        for ops, helper in [(_PLANES, 'xr_xmm_plane_mask'), (_STREAM, 'xr_mmx_copy64')]:
+            code = CODE.split('    mm1 =')[0] + ops
+            self.assertIn(helper, fold(code))
+            self.assertEqual(fold(code), fold(fold(code)))
+            changed = code.replace('0xAA', '0x55').replace('0x38', '0x34')
+            self.assertEqual(changed, fold(changed))
+
     def test_butterfly(self):
         block = CODE.split('    mm1 =')[0] + """    mm1 = MMX_PADDD(mm1, mm5); /* paddd */
     mm1 = MMX_PSLLD(mm1, 16u); /* pslld */

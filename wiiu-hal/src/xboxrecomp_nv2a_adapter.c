@@ -271,7 +271,7 @@ static TextureSource *pin_source(uint32_t offset,size_t bytes,unsigned entries){
     OSUnlockMutex(&a.lock);
     return s;
 }
-static bool borrow_bc(Cmd *c,uint32_t offset,size_t bytes){
+static bool borrow_raw(Cmd *c,uint32_t offset,size_t bytes){
     const uint8_t *ram=guest_span(offset,bytes);
     if(!ram)return false;
     TextureSource *s=pin_source(offset,bytes,0);
@@ -513,7 +513,7 @@ static bool snapshot_texture(Cmd *c,const Texture *t,bool opaque,const uint32_t 
             bytes+=l.rows*l.row_bytes;
         }
         if(!bytes||bytes>BUDGET-a.build.bytes)return false;
-        if(!borrow_bc(c,t->offset,bytes)){
+        if(!borrow_raw(c,t->offset,bytes)){
             c->tex=malloc(bytes);
             if(!c->tex||!read_guest(t->offset,c->tex,bytes))return false;
         }
@@ -585,6 +585,12 @@ static bool snapshot_texture(Cmd *c,const Texture *t,bool opaque,const uint32_t 
             uint32_t *pal=(uint32_t *)c->p8_source;
             for(unsigned i=t->pal_len;i<256;i++)pal[i]=0xff00ffffu;
         }else{
+            /* Raw 32-bit Morton chains also match RAM byte for byte. */
+            if(bpp==4&&(t->color==6||t->color==7)&&borrow_raw(c,t->offset,count*4)){
+                c->mip=(HalTexMipLevel){{fmt,t->width,t->height,c->tex,lay.row_bytes*lay.rows,0},true};
+                c->mip_count=levels;c->texture_bytes=count*4;c->mip_control=regs[3];
+                return true;
+            }
             c->tex=malloc(count*4);
             if(!c->tex||!read_guest(t->offset,c->tex,count*bpp))return false;
             if(bpp<4)for(size_t i=count;i-- >0;)
@@ -670,7 +676,7 @@ static bool snapshot_texture(Cmd *c,const Texture *t,bool opaque,const uint32_t 
         }
     }
     if(bytes>BUDGET-a.build.bytes){c->texture_fail=2;return false;}
-    if(fmt<HAL_TEX_BC1||!borrow_bc(c,t->offset,bytes)){
+    if((fmt<HAL_TEX_BC1&&t->color!=6&&t->color!=7)||!borrow_raw(c,t->offset,bytes)){
         c->tex=malloc(bytes);if(!c->tex){c->texture_fail=3;return false;}
         if(!read_guest(t->offset,c->tex,bytes)){c->texture_fail=4;return false;}
     }
@@ -1586,7 +1592,7 @@ static HalGX2Texture *draw_texture(const Cmd *c,unsigned *hits,unsigned *uploads
         bytes<=surface->imageSize;
     uint64_t cost=(uint64_t)surface->imageSize+surface->mipmapSize+(s->image_key?0:bytes);
     size_t packed=c->p8_source&&c->p8_length&&c->p8_bytes==1024+bytes/4?c->p8_bytes:0;
-    bool share=image->format>=HAL_TEX_BC1||packed;
+    bool share=image->format>=HAL_TEX_BC1||packed||c->texture_guest_format==6||c->texture_guest_format==7;
     if(share)cost+=sizeof(TextureSource)+packed;
     if(cost>cache_limit)goto reject;
     while(!hal_texture_fits(resident_bytes,(unsigned)cost,cache_limit))
