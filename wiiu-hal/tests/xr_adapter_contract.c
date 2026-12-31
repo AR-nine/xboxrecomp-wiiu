@@ -597,6 +597,22 @@ int main(void){
             CHECK(s.texture_uploads==prior.texture_uploads);
             g.tex=old;
         }
+        /* Refresh a retired movie allocation without changing its
+         * texture descriptor or writing outside the exact pitch. */
+        {
+            static uint8_t rgba[256*4*4];
+            HalTexImage image={HAL_TEX_RGBA8,256,4,rgba,sizeof rgba,1024};
+            HalGX2Texture view={0};
+            CHECK(hal_gx2_texture_create(&view,&image,false));
+            if(view.valid){
+                void *storage=view.texture.surface.image;
+                memset(rgba,0x71,sizeof rgba);
+                CHECK(!hal_gx2_refresh_linear(&view,rgba,sizeof rgba-1));
+                CHECK(hal_gx2_refresh_linear(&view,rgba,sizeof rgba));
+                CHECK(view.texture.surface.image==storage&&!memcmp(storage,rgba,sizeof rgba));
+                hal_gx2_texture_destroy(&view);
+            }
+        }
         /* Four draws share one GPU offset. An interior byte changes in
          * this dynamic linear image, so the next draw must force upload. */
         g.tex.width=g.tex.height=4;g.tex.pitch=16;memset(guest+128,0xff,64);
@@ -752,6 +768,19 @@ int main(void){
             test_epoch++;hooks->on_draw(&d);hooks->on_flip(16,2560);
             CHECK(bc_reads==4);
             CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+            /* A second sampler can share bytes without sharing clamp
+             * state. Alternate it with the original across a fence. */
+            for(unsigned pass=0;pass<2;pass++){
+                initial=hal_xr_nv2a_stats();
+                test_epoch++;
+                hooks->on_draw(&d);
+                g.tex.addr_u=1;hooks->on_draw(&d);g.tex.addr_u=3;
+                hooks->on_flip(16,2560);
+                CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+                s=hal_xr_nv2a_stats();
+                CHECK(s.texture_uploads==initial.texture_uploads+(pass?0:1));
+                CHECK(s.texture_hits==initial.texture_hits+(pass?2:1));
+            }
             /* RGB565 Morton levels retain packed input for exact reuse. */
             g.tex.color=5;tex_regs[1]=0x04420529;
             for(unsigned j=0;j<3;j++){

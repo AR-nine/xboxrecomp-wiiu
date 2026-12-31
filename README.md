@@ -2494,3 +2494,21 @@ The lowered array path stores a 16-bit generation and a 16-bit dense vertex slot
 A separate CPU fog branch matched 262,144 vertices byte for byte in Cemu run 522. It was removed after alternating both implementations on the same draws in run 525 revealed a slowdown. The regular build keeps the original frame fence and cache publication.
 
 Cemu run 527 alternated the tagged remapper and the previous implementation on identical draws. After loading the track it compared 57 groups of 512 batches without a mismatch. Timings were within 1% of each other. This is not a measurement of console frame rate. Run 526 passed 10,096 checks in 11 suites. Neither the dual execution nor scripted input is included in the release packages.
+
+## Texture lifetime and critical sections
+
+Linear RGBA movie frames can reuse an owned GX2 allocation after its last
+reader retires. Refresh requires one mip, a matching pitch and an exact
+byte count. The upload flushes CPU writes and invalidates texture state.
+Borrowed images and active snapshots are ineligible. Separate samplers
+can retain the same immutable BC source after a byte comparison.
+
+Guest critical sections use an address index with collision chains.
+Uncontended and recursive entries try the mutex under the registry lock.
+Contended entries release the registry before waiting. Repeated polling
+without presentation progress can back off up to 0.8 ms after releasing
+all guest sections. The LAN trace stopped presenting at frame 1775 while
+the guest kept polling. This mitigation still needs a long hardware run.
+
+Cemu regression 538 passed 10,111 checks in 11 suites, including hash
+collisions and linear texture refresh guards.

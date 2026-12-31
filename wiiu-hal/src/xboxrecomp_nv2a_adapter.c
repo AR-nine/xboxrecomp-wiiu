@@ -1792,8 +1792,11 @@ static HalGX2Texture *draw_texture(const Cmd *c,unsigned *hits,unsigned *uploads
     DrawTexture *fast=hot[direct],*obsolete=NULL;
     /* Snapshot storage is immutable until frame retirement. Compare
      * identity only inside that generation, never across allocator reuse. */
-    if(fast&&fast->snapshot==c->tex&&texture_key(fast,c,bytes)){
-        touch_texture(fast);fast->used=draw_id;(*hits)++;return &fast->texture;
+    if(fast&&(fast->snapshot==c->tex||fast->key.tex==c->tex)&&texture_key(fast,c,bytes)){
+        /* A pinned immutable source can also match across frame fences.
+         * Mark the slot in flight even on a pointer-only hit. */
+        touch_texture(fast);fast->snapshot=c->tex;fast->used=draw_id;
+        (*hits)++;return &fast->texture;
     }
     for(DrawTexture *s=texture_bucket[h];s;s=s->next){
         if(!texture_key(s,c,bytes))continue;
@@ -1813,6 +1816,21 @@ static HalGX2Texture *draw_texture(const Cmd *c,unsigned *hits,unsigned *uploads
         hot[direct]=s;touch_texture(s);s->snapshot=c->tex;s->used=draw_id;(*hits)++;return &s->texture;
     }
     OSTime miss=OSGetSystemTime();
+    /* A matching descriptor and a completed retirement fence allow
+     * alternating movie buffers to keep their GPU allocation. */
+    if(obsolete&&!obsolete->key.pin&&obsolete->used!=draw_id&&
+       hal_gx2_refresh_linear(&obsolete->texture,c->tex,bytes)){
+        obsolete->snapshot=c->tex;
+        obsolete->fingerprint=hash;
+        obsolete->used=draw_id;
+        hot[direct]=obsolete;
+        touch_texture(obsolete);
+        uint64_t elapsed=OSGetSystemTime()-miss;
+        upload_ticks+=elapsed;
+        if(xr_profile_video_upload)xr_profile_video_upload(c->texture_offset,elapsed);
+        (*uploads)++;(*refreshes)++;
+        return &obsolete->texture;
+    }
     if(obsolete)discard_texture(obsolete);
     /* A later sampler must never evict a slot already bound by this draw. */
     if(!vacant&&allocated_slots==DRAW_TEXTURE_SLOTS&&!evict_oldest())return NULL;
@@ -1869,12 +1887,24 @@ static HalGX2Texture *draw_texture(const Cmd *c,unsigned *hits,unsigned *uploads
     if(cost>cache_limit)goto reject;
     while(!hal_texture_fits(resident_bytes,(unsigned)cost,cache_limit))
         if(!evict_oldest())goto reject;
+    TextureSource *retained=NULL;
     if(share&&c->pin&&c->pin->length==bytes){
-        /* Multiple samplers of one immutable source must share identity.
-         * Each cache entry keeps its own reference and conservative cost. */
-        atomic_fetch_add_explicit(&c->pin->refs,1,memory_order_relaxed);
-        s->key.pin=c->pin;s->key.tex=c->tex;
-        index_source(direct,c->pin);
+        retained=c->pin;
+        atomic_fetch_add_explicit(&retained->refs,1,memory_order_relaxed);
+    }else if(share&&!packed&&image->format>=HAL_TEX_BC1){
+        /* Different filters can first bind one chain before the first
+         * frame has retired. Intern the raw BC bytes on the cold path so
+         * subsequent frames do not compare the whole chain per sampler.
+         * Never trust an offset or a fingerprint as proof of equality. */
+        retained=pin_source(c->texture_offset,bytes,0);
+        if(retained&&!hal_texture_equal(retained->data,c->tex,bytes)){
+            source_drop(retained);
+            retained=NULL;
+        }
+    }
+    if(retained){
+        s->key.pin=retained;s->key.tex=retained->data;
+        index_source(direct,retained);
     }else if(share){
         TextureSource *source=malloc(sizeof *source+bytes+packed);
         if(!source)goto reject;

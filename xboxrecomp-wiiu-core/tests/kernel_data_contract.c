@@ -778,6 +778,13 @@ static void critical_tests(XrImports *r){
     }else{call(r,294,1,(uint32_t[]){0x6000});call(r,294,1,(uint32_t[]){0x6000});}
     extern uint32_t xr_nt_cs_yields(XrNt *);
     extern void xr_nt_cs_progress(void);
+    /* These two addresses collide in the critical-section index.
+     * They must retain separate owners and recursion depths. */
+    CHECK(xr_nt_critical_enter(r->nt,0x6000)==0);
+    CHECK(xr_nt_critical_enter(r->nt,0x6200)==0);
+    CHECK(xr_nt_critical_leave(r->nt,0x6000)==0);
+    CHECK(xr_nt_critical_leave(r->nt,0x6000)==XR_NT_INVALID_PARAMETER);
+    CHECK(xr_nt_critical_leave(r->nt,0x6200)==0);
     uint32_t yields=xr_nt_cs_yields(r->nt);bool ok=true;xr_nt_cs_progress();
     for(unsigned i=0;i<999;i++)ok&=xr_nt_critical_enter(r->nt,0x6000)==0&&xr_nt_critical_leave(r->nt,0x6000)==0;
     CHECK(ok&&xr_nt_cs_yields(r->nt)==yields);

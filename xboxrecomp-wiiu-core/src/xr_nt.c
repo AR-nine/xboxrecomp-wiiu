@@ -41,10 +41,10 @@ typedef struct {Object *obj;unsigned count;uint32_t address;} Ref;
 typedef struct {XrMemory *memory;XrGuestPages *pages;uint32_t address,size,refs,driver,type;XrHandle backing;char name[128];} Device;
 typedef struct {uint32_t address,routine,context,vector,irql;bool connected,share;} Interrupt;
 typedef struct {XrDpcCall call;bool queued,active;} Dpc;
-typedef struct Critical {struct Critical *next;uint32_t guest;OSMutex mutex;OSThread *owner;unsigned depth,entrants;} Critical;
-typedef struct {OSThread *host;uint32_t guest,epoch,count;} CsPoll;
+typedef struct Critical {struct Critical *next,*hash_next;uint32_t guest;OSMutex mutex;OSThread *owner;unsigned depth,entrants;} Critical;
+typedef struct {OSThread *host;uint32_t guest,epoch,count,streak;} CsPoll;
 static atomic_uint cs_present_epoch;
-struct XrNt { RawDisk disk; CsPoll cs_poll[SLOTS];uint32_t cs_yields; OSMutex lock,interrupt_lock;XrIoState *io;XrShutdownCall notifications[32];unsigned notification_count;bool notifications_taken;XrMemory *notification_memory;Interrupt interrupts[32];uint32_t av_saved,av_mode,av_step,av_format,av_pitch,av_frame;bool shutdown_requested,clock_override;uint64_t clock_value,clock_anchor;uint8_t nv2a_pci[256];uint8_t smc_led_override,smc_led_states,smc_scratch,smc_version_index;Device devices[32];Critical *critical;unsigned critical_count; Slot slot[SLOTS];Object *links[26];Object *running[SLOTS];Object *owned_mutants;Ref reference[SLOTS];uint32_t next_reference;XrMemory *reference_memory; char mount[4][PATH_CAP]; Waiter *first,*last; Dpc dpc[SLOTS];uint8_t dpc_queue[SLOTS];unsigned dpc_count;bool dpc_pumping;XrMemory *dpc_memory; };
+struct XrNt { RawDisk disk; CsPoll cs_poll[SLOTS];uint32_t cs_yields; OSMutex lock,interrupt_lock;XrIoState *io;XrShutdownCall notifications[32];unsigned notification_count;bool notifications_taken;XrMemory *notification_memory;Interrupt interrupts[32];uint32_t av_saved,av_mode,av_step,av_format,av_pitch,av_frame;bool shutdown_requested,clock_override;uint64_t clock_value,clock_anchor;uint8_t nv2a_pci[256];uint8_t smc_led_override,smc_led_states,smc_scratch,smc_version_index;Device devices[32];Critical *critical,*critical_buckets[128];unsigned critical_count; Slot slot[SLOTS];Object *links[26];Object *running[SLOTS];Object *owned_mutants;Ref reference[SLOTS];uint32_t next_reference;XrMemory *reference_memory; char mount[4][PATH_CAP]; Waiter *first,*last; Dpc dpc[SLOTS];uint8_t dpc_queue[SLOTS];unsigned dpc_count;bool dpc_pumping;XrMemory *dpc_memory; };
 
 /* The producer flip is a progress epoch, not an emulated hardware wait.
  * Private runtime ABI: generated guest code does not depend on these fields. */
@@ -55,10 +55,13 @@ static CsPoll *cs_poll_slot(XrNt *nt,OSThread *host){
     for(unsigned j=0;j<SLOTS;j++){CsPoll *p=&nt->cs_poll[(i+j)%SLOTS];if(!p->host){p->host=host;return p;}}
     return NULL;
 }
-static void cs_poll_reset(XrNt *nt,OSThread *host){CsPoll *p=cs_poll_slot(nt,host);if(p)p->count=0;}
+static void cs_poll_reset(XrNt *nt,OSThread *host){CsPoll *p=cs_poll_slot(nt,host);if(p)p->streak=p->count=0;}
 uint32_t xr_nt_cs_yields(XrNt *nt){OSLockMutex(&nt->lock);uint32_t n=nt->cs_yields;OSUnlockMutex(&nt->lock);return n;}
-static void xr_yield_guest_thread(void){/* Sleep, not only yield: lower-priority workers also get a turn. */
-    OSSleepTicks((OSTime)((OSTimerClockSpeed+9999u)/10000u));
+static void xr_yield_guest_thread(unsigned streak){/* Sleep, not only yield: lower-priority workers also get a turn. */
+    /* Increase the pause only for sustained polling without a present.
+     * Back off no further than 0.8 ms, and never while owning a section. */
+    unsigned shift=streak<4?0:streak<8?1:streak<16?2:3;
+    OSSleepTicks((OSTime)((OSTimerClockSpeed+9999u)/10000u)<<shift);
 }
 static Object *thread_for_host(XrNt *nt,OSThread *host);
 static Object *make_object(Kind kind){
@@ -774,9 +777,14 @@ XrNtStatus xr_nt_media_verify(XrNt *nt,XrHandle h){
  * host pointers. Shadows belong to this NT instance and survive until its
  * clients are quiescent. The registry lock is never held while blocking. */
 static Critical *critical_find(XrNt *nt,uint32_t guest,bool create){
-    for(Critical *c=nt->critical;c;c=c->next)if(c->guest==guest)return c;
+    /* The main list still owns destruction and thread-exit cleanup.
+     * All insertions and lookups hold nt->lock. */
+    unsigned bucket=((guest>>2)^(guest>>10))&127u;
+    for(Critical *c=nt->critical_buckets[bucket];c;c=c->hash_next)
+        if(c->guest==guest)return c;
     if(!create||nt->critical_count>=1024)return NULL;
     Critical *c=calloc(1,sizeof *c);if(!c)return NULL;
+    c->hash_next=nt->critical_buckets[bucket];nt->critical_buckets[bucket]=c;
     c->guest=guest;OSInitMutex(&c->mutex);c->next=nt->critical;nt->critical=c;nt->critical_count++;return c;
 }
 XrNtStatus xr_nt_critical_init(XrNt *nt,uint32_t guest){
@@ -788,7 +796,16 @@ XrNtStatus xr_nt_critical_init(XrNt *nt,uint32_t guest){
 XrNtStatus xr_nt_critical_enter(XrNt *nt,uint32_t guest){
     if(!nt||!guest)return XR_NT_INVALID_PARAMETER;
     OSLockMutex(&nt->lock);Critical *c=critical_find(nt,guest,true);
-    if(c){c->entrants++;if(c->owner&&c->owner!=OSGetCurrentThread())cs_poll_reset(nt,OSGetCurrentThread());}
+    if(c){
+        OSThread *self=OSGetCurrentThread();
+        // Never wait under the registry lock or bypass an outstanding entrant.
+        if((!c->entrants||c->owner==self)&&OSTryLockMutex(&c->mutex)){
+            c->entrants++;c->owner=self;c->depth++;
+            OSUnlockMutex(&nt->lock);return XR_NT_OK;
+        }
+        c->entrants++;
+        if(c->owner&&c->owner!=self)cs_poll_reset(nt,self);
+    }
     OSUnlockMutex(&nt->lock);if(!c)return XR_NT_NO_MEMORY;
     OSLockMutex(&c->mutex);OSLockMutex(&nt->lock);
     c->owner=OSGetCurrentThread();c->depth++;
@@ -798,19 +815,24 @@ XrNtStatus xr_nt_critical_leave(XrNt *nt,uint32_t guest){
     if(!nt||!guest)return XR_NT_INVALID_PARAMETER;
     OSLockMutex(&nt->lock);Critical *c=critical_find(nt,guest,false);
     if(!c||!c->depth||c->owner!=OSGetCurrentThread()){OSUnlockMutex(&nt->lock);return XR_NT_INVALID_PARAMETER;}
-    bool yield=false;uint32_t n=0;
+    bool yield=false;uint32_t n=0,streak=0;
     if(!--c->depth){c->owner=NULL;OSThread *host=OSGetCurrentThread();CsPoll *p=cs_poll_slot(nt,host);
         if(p){uint32_t epoch=atomic_load_explicit(&cs_present_epoch,memory_order_relaxed);
-            if(p->epoch!=epoch){p->epoch=epoch;p->count=0;}p->guest=guest;
+            if(p->epoch!=epoch){p->epoch=epoch;p->count=p->streak=0;}
+            if(p->guest!=guest)p->streak=0;
+            p->guest=guest;
             if(++p->count>=1000){p->count=0;yield=true;
                 /* Nested *different* sections must also be released first. */
                 for(Critical *other=nt->critical;other;other=other->next)if(other->owner==host){yield=false;break;}
-                if(yield)n=++nt->cs_yields;
+                if(yield){n=++nt->cs_yields;if(p->streak<16)p->streak++;streak=p->streak;}
             }
         }
     }
     c->entrants--;OSUnlockMutex(&nt->lock);OSUnlockMutex(&c->mutex);
-    if(yield){if(n<=8)xr_telemetry_note("telemetry=cs_poll_yield guest=%08x count=%u",guest,n);xr_yield_guest_thread();}
+    if(yield){
+        if(n<=8||!(n&(n-1)))xr_telemetry_note("telemetry=cs_poll_yield guest=%08x count=%u streak=%u",guest,n,streak);
+        xr_yield_guest_thread(streak);
+    }
     return XR_NT_OK;
 }uint32_t xr_nt_av_saved(XrNt *nt){if(!nt)return 0;OSLockMutex(&nt->lock);uint32_t v=nt->av_saved;OSUnlockMutex(&nt->lock);return v;}
 void xr_nt_set_av_saved(XrNt *nt,uint32_t guest){if(nt){OSLockMutex(&nt->lock);nt->av_saved=guest;OSUnlockMutex(&nt->lock);}}

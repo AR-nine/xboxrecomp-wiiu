@@ -7,6 +7,23 @@
 #include <coreinit/time.h>
 static uint64_t flush_ticks;
 uint64_t hal_gx2_flush_ticks(void){return flush_ticks;}
+
+/* Only for retired, CPU-owned, tightly packed linear RGBA surfaces.
+ * The descriptor may swizzle BGRA but the source bytes are already final. */
+bool hal_gx2_refresh_linear(HalGX2Texture *t,const void *src,size_t bytes){
+    if(!t||!t->valid||t->borrowed||!src||!hal_gx2_owner())return false;
+    GX2Surface *s=&t->texture.surface;
+    if(!s->image||s->mipLevels!=1||s->tileMode!=GX2_TILE_MODE_LINEAR_ALIGNED||
+       s->format!=GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8||s->width!=s->pitch||
+       bytes!=4ull*s->pitch*s->height||bytes>s->imageSize)return false;
+    memcpy(s->image,src,bytes);
+    OSTime start=OSGetSystemTime();
+    DCFlushRange(s->image,bytes);
+    GX2Invalidate(GX2_INVALIDATE_MODE_TEXTURE,s->image,bytes);
+    flush_ticks+=OSGetSystemTime()-start;
+    hal_gx2_reset_texture_bindings();
+    return true;
+}
 #include <gx2/registers.h>
 #include <gx2/utils.h>
 #include <gx2r/surface.h>
