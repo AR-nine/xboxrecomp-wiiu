@@ -16,6 +16,24 @@ read back a hardware occlusion counter. This can overestimate visibility.
 Look for `nv2a_zpass` in the log. Cemu passed 10,058 checks including
 nonzero DMA base, completion, reset and invalid report requests.
 
+## Dual-texture overlay and movie profiling
+
+Variant 27 matches the two-stage 0x21 / 0x11102 program with RGB inputs
+0xc8d80000 and 0xc9d9cc39. Its source descriptor is
+`wiiu-hal/shaders/kelvin_rear.json`. Run `generate_combiner.py` with this
+file and an output directory, then bake the resulting pair with CafeGLSL.
+The adapter uses the existing padded 256-byte program loader. The connected
+test submits the 36-word quad with BC3 textures and a destination alpha mask.
+
+`runtime_progress` includes `xmv_ff_decode_us`, `xmv_yuv_convert_us` and
+`xmv_gx2_upload_us` per profiled presentation interval frame. Decoder and
+conversion hooks run in the game port. The last counter covers successful
+texture cache misses matching a recent conversion destination, including
+cache insertion. Cache hits and unrecognized copies do not contribute.
+These counters overlap existing guest and texture timings. The optional
+`xr_yuv420_argb` helper processes four luma samples per word and emits
+little-endian ARGB pixels for disjoint 4:2:0 planes.
+
 ## Contiguous guest memory
 
 Import 166 first honors the requested inclusive physical range. For valid

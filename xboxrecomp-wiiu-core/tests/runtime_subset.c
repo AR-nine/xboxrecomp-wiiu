@@ -1,4 +1,5 @@
 #include "xr_imports.h"
+#include "xr_yuv420.h"
 #include "../ports/nv2a/nv2a_state.h"
 #include "xr_pb_exec.h"
 #include "nv2a_pb_state.h"
@@ -887,6 +888,13 @@ int main(void){WHBProcInit();if(!WHBMountSdCard()){WHBProcShutdown();return 2;}
     uint8_t sample[]={0x34,0x12,0x00,0x80};CHECK(xr_apu_dma_write(&mem,0x80005001,sample,sizeof sample));
     CHECK(xr_apu_submit_pcm(&mem,0x5001,1,pcm)&&samples==1&&left==0x1234&&right==-32768);
     CHECK(!xr_apu_dma_write(&mem,XR_APU_BASE,sample,4));CHECK(!xr_apu_dma_read(&mem,XR_RAM_BYTES-1,sample,4));
+    {
+        const uint8_t y[]={16,235,81,81,0,235,16,81,81},u[]={128,90},v[]={128,240};
+        uint8_t out[36]={0};
+        xr_yuv420_argb(y,u,v,4,2,5,2,out,20);
+        CHECK(out[0]==0&&out[3]==255&&out[4]==254&&out[20]==254&&out[24]==0);
+        CHECK(out[8]==0&&out[9]==0&&out[10]==254&&out[11]==255&&out[16]==0);
+    }
     float bins[32][32]={{0}};CHECK(xr_apu_submit_bins(&bins[0][0],32,32,pcm)&&samples==33&&left==0&&right==0);
     hal_xr_audio_prepare();bool audio=xa2_init()!=0;CHECK(audio);if(audio){for(unsigned i=0;i<16;i++)CHECK(xr_apu_submit_bins(&bins[0][0],32,32,xa2_submit_samples));
         CHECK(xa2_queued_samples()>0);xa2_expect_drain();for(unsigned i=0;i<30;i++){hal_xr_audio_pump();xr_sleep_ns(2000000);}CHECK(xa2_samples_played()>0);xa2_shutdown();}

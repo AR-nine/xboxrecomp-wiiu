@@ -3,7 +3,7 @@
 #include "nv2a_pb_state.h"
 /* Same order as the baked shaders. Factors are supplied at draw time.
  * Only enabled stages participate in the key. Fog-capable shaders interpolate oFog. */
-#define NV2A_GSH_COUNT 26
+#define NV2A_GSH_COUNT 27
 #define NV2A_GSH_MIST 15
 #define NV2A_GSH_FACTOR 14
 static const struct {
@@ -101,6 +101,10 @@ static const struct {
     {0x1,0x1,0xc,0x1c80,{0x4080000},{0x14200000},{0x10c00},{0xc00}},
     {0x1,0x11101,0xc,0x1c80,{0xc8c40000},{0xd8d41010},{0x100c0},{0xc0}},
     {0x1,0x11101,0xc00,0x80,{0xc8200000},{0x0},{0x100c0},{0x0}},
+    /* rear: two independent 2D samples, preserve destination alpha. */
+    {0x21u,0x11102u,0xc00u,0x1c80u,
+     {0xc8d80000u,0xc9d9cc39u},{0,0xc9d9cc39u},
+     {0xc0u,0xc00u},{0,0xc00u}},
 };
 /* T0 and constant are UNORM, so signed/unsigned identity coincide.
  * Only AB is written. C and D have no observable result. */

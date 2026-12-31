@@ -322,7 +322,7 @@ int main(int argc,char **argv){
             xr_lan_frame(presented,"stats_log");
             xr_telemetry_note("telemetry=runtime_progress texture_hits=%u texture_uploads=%u texture_refreshes=%u cs_poll_yields=%u texture_snapshot_hits=%u"
                               " matrix_draws=%u matrix_vertices=%u lit_vertices=%u fog_vertices=%u projected_draws=%u profile_frames=%u guest_us=%llu nv2a_us=%llu tex_us=%llu gx2_us=%llu apu_us=%llu tex_decode_us=%llu tex_bind_us=%llu tex_lookup_us=%llu tex_snapshot_us=%llu tex_cube_us=%llu tex_flush_us=%llu tex_upload_us=%llu"
-                              " nv2a_pb_parse_us=%llu nv2a_vertex_us=%llu nv2a_state_us=%llu nv2a_gx2_wait_us=%llu vsh_interp_us=%llu vtx_unpack_us=%llu vtx_submit_us=%llu gx2_pack_us=%llu gx2_target_us=%llu gx2_draw_us=%llu gx2_fence_us=%llu gx2_other_us=%llu seed_hits=%u seed_misses=%u %s",
+                              " nv2a_pb_parse_us=%llu nv2a_vertex_us=%llu nv2a_state_us=%llu nv2a_gx2_wait_us=%llu vsh_interp_us=%llu vtx_unpack_us=%llu vtx_submit_us=%llu gx2_pack_us=%llu gx2_target_us=%llu gx2_draw_us=%llu gx2_fence_us=%llu gx2_other_us=%llu xmv_ff_decode_us=%llu xmv_yuv_convert_us=%llu xmv_gx2_upload_us=%llu seed_hits=%u seed_misses=%u %s",
                               rs.texture_hits,rs.texture_uploads,rs.texture_refreshes,yields,rs.texture_snapshot_hits,
                               rs.matrix_draws,rs.matrix_vertices,rs.lit_vertices,rs.fog_vertices,rs.projected_draws,avg.frames,(unsigned long long)avg.guest,(unsigned long long)avg.nv2a,
                               (unsigned long long)avg.tex,(unsigned long long)avg.gx2,(unsigned long long)avg.apu,
@@ -333,7 +333,9 @@ int main(int argc,char **argv){
                               (unsigned long long)avg.state,(unsigned long long)avg.wait,
                               (unsigned long long)avg.interp,(unsigned long long)avg.unpack,(unsigned long long)avg.submit,
                               (unsigned long long)avg.pack,(unsigned long long)avg.target,(unsigned long long)avg.draw,
-                              (unsigned long long)avg.fence,(unsigned long long)avg.other,rs.seed_hits,rs.seed_misses,hot);
+                              (unsigned long long)avg.fence,(unsigned long long)avg.other,
+                              (unsigned long long)avg.xmv_ff,(unsigned long long)avg.xmv_yuv,
+                              (unsigned long long)avg.xmv_upload,rs.seed_hits,rs.seed_misses,hot);
             if(rs.rt_failure[1]){
             const uint32_t *t=rs.rt_failure;
             xr_telemetry_note("telemetry=gx2_rt_failure offset=%08x fmt=%08x pitch=%u clip=%u,%u,%u,%u depth=%u bytes=%u shader=%08x",t[0],t[1],t[2],t[3],t[4],t[5],t[6],t[7],t[8],t[9]);

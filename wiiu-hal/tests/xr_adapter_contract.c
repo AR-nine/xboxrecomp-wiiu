@@ -463,6 +463,14 @@ int main(void){
             if(ready)hal_xr_shader_free(&group);
             CHECK(!group.vertexShader&&!group.pixelShader&&!group.fetchShaderProgram);
         }
+        struct nv2a_pb_vsh rear={
+            .shader_set=1,.shader_prog=0x21,.rc_set=1,.rc_ctl=0x11102,
+            .rc_fcw0=0xc00,.rc_fcw1=0x1c80,
+            .rc_cicw={0xc8d80000,0xc9d9cc39},.rc_aicw={0,0xc9d9cc39},
+            .rc_cocw={0xc0,0xc00},.rc_aocw={0,0xc00}};
+        CHECK(nv2a_wiiu_four_variant(&rear)==27&&nv2a_wiiu_units(27)==2);
+        rear.rc_aicw[1]^=1;
+        CHECK(!nv2a_wiiu_four_variant(&rear));
         HalXrNvConfig cfg={.probe_frames=true,.read=read_guest,.read_span=guest_span,.width=640,.height=480,.shader=&shader};
         CHECK(hal_xr_nv2a_register(&cfg));CHECK(hooks&&hooks->on_draw&&hooks->on_clear&&hooks->on_flip);
         g.clip_w=640;g.clip_h=480;g.color_offset=16;g.format=0x20;

@@ -29,6 +29,7 @@ extern uint64_t nv2a_pb_ram_epoch(void) __attribute__((weak));
 #include <string.h>
 #include <math.h>
 static unsigned cache_limit,evictions;
+extern void xr_profile_video_upload(uint32_t,uint64_t) __attribute__((weak));
 static uint64_t snapshot_ticks,upload_ticks;
 /* All pushbuffer data is copied on the ack thread. Only the presenter calls GX2. */
 enum { BUDGET=48*1024*1024, MAX_COMMANDS=4096, MAX_PENDING=96, QUEUE_BUDGET=128*1024*1024 };
@@ -1754,7 +1755,9 @@ static HalGX2Texture *draw_texture(const Cmd *c,unsigned *hits,unsigned *uploads
     s->bytes=(unsigned)cost;resident_bytes+=s->bytes;
     s->next=texture_bucket[h];texture_bucket[h]=s;
     hot[direct]=s;touch_texture(s);
-    upload_ticks+=OSGetSystemTime()-miss;
+    uint64_t elapsed=OSGetSystemTime()-miss;
+    upload_ticks+=elapsed;
+    if(xr_profile_video_upload)xr_profile_video_upload(c->texture_offset,elapsed);
     s->used=draw_id;s->snapshot=c->tex;s->fingerprint=hash;(*uploads)++;if(changed)(*refreshes)++;return &s->texture;
 reject:
     hal_gx2_texture_destroy(&temporary.texture);

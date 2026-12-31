@@ -129,10 +129,34 @@ void xr_profile_present(uint64_t guest,uint64_t dma,uint64_t decode,
 static uint64_t average_us(uint64_t ticks,unsigned frames){
     return frames?OSTicksToMicroseconds(ticks)/frames:0;
 }
+/* Movie conversion runs on the guest CPU, texture upload on the presenter.
+ * Track recent destination addresses across flips, including Xbox RAM aliases.
+ * Consume tags on upload so reusing the same memory later is not charged. */
+static atomic_uint video_dest[4],video_cursor,video_decode,video_convert,video_upload;
+static unsigned video_tag(uint32_t addr){return (addr&0x03ffffffu)+1;}
+void xr_profile_video_decode(uint64_t ticks){
+    atomic_fetch_add(&video_decode,(unsigned)ticks);
+}
+void xr_profile_video_convert(uint32_t dst,uint64_t ticks){
+    atomic_fetch_add(&video_convert,(unsigned)ticks);
+    atomic_store(&video_dest[atomic_fetch_add(&video_cursor,1)&3],video_tag(dst));
+}
+void xr_profile_video_upload(uint32_t offset,uint64_t ticks){
+    for(unsigned i=0;i<4;i++){
+        unsigned tag=video_tag(offset);
+        if(atomic_load(&video_dest[i])==tag&&atomic_compare_exchange_strong(&video_dest[i],&tag,0)){
+            atomic_fetch_add(&video_upload,(unsigned)ticks);
+            return;
+        }
+    }
+}
 XrFrameProfile xr_profile_interval(void){
     const XrFrameProfile t=interval;
     interval=(XrFrameProfile){0};
     return (XrFrameProfile){
+        .xmv_ff=average_us(atomic_exchange(&video_decode,0),t.frames),
+        .xmv_yuv=average_us(atomic_exchange(&video_convert,0),t.frames),
+        .xmv_upload=average_us(atomic_exchange(&video_upload,0),t.frames),
         .guest=average_us(t.guest,t.frames),.nv2a=average_us(t.nv2a,t.frames),
         .tex=average_us(t.tex,t.frames),.gx2=average_us(t.gx2,t.frames),
         .apu=average_us(t.apu,t.frames),.frames=t.frames,

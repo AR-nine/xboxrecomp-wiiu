@@ -538,7 +538,22 @@ static void render_test(void){
             }
             cmd(0x17fc,0);
         }
-        cmd(0x308,0);cmd(0x304,0);cmd(0x1788,0);cmd(0x1ea0,48);
+        /* Rear view: 36 inline words, two BC3 inputs, preserve target alpha. */
+        cmd(0x308,0);cmd(0x358,0x10101);
+        cmd(0x1e70,0x21);cmd(0x1e60,0x11102);cmd(0x288,0xc00);cmd(0x28c,0x1c80);
+        cmd(0xac0,0xc8d80000);cmd(0x260,0);cmd(0x1e40,0xc0);cmd(0xaa0,0);
+        cmd(0xac4,0xc9d9cc39);cmd(0x264,0xc9d9cc39);cmd(0x1e44,0xc00);cmd(0xaa4,0xc00);
+        cmd(0x1b00,0x01010000);cmd(0x1b04,0x05510f29);cmd(0x1b08,0x10301);cmd(0x1b14,0x02062000);
+        cmd(0x1b40,0x01016180);cmd(0x1b44,0x07a10f29);cmd(0x1b48,0x10301);cmd(0x1b4c,0x4003ffc0);
+        cmd(0x1b50,0x01400000);cmd(0x1b54,0x02042000);cmd(0x1b5c,0x00a00078);
+        cmd(0x17fc,8);push(0x40000000u|(36u<<18)|0x1818);
+        for(unsigned j=0;j<4;j++){
+            float x=j==1||j==2,y=j>=2;
+            push(word(100+128*x));push(word(100+128*y));push(word(8388608.f));push(word(1.f));
+            push(0x80808080);push(word(x));push(word(y));push(word(1-x));push(word(1-y));
+        }
+        cmd(0x17fc,0);cmd(0x358,0x1010101);cmd(0x1b4c,0);cmd(0x1b14,0x02042000);
+        cmd(0x304,0);cmd(0x1788,0);cmd(0x1ea0,48);
         cmd(0x1760,0x1832);cmd(0x1768,0x1816);cmd(0x176c,0);cmd(0x1784,0x1822);
         /* bright2 */
         cmd(0x1e70,0x1);cmd(0x1e60,0x11101);cmd(0x288,0xc00);cmd(0x28c,0x80);
@@ -552,7 +567,7 @@ static void render_test(void){
         s=hal_xr_nv2a_stats();CHECK(!s.rejected&&!s.dropped&&!s.render_errors);
         CHECK(s.clip_diffuse>pre.clip_diffuse);
         CHECK(s.texture_hits>pre.texture_hits);
-        CHECK(s.draws_presented==pre.draws_presented+23&&s.frames==pre.frames+1);
+        CHECK(s.draws_presented==pre.draws_presented+24&&s.frames==pre.frames+1);
         CHECK(s.texture_snapshot_hits>=pre.texture_snapshot_hits+2);
         CHECK(s.offscreen_samples==pre.offscreen_samples+11&&s.offscreen_passes==pre.offscreen_passes+1);
         /* Single point, indexed T0 point, then T3 point sprites without
@@ -866,7 +881,7 @@ static void render_test(void){
         xr_telemetry_end();bool logged=false;
         if(report&&log_start>=0&&fseek(report,log_start,SEEK_SET)==0){char line[1024];while(fgets(line,sizeof line,report))if(strstr(line,"telemetry=nv2a_draw_rejected phase=end")&&strstr(line,"pos_type=")&&strstr(line,"tex_format="))logged=true;fseek(report,0,SEEK_END);}
         CHECK(logged);
-        CHECK(hal_xr_nv2a_stats().frames==38&&hal_xr_nv2a_stats().draws_presented==85);
+        CHECK(hal_xr_nv2a_stats().frames==38&&hal_xr_nv2a_stats().draws_presented==86);
         s=hal_xr_nv2a_stats();CHECK(s.probe_attempts>0&&s.probe_attempts<=4);if(report)fprintf(report,"probe_readable=%u probe_samples=%u probe_changed=%u probe_nonblack=%u probe_nonuniform=%u probe_hash=%08x\n",s.probe_ok,s.probe.samples,s.probe.changed,s.probe.nonblack,s.probe.nonuniform,s.probe.hash);
         /* Synthetic YUY2: two rows, padded stride; base and offset distinct.
          * 0x8900 is BASE0, 0x8700 is the hardware buffer doorbell. */
