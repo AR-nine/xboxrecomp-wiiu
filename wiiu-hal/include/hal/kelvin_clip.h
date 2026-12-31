@@ -93,60 +93,75 @@ enum {HAL_PACK_PRIMARY,HAL_PACK_OPAQUE,HAL_PACK_DIFFUSE,HAL_PACK_DOUBLE};
  * in native order. Move them directly into the GX2 layout while applying
  * the same four clip rows as the general packer. Only exported lanes
  * participate in the finite check. A bad batch is discarded as a unit. */
-/* Keep this loop out of the state dispatcher. Inlining there forces
- * Espresso GCC to spill through CTR/LR for each vertex. */
+/* Keep the arena write-only. A CPU read immediately after stfs can
+ * serialize the Espresso load/store pipeline. Check source words before
+ * copying and accumulate clip exceptions without inspecting the arena. */
+static inline uint32_t hal_kelvin_invalid_lane(uint32_t word){
+    return (word&0x7fffffffu)+0x00800000u;
+}
+static inline __attribute__((always_inline)) bool hal_kelvin_pack_loop(
+        uint32_t *restrict dst,const uint32_t *restrict src,unsigned count,
+        const float *restrict rows,bool extended,unsigned extra_uv,bool force_fog,unsigned color_mode){
+    uint32_t flags=0;
+    typedef float NativeLane __attribute__((may_alias));
+    for(unsigned i=0;i<count;i++,src+=20,dst+=extended?20:10){
+        const NativeLane *p=(const NativeLane *)src;
+        const float x=p[0],y=p[1],z=p[2],w=p[3];
+        const bool unit=src[3]==0x3f800000u;
+        #pragma GCC unroll 4
+        for(unsigned k=0;k<4;k++){
+            const float *r=rows+4*k;
+            float clip=r[0]*x+r[1]*y+r[2]*z+(unit?r[3]:r[3]*w);
+            uint32_t bits;
+            memcpy(&bits,&clip,4);
+            flags|=hal_kelvin_invalid_lane(bits);
+            dst[k]=bits;
+        }
+        #define COPY_LANE(d,s) do { uint32_t lane=src[s]; \
+            flags|=hal_kelvin_invalid_lane(lane); dst[d]=lane; } while(0)
+        COPY_LANE(4,8);COPY_LANE(5,9);
+        if(color_mode==HAL_PACK_OPAQUE){
+            dst[6]=dst[7]=dst[8]=0x3f800000u;dst[9]=0;
+        }else{
+            if(color_mode==HAL_PACK_PRIMARY){
+                COPY_LANE(6,4);COPY_LANE(7,5);COPY_LANE(8,6);
+            }else{
+                #pragma GCC unroll 3
+                for(unsigned k=0;k<3;k++){
+                    float doubled=p[4+k]*2.f;
+                    uint32_t bits;
+                    memcpy(&bits,&doubled,4);
+                    flags|=hal_kelvin_invalid_lane(bits);
+                    dst[6+k]=bits;
+                }
+            }
+            if(color_mode==HAL_PACK_DIFFUSE)dst[9]=0x3f800000u;
+            else COPY_LANE(9,7);
+        }
+        if(extended){
+            if(extra_uv>=1)COPY_LANE(10,10);else dst[10]=0;
+            if(extra_uv>=2)COPY_LANE(11,11);else dst[11]=0;
+            if(extra_uv>=3)COPY_LANE(12,12);else dst[12]=0;
+            dst[13]=dst[14]=dst[15]=0;
+            COPY_LANE(16,16);COPY_LANE(17,17);COPY_LANE(18,18);
+            if(force_fog)dst[19]=0x3f800000u;else COPY_LANE(19,19);
+        }
+        #undef COPY_LANE
+    }
+    return !(flags>>31);
+}
+
 static __attribute__((noinline,unused)) bool hal_kelvin_pack_matrix(uint32_t *restrict dst,
         const uint32_t *restrict src,unsigned count,const float *restrict rows,
         bool extended,unsigned extra_uv,bool force_fog,unsigned color_mode){
     if(extra_uv>3||(!extended&&extra_uv))return false;
-    uint32_t flags=0;
-    for(unsigned i=0;i<count;i++,src+=20,dst+=extended?20:10){
-        /* The source is word aligned native storage. Load float lanes
-         * directly with lfs instead of spilling integer words to the stack. */
-        typedef float NativeLane __attribute__((may_alias));
-        const NativeLane *p=(const NativeLane *)src;
-        const float pos[4]={p[0],p[1],p[2],p[3]};
-        /* FLOAT3 streams synthesize W=1. Keep the original DP4 order
-         * and accept arbitrary signed homogeneous W on the general path. */
-        if(src[3]==0x3f800000u){
-            #pragma GCC unroll 4
-            for(unsigned k=0;k<4;k++){
-                const float *r=rows+4*k;
-                float clip=r[0]*pos[0]+r[1]*pos[1]+r[2]*pos[2]+r[3];
-                memcpy(dst+k,&clip,sizeof clip);
-            }
-        }else{
-            #pragma GCC unroll 4
-            for(unsigned k=0;k<4;k++){
-                float clip=hal_kelvin_dp4(rows+4*k,pos);
-                memcpy(dst+k,&clip,sizeof clip);
-            }
-        }
-        dst[4]=src[8];dst[5]=src[9];
-        if(color_mode==HAL_PACK_OPAQUE){
-            dst[6]=dst[7]=dst[8]=0x3f800000u;dst[9]=0;
-        }else if(color_mode==HAL_PACK_PRIMARY)memcpy(dst+6,src+4,16);
-        else{
-            for(unsigned k=0;k<3;k++){
-                float doubled=p[4+k]*2.f;
-                memcpy(dst+6+k,&doubled,4);
-            }
-            dst[9]=color_mode==HAL_PACK_DIFFUSE?0x3f800000u:src[7];
-        }
-        #pragma GCC unroll 10
-        for(unsigned k=0;k<10;k++)flags|=(dst[k]&0x7fffffffu)+0x00800000u;
-        if(extended){
-            dst[10]=extra_uv>=1?src[10]:0;
-            dst[11]=extra_uv>=2?src[11]:0;
-            dst[12]=extra_uv>=3?src[12]:0; /* cube direction Z */
-            dst[13]=dst[14]=dst[15]=0;
-            memcpy(dst+16,src+16,12);
-            dst[19]=force_fog?0x3f800000u:src[19];
-            #pragma GCC unroll 3
-            for(unsigned k=10;k<13;k++)flags|=(dst[k]&0x7fffffffu)+0x00800000u;
-            #pragma GCC unroll 4
-            for(unsigned k=16;k<20;k++)flags|=(dst[k]&0x7fffffffu)+0x00800000u;
-        }
+    /* Select the stride and common color paths once per draw. */
+    if(!extended){
+        if(color_mode==HAL_PACK_PRIMARY)
+            return hal_kelvin_pack_loop(dst,src,count,rows,false,0,false,HAL_PACK_PRIMARY);
+        return hal_kelvin_pack_loop(dst,src,count,rows,false,0,false,color_mode);
     }
-    return !(flags>>31);
+    if(color_mode==HAL_PACK_PRIMARY)
+        return hal_kelvin_pack_loop(dst,src,count,rows,true,extra_uv,force_fog,HAL_PACK_PRIMARY);
+    return hal_kelvin_pack_loop(dst,src,count,rows,true,extra_uv,force_fog,color_mode);
 }

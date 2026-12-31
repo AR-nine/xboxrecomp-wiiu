@@ -99,7 +99,10 @@ static void release_runs(MeshRun *run){
 /* Keep fetch ranges local. A whole-frame binding makes drivers validate
  * megabytes of unrelated geometry for every small draw. Larger meshes
  * always get a dedicated view with a zero base and the full U16 range. */
-enum { FETCH_WINDOW=128*1024 };
+/* A shared fetch view can address 13,107 short or 6,553 long vertices.
+ * Preserve the U16 base constraint even on a mixed-index frame. */
+enum { FETCH_WINDOW=512*1024 };
+_Static_assert(FETCH_WINDOW/40<65536,"vertex bias fits U16");
 static bool alloc_stream(Cmd *c){
     Frame *f=&a.build;
     const unsigned stride=c->four?80:40;
@@ -115,7 +118,14 @@ static bool alloc_stream(Cmd *c){
     unsigned end=(index+ib+vmask)&~vmask;
     if(!run||end>run->capacity){
         view=start=0;index=(vb+imask)&~imask;end=(index+ib+vmask)&~vmask;
-        unsigned cap=run?512*1024:a.arena_hint;
+        /* A burst used to split into one flush/invalidate pair per 512 KiB.
+         * Grow overflow runs geometrically. The existing MEM2 budget and
+         * fragmented-heap retry below still bound all reservations. */
+        unsigned cap=a.arena_hint;
+        if(run){
+            cap=run->capacity<1024*1024?2*run->capacity:2*1024*1024;
+            if(cap<512*1024)cap=512*1024;
+        }
         if(cap<end)cap=end;
         cap=(cap+65535)&~65535u;
         unsigned available=a.limits.arena_bytes-f->reserved;
@@ -903,7 +913,8 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
         }
     }
     unsigned count=d->inline_bytes/80;
-    bool dense=rows&&count&&count<=65536u&&four!=KELVIN_RESOLVE&&packed_program(d,0,count-1);
+    const bool layout=count && count<=65536u && packed_program(d,0,count-1);
+    bool dense=rows && four!=KELVIN_RESOLVE && layout;
     unsigned lo=0,hi=count-1;
     if(!dense){
         lo=65535;hi=0;
@@ -959,7 +970,7 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
     }
     /* Decode only indexed vertices, including sparse buffers. Position 0 is
      * already screen-space; reconstruct clip w from D3D RHW when present. */
-    const bool packed=dense||packed_program(d,lo,hi);
+    const bool packed=layout && !lo && hi+1u==count;
     /* Single producer, one bit per U16 vertex. No draw owns this scratch. */
     static uint32_t seen[65536/32];
     if(!packed){

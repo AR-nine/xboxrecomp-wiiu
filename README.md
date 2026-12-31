@@ -673,6 +673,13 @@ not validate physical SD persistence or Espresso cache behavior.
 
 ## Verification
 
+### GX2 vertex submission on Espresso
+
+The producer packs CPU-transformed positions, colors and UVs into immutable MEM2 runs. The matrix path selects the stride and common color mode per draw. It checks the exported words while writing them, so it never scans the destination again for NaNs. It preserves validation of doubled colors, signed W, cube direction and exported fog. A 512 KiB fetch window reuses the attribute binding across compatible draws. Overflow runs grow to 2 MiB subject to the existing frame budget and fragmentation retries.
+
+Each used run still gets a producer DCFlushRange before publication and an attribute invalidation on the GX2 owner before use. These operations were already grouped by run. The change can reduce their count on overflow frames. The vtx_submit_us counter measures END work after vertex decoding and texture snapshots, excluding later cache publication and presenter work. Compare it on the same hardware and scene. The adapter suite adds 16 matrix checks, including mixed W and nonfinite values in exported and ignored lanes. The Cemu regression passed 9,728 checks across 11 suites (551 adapter checks).
+
+
 A physical Wii U with the 192/80 shader pair completed all 12 startup
 checkpoints through submission 128. Each of the four TV readbacks
 returned 576 black samples. The log ended after geometry frame 128

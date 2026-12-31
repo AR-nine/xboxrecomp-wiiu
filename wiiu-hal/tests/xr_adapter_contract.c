@@ -310,6 +310,27 @@ int main(void){
                     CHECK(q[3]==(mode==HAL_PACK_DOUBLE?in[i][7]:(mode==HAL_PACK_DIFFUSE?1.f:0.f)));
                 }
             }
+            /* Exercise both W paths and prove that discarded lanes are
+             * ignored while exported invalid values still reject the batch. */
+            source[3]=0x3f800000u;
+            source[23]=0xbf800000u;
+            for(unsigned mode=0;mode<=HAL_PACK_DOUBLE;mode++){
+                CHECK(hal_kelvin_pack_matrix(actual,source,2,rows,true,3,false,mode));
+                for(unsigned i=0;i<2;i++){
+                    float pos[4],ref[4];
+                    memcpy(pos,source+20*i,16);
+                    hal_kelvin_clip(ref,rows,pos);
+                    CHECK(!memcmp(actual+20*i,ref,16));
+                }
+            }
+            source[19]=0x7fc00000u;
+            CHECK(hal_kelvin_pack_matrix(actual,source,2,rows,true,0,true,HAL_PACK_PRIMARY));
+            CHECK(!hal_kelvin_pack_matrix(actual,source,2,rows,true,0,false,HAL_PACK_PRIMARY));
+            source[19]=0;
+            source[4]=0x7f7fffffu;
+            CHECK(!hal_kelvin_pack_matrix(actual,source,2,rows,false,0,false,HAL_PACK_DOUBLE));
+            CHECK(hal_kelvin_pack_matrix(actual,source,2,rows,false,0,false,HAL_PACK_OPAQUE));
+            source[4]=0;
             source[32]=0x7fc00000u;
             CHECK(hal_kelvin_pack_matrix(actual,source,2,rows,true,2,false,HAL_PACK_PRIMARY));
             CHECK(!hal_kelvin_pack_matrix(actual,source,2,rows,true,3,false,HAL_PACK_PRIMARY));
