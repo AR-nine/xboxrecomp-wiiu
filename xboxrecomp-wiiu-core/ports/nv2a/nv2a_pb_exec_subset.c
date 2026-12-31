@@ -86,7 +86,8 @@ typedef struct {
     uint32_t deferred[METHOD_WORDS/32];
     bool bound;
     uint32_t dma_mask,sem_offset;
-    bool sem_set;
+    bool sem_set,zpass_enabled;
+    uint32_t zpass_draws,zpass_count;
 } Subchannel;
 static Subchannel subs[8];
 /* Indexed by register, not by writes. END must still check the current
@@ -275,6 +276,41 @@ static bool blit(Subchannel *s,uint32_t size){
     uint64_t out=(uint64_t)surf->value[0x30c/4]+(uint64_t)(dst>>16)*opitch+dx;
     if(in>UINT32_MAX||out>UINT32_MAX)return false;
     return copy_rows(&surf->dma[1],&surf->dma[2],(uint32_t)in,(uint32_t)out,ipitch,opitch,length,count);
+}
+/* A queued backend cannot wait for a flip while the guest polls the
+ * status word. Use conservative visibility for the asynchronous path. */
+extern uint32_t hal_xr_zpass_estimate(const struct nv2a_pb_backend *) __attribute__((weak));
+static bool zpass_method(Subchannel *s,uint32_t method,uint32_t p){
+    if(g.prim)return false;
+    if(method==NV097_CLEAR_REPORT_VALUE){
+        if(p!=1)return false;
+        s->zpass_count=0;s->zpass_draws=g.draws;
+        if(backend&&backend->on_zpass_clear)backend->on_zpass_clear();
+        return true;
+    }
+    if(method==NV097_SET_ZPASS_PIXEL_COUNT_ENABLE){
+        if(p>1)return false;
+        if(s->zpass_enabled&&g.draws!=s->zpass_draws)s->zpass_count=1;
+        s->zpass_draws=g.draws;s->zpass_enabled=p!=0;
+        if(backend&&backend->on_zpass)backend->on_zpass(p);
+        return true;
+    }
+    const unsigned slot=(NV097_SET_CONTEXT_DMA_REPORT-DMA_FIRST)/4;
+    uint32_t address,off=p&0xffffffu;
+    if((p>>24)!=1||(off&15u)||!(s->dma_mask&(1u<<slot))||
+       !dma_range(&s->dma[slot],off,16,true,&address)||(address&15u))return false;
+    uint32_t count=hal_xr_zpass_estimate?hal_xr_zpass_estimate(backend):0;
+    if(!count&&(s->zpass_enabled||s->zpass_count))count=1;
+    uint64_t stamp=OSGetSystemTime();
+    if(!xr_guest_store(mem,address,4,(uint32_t)stamp)||
+       !xr_guest_store(mem,address+4,4,stamp>>32)||
+       !xr_guest_store(mem,address+8,4,count))return false;
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    if(!xr_guest_store(mem,address+12,4,0))return false;
+    ++ram_epoch;
+    static unsigned logs;
+    if(logs++<8)xr_telemetry_note("telemetry=nv2a_zpass dma=%08x offset=%08x address=%08x estimate=%u",s->dma[slot].base,off,address,count);
+    return true;
 }
 static bool semaphore(Subchannel *s,bool release,uint32_t p){
     unsigned i=(NV097_SET_CONTEXT_DMA_SEMAPHORE-DMA_FIRST)/4;
@@ -1232,6 +1268,8 @@ static bool method_impl(uint32_t sub,uint32_t m,uint32_t p,bool *unknown,uint32_
             /* More than one rendering context is not yet implemented. */
             *unknown=true;return false;
         }
+        if(m==NV097_CLEAR_REPORT_VALUE||m==NV097_SET_ZPASS_PIXEL_COUNT_ENABLE||
+           m==NV097_GET_REPORT)return zpass_method(s,m,p);
         return kelvin_method(s,m,p,unknown);
     }
     if(klass==0x62){

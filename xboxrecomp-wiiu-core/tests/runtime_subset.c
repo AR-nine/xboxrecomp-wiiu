@@ -425,6 +425,30 @@ static void object_setup_test(XrMemory *mem,XrGuestPages *pages,const char *root
     CHECK(!xr_pb_method_state(0,0x18c,&stored));
     if(report)fprintf(report,"nv2a_setup_words=%u dma_get=%08x dma_put=%08x\n",(pos-phys)/4,(uint32_t)(xr_guest_load(mem,0xfd800044,4,&v)?v:0),pos);
     if(tracing)xr_telemetry_heartbeat(0,0,0,false,true);
+    /* Kelvin REPORT is 1a8, independent of the color DMA at 194. */
+    CHECK(xr_guest_store(mem,0x511c,4,0xffffffff));
+    CHECK(xr_nv2a_method(gpu,0,0x17c8,1));
+    CHECK(xr_nv2a_method(gpu,0,0x17cc,1));
+    CHECK(!xr_nv2a_method(gpu,0,0x17d0,0x02005110));
+    CHECK(!xr_nv2a_method(gpu,0,0x17d0,0x01005114));
+    CHECK(xr_guest_load(mem,0x511c,4,&v)&&v==0xffffffffu);
+    CHECK(xr_nv2a_method(gpu,0,0x17d0,0x01005110));
+    CHECK(xr_guest_load(mem,0x5110,8,&v)&&v);
+    CHECK(xr_guest_load(mem,0x5118,4,&v)&&v);
+    CHECK(xr_guest_load(mem,0x511c,4,&v)&&!v);
+    CHECK(xr_nv2a_method(gpu,0,0x17cc,0));
+    CHECK(xr_nv2a_method(gpu,0,0x17c8,1));
+    CHECK(xr_nv2a_method(gpu,0,0x17d0,0x01005110));
+    CHECK(xr_guest_load(mem,0x5118,4,&v)&&!v);
+    CHECK(xr_nv2a_method(gpu,0,0x1a8,0));
+    CHECK(!xr_nv2a_method(gpu,0,0x17d0,0x01005110));
+    CHECK(xr_guest_store(mem,0xfd700228,4,0x2000));
+    CHECK(xr_nv2a_method(gpu,0,0x1a8,0x0f));
+    CHECK(xr_guest_store(mem,0x711c,4,0xffffffff));
+    CHECK(xr_nv2a_method(gpu,0,0x17d0,0x01005110));
+    CHECK(xr_guest_load(mem,0x711c,4,&v)&&!v);
+    CHECK(xr_guest_store(mem,0xfd700228,4,0));
+    CHECK(xr_nv2a_method(gpu,0,0x1a8,0x0f));
     const struct nv2a_pb_vsh *xf=nv2a_pb_vsh_state();
     CHECK(xr_nv2a_method(gpu,0,0xa50,0x3f800000)&&xr_nv2a_method(gpu,0,0xa54,0x40000000)&&
           xr_nv2a_method(gpu,0,0xa58,0x40400000)&&xr_nv2a_method(gpu,0,0xa5c,0x3f800000));

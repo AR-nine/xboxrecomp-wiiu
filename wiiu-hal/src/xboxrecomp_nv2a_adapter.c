@@ -76,7 +76,7 @@ typedef struct {Cmd *head,*tail;MeshRun *runs;DrawPage *pages;unsigned reserved,
 extern void xr_profile_flip(uint64_t *,uint64_t *,uint64_t *) __attribute__((weak));
 extern void xr_profile_present(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,const uint64_t *) __attribute__((weak));
 typedef struct {uint32_t offset,format,w,h;} ProbeKey;
-static struct {Cmd *tex_head[256],*surface_head[256],*surface_tail[256];ProbeKey seen[10];unsigned probes,initial_draws;uint32_t load_formats;
+static struct {bool zpass;uint32_t zpass_pixels;Cmd *tex_head[256],*surface_head[256],*surface_tail[256];ProbeKey seen[10];unsigned probes,initial_draws;uint32_t load_formats;
     /* Producer-owned 64 KiB tiles covering the guest physical aperture. */
     uint32_t frame,targets[2][64];
     /* Display-owner resources, independent of the pending frame lock. */
@@ -1147,7 +1147,14 @@ vertices_ready:
                 d->idx_count,(unsigned)(point_size*8),rc!=RC_COLOR,point3?3u:0u,(unsigned)sprite);
         }
     }
-    if(append(c,bytes)){OSLockMutex(&a.lock);a.stats.accepted++;if(direct==KELVIN_DIFFUSE)a.stats.clip_diffuse++;if(four&&units==4)a.stats.four_submitted++;OSUnlockMutex(&a.lock);}return;
+    if(append(c,bytes)){
+        /* Producer-only state. The clip rectangle bounds potentially
+         * visible pixels. Never block a guest query on frame submission. */
+        if(a.zpass){
+            uint32_t area=g->clip_w*g->clip_h;
+            a.zpass_pixels=area>UINT32_MAX-a.zpass_pixels?UINT32_MAX:a.zpass_pixels+area;
+        }
+        OSLockMutex(&a.lock);a.stats.accepted++;if(direct==KELVIN_DIFFUSE)a.stats.clip_diffuse++;if(four&&units==4)a.stats.four_submitted++;OSUnlockMutex(&a.lock);}return;
 fail:free_cmd(c);reject(REJECT_VERTEX,0);
 }
 static void queue_clear(bool depth,uint32_t mask){
@@ -1278,7 +1285,12 @@ void hal_xr_material_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
                         const float *scale,const float *offset,bool lit,bool fogged){
     submit_draw(d,rows,scale,offset,lit,fogged);
 }
-static const struct nv2a_pb_backend backend={.on_clear=on_clear,.on_zclear=on_zclear,.on_draw=on_draw,.on_flip=on_flip};
+static void on_zpass(int enabled){a.zpass=enabled!=0;}
+static void on_zpass_clear(void){a.zpass_pixels=0;}
+static const struct nv2a_pb_backend backend={.on_zpass=on_zpass,.on_zpass_clear=on_zpass_clear,.on_clear=on_clear,.on_zclear=on_zclear,.on_draw=on_draw,.on_flip=on_flip};
+uint32_t hal_xr_zpass_estimate(const struct nv2a_pb_backend *b){
+    return b==&backend?a.zpass_pixels:0;
+}
 bool hal_xr_matrix_ready(const struct nv2a_pb_backend *b){return matrix_ready&&b==&backend;}
 static void init_matrix_groups(void){
     projected_ready=hal_xr_projected_load(&projected_group);

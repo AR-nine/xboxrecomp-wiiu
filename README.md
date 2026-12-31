@@ -2,6 +2,20 @@
 
 **Experimental, source-level porting toolkit.** xboxrecomp-wiiu is an open infrastructure project for independently authorized original Xbox software. It combines a static-recompiler-compatible CafeOS runtime with a native Wii U graphics, input and audio HAL. It does not contain commercial games, XBE images, generated title source code, game assets, proprietary soundtracks, firmware or SDK binaries.
 
+## NV097 visibility reports
+
+Kelvin binds its report DMA object at `0x01a8`. The separate color DMA
+binding remains at `0x0194`. CLEAR_REPORT_VALUE, SET_ZPASS_PIXEL_COUNT_ENABLE
+and GET_REPORT handle type 1. Writes use the resolved DMA base plus the
+24-bit offset and check access, limits and alignment for all 16 bytes.
+The completion word is published last after a release fence.
+
+The asynchronous GX2 adapter reports a conservative clip-area estimate
+for submitted draws, with a nonzero active-query fallback. It does not
+read back a hardware occlusion counter. This can overestimate visibility.
+Look for `nv2a_zpass` in the log. Cemu passed 10,058 checks including
+nonzero DMA base, completion, reset and invalid report requests.
+
 ## Contiguous guest memory
 
 Import 166 first honors the requested inclusive physical range. For valid
