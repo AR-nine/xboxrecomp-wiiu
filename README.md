@@ -2,6 +2,20 @@
 
 **Experimental, source-level porting toolkit.** xboxrecomp-wiiu is an open infrastructure project for independently authorized original Xbox software. It combines a static-recompiler-compatible CafeOS runtime with a native Wii U graphics, input and audio HAL. It does not contain commercial games, XBE images, generated title source code, game assets, proprietary soundtracks, firmware or SDK binaries.
 
+## Contiguous guest memory
+
+Import 166 first honors the requested inclusive physical range. For valid
+low-memory requests below 16 MiB, exhausted low pages trigger a compatibility
+retry up to the end of Xbox RAM. The retry can exceed the caller's upper
+bound. It preserves alignment, the low bound, the arena limits and ownership.
+Look for `mm_contiguous_fallback` in telemetry. Callers requiring a strict
+physical ceiling should use the range allocator directly. Import 171 releases
+the full owned run. Adjacent free pages can satisfy one larger request.
+
+The Cemu import contract exercises reuse, spill, double free, adjacent
+pages, total exhaustion and inverted bounds with a four-page arena across
+the 16 MiB boundary. All 298 import checks passed.
+
 ## Frame arena on Espresso
 
 Each contiguous vertex and index run is written back once. For split

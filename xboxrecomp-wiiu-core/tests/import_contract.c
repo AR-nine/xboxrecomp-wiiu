@@ -97,11 +97,36 @@ static void services(XrImports *r,const char *root){
     CHECK(xr_guest_store(m,0x3500,4,0x89abcdef)&&xr_guest_store(m,0x3504,4,0x89abcdef)&&xr_guest_store(m,0x3508,4,0));
     CHECK(call(r,269,3,(uint32_t[]){0x3500,12,0x89abcdef})==8);
 }
+static void contiguous_pressure(XrImports *r){
+    /* Two low pages and two spill pages. No other guest RAM is owned. */
+    r->pages=xr_pages_create(r->memory,0x00ffe000,4*XR_PAGE_SIZE);
+    CHECK(r->pages!=NULL);
+    if(!r->pages)return;
+    uint32_t args[]={4096,0,0x00ffffff,4096,4};
+    uint32_t first=call(r,166,5,args),second=call(r,166,5,args);
+    CHECK(first==0x80ffe000u&&second==0x80fff000u);
+    uint32_t spill=call(r,166,5,args);
+    CHECK(spill==0x81000000u);
+    CHECK(call(r,171,1,&spill)==XR_NT_OK);
+    CHECK(call(r,171,1,&spill)==XR_NT_INVALID_PARAMETER);
+    CHECK(call(r,166,5,args)==spill);
+    CHECK(call(r,171,1,&second)==XR_NT_OK);
+    CHECK(call(r,171,1,&first)==XR_NT_OK);
+    args[0]=8192;
+    CHECK(call(r,166,5,args)==first);
+    CHECK(!call(r,166,5,args));
+    CHECK(call(r,171,1,&first)==XR_NT_OK);
+    CHECK(call(r,171,1,&spill)==XR_NT_OK);
+    args[1]=0x01000000;
+    CHECK(!call(r,166,5,args));
+    xr_pages_destroy(r->pages);
+    r->pages=NULL;
+}
 int main(void){
     WHBProcInit();if(!WHBMountSdCard()){WHBProcShutdown();return 2;}
     const char *root=WHBGetSdCardMountPath();char path[512];snprintf(path,sizeof path,"%s/xr-import-contract.txt",root);report=fopen(path,"w");
     XrMemory mem={0};CHECK(xr_memory_init(&mem));
-    if(mem.ram){XrMounts mounts={root,root,root,root};XrNt *nt=xr_nt_create(&mounts);CHECK(nt!=NULL);if(nt){XrImports r={&mem,nt,NULL};crypto(&r);extended_crypto(&r);services(&r,root);xr_nt_destroy(nt);}xr_memory_shutdown(&mem);}
+    if(mem.ram){XrMounts mounts={root,root,root,root};XrNt *nt=xr_nt_create(&mounts);CHECK(nt!=NULL);if(nt){XrImports r={&mem,nt,NULL};crypto(&r);extended_crypto(&r);services(&r,root);contiguous_pressure(&r);xr_nt_destroy(nt);}xr_memory_shutdown(&mem);}
     if(report){fprintf(report,"checks=%u\nfail=%u\n",checks,failed);fclose(report);}
     WHBUnmountSdCard();WHBProcShutdown();return failed?1:0;
 }

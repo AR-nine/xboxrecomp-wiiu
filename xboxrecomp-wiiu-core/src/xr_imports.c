@@ -223,7 +223,15 @@ static uint32_t invoke(XrImports *r,unsigned ord,const uint32_t *a){
         /* The guest buffer is contiguous in MEM2. Cache flags are
            virtual hints only; do not change host PPC cache mappings. */
         if((a[4]&~0x600u)!=4||(a[4]&0x600u)==0x600u)return 0;
-        return xr_pages_alloc_contiguous_range(r->pages,a[0],a[1],a[2],a[3],&v)?v:0;
+        if(xr_pages_alloc_contiguous_range(r->pages,a[0],a[1],a[2],a[3],&v))return v;
+        /* Compatibility for GPU buffers requesting the low 16 MiB.
+         * Keep the underlying allocator strict, including its ownership,
+         * pinning and alignment checks. Never relax malformed ranges. */
+        if(a[2]>=0x01000000u||a[1]>a[2]||!a[0]||a[0]>a[2]-a[1]+1u)return 0;
+        if(!xr_pages_alloc_contiguous_range(r->pages,a[0],a[1],XR_RAM_BYTES-1u,a[3],&v))return 0;
+        xr_telemetry_note("telemetry=mm_contiguous_fallback bytes=%u low=%08x high=%08x address=%08x",
+                          a[0],a[1],a[2],v);
+        return v;
     case 169:return !a[1]&&xr_pages_alloc_stack(r->pages,a[0],&v)?v:0;
     case 170:return xr_pages_free_stack(r->pages,a[0],a[1])?XR_NT_OK:XR_NT_INVALID_PARAMETER;
     case 173:return xr_ram_span(m,a[0],1)?a[0]&(XR_RAM_BYTES-1):0;
