@@ -469,6 +469,14 @@ int main(void){
             .rc_cicw={0xc8d80000,0xc9d9cc39},.rc_aicw={0,0xc9d9cc39},
             .rc_cocw={0xc0,0xc00},.rc_aocw={0,0xc00}};
         CHECK(nv2a_wiiu_four_variant(&rear)==27&&nv2a_wiiu_units(27)==2);
+        struct nv2a_pb_vsh overlay={
+            .shader_set=1,.shader_prog=1,.rc_set=1,.rc_ctl=1,
+            .rc_fcw0=0xc,.rc_fcw1=0x1c80,
+            .rc_cicw={0x08040000},.rc_aicw={0x14200000},
+            .rc_cocw={0x10c00},.rc_aocw={0xc00}};
+        CHECK(nv2a_wiiu_four_variant(&overlay)==28&&nv2a_wiiu_units(28)==1);
+        overlay.rc_aicw[0]=0x14180000;
+        CHECK(nv2a_wiiu_four_variant(&overlay)!=28);
         rear.rc_aicw[1]^=1;
         CHECK(!nv2a_wiiu_four_variant(&rear));
         HalXrNvConfig cfg={.probe_frames=true,.read=read_guest,.read_span=guest_span,.width=640,.height=480,.shader=&shader};

@@ -29,6 +29,7 @@
 #include "kelvin_modulate2_gsh.h"
 #include "kelvin_bright2_gsh.h"
 #include "kelvin_rear_gsh.h"
+#include "kelvin_rear_alpha_gsh.h"
 #include <stddef.h>
 #include <string.h>
 #include <gx2/event.h>
@@ -236,7 +237,7 @@ static bool load_extended(WHBGfxShaderGroup *s,unsigned variant,bool lighting){
         kelvin_resolve_gsh,
         kelvin_reflection_gsh,
         kelvin_diffuse_gsh,
-        kelvin_gloss_gsh,kelvin_factor_gsh,kelvin_mist_gsh,kelvin_haze_gsh,kelvin_veil_gsh,kelvin_sunlit_gsh,kelvin_opaque_rgb_gsh,kelvin_bump_gsh,kelvin_crossfade_gsh,kelvin_streak_gsh,kelvin_lacquer_gsh,kelvin_flare_gsh,kelvin_modulate2_gsh,kelvin_bright2_gsh,kelvin_rear_gsh};
+        kelvin_gloss_gsh,kelvin_factor_gsh,kelvin_mist_gsh,kelvin_haze_gsh,kelvin_veil_gsh,kelvin_sunlit_gsh,kelvin_opaque_rgb_gsh,kelvin_bump_gsh,kelvin_crossfade_gsh,kelvin_streak_gsh,kelvin_lacquer_gsh,kelvin_flare_gsh,kelvin_modulate2_gsh,kelvin_bright2_gsh,kelvin_rear_gsh,kelvin_rear_alpha_gsh};
     if(variant>sizeof shaders/sizeof *shaders||
        !load_programs(s,variant?shaders[variant-1]:(lighting?kelvin_lighting_matrix_data:kelvin_matrix_matrix_data)))return false;
     if(s->vertexShader->mode!=s->pixelShader->mode||

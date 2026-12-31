@@ -34,6 +34,16 @@ These counters overlap existing guest and texture timings. The optional
 `xr_yuv420_argb` helper processes four luma samples per word and emits
 little-endian ARGB pixels for disjoint 4:2:0 planes.
 
+## Rear-view overlay with vertex alpha
+
+Variant 28 handles the one-stage, single-texture program with control 1,
+RGB input 0x08040000 and alpha input 0x14200000. It doubles the product
+of the texture and primary RGB, then saturates it. Source alpha comes
+from the primary color alone. The guest can still preserve destination
+alpha while blending RGB. The connected Cemu test submits this draw
+immediately after the two-texture variant 27 and checks frame acceptance.
+The source descriptor is `wiiu-hal/shaders/kelvin_rear_alpha.json`.
+
 ## High-memory Z-pass reports
 
 A low-window contiguous allocation can spill above 16 MiB. On a flat
