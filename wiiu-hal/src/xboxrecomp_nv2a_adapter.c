@@ -1125,8 +1125,25 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
        (units<2||(stages[1].color!=0x11&&stages[1].color!=0x12))){
         unsigned color=direct==KELVIN_OPAQUE_RGB?HAL_PACK_OPAQUE:
                        direct==KELVIN_DIFFUSE?HAL_PACK_DIFFUSE:twice?HAL_PACK_DOUBLE:HAL_PACK_PRIMARY;
-        if(!hal_kelvin_pack_matrix((uint32_t *)c->vertices,d->inline_buf,c->vc,c->mvp,
-                                   four!=0,cube?3:units==2?2:0,force_fog,color))goto fail;
+        /* Populate small tiles while both streams are resident in L1.
+         * dcbz allocates a cache line without fetching obsolete MEM2 data.
+         * Only use it for complete lines owned by this arena slice, never
+         * shared edges, fallback allocations, indices or borrowed data. */
+        for(unsigned first=0;first<c->vc;first+=32){
+            unsigned n=c->vc-first;
+            if(n>32)n=32;
+            uint8_t *out=c->vertices+(size_t)first*stride;
+#ifdef ESPRESSO
+            if(c->run){
+                uintptr_t line=((uintptr_t)out+31u)&~(uintptr_t)31;
+                uintptr_t end=(uintptr_t)out+n*stride;
+                for(;line+32<=end;line+=32)
+                    __asm__ volatile("dcbz 0,%0" :: "r"(line) : "memory");
+            }
+#endif
+            if(!hal_kelvin_pack_matrix((uint32_t *)out,d->inline_buf+20*first,n,c->mvp,
+                                       four!=0,cube?3:units==2?2:0,force_fog,color))goto fail;
+        }
         goto vertices_ready;
     }
     for(unsigned i=0;i<(packed?c->vc:c->ic);i++){

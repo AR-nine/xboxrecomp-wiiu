@@ -128,10 +128,11 @@ static inline __attribute__((always_inline)) bool hal_kelvin_pack_loop(
         for(unsigned k=0;k<4;k++){
             const float *r=rows+4*k;
             float clip=r[0]*x+r[1]*y+r[2]*z+(unit?r[3]:r[3]*w);
-            uint32_t bits;
-            memcpy(&bits,&clip,4);
-            flags|=hal_kelvin_invalid_lane(bits);
-            dst[k]=bits;
+            /* Keep the rounded DP4 result in an FPR through stfs. An
+             * ordered comparison rejects both NaN and infinity, including
+             * overflow from finite inputs, without a stack bit cast. */
+            if(!(__builtin_fabsf(clip)<=__FLT_MAX__))return false;
+            ((NativeLane *)dst)[k]=clip;
         }
         #define COPY_LANE(d,s) do { uint32_t lane=src[s]; \
             flags|=hal_kelvin_invalid_lane(lane); dst[d]=lane; } while(0)
@@ -145,10 +146,8 @@ static inline __attribute__((always_inline)) bool hal_kelvin_pack_loop(
                 #pragma GCC unroll 3
                 for(unsigned k=0;k<3;k++){
                     float doubled=p[4+k]*2.f;
-                    uint32_t bits;
-                    memcpy(&bits,&doubled,4);
-                    flags|=hal_kelvin_invalid_lane(bits);
-                    dst[6+k]=bits;
+                    if(!(__builtin_fabsf(doubled)<=__FLT_MAX__))return false;
+                    ((NativeLane *)dst)[6+k]=doubled;
                 }
             }
             if(color_mode==HAL_PACK_DIFFUSE)dst[9]=0x3f800000u;

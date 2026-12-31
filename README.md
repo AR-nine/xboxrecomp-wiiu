@@ -2482,3 +2482,7 @@ does not establish ownership of any host lock.
 ### Display-only YUV420p
 
 Publish tightly packed, even planes up to 640×480 with `hal_xr_yuv420_publish` only when the guest does not read the RGB result. The matching linear 0x12 modulate draw consumes three flushed R8 surfaces and a limited-range BT.601 pixel shader. Commands pin separate generations until retirement. Storage grows on demand up to 100 slots (about 44 MiB of payload at 640×480). Fall back to CPU conversion if publication fails. The adapter contract submits two generations at one offset.
+
+### Espresso vertex submission
+
+Dense matrix draws pack up to 32 vertices at a time. The adapter uses PowerPC dcbz only on entire 32-byte cache lines inside its own MEM2 output slice. The existing run-level flush, GX2 attribute invalidation and retirement fence still protect the GPU. Clip and scaled color stores use ordered float range checks. Cemu run 516 passed 10,092 checks across 11 suites including matrix parity, nonfinite input and two queued YUV generations.
