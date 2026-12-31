@@ -195,6 +195,13 @@ int main(void){
     CHECK(hal_texture_fits(255*mib,mib,256*mib)&&!hal_texture_fits(255*mib,mib+1,256*mib));
     CHECK(!hal_texture_fits(UINT32_MAX,1,HAL_TEXTURE_CACHE_MAX));
     {
+        static uint8_t rows[2][4100];
+        CHECK(hal_texture_rows_equal(rows[0],rows[1],4099,64));
+        rows[1][4098]=1;
+        CHECK(!hal_texture_rows_equal(rows[0],rows[1],4099,64));
+        CHECK(hal_texture_rows_equal(rows[0],rows[1],4098,64));
+        rows[1][0]=1;
+        CHECK(!hal_texture_rows_equal(rows[0],rows[1],4096,64));
         uint32_t x[19]={0},y[19]={0};
         CHECK(hal_texture_equal(x,y,sizeof x));
         y[11]=1;

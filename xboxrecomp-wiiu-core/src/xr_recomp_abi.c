@@ -76,6 +76,10 @@ void recomp_icall_not_code_log(uint32_t va){trace_log(0,va);}
 void recomp_icall_fail_log(uint32_t va){trace_log(1,va);}
 
 #define SLOT OS_THREAD_SPECIFIC_11
+uint32_t *xr_hot_thread_counter(void){
+    CPUContext *c=OSGetThreadSpecific(SLOT);
+    return c?&c->hot_accounted:NULL;
+}
 #define GUEST_SLOT OS_THREAD_SPECIFIC_10
 #define XR_WORKERS 32u
 typedef struct XrWorkerJob XrWorkerJob;
@@ -321,7 +325,13 @@ static bool try_call(CPUContext *c,uint32_t a,bool mandatory){
     }
     if(kernel)t->frame.esp+=4;
     bool dispatched;
-    if(kernel)dispatched=xr_icall(c->calls,c->imports,t,a);
+    if(kernel){
+        /* Do not charge a sleeping or blocked kernel wait to its caller.
+         * Any nested callback still reports its own guest work. */
+        uint32_t before=c->hot_accounted,start=xr_hot_clock();
+        dispatched=xr_icall(c->calls,c->imports,t,a);
+        c->hot_accounted=before+(xr_hot_clock()-start);
+    }
     else{
         c->last_guest_va=a;
         dispatched=mandatory&&c->memory_boundary?
@@ -354,7 +364,7 @@ bool xr_recomp_pump_dpcs(void){
             t->frame.esp=sp-20;
             ok=xr_recomp_try_icall(call.routine)&&t->frame.esp==sp;
         }
-        bool mem_failed=c->memory_fault;*t=original;*c=saved;c->memory_fault|=mem_failed;xr_fs_store(t,0x24,1,irql);xr_nt_dpc_finish(nt,call.address);
+        bool mem_failed=c->memory_fault;*t=original;saved.hot_accounted=c->hot_accounted;*c=saved;c->memory_fault|=mem_failed;xr_fs_store(t,0x24,1,irql);xr_nt_dpc_finish(nt,call.address);
         if(!ok)break;
     }
     xr_nt_dpc_end(nt);return ok;
@@ -424,7 +434,7 @@ bool xr_recomp_wait_pump(XrNt *nt){
             t->frame.esp=sp-12;
             ok=ok&&xr_recomp_try_icall(call.routine)&&t->frame.esp==sp;
             bool handled=(t->frame.eax&255)!=0,failed=c->memory_fault;
-            *t=original;*c=saved;c->memory_fault|=failed;xr_fs_store(t,0x24,1,old);
+            *t=original;saved.hot_accounted=c->hot_accounted;*c=saved;c->memory_fault|=failed;xr_fs_store(t,0x24,1,old);
             xr_nt_interrupt_leave(nt);
             if(!ok){xr_telemetry_note("telemetry=device_irq_failed vector=%u routine=%08x",vector,call.routine);return false;}
             if(handled)break;
@@ -560,7 +570,7 @@ uint32_t xr_recomp_seh(XrImports *r,const uint32_t *a,bool unwind){
         for(unsigned j=0;j<5;j++)xr_guest_store(r->memory,callsp+j*4,4,args[j]);
         t->frame.esp=callsp;
         bool ok=xr_recomp_try_icall(f->handler)&&t->frame.esp==callsp+4;uint32_t disposition=t->frame.eax;
-        bool mem_failed=c->memory_fault;*t=original;*c=saved;c->memory_fault|=mem_failed;
+        bool mem_failed=c->memory_fault;*t=original;saved.hot_accounted=c->hot_accounted;*c=saved;c->memory_fault|=mem_failed;
         if(!ok)return XR_NT_INVALID_PARAMETER;
         if(disposition==1)continue;
         if(!unwind&&disposition==0&&!(flags&1)){
@@ -625,7 +635,7 @@ bool xr_recomp_shutdown_notifications(void){
         CPUContext saved=*c;XrGuestThread original=*t;c->in_dpc=true;
         xr_guest_store(t->memory,sp-8,4,0);xr_guest_store(t->memory,sp-4,4,list[i].address);t->frame.esp=sp-8;
         bool ok=xr_recomp_try_icall(list[i].routine)&&t->frame.esp==sp;
-        bool mem_failed=c->memory_fault;*t=original;*c=saved;c->memory_fault|=mem_failed;if(!ok)return false;
+        bool mem_failed=c->memory_fault;*t=original;saved.hot_accounted=c->hot_accounted;*c=saved;c->memory_fault|=mem_failed;if(!ok)return false;
     }
     return true;
 }
@@ -652,7 +662,7 @@ bool xr_recomp_io_callback(XrImports *r,uint32_t routine,const uint32_t *args,un
     for(unsigned i=0;i<count;i++)xr_guest_store(t->memory,sp-bytes+4+4*i,4,args[i]);
     t->frame.esp=sp-bytes;
     bool ok=xr_recomp_try_icall(routine)&&t->frame.esp==sp;*result=t->frame.eax;
-    bool mem_failed=c->memory_fault;*t=original;*c=saved;c->memory_fault|=mem_failed;return ok;
+    bool mem_failed=c->memory_fault;*t=original;saved.hot_accounted=c->hot_accounted;*c=saved;c->memory_fault|=mem_failed;return ok;
 }
 /* IRQL is guest thread state, not a request to mask physical Wii U interrupts. */
 uint32_t xr_recomp_irql(XrImports *r,uint32_t level,bool raise){
@@ -673,7 +683,7 @@ uint32_t xr_recomp_sync_interrupt(XrImports *r,const uint32_t *a){
     c->in_dpc=true;xr_fs_store(t,0x24,1,level);
     xr_guest_store(t->memory,sp-8,4,0);xr_guest_store(t->memory,sp-4,4,a[2]);t->frame.esp=sp-8;
     bool ok=xr_recomp_try_icall(a[1])&&t->frame.esp==sp;uint32_t result=t->frame.eax&255u;
-    bool mem_failed=c->memory_fault;*t=original;*c=saved;c->memory_fault|=mem_failed;xr_fs_store(t,0x24,1,old);xr_nt_interrupt_leave(r->nt);
+    bool mem_failed=c->memory_fault;*t=original;saved.hot_accounted=c->hot_accounted;*c=saved;c->memory_fault|=mem_failed;xr_fs_store(t,0x24,1,old);xr_nt_interrupt_leave(r->nt);
     return ok&&result!=0;
 }
 uint32_t xr_recomp_bugcheck(XrImports *r,uint32_t code){

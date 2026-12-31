@@ -4,6 +4,7 @@
 /* Generated-C ABI subset for devkitPPC GCC.
  * GCC reverse scalar storage order supplies real C lvalues for RAM only. */
 #include "xr_icall.h"
+#include "xr_hot.h"
 #include "xr_ram_scalar.h"
 #include "xr_recomp_diagnostics.h"
 #include "xr_recomp_services.h"
@@ -35,6 +36,7 @@ typedef struct {
     unsigned diagnostic_count;char diagnostic[256];
     struct XrWorkerGroup *workers;bool worker_child,in_dpc;void *termination;uint32_t exit_status,entry_return_sp,entry_return_slot;
     void *memory_boundary;uint32_t last_guest_va;bool memory_fault;
+    uint32_t hot_accounted;
 } CPUContext;
 /* Dedicated application thread-specific slot; attach/detach on same thread. */
 bool xr_recomp_attach(CPUContext *context,XrGuestThread *thread,XrImports *imports,XrIcallTable *calls);
@@ -231,7 +233,9 @@ static inline uint32_t *xr_recomp_reg_ctx(CPUContext *ctx,unsigned reg){
 /* Every opted-in function declares a thread-local context pointer at entry.
  * The context object remains stable through nested calls and callbacks, even
  * when registers are saved/restored or the CafeOS worker migrates. */
-#define XR_RECOMP_CONTEXT() CPUContext *const _xr_cpu __attribute__((unused))=(xr_recomp_current)()
+#define XR_RECOMP_CONTEXT() CPUContext *const _xr_cpu __attribute__((unused))=(xr_recomp_current)(); \
+    static XrHotSite _xr_site={.name=__func__}; \
+    XrHotCall _xr_call __attribute__((cleanup(xr_hot_leave)))=xr_hot_begin(&_xr_site,&_xr_cpu->hot_accounted)
 #define xr_recomp_current() (_xr_cpu)
 /* The non-generated ABI still resolves TLS. Inside a translated function
  * the same attached context is already live, including for FP transfers. */

@@ -5,6 +5,8 @@
 #include <errno.h>
 #include <coreinit/debug.h>
 #include "xr_profile.h"
+#include "xr_hot.h"
+#include <strings.h>
 #include <coreinit/time.h>
 #include "xr_recomp_diagnostics.h"
 #include <inttypes.h>
@@ -35,12 +37,15 @@ static _Atomic uint32_t nv_pending;
 static struct {uint64_t flip,start,busy,state,vertex,batch,interp;} producer;
 static XrFrameProfile interval;
 static uint64_t audio_ticks;
+static uint32_t dma_clock;
 
 void xr_profile_dma_begin(void){
-    if(xr_telemetry_active())producer.start=OSGetSystemTime();
+    if(xr_telemetry_active()){producer.start=OSGetSystemTime();dma_clock=xr_hot_clock();}
 }
 void xr_profile_dma_end(void){
     if(!producer.start)return;
+    uint32_t *counter=xr_hot_thread_counter();
+    if(counter)*counter+=xr_hot_clock()-dma_clock;
     producer.busy+=OSGetSystemTime()-producer.start;
     producer.start=0;
 }
@@ -142,6 +147,57 @@ XrFrameProfile xr_profile_interval(void){
         .decode=average_us(t.decode,t.frames),.bind=average_us(t.bind,t.frames)};
 }
 static OSMutex lock;
+static _Atomic(XrHotSite *) hot_head;
+static char hot_scene[64]="startup";
+void xr_hot_finish(XrHotCall *call,uint32_t now){
+    XrHotSite *site=call->site;
+    /* Modulo arithmetic also handles timebase wrap. No pointers to
+     * parent frames survive a guest nonlocal unwind. */
+    uint32_t total=now-call->start,children=*call->accounted-call->prior;
+    uint32_t self=total>=children?total-children:0;
+    *call->accounted+=self;
+    if(!__atomic_load_n(&site->linked,__ATOMIC_RELAXED)&&
+       !__atomic_exchange_n(&site->linked,1,__ATOMIC_RELAXED)){
+        XrHotSite *head=atomic_load(&hot_head);
+        do{site->next=head;}while(!atomic_compare_exchange_weak(&hot_head,&head,site));
+    }
+    __atomic_fetch_add(&site->ticks,self,__ATOMIC_RELAXED);
+    __atomic_fetch_add(&site->calls,1,__ATOMIC_RELAXED);
+}
+void xr_hot_report(char *text,size_t capacity){
+    struct Hot {const char *name;uint32_t calls,ticks;} top[10]={0};
+    if(!capacity)return;
+    for(XrHotSite *p=atomic_load(&hot_head);p;p=p->next){
+        uint32_t calls=__atomic_exchange_n(&p->calls,0,__ATOMIC_RELAXED);
+        uint32_t ticks=__atomic_exchange_n(&p->ticks,0,__ATOMIC_RELAXED);
+        if(!calls||strncmp(p->name,"sub_",4)||ticks<=top[9].ticks)continue;
+        unsigned j=9;
+        while(j&&ticks>top[j-1].ticks){top[j]=top[j-1];--j;}
+        top[j]=(struct Hot){p->name,calls,ticks};
+    }
+    char scene[64]="startup";
+    if(xr_telemetry_active()){
+        OSLockMutex(&lock);memcpy(scene,hot_scene,sizeof scene);OSUnlockMutex(&lock);
+    }
+    int n=snprintf(text,capacity,"hot_scene=%s top10=",scene);
+    for(unsigned i=0;i<10&&top[i].name&&n>=0&&(size_t)n<capacity;i++){
+        int m=snprintf(text+n,capacity-n,"%s%s:%u:%llu",i?",":"",top[i].name,top[i].calls,
+            (unsigned long long)OSTicksToMicroseconds((uint64_t)top[i].ticks));
+        if(m<0)break;
+        n+=m;
+    }
+}
+static void hot_path(const char *path){
+    const char *file=path;
+    for(const char *p=path;*p;p++)if(*p=='\\'||*p=='/')file=p+1;
+    const char *ext=strrchr(file,'.');
+    if(!ext||(strcasecmp(ext,".xmv")&&strcasecmp(ext,".rws")&&strcasecmp(ext,".bgv")))return;
+    unsigned i=0;
+    for(;file[i]&&i+1<sizeof hot_scene;i++)
+        hot_scene[i]=file[i]>' '&&file[i]<127&&file[i]!='='?file[i]:'_';
+    hot_scene[i]=0;
+}
+
 static atomic_bool enabled,full_trace,icall_quiet;
 static _Atomic uint32_t last_guest_va;
 static _Atomic uint32_t logged_wbc;
@@ -437,6 +493,7 @@ void xr_telemetry_vfs(bool returned,unsigned o,const char *path,uint32_t status)
     if(!path)path="(unavailable)";
     OSLockMutex(&lock);
     char *dest=returned?s.vfs_return_path:s.vfs_path;snprintf(dest,1024,"%s",path);
+    if(returned&&!status)hot_path(path);
     if(returned){s.vfs_returns++;s.vfs_status=status;}else s.vfs_calls++;
     if(vfs_first(returned,path_key(o,path)^((uint64_t)status<<32))){
         const char *quoted=quote(escaped[0],dest);

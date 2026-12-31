@@ -35,6 +35,21 @@ static void test(XrMemory *m,const char *root){
     CHECK(xr_thread_guest_init(&t,m,pages,65536,0,0,0));CHECK(xr_thread_guest_init(&worker,m,pages,65536,0,0,0));
     bool attached=xr_recomp_attach(&c,&t,&imports,NULL);CHECK(attached);if(!attached)goto done;
     test_page_rights(m);
+    {
+        static XrHotSite outer={.name="sub_00010001"},inner={.name="sub_00010002"};
+        uint32_t time=0;
+        XrHotCall a={&outer,&time,0xfffffff0u,0};
+        XrHotCall b={&inner,&time,0xfffffff8u,0};
+        xr_hot_finish(&b,8);
+        xr_hot_finish(&a,24);
+        CHECK(time==40&&inner.ticks==16&&outer.ticks==24);
+        CHECK(inner.calls==1&&outer.calls==1);
+        static char hot[512];
+        xr_hot_report(hot,sizeof hot);
+        CHECK(strstr(hot,"top10=sub_00010001:1:")&&strstr(hot,",sub_00010002:1:"));
+        xr_hot_report(hot,sizeof hot);
+        CHECK(!strstr(hot,"sub_00010001"));
+    }
     g_xmm0=XMM_SCALAR_BITS(0x3f800000);CHECK(g_xmm0.f[0]==1&&g_xmm0.q[0]==0x3f800000&&g_xmm0.ub[3]==0x3f);
     g_xmm1=_mm_set_ps(4,3,2,1);__m128 a=_mm_add_ps(g_xmm1,_mm_set1_ps(2));CHECK(a.f[0]==3&&a.f[3]==6);
     a=_mm_mul_ps(a,g_xmm1);CHECK(a.f[0]==3&&a.f[1]==8&&a.f[2]==15&&a.f[3]==24);

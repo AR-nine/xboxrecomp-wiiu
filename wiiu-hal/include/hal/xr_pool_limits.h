@@ -13,6 +13,7 @@ static inline int hal_texture_fits(unsigned resident,unsigned added,unsigned bud
 /* Comparison only needs equality. Avoid a byte search after the first
  * differing word. The tail never touches the next mip or guest page. */
 static inline int hal_texture_equal(const void *a,const void *b,size_t n){
+    if(a==b)return 1;
     const uint8_t *x=a,*y=b;
     if(!(((uintptr_t)x|(uintptr_t)y)&3)){
         while(n>=32){
@@ -37,6 +38,23 @@ static inline int hal_texture_equal(const void *a,const void *b,size_t n){
         }
     }
     return !n||!memcmp(x,y,n);
+}
+
+/* Sample one 32-bit lane from each of eight spaced rows. A mismatch
+ * rejects a stale key early. A sample hit alone never proves equality. */
+static inline int hal_texture_rows_equal(const void *a,const void *b,size_t n,size_t pitch){
+    if(a==b)return 1;
+    if(pitch>=4&&pitch<=n/8&&n>=4096){
+        const uint8_t *x=a,*y=b;
+        size_t step=((n/8)/pitch)*pitch;
+        for(unsigned k=0;k<8;k++){
+            size_t off=k*step+((k*37u)%(pitch/4))*4;
+            uint32_t u,v;
+            memcpy(&u,x+off,4);memcpy(&v,y+off,4);
+            if(u!=v)return 0;
+        }
+    }
+    return hal_texture_equal(a,b,n);
 }
 
 /* Budget only optional storage. Keep active target dimensions, the

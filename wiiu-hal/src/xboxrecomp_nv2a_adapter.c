@@ -58,6 +58,7 @@ typedef struct Cmd {TextureSource *pin;struct Cmd *next,*tex_next,*surface_next,
 typedef struct {Cmd *head,*tail;MeshRun *runs;unsigned reserved,payload,used;size_t bytes;unsigned count;bool bad,video;uint32_t surface;
     uint64_t guest_ticks,dma_ticks,decode_ticks,phases[13];
     unsigned snapshot_hits,bc_pins,p8_pins;
+    uint64_t verify_ticks;
 } Frame;
 /* The standalone adapter contract does not require a core telemetry sink. */
 extern void xr_profile_flip(uint64_t *,uint64_t *,uint64_t *) __attribute__((weak));
@@ -277,7 +278,10 @@ static bool borrow_bc(Cmd *c,uint32_t offset,size_t bytes){
     if(!s)return false;
     /* Validate every byte, including sublevels. Compare on the producer
      * instead of copying RAM and reading it back on the GX2 owner. */
-    if(!hal_texture_equal(ram,s->data,bytes)){source_drop(s);return false;}
+    OSTime started=OSGetSystemTime();
+    bool equal=hal_texture_rows_equal(ram,s->data,bytes,128);
+    a.build.verify_ticks+=OSGetSystemTime()-started;
+    if(!equal){source_drop(s);return false;}
     c->pin=s;c->tex=s->data;a.build.bc_pins++;
     return true;
 }
@@ -402,7 +406,7 @@ static bool texture_target(const Cmd *c,const Texture *t,Cmd **out){
     }
     const uint8_t *ram=guest_span(t->offset,(size_t)bytes);
     if(ram){
-        if(memcmp(ram,p->rt_initial,(size_t)bytes)){
+        if(!hal_texture_rows_equal(ram,p->rt_initial,(size_t)bytes,pitch)){
             size_t off=0;
             while(off<bytes&&ram[off]==p->rt_initial[off])off++;
             return alias_failure(6,p,(uint32_t)off);
@@ -547,8 +551,8 @@ static bool snapshot_texture(Cmd *c,const Texture *t,bool opaque,const uint32_t 
                 if(!old->p8_source||old->p8_length!=t->pal_len||old->p8_bytes!=1024+count||
                    old->texture_offset!=t->offset||old->mip.image.width!=t->width||
                    old->mip.image.height!=t->height||old->mip_count!=levels)continue;
-                if(memcmp(palette,old->p8_source,4*t->pal_len)||
-                   memcmp(indices,old->p8_source+1024,count))continue;
+                if(!hal_texture_equal(palette,old->p8_source,4*t->pal_len)||
+                   !hal_texture_rows_equal(indices,old->p8_source+1024,count,t->width))continue;
                 c->tex=old->tex;c->shared_tex=true;c->mip=old->mip;c->mip_count=levels;
                 c->texture_bytes=count*4;c->mip_control=regs[3];
                 old->p8_palette=t->palette;old->tex_epoch=snapshot_epoch(t->color);
@@ -565,7 +569,7 @@ static bool snapshot_texture(Cmd *c,const Texture *t,bool opaque,const uint32_t 
                 if(source){
                     uint8_t *packed=source->data+4*count;
                     if(hal_texture_equal(palette,packed,4*t->pal_len)&&
-                       hal_texture_equal(indices,packed+1024,count)){
+                       hal_texture_rows_equal(indices,packed+1024,count,t->width)){
                         c->pin=source;c->tex=source->data;c->p8_source=packed;
                         c->mip=(HalTexMipLevel){{fmt,t->width,t->height,c->tex,lay.row_bytes*lay.rows,0},true};
                         c->mip_count=levels;c->texture_bytes=count*4;c->mip_control=regs[3];
@@ -593,7 +597,7 @@ static bool snapshot_texture(Cmd *c,const Texture *t,bool opaque,const uint32_t 
             if(p8){
                 if(!old->p8_source||old->p8_bytes!=c->p8_bytes||memcmp(old->p8_source,c->p8_source,c->p8_bytes))continue;
                 free(c->p8_source);c->p8_source=NULL;c->p8_bytes=0;
-            }else if(memcmp(old->tex,c->tex,count*4))continue;
+            }else if(!hal_texture_equal(old->tex,c->tex,count*4))continue;
             free(c->tex);c->tex=old->tex;c->shared_tex=true;
             a.build.snapshot_hits++;
             break;
@@ -1389,7 +1393,7 @@ static bool take_color(const Cmd *c,HalGX2Offscreen *dst,Present *p){
         forget_color(s);
         return false;
     }
-    bool keep=c->rt_seed&&!memcmp(s->marker,c->rt_initial,s->bytes);
+    bool keep=c->rt_seed&&hal_texture_rows_equal(s->marker,c->rt_initial,s->bytes,s->pitch);
     if(keep)p->preserved++;
     else if(c->rt_seed)p->reseeds++;
     p->reused++;
@@ -1420,7 +1424,7 @@ static HalGX2Offscreen *prior_texture(const Cmd *x){
        x->mip.image.height!=s->target.color.surface.height)return NULL;
     if(s->verified==x->tex)return &s->target;
     OSTime start=OSGetSystemTime();
-    bool equal=hal_texture_equal(x->tex,s->marker,s->bytes);
+    bool equal=hal_texture_rows_equal(x->tex,s->marker,s->bytes,s->pitch);
     snapshot_ticks+=OSGetSystemTime()-start;
     if(!equal){
         forget_color(s);
@@ -1519,7 +1523,7 @@ static HalGX2Texture *draw_texture(const Cmd *c,unsigned *hits,unsigned *uploads
         if(s->snapshot!=c->tex&&old->tex!=c->tex){
             OSTime check=OSGetSystemTime();
             if(!hashed){hash=texture_fingerprint(c,bytes);hashed=true;}
-            bool equal=s->fingerprint==hash&&hal_texture_equal(old->tex,c->tex,bytes);
+            bool equal=s->fingerprint==hash&&hal_texture_rows_equal(old->tex,c->tex,bytes,c->mip.image.row_bytes);
             snapshot_ticks+=OSGetSystemTime()-check;
             if(!equal){
                 /* Do not retain a movie's entire history at one offset.
@@ -1587,7 +1591,15 @@ static HalGX2Texture *draw_texture(const Cmd *c,unsigned *hits,unsigned *uploads
     if(cost>cache_limit)goto reject;
     while(!hal_texture_fits(resident_bytes,(unsigned)cost,cache_limit))
         if(!evict_oldest())goto reject;
-    if(share){
+    if(share&&c->pin&&c->pin->length==bytes){
+        /* Multiple samplers of one immutable source must share identity.
+         * Each cache entry keeps its own reference and conservative cost. */
+        atomic_fetch_add_explicit(&c->pin->refs,1,memory_order_relaxed);
+        s->key.pin=c->pin;s->key.tex=c->tex;
+        OSLockMutex(&a.lock);
+        source_index[direct]=c->pin;
+        OSUnlockMutex(&a.lock);
+    }else if(share){
         TextureSource *source=malloc(sizeof *source+bytes+packed);
         if(!source)goto reject;
         atomic_init(&source->refs,1);
@@ -1649,7 +1661,7 @@ static bool seed_color(const Cmd *c,const float m[16]){
             Seed *entry=&seeds[i];
             if(entry->source && entry->addr==c->surface && entry->format==c->target_format &&
                entry->w==w && entry->h==h && entry->bytes==bytes){
-                if(!memcmp(entry->source,c->rt_initial,bytes)){
+                if(hal_texture_rows_equal(entry->source,c->rt_initial,bytes,c->target_pitch)){
                     OSLockMutex(&a.lock);a.stats.seed_hits++;OSUnlockMutex(&a.lock);
                     return blit_color(&entry->texture,w,h,m,false);
                 }
@@ -2297,7 +2309,7 @@ static void render(HalView view,void *ctx){
     }
     phase[9]+=snapshot_ticks;phase[12]+=upload_ticks;
     if(xr_telemetry_note&&!(hal_gx2_frames()%60))
-        xr_telemetry_note("telemetry=tex_cache resident=%u limit=%u evictions=%u uploads=%u bc_pins=%u p8_pins=%u",resident_bytes,cache_limit,evictions,uploads,p->frame.bc_pins,p->frame.p8_pins);
+        xr_telemetry_note("telemetry=tex_cache resident=%u limit=%u evictions=%u uploads=%u bc_pins=%u p8_pins=%u bc_verify_us=%llu",resident_bytes,cache_limit,evictions,uploads,p->frame.bc_pins,p->frame.p8_pins,(unsigned long long)OSTicksToMicroseconds(p->frame.verify_ticks));
     start=OSGetSystemTime();
     bool synced=hal_gx2_sync_at("render");
     phase[8]+=OSGetSystemTime()-start;
