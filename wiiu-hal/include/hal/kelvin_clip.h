@@ -70,6 +70,22 @@ static inline bool hal_kelvin_dense_indices(uint8_t *restrict out,
     unsigned i=0;
     if(!(((uintptr_t)out|(uintptr_t)in)&3u)){
         uint32_t delta=base*65537u;
+        if(count<=32768u){
+            /* Test two halves with one subtraction. Any high input bit
+             * fails outright. Otherwise a low-half borrow already means
+             * failure, so its effect on the upper half is immaterial. */
+            const uint32_t limits=(count-1u)*65537u;
+            uint32_t bad=0;
+            #pragma GCC unroll 4
+            for(;i+1<n;i+=2){
+                uint32_t pair;
+                memcpy(&pair,__builtin_assume_aligned(in+i,4),4);
+                bad|=pair|(limits-pair);
+                pair+=delta;
+                memcpy(__builtin_assume_aligned(out+2*i,4),&pair,4);
+            }
+            if(bad&0x80008000u)return false;
+        }
         #pragma GCC unroll 4
         for(;i+1<n;i+=2){
             uint32_t pair;

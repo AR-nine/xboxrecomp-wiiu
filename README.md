@@ -2,6 +2,20 @@
 
 **Experimental, source-level porting toolkit.** xboxrecomp-wiiu is an open infrastructure project for independently authorized original Xbox software. It combines a static-recompiler-compatible CafeOS runtime with a native Wii U graphics, input and audio HAL. It does not contain commercial games, XBE images, generated title source code, game assets, proprietary soundtracks, firmware or SDK binaries.
 
+## Frame arena on Espresso
+
+Each contiguous vertex and index run is written back once. For split
+frames the producer uses nonblocking writebacks until the final run,
+which completes the cache barrier before the frame is queued. The GX2
+consumer still invalidates every used range. Arena allocations validate
+alignment once and derive aligned fetch windows and index offsets.
+Public mesh calls continue to check external pointers.
+
+Dense batches of up to 32,768 vertices check two 16-bit indices with one
+packed subtraction. Larger batches retain full-range checks. Unaligned
+streams and odd tails retain the scalar path. Frame publication happens
+outside the vertex submission timer, so compare total frame time as well.
+
 ## Bring-Up Showcase
 
 ![Car selection with real-time lighting and reflections in Cemu](docs/screenshots/select-car-bringup.png)

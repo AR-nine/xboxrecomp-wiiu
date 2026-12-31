@@ -15,6 +15,7 @@ extern void xr_telemetry_checkpoint(void) __attribute__((weak));
 extern uint64_t nv2a_pb_ram_epoch(void) __attribute__((weak));
 #include "hal/kelvin_texel.h"
 #include "hal/kelvin_clip.h"
+#include "nv2a_arena.h"
 #include "nv2a_wiiu_vertex.h"
 #include <coreinit/cache.h>
 #include <coreinit/mutex.h>
@@ -39,6 +40,10 @@ typedef struct MeshRun {
     unsigned capacity,used,view,stride;
     uint8_t data[] __attribute__((aligned(GX2_VERTEX_BUFFER_ALIGNMENT)));
 } MeshRun;
+_Static_assert(GX2_VERTEX_BUFFER_ALIGNMENT%GX2_INDEX_BUFFER_ALIGNMENT==0,
+               "arena base must also align indices");
+_Static_assert(offsetof(MeshRun,data)%GX2_VERTEX_BUFFER_ALIGNMENT==0,
+               "mesh storage must start aligned");
 /* Only immutable texture input is shared. A queued command pins
  * the bytes, never a GX2 allocation. Removal and acquisition serialize
  * through the short queue lock. Release can run under that lock. */
@@ -134,7 +139,7 @@ static bool alloc_stream(Cmd *c){
         for(;;){
             run=MEMAllocFromDefaultHeapEx(sizeof *run+cap,GX2_VERTEX_BUFFER_ALIGNMENT);
             hal_gx2_alloc_note("vertex_run",run,sizeof *run+cap);
-            if(run&&(uintptr_t)run>=0x10000000u&&(uintptr_t)run<=0x50000000u-cap-sizeof *run)break;
+            if(run&&!((uintptr_t)run&vmask)&&(uintptr_t)run>=0x10000000u&&(uintptr_t)run<=0x50000000u-cap-sizeof *run)break;
             if(run)MEMFreeToDefaultHeap(run);
             cap=hal_xr_retry_capacity(cap,end);
             if(!cap)return alloc_mesh(c);
@@ -1203,8 +1208,11 @@ static void on_flip(uint32_t surface,uint32_t pitch){
     memset(a.surface_tail,0,sizeof a.surface_tail);
     /* Publish both vertex and index data from the CPU that wrote it.
      * Runs have cache-line-aligned storage and padded byte extents. */
-    if(!a.build.bad)for(MeshRun *run=a.build.runs;run;run=run->next)
-        DCFlushRange(run->data,run->used);
+    if(!a.build.bad)for(MeshRun *run=a.build.runs;run;run=run->next){
+        /* One producer. Finish all outstanding writebacks before queue publication. */
+        if(run->next)DCFlushRangeNoSync(run->data,run->used);
+        else DCFlushRange(run->data,run->used);
+    }
     (void)pitch;uint64_t queued=OSGetSystemTime();OSLockMutex(&a.lock);
     a.stats.texture_snapshot_hits+=a.build.snapshot_hits;
     /* append already charged the payload. Also account for alignment
@@ -2363,7 +2371,7 @@ static void render(HalView view,void *ctx){
             }
             if(packed){
                 bool rebound=false;
-                ok=hal_nv2a_draw_stream(&mesh,shader,&c->state,m,c->four?80:40,&rebound);
+                ok=hal_nv2a_draw_aligned(&mesh,shader,&c->state,m,c->four?80:40,&rebound);
                 if(ok){streamed++;binds+=rebound;}
             }else ok=hal_nv2a_draw(&mesh,shader,&c->state,m);
             if(probe&&ok){

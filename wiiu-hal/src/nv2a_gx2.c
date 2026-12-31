@@ -1,5 +1,5 @@
 #include <stddef.h>
-#include "hal/nv2a_gx2.h"
+#include "nv2a_arena.h"
 #include <gx2/draw.h>
 #include <gx2/clear.h>
 #include <gx2/context.h>
@@ -152,10 +152,16 @@ bool hal_nv2a_draw(const HalNvMesh *m,const WHBGfxShaderGroup *shader,const HalN
 bool hal_nv2a_draw_stream(const HalNvMesh *m,const WHBGfxShaderGroup *shader,
                           const HalNvDrawState *s,const float mvp[16],
                           unsigned stride,bool *rebound){
+    if(!m||((uintptr_t)m->vertices.buffer&(GX2_VERTEX_BUFFER_ALIGNMENT-1u))||
+       (m->index_count&&((uintptr_t)m->indices.buffer&(GX2_INDEX_BUFFER_ALIGNMENT-1u))))return false;
+    return hal_nv2a_draw_aligned(m,shader,s,mvp,stride,rebound);
+}
+bool hal_nv2a_draw_aligned(const HalNvMesh *m,const WHBGfxShaderGroup *shader,
+                          const HalNvDrawState *s,const float mvp[16],
+                          unsigned stride,bool *rebound){
     if(!hal_gx2_owner()||!m||!m->vertices.buffer||!shader||!shader->vertexShader||!shader->pixelShader||!s||!mvp||
        (unsigned)s->primitive>HAL_NV_POINTS||(unsigned)s->depth_compare>7||(unsigned)s->alpha_compare>7||
-       ((uintptr_t)m->vertices.buffer&(GX2_VERTEX_BUFFER_ALIGNMENT-1u))||
-       (m->index_count&&(!m->indices.buffer||((uintptr_t)m->indices.buffer&(GX2_INDEX_BUFFER_ALIGNMENT-1u))))||
+       (m->index_count&&!m->indices.buffer)||
        (s->texture&&(!s->texture->valid||!hal_gx2_surface_aligned(&s->texture->texture.surface)))||
        s->sampler_slot>15)return false;
     if(s->combiner_factors){

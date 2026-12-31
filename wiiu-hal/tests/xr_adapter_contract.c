@@ -272,6 +272,19 @@ int main(void){
             CHECK(!hal_kelvin_dense_indices((uint8_t *)out,ids,5,65536,1));
             CHECK(hal_kelvin_dense_indices((uint8_t *)out,ids+2,3,18,65518));
             CHECK(out[0]==65524&&out[1]==65535&&out[2]==65530);
+            _Alignas(4) uint16_t pair[2]={0,32767};
+            CHECK(hal_kelvin_dense_indices((uint8_t *)out,pair,2,32768,32768));
+            CHECK(out[0]==32768&&out[1]==65535);
+            for(unsigned k=0;k<2;k++){
+                pair[0]=pair[1]=0;
+                pair[k]=9;
+                CHECK(!hal_kelvin_dense_indices((uint8_t *)out,pair,2,9,0));
+                pair[k]=32768;
+                CHECK(!hal_kelvin_dense_indices((uint8_t *)out,pair,2,32768,0));
+                CHECK(hal_kelvin_dense_indices((uint8_t *)out,pair,2,32769,0));
+                pair[k]=65535;
+                CHECK(!hal_kelvin_dense_indices((uint8_t *)out,pair,2,1,0));
+            }
             CHECK(!hal_kelvin_dense_indices((uint8_t *)out,ids+1,1,99,0));
         }
         /* The matrix batch must match scalar clipping and the GX2 lane
