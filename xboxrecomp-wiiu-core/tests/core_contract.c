@@ -1,3 +1,4 @@
+#include "../src/xr_lan.h"
 #include "xr_cafe_platform.h"
 #include "xr_ram_scalar.h"
 #include "xr_ohci.h"
@@ -51,6 +52,16 @@ static bool control(XrMemory *m,XrOhci *o,unsigned address,const uint8_t setup[8
 }
 int main(void){WHBProcInit();unsigned checks=0,fail=0,first_fail=0;
 #define CHECK(x) do{checks++;if(!(x)){if(!fail)first_fail=__LINE__;fail++;}}while(0)
+    {
+        uint64_t next=0;
+        unsigned pulses=0;
+        for(unsigned frame=0;frame<1800;frame++)
+            pulses+=xr_lan_due(frame*100000000ull,&next);
+        CHECK(pulses==180);
+        CHECK(xr_lan_due(180000000000ull,&next));
+        CHECK(!xr_lan_due(180000000001ull,&next));
+        CHECK(xr_lan_due(181000000000ull,&next));
+    }
     XrMemory m={0};bool ready=xr_memory_init(&m);CHECK(ready);
     if(ready){uint64_t v=0;CHECK(((uintptr_t)m.ram&4095)==0);CHECK(xr_guest_load(&m,0,8,&v)&&v==0);CHECK(xr_guest_store(&m,3,8,UINT64_C(0x1122334455667788)));CHECK(xr_guest_load(&m,0x80000003,8,&v)&&v==UINT64_C(0x1122334455667788));uint8_t b[8];CHECK(xr_memory_read(&m,3,b,8)&&b[0]==0x88&&b[7]==0x11);CHECK(xr_guest_store(&m,XR_RAM_BYTES-2,4,0xaabbccdd));CHECK(xr_guest_load(&m,XR_RAM_BYTES-2,4,&v)&&v==0xaabbccdd);CHECK(xr_ram_span(&m,XR_RAM_BYTES-2,4)==NULL);CHECK(!xr_guest_load(&m,0x74000000,4,&v));CHECK(!xr_guest_load(&m,0xf3fffffe,4,&v)&&!xr_guest_load(&m,0xf4000000,1,&v)&&!xr_guest_load(&m,0xefffffff,1,&v));CHECK(!xr_guest_store(&m,XR_NV2A_BASE,4,1));xr_memory_bind(&m,(XrMmioDevice){&reg,rd,wr},(XrMmioDevice){&reg,rd,wr});CHECK(xr_guest_store(&m,XR_NV2A_BASE+0x100,4,0x12345678)&&reg.off==0x100);CHECK(xr_guest_load(&m,XR_NV2A_BASE+0x100,4,&v)&&v==0x12345678);CHECK(xr_guest_store(&m,XR_APU_BASE+4,4,0x9876)&&reg.off==4);CHECK(!xr_guest_store(&m,XR_APU_BASE+1,4,0));CHECK(!xr_guest_store(&m,0xfe880000,4,0));/* Fast scalar and bus paths agree, and no fast span bypasses rights. */
         const uint32_t a=0x10000;uint8_t *p=m.ram+a;

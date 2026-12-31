@@ -10,6 +10,8 @@ def main():
     parser.add_argument("bind", type=ipaddress.IPv4Address)
     parser.add_argument("--output", type=Path, default=Path("xr-lan.log"))
     parser.add_argument("--seconds", type=int, default=0)
+    parser.add_argument("--echo", action="store_true",
+                        help="Print live status to a non-blocking terminal only")
     args = parser.parse_args()
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.bind((str(args.bind), 44052))
@@ -30,7 +32,8 @@ def main():
                     continue
                 if peer is None:
                     peer = addr
-                    print(f"Source {peer}", flush=True)
+                    if args.echo:
+                        print(f"Source {peer}", flush=True)
                 if addr != peer:
                     continue
                 seq = int(fields[1])
@@ -45,7 +48,7 @@ def main():
                 if partial.endswith(b"\n"):
                     line = partial.decode("utf-8", "replace").rstrip()
                     print(line, file=log)
-                    if line.startswith(("telemetry=lan_alive ", "error=", "telemetry=mem_fault ")):
+                    if args.echo and line.startswith(("telemetry=lan_alive ", "error=", "telemetry=mem_fault ")):
                         print(ascii(line) if not line.isprintable() else line, flush=True)
                     partial = b""
 

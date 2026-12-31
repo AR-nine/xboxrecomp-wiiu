@@ -609,6 +609,14 @@ in the app's SD directory. Remove the file to disable the sender.
 Only RFC 1918 addresses and 127.0.0.1 for local Cemu testing are accepted.
 Allow inbound UDP 44052 from the console on the private network if needed.
 
+The receiver writes to the log without mirroring each pulse to stdout by
+default. Use `--echo` only with a terminal that drains output continuously.
+Restart existing receiver processes to load this change. There is no frame
+limit. The sender retries socket creation after 250 ms and replaces the
+socket after eight consecutive failed sends. The pulse includes `reopens`
+(successful socket recoveries) and `backlog` (queued packets). UDP delivery
+is best effort. Check the SD log if packets stop during otherwise normal play.
+
 The console sends unencrypted diagnostic records including guest addresses
 and file paths. It accepts no commands. A separate worker drains a bounded
 queue and sends `lan_alive` once a second with the latest frame, main-loop
