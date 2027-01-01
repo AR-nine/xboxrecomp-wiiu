@@ -22,13 +22,19 @@ XrPbResult xr_nv2a_walk_streams(NV2AState *d,XrMemory *mem,uint32_t lo,uint32_t 
     /* Only the synchronous executor guarantees ownership of the checked,
      * contiguous physical range. Keep arbitrary sinks and live exports scalar. */
     const uint8_t *ram=owner&&d->method_sink==owner?mem->ram:NULL;
+    /* A synchronizing prefix (including a jump over padding) must
+     * finish before copying the tail. Never speculate across CALL or
+     * acknowledge a query/notify whose result is still pending. Cap the
+     * extra work even in a malicious loop of branches or semaphores. */
+    unsigned retries=ram&&d->queue&&check?2:0;
+try_release:
     if(ram&&d->queue&&check&&put>get&&put<=XR_KERNEL_DATA_BASE&&
-       put-get>=64&&(put-get)/4<=budget){
+       put-get>=64&&(put-get)/4<=budget-n){
         const uint8_t *copy=xr_nv2a_snapshot(d,ram+get,put-get);
         if(copy&&check(copy,put-get)){
             /* No branches or embedded writes. Rebase within the snapshot
              * without ever forming a pointer before its allocation. */
-            ram=copy;put-=get;get=lo=0;hi=put;
+            retries=0;ram=copy;put-=get;get=lo=0;hi=put;
             xr_nv2a_snapshot_ready(d);
         }
     }
@@ -83,6 +89,18 @@ XrPbResult xr_nv2a_walk_streams(NV2AState *d,XrMemory *mem,uint32_t lo,uint32_t 
             }
         }
         if(get!=put&&!valid(get,lo,hi)){r=XR_PB_BAD_ADDRESS;break;}
+        if(retries&&!called&&get<put&&put-get>=64){
+            unsigned first=w&0x1ffc;
+            /* Only retry after a control transition or a potentially
+             * synchronizing method. Revalidate the entire remaining span
+             * against the updated subchannel and current guest memory. */
+            if((w&3)||(w&0xe0000003u)==0x20000000u||first==0||
+               first==0x1d4||first==0x1d8||first==0x17d0||first==0x1d70||
+               (w&0xffff0003u)==0x00020000u){
+                --retries;
+                goto try_release;
+            }
+        }
     }
 end:if(words)*words=n;return r;
 }
