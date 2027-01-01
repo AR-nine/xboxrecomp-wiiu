@@ -1,4 +1,6 @@
 #include "xr_pb_exec.h"
+#include "xr_stream32.h"
+#include <gx2/utils.h>
 #include "hal/nv2a_gx2.h"
 #include "xr_telemetry.h"
 #include "xr_apu_port.h"
@@ -74,6 +76,45 @@ static void packet_test(NV2AState *gpu){
         xr_pb_shutdown();
     }
 }
+static void stream32_test(void){
+    WHBGfxShaderGroup s={0};
+    bool loaded=hal_xr_stream32_load(&s);
+    CHECK(loaded);
+    if(!loaded)return;
+    CHECK(s.numAttributes==5&&s.vertexShader->attribVarCount==5);
+    CHECK(s.vertexShader->uniformBlockCount==1&&s.vertexShader->uniformBlocks[0].size==256);
+    CHECK(!((uintptr_t)s.vertexShader->program&255u)&&!((uintptr_t)s.fetchShader.program&255u));
+    const unsigned offsets[]={0,16,20,24,12};
+    for(unsigned i=0;i<5;i++)
+        CHECK(s.attributes[i].location==i&&s.attributes[i].offset==offsets[i]&&
+              s.attributes[i].endianSwap==GX2_ENDIAN_SWAP_NONE);
+    CHECK(s.attributes[1].format==GX2_ATTRIB_FORMAT_UNORM_8_8_8_8&&
+          s.attributes[1].mask==GX2_COMP_MAP(2,1,0,3));
+    CHECK(s.attributes[2].format==GX2_ATTRIB_FORMAT_UNORM_8_8_8_8&&
+          s.attributes[3].format==GX2_ATTRIB_FORMAT_FLOAT_32_32);
+    hal_xr_shader_free(&s);
+    uint8_t p[12]={0,0,128,63,0,0,0,192,0,0,64,64};
+    uint8_t uv[8]={0,0,0,63,0,0,0,191};
+    const uint8_t bgra[]={17,34,51,68},rgba[]={51,34,17,68};
+    uint32_t out[8],other[8];
+    const uint8_t *v=(const uint8_t *)out;
+    for(unsigned i=0;i<8;i++){
+        /* Both endpoints of each signed component, including the
+         * sign bits and both byte boundaries in 11:11:10. */
+        uint32_t w=(i&1?1024u:1023u)|((i&2?1024u:1023u)<<11)|((i&4?512u:511u)<<22);
+        const uint8_t cmp[]={(uint8_t)w,(uint8_t)(w>>8),(uint8_t)(w>>16),(uint8_t)(w>>24)};
+        CHECK(xr_stream32_pack(out,p,bgra,false,cmp,uv,0x00332211));
+        CHECK(xr_stream32_pack(other,p,rgba,true,cmp,uv,0x00332211));
+        CHECK(!memcmp(out,other,32)&&!memcmp(v,p,12)&&!memcmp(v+24,uv,8));
+        CHECK(v[12]==17&&v[13]==34&&v[14]==51&&v[15]==255&&!memcmp(v+16,bgra,4));
+        float ref[4];nv2a_cmp_decode(w,ref);
+        int x=v[20]+(v[21]%8)*256,y=v[21]/8+(v[22]%64)*32,z=v[22]/64+v[23]*4;
+        CHECK(ref[0]==(x>=1024?x-2048:x)/1023.f&&ref[1]==(y>=1024?y-2048:y)/1023.f&&
+              ref[2]==(z>=512?z-1024:z)/511.f);
+    }
+    uv[3]=127;CHECK(!xr_stream32_pack(out,p,NULL,false,NULL,uv,0));
+    p[7]=255;CHECK(!xr_stream32_pack(out,p,NULL,false,NULL,NULL,0));
+}
 static void render_test(void){
     HalNvRect tv=hal_nv2a_fit_480(1280,720),drc=hal_nv2a_fit_480(854,480);
     CHECK(tv.x==160&&!tv.y&&tv.w==960&&tv.h==720);
@@ -83,6 +124,7 @@ static void render_test(void){
     bool gx=hal_gx2_init();CHECK(gx);WHBGfxShaderGroup shader={0};bool loaded=gx&&hal_xr_shader_load(&shader);CHECK(loaded);
     bool exec=xr_pb_init(&mem,gpu);CHECK(exec);bool reg=false;
     if(loaded){
+        stream32_test();
         for(unsigned variant=1;variant<=26;variant++){
             WHBGfxShaderGroup group={0};
             bool ok=hal_xr_four_shader_load(&group,variant);

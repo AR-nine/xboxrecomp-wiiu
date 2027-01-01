@@ -855,7 +855,35 @@ not validate physical SD persistence or Espresso cache behavior.
 
 ### GX2 vertex submission on Espresso
 
-The producer packs CPU-transformed positions, colors and UVs into immutable MEM2 runs. The matrix path selects the stride and common color mode per draw. It checks the exported words while writing them, so it never scans the destination again for NaNs. It preserves validation of doubled colors, signed W, cube direction and exported fog. A 512 KiB fetch window reuses the attribute binding across compatible draws. Overflow runs grow to 4 MiB subject to the existing frame budget and fragmentation retries.
+Compatible indexed draws use a 32-byte guest-order snapshot instead of
+the expanded 80-byte matrix record. The fetch program selects RGBA from
+D3DCOLOR with `GX2_COMP_MAP(2,1,0,3)`. The new `kelvin_stream.vert`
+reconstructs signed 11/11/10 normals, applies the UV offsets and evaluates
+clip position, lighting, reflection and fog. The CPU still prepares the
+four clip rows using the draw target and viewport. The vertex shader
+exports signed W and leaves perspective division to GX2.
+
+The shader uses an aligned 256-byte uniform block in Latte word order.
+The immutable fetch views share the existing combiner pixel shaders.
+The stream path requires checked RAM and a recognized material. If loading
+fails, or the draw uses an unsupported layout, projection or texel-space
+coordinates, the previous evaluator remains available. The packed
+vertices stay in the same fenced arena as the index data.
+
+`telemetry=gx2_stream32` samples one frame in 60 with matrix work. Its
+`vertices` and `cpu_matrix_vertices` count the two paths separately.
+The counters describe submitted geometry and do not measure GPU time.
+Regenerate the embedding from the baked shader pairs with
+`python wiiu-hal/shaders/embed_matrix.py`.
+
+Cemu run 696 passed 678 connected checks, including raw record offsets,
+BGRA selection, signed CMP extremes, shader alignment and block size.
+The adapter also passed 670 checks with 512 MiB held. In the first twelve
+race samples of run 697, 851,937 of 875,119 matrix vertices used the new
+shader. This is a submission count. Verify the image and timings on Latte
+before drawing conclusions about console performance.
+
+For the fallback, the producer packs CPU-transformed positions, colors and UVs into immutable MEM2 runs. The matrix path selects the stride and common color mode per draw. It checks the exported words while writing them, so it never scans the destination again for NaNs. It preserves validation of doubled colors, signed W, cube direction and exported fog. A 512 KiB fetch window reuses the attribute binding across compatible draws. Overflow runs grow to 4 MiB subject to the existing frame budget and fragmentation retries.
 
 Each used run still gets a producer DCFlushRange before publication and an attribute invalidation on the GX2 owner before use. These operations were already grouped by run. The change can reduce their count on overflow frames. The vtx_submit_us counter measures END work after vertex decoding and texture snapshots, excluding later cache publication and presenter work. Compare it on the same hardware and scene. The adapter suite adds 16 matrix checks, including mixed W and nonfinite values in exported and ignored lanes. The Cemu regression passed 9,728 checks across 11 suites (551 adapter checks).
 

@@ -141,13 +141,16 @@ static bool pixel_factors(const GX2PixelShader *ps,const float *f){
     GX2SetPixelUniformBlock(b->offset,b->size,dst);return true;
 }
 static bool lighting_block(const GX2VertexShader *vs,const float *matrix,const float *params){
-    static float slots[2048][64] __attribute__((aligned(GX2_UNIFORM_BLOCK_ALIGNMENT)));
+    static uint32_t slots[2048][64] __attribute__((aligned(GX2_UNIFORM_BLOCK_ALIGNMENT)));
     static unsigned next;
     const GX2UniformBlock *b=GX2GetVertexUniformBlock(vs,"LightingBlock");
     if(!b||b->size!=sizeof slots[0])return false;
     if(next==2048){if(!hal_gx2_sync())return false;next=0;}
-    float *dst=slots[next++];
-    memcpy(dst,matrix,64);memcpy(dst+16,params,192);
+    /* Latte requires little-endian std140 storage (matrix_swap=1).
+     * Apply that order to the complete block even on unreadable scanouts. */
+    uint32_t *dst=slots[next++];
+    hal_nv2a_pixel_constants(dst,matrix,16);
+    hal_nv2a_pixel_constants(dst+16,params,48);
     DCFlushRange(dst,256);GX2Invalidate(GX2_INVALIDATE_MODE_UNIFORM_BLOCK,dst,256);
     GX2SetVertexUniformBlock(b->offset,256,dst);return true;
 }
@@ -225,7 +228,7 @@ bool hal_nv2a_draw_aligned(const HalNvMesh *m,const WHBGfxShaderGroup *shader,
     bool transform=clip&&!identity;
     if(kelvin&&!identity)return false;
     if(stride){
-        if((stride!=40&&stride!=sizeof(HalNvVertex))||transform||!rebound||
+        if((stride!=40&&stride!=sizeof(HalNvVertex)&&!(stride==32&&s->lighting))||transform||!rebound||
            m->vertices.elemSize!=1||!m->index_count||m->index_size!=2)return false;
         unsigned capacity=m->vertices.elemCount/stride;
         if(m->vertex_count>capacity)return false;

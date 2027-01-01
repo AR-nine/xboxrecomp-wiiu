@@ -16,6 +16,7 @@
 #include "nv2a_regs.h"
 #include "nv2a_vsh_fields.h"
 #include "xr_vsh_cache.h"
+#include "xr_stream32.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -688,6 +689,32 @@ static bool program_input(const VertexAttr *a,unsigned idx,const uint32_t *inl,c
 extern bool hal_xr_matrix_ready(const struct nv2a_pb_backend *) __attribute__((weak));
 extern void hal_xr_material_draw(const struct nv2a_pb_draw *,const float [4][4],
                                  const float *,const float *,bool,bool) __attribute__((weak));
+extern bool hal_xr_stream32_ready(const struct nv2a_pb_backend *) __attribute__((weak));
+extern void hal_xr_stream32_draw(const struct nv2a_pb_draw *,const float [4][4],
+                                 const float *,const float *,const float [12][4]) __attribute__((weak));
+static bool stream32_params(const XrMatrixPlan *m,bool fog,float k[12][4]){
+    if(m->project_uv1||!hal_xr_stream32_ready||!hal_xr_stream32_draw||
+       !hal_xr_stream32_ready(backend))return false;
+    memcpy(k,m->effects,sizeof m->effects);
+    if(m->fog)memcpy(k[9],m->rows[2],16);else memset(k[9],0,16);
+    k[10][0]=fog?v.fog_param[0]:0.f;k[10][1]=fog?v.fog_param[1]:0.f;
+    memcpy(k[10]+2,m->uv_add,8);
+    k[11][0]=(float)m->light;k[11][1]=m->fog?m->fog_max:0.f;
+    k[11][2]=0.f;k[11][3]=-1.f;
+    if(fog){
+        uint32_t mode,absolute,edge;
+        if(!nv2a_fog_mode(v.fog_mode,&mode,&absolute,&edge))return false;
+        k[11][2]=(float)absolute;k[11][3]=(float)mode;
+    }
+    /* Bound intermediate products before deferring them to the shader. */
+    for(unsigned i=0;i<12;i++)for(unsigned j=0;j<4;j++)
+        if(!(fabsf(k[i][j])<0x1p30f))return false;
+    for(unsigned i=0;i<4;i++){
+        if(!(fabsf(m->scale[i])<0x1p30f&&fabsf(m->offset[i])<0x1p30f))return false;
+        for(unsigned j=0;j<4;j++)if(!(fabsf(m->rows[i][j])<0x1p30f))return false;
+    }
+    return true;
+}
 static inline float saturate_color(float x){return x>0.f?(x<1.f?x:1.f):0.f;}
 /* Both fetch paths feed the same lowering rules and 20-word ABI.
  * Write each lane once. Packed byte colors already lie in [0,1]. */
@@ -753,7 +780,7 @@ static bool matrix_stream_layout(const struct nv2a_pb_draw *d,unsigned inputs,
  * even a nonzero first element requires no pointer before the span. */
 static __attribute__((noinline)) unsigned matrix_stream_batch(
         const struct nv2a_pb_draw *d,const XrMatrixPlan *m,const float fog[3],
-        uint16_t *restrict remap){
+        uint16_t *restrict remap,bool raw){
     /* A tagged dense slot is one load on a cache hit. Never follow a
      * previous draw's index through two dependent reads. On generation
      * wrap, clear tags before reusing the first nonzero generation. */
@@ -780,10 +807,15 @@ static __attribute__((noinline)) unsigned matrix_stream_batch(
             continue;
         }
         slots[index]=tag|unique;
-        uint32_t *dst=output+20*unique;
+        uint32_t *dst=output+(raw?8:20)*unique;
         remap[i]=unique++;
         unsigned j=index-low;
         const uint8_t *p=pos+j*ps;
+        if(raw){
+            if(!xr_stream32_pack(dst,p,color?color+j*cs:NULL,!red,
+                   normal?normal+j*ns:NULL,uv?uv+j*ts:NULL,fog?v.fog_color:0))return 0;
+            continue;
+        }
         uint32_t px=stream_word(p),py=stream_word(p+4),pz=stream_word(p+8);
         if(__builtin_expect(((px&0x7f800000u)==0x7f800000u)|
                             ((py&0x7f800000u)==0x7f800000u)|
@@ -808,7 +840,7 @@ static __attribute__((noinline)) unsigned matrix_stream_batch(
 }
 
 static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,bool first,
-                          XrMatrixPlan *matrix,bool *accelerated){
+                          XrMatrixPlan *matrix,bool *accelerated,bool *raw,float params[12][4]){
     const XrVshProgram *plan=xr_vsh_prepare(v.prog,v.start);
     bool final=plan!=NULL;
     if(!final||!reserve_program(&program_vertices,&program_capacity,d->idx_count)){xr_telemetry_note("telemetry=nv2a_vsh_failure reason=program_bounds final=%u count=%u",final,d->idx_count);return false;}
@@ -831,8 +863,11 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
     bool projective=false;
     const float *fog=interpolate_fog?fog_rgb:NULL;
     unsigned inputs=xr_vsh_inputs(plan);
-    if(*accelerated&&compact&&matrix_stream_layout(d,inputs,matrix))
-        unique=matrix_stream_batch(d,matrix,fog,remap);
+    if(*accelerated&&compact&&matrix_stream_layout(d,inputs,matrix)){
+        *raw=stream32_params(matrix,interpolate_fog,params);
+        unique=matrix_stream_batch(d,matrix,fog,remap,*raw);
+        if(!unique)*raw=false;
+    }
     /* A nonfinite value retries scalar decoding for its exact diagnostic.
      * No remap is published before the complete batch succeeds. */
     float input[16][4];
@@ -942,13 +977,22 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
     attrs[0]=(VertexAttr){0,2,4,80};attrs[3]=(VertexAttr){16,2,4,80};
     attrs[4]=(VertexAttr){64,2,4,80};
     for(unsigned t=0;t<4;t++)attrs[9+t]=(VertexAttr){32+8*t,2,2,80};
+    if(*raw){
+        attrs[0]=(VertexAttr){0,2,3,32};
+        attrs[2]=(VertexAttr){20,6,1,32};
+        attrs[3]=(VertexAttr){16,0,4,32};
+        attrs[4]=(VertexAttr){12,4,4,32};
+        attrs[9]=(VertexAttr){24,2,2,32};
+        /* Higher outputs are generated by the VS, not fetched. */
+        for(unsigned i=10;i<13;i++)attrs[i]=(VertexAttr){0,2,2,0};
+    }
     xr_profile_batch(OSGetSystemTime()-batch_start,interp_ticks);
     if(projective)attrs[9].size=4;
     /* The backend snapshots indices synchronously. Publish the compact
      * list directly, including to the quad and fan expanders below. */
     if(compact)d->idx=remap;
     else for(unsigned i=0;i<d->idx_count;i++)g.idx[i]=(uint16_t)i;
-    d->inline_data=1;d->inline_buf=flat?flat_vertices:program_vertices;d->inline_bytes=(compact?unique:d->idx_count)*80;
+    d->inline_data=1;d->inline_buf=flat?flat_vertices:program_vertices;d->inline_bytes=(compact?unique:d->idx_count)*(*raw?32:80);
     return true;
 }
 /* 8009 is GL_BLEND_EQUATION (a query token), not an equation. */
@@ -1044,8 +1088,8 @@ static bool emit(const Subchannel *s){
     if(texture_enabled&&((g.tex.color==0x28)!=(v.shader_prog==0xc1)))return false;
     if(texture_enabled&&(!texture_format_supported||!texture_address_supported(g.tex.addr_u)||!texture_address_supported(g.tex.addr_v)||!g.tex.valid||!texture_span((s->value[0x1b04/4]>>16)&15)))return false;
     struct nv2a_pb_draw d={.prim=g.prim,.attr=attrs,.idx=g.idx,.idx_count=g.idx_count,.inline_data=inl,.inline_buf=batch_buf,.inline_bytes=g.inline_count*4};
-    XrMatrixPlan matrix;bool accelerated=false;
-    if(program&&!program_batch(&d,attrs,s->value[0x37c/4]==0x1d00,s->value[0x9fc/4]==1,&matrix,&accelerated)){
+    XrMatrixPlan matrix;bool accelerated=false,raw=false;float params[12][4];
+    if(program&&!program_batch(&d,attrs,s->value[0x37c/4]==0x1d00,s->value[0x9fc/4]==1,&matrix,&accelerated,&raw,params)){
         xr_telemetry_note("telemetry=nv2a_program_rejected start=%u dwords=%u vertices=%u",v.start,v.prog_dwords,d.idx_count);return false;
     }
     if(d.prim==8){
@@ -1071,7 +1115,8 @@ static bool emit(const Subchannel *s){
         }
     }
     if(g.tex.valid&&!texture_seen[g.tex.color]){texture_seen[g.tex.color]=true;xr_telemetry_note("telemetry=nv2a_texture_draw format=%02x width=%u height=%u pitch=%u offset=%08x filter=%08x",g.tex.color,g.tex.width,g.tex.height,g.tex.pitch,g.tex.offset,g.tex.filter);}
-    if(accelerated)hal_xr_material_draw(&d,matrix.rows,matrix.scale,matrix.offset,
+    if(raw)hal_xr_stream32_draw(&d,matrix.rows,matrix.scale,matrix.offset,params);
+    else if(accelerated)hal_xr_material_draw(&d,matrix.rows,matrix.scale,matrix.offset,
         matrix.light!=XR_LIGHT_NONE,matrix.fog&&v.fog_enable&&(v.rc_fcw0==0x130c0300||v.rc_fcw0==0x13000300));
     else backend->on_draw(&d);
     g.draws++;return true;

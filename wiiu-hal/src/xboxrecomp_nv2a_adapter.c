@@ -83,7 +83,7 @@ typedef struct Cmd {
     TextureSource *pin;
     struct Cmd *next,*tex_next,*surface_next,*checked_tail;
     uint64_t validated_epoch,tex_epoch;
-    bool matrix,lighting,fogged,projected,native,cube_face,cube_target,pooled;
+    bool matrix,lighting,fogged,projected,native,cube_face,cube_target,pooled,raw;
     Kind kind;
     uint32_t surface,target_w,target_h,target_pitch,target_format,target_zeta;
     struct Cmd *rt_owner,*rt_source,*extra[6];
@@ -105,7 +105,7 @@ typedef struct Cmd {
     GX2TexBorderType border;
     GX2TexClampMode clamp_u,clamp_v;
     /* Draw only. Additional sampler records never read this suffix. */
-    float mvp[16];
+    float mvp[16],stream_params[48];
     float factors[19][4];
     HalNvDrawState state;
 } Cmd;
@@ -136,9 +136,15 @@ static struct {bool zpass;uint32_t zpass_pixels;Cmd *tex_head[256],*surface_head
     OSMutex lock;bool registered;HalXrNvConfig cfg;Frame pending[MAX_PENDING],build;unsigned pending_head,pending_count,video_frames;size_t pending_bytes;unsigned arena_hint;HalXrPoolLimits limits;HalXrNvStats stats;WHBGfxShaderGroup four_shader[NV2A_GSH_COUNT];bool four_loaded[NV2A_GSH_COUNT];const struct nv2a_pb_backend *previous;} a;
 /* The immutable vertex and index snapshots have the same lifetime.
  * Both strides are word aligned, including at the 65536 vertex limit. */
+static unsigned stream_stride(const Cmd *c){return c->raw?32u:c->four?80u:40u;}
 static bool alloc_mesh(Cmd *c){
-    size_t n=(size_t)c->vc*(c->four?80:40);
-    c->vertices=malloc(n+2u*c->ic);
+    size_t n=(size_t)c->vc*stream_stride(c);
+    /* A tight arena may spill a raw draw. Retain the aligned storage
+     * until the same frame fence as a normal MeshRun. */
+    if(c->raw){
+        n=(n+GX2_INDEX_BUFFER_ALIGNMENT-1u)&~(GX2_INDEX_BUFFER_ALIGNMENT-1u);
+        c->vertices=MEMAllocFromDefaultHeapEx(n+2u*c->ic,GX2_VERTEX_BUFFER_ALIGNMENT);
+    }else c->vertices=malloc(n+2u*c->ic);
     hal_gx2_alloc_note("mesh_fallback",c->vertices,n+2u*c->ic);
     if(!c->vertices)return false;
     c->indices=c->vertices+n;
@@ -153,10 +159,10 @@ static void release_runs(MeshRun *run){
 /* A shared fetch view can address 13,107 short or 6,553 long vertices.
  * Preserve the U16 base constraint even on a mixed-index frame. */
 enum { FETCH_WINDOW=512*1024 };
-_Static_assert(FETCH_WINDOW/40<65536,"vertex bias fits U16");
+_Static_assert(FETCH_WINDOW/32<65536,"vertex bias fits U16");
 static bool alloc_stream(Cmd *c){
     Frame *f=&a.build;
-    const unsigned stride=c->four?80:40;
+    const unsigned stride=stream_stride(c);
     const unsigned vb=c->vc*stride,ib=c->ic*2;
     MeshRun *run=f->runs;
     unsigned view=run?run->used:0,start=view;
@@ -227,7 +233,9 @@ static void free_cmd(Cmd *c){
     if(!c)return;
     if(c->movie)atomic_fetch_sub(&c->movie->refs,1);
     for(unsigned i=0;i<6&&c->extra[i];i++)release_sampler(c->extra[i]);
-    if(!c->run)free(c->vertices);
+    if(!c->run&&c->vertices){
+        if(c->raw)MEMFreeToDefaultHeap(c->vertices);else free(c->vertices);
+    }
     free(c->rt_initial);
     release_sampler(c);
     if(!c->pooled)free(c);
@@ -991,6 +999,8 @@ static bool full_quad_target(const struct nv2a_pb_draw *d,unsigned w,unsigned h)
 enum { KELVIN_RESOLVE=10, KELVIN_DIFFUSE=12, KELVIN_OPAQUE_RGB=19 };
 static WHBGfxShaderGroup matrix_groups[2];
 static bool matrix_ready;
+static bool stream_ready;
+static WHBGfxShaderGroup stream_owner,stream_views[NV2A_GSH_COUNT];
 static WHBGfxShaderGroup projected_group;
 static bool projected_ready;
 /* Fixed-function point sprites carry a center and a color. The clip
@@ -1016,7 +1026,8 @@ static bool sprite_vertices(Cmd *c,const struct nv2a_pb_draw *d,float size,float
     return true;
 }
 static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
-                        const float *scale,const float *offset,bool lit,bool fogged){
+                        const float *scale,const float *offset,bool lit,bool fogged,
+                        const float params[12][4]){
     if(a.build.bad)return;
     const struct nv2a_pb_gpu *g=nv2a_pb_gpu_state();const struct nv2a_pb_vsh *v=nv2a_pb_vsh_state();
     HalNvBlend blend={0};
@@ -1030,7 +1041,7 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
      * blending and dithering disabled the target clamps the product.
      * Diffuse preserves T0.a, the RGB-only program exports zero alpha. */
     unsigned direct=0;
-    if(!lit&&!fogged&&(four==KELVIN_DIFFUSE||four==KELVIN_OPAQUE_RGB)&&
+    if(!params&&!lit&&!fogged&&(four==KELVIN_DIFFUSE||four==KELVIN_OPAQUE_RGB)&&
        !g->blend_enable&&!v->atest_enable&&target_bpp(g->format)==4){
         direct=four;four=0;
     }
@@ -1051,14 +1062,14 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
         v->rc_cocw[0]==0xc00&&v->rc_aocw[0]==0xc00&&
         pair(v->rc_cicw[0],4,11)&&pair(v->rc_aicw[0],0x14,0x1b);
     unsigned uv_slot=point3?12:9;
-    bool sprite=point3&&!d->attr[uv_slot].size&&!rows;
+    bool sprite=point3&&!d->attr[uv_slot].size&&!rows&&!params;
     if(sprite&&d->idx_count>16384){
         /* Keep each generated quad fully addressable by a 16-bit index. */
         struct nv2a_pb_draw part=*d;
         for(unsigned i=0;i<d->idx_count&&!a.build.bad;i+=16384){
             part.idx=d->idx+i;part.idx_count=d->idx_count-i;
             if(part.idx_count>16384)part.idx_count=16384;
-            submit_draw(&part,rows,scale,offset,lit,fogged);
+            submit_draw(&part,rows,scale,offset,lit,fogged,params);
         }
         return;
     }
@@ -1092,8 +1103,12 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
             stages[i].addr_u=stages[i].addr_v=3;
         }
     }
-    unsigned count=d->inline_bytes/80;
-    const bool layout=count && count<=65536u && packed_program(d,0,count-1);
+    unsigned count=d->inline_bytes/(params?32:80);
+    const bool layout=count && count<=65536u && (params?
+        d->inline_data&&d->inline_buf&&d->inline_bytes==count*32:packed_program(d,0,count-1));
+    if(params&&(!layout||!rows||!four||four==KELVIN_RESOLVE||!stream_ready)){
+        reject(REJECT_DRAW_STATE,0x533332);return;
+    }
     bool dense=rows && four!=KELVIN_RESOLVE && layout;
     unsigned lo=0,hi=count-1;
     if(!dense){
@@ -1111,7 +1126,15 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
     c->projected=direct==KELVIN_OPAQUE_RGB&&d->attr[9].size==4&&!rows;
     if(c->projected&&!projected_ready){free_cmd(c);reject(REJECT_SHADER,v->shader_prog);return;}
     if(sprite){c->vc=d->idx_count*4;c->ic=d->idx_count*6;}
-    unsigned stride=four?80:40;size_t bytes=(size_t)c->vc*stride+(size_t)c->ic*2;
+    c->raw=params!=NULL;
+    if(params){
+        if(hi>=count||lo>hi)goto fail;
+        memcpy(c->stream_params,params,sizeof c->stream_params);
+        /* Disabled fog must export secondary alpha 1 even on folded
+         * fog combiners. The VS uses negative control.w for this. */
+        if(!v->fog_enable)c->stream_params[47]=-1.f;
+    }
+    unsigned stride=stream_stride(c);size_t bytes=(size_t)c->vc*stride+(size_t)c->ic*2;
     /* First draw may establish the native display or a cube face without a clear. */
     if((four||morton_target(c))&&g->pitch==c->target_w*4u)bytes+=mark_primary(c);
     if(four&&!c->rt_owner&&(g->clip_w<a.cfg.width||g->clip_h<a.cfg.height)){
@@ -1171,6 +1194,10 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
     else for(unsigned i=0;i<c->ic;i++){
         unsigned j=d->idx[i]-lo;
         c->indices[2*i]=(uint8_t)j;c->indices[2*i+1]=(uint8_t)(j>>8);
+    }
+    if(params){
+        memcpy(c->vertices,d->inline_buf+lo*8u,(size_t)c->vc*32u);
+        goto vertices_ready;
     }
     const bool texels=rc!=RC_COLOR&&(g->tex.color==0x24||g->tex.color==0x25||
         g->tex.color==0x12||g->tex.color==0x1e||
@@ -1338,6 +1365,7 @@ vertices_ready:
       .depth_compare=(GX2CompareFunction)(v->depth_func>=0x200&&v->depth_func<=0x207?v->depth_func-0x200:7),.alpha_compare=(GX2CompareFunction)(v->atest_func>=0x200&&v->atest_func<=0x207?v->atest_func-0x200:7),.alpha_ref=(v->atest_ref&255)/255.f,.point_size=point_size,.primitive=points?(sprite?HAL_NV_TRIANGLES:HAL_NV_POINTS):d->prim==NV_PRIM_LINES?HAL_NV_LINES:d->prim==NV_PRIM_TRIANGLES?HAL_NV_TRIANGLES:HAL_NV_TRIANGLE_STRIP};
     /* NV097 winding is screen-space (Y down), as is GX2's front-face
      * selector. Cull state is per draw; lines have no polygon faces. */
+    if(params)c->state.lighting=c->stream_params;
     c->state.front_face=v->front_face==0x900?GX2_FRONT_FACE_CW:GX2_FRONT_FACE_CCW;
     if(v->cull_enable&&!points&&d->prim!=NV_PRIM_LINES){
         c->state.cull_front=v->cull_face==0x404||v->cull_face==0x408;
@@ -1486,10 +1514,14 @@ bool hal_xr_pvideo_submit(void *unused,uint8_t *rgba,unsigned w,unsigned h,unsig
     OSUnlockMutex(&a.lock);return true;
 }
 unsigned hal_xr_pvideo_frames(void){if(!a.registered)return 0;OSLockMutex(&a.lock);unsigned n=a.video_frames;OSUnlockMutex(&a.lock);return n;}
-static void on_draw(const struct nv2a_pb_draw *d){submit_draw(d,NULL,NULL,NULL,false,false);}
+static void on_draw(const struct nv2a_pb_draw *d){submit_draw(d,NULL,NULL,NULL,false,false,NULL);}
 void hal_xr_material_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
                         const float *scale,const float *offset,bool lit,bool fogged){
-    submit_draw(d,rows,scale,offset,lit,fogged);
+    submit_draw(d,rows,scale,offset,lit,fogged,NULL);
+}
+void hal_xr_stream32_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
+        const float *scale,const float *offset,const float params[12][4]){
+    submit_draw(d,rows,scale,offset,params[11][0]!=0.f,params[11][3]>=0.f,params);
 }
 static void on_zpass(int enabled){a.zpass=enabled!=0;}
 static void on_zpass_clear(void){a.zpass_pixels=0;}
@@ -1498,6 +1530,28 @@ uint32_t hal_xr_zpass_estimate(const struct nv2a_pb_backend *b){
     return b==&backend?a.zpass_pixels:0;
 }
 bool hal_xr_matrix_ready(const struct nv2a_pb_backend *b){return matrix_ready&&b==&backend;}
+/* Only select packed output after the material and shader have passed
+ * eligibility checks. Keep texel, projected and resolve draws on CPU. */
+bool hal_xr_stream32_ready(const struct nv2a_pb_backend *b){
+    if(!stream_ready||b!=&backend)return false;
+    const struct nv2a_pb_gpu *g=nv2a_pb_gpu_state();
+    const struct nv2a_pb_vsh *v=nv2a_pb_vsh_state();
+    unsigned four=nv2a_wiiu_four_variant(v);
+    if(!four||four==KELVIN_RESOLVE||!a.four_loaded[four-1])return false;
+    unsigned units=nv2a_wiiu_units(four);
+    if(units>2)return false;
+    if(units){
+        unsigned fmt=g->tex.color;
+        if(!g->tex.valid||fmt==0x24||fmt==0x25||fmt==0x12||fmt==0x1e||
+           (packed_font(fmt)&&!nv2a_tex_size_from_format(fmt)))return false;
+    }
+    if(units==2&&v->shader_prog!=0x61){
+        Texture second;
+        if(!nv2a_wiiu_four_texture(nv2a_pb_tex_regs()+16,&second,0)||
+           second.color==0x11||second.color==0x12)return false;
+    }
+    return true;
+}
 static void init_matrix_groups(void){
     projected_ready=hal_xr_projected_load(&projected_group);
     if(!hal_xr_matrix_load(&matrix_groups[0],false))return;
@@ -1507,6 +1561,17 @@ static void init_matrix_groups(void){
         hal_xr_shader_free(&matrix_groups[1]);hal_xr_shader_free(&matrix_groups[0]);return;
     }
     matrix_ready=true;
+    if(!hal_xr_stream32_load(&stream_owner))return;
+    /* The cache compares group addresses. Only stream_owner and
+     * four_shader own the code referenced by these immutable views. */
+    for(unsigned i=0;i<NV2A_GSH_COUNT;i++)if(a.four_loaded[i]){
+        if(stream_owner.vertexShader->mode!=a.four_shader[i].pixelShader->mode){
+            hal_xr_shader_free(&stream_owner);return;
+        }
+        stream_views[i]=stream_owner;
+        stream_views[i].pixelShader=a.four_shader[i].pixelShader;
+    }
+    stream_ready=true;
 }
 bool hal_xr_nv2a_register(const HalXrNvConfig *cfg){
     if(a.registered||!cfg||!cfg->read||!cfg->shader||!cfg->width||!cfg->height)return false;
@@ -1558,6 +1623,7 @@ static MeshRun *unfenced;
 void hal_xr_nv2a_unregister(void){if(!a.registered)return;hal_nv2a_identity_override(NULL,NULL);hal_gx2_matrix_swap_shader(NULL);
     hal_gx2_expand_bc_uploads(false);
     if(a.native_loaded&&hal_gx2_sync())WHBGfxFreeShaderGroup(&a.native_owner);
+    if(stream_ready){stream_ready=false;hal_xr_shader_free(&stream_owner);}
     release_textures();if(projected_ready){hal_xr_shader_free(&projected_group);projected_ready=false;}if(matrix_ready){matrix_ready=false;hal_xr_shader_free(&matrix_groups[0]);hal_xr_shader_free(&matrix_groups[1]);}nv2a_pb_set_backend(a.previous);for(unsigned i=0;i<MAX_PENDING;i++)free_frame(&a.pending[i]);free_frame(&a.build);for(unsigned i=0;i<NV2A_GSH_COUNT;i++)if(a.four_loaded[i])hal_xr_shader_free(&a.four_shader[i]);a.registered=false;
     if(movie_ready&&hal_gx2_sync()){
         for(unsigned i=0;i<MOVIE_SLOTS;i++)movie_free(movies+i);
@@ -1566,7 +1632,7 @@ void hal_xr_nv2a_unregister(void){if(!a.registered)return;hal_nv2a_identity_over
     movie_ready=false;
 }
 HalXrNvStats hal_xr_nv2a_stats(void){if(!a.registered)return (HalXrNvStats){0};OSLockMutex(&a.lock);HalXrNvStats r=a.stats;OSUnlockMutex(&a.lock);return r;}
-typedef struct {Frame frame;uint64_t bind_ticks;HalDrawView extra;HalDrawOverlay overlay;void *context;unsigned errors,draws,yuv_draws,offscreen_passes,offscreen_samples,four,matrix_draws,matrix_vertices,lit_vertices,fog_vertices,projected_draws,reused,preserved,reseeds,feedback,cube_groups,cube_rebinds,cube_deferred,cube_hits;} Present;
+typedef struct {Frame frame;uint64_t bind_ticks;HalDrawView extra;HalDrawOverlay overlay;void *context;unsigned errors,draws,yuv_draws,offscreen_passes,offscreen_samples,four,raw_draws,raw_vertices,matrix_draws,matrix_vertices,lit_vertices,fog_vertices,projected_draws,reused,preserved,reseeds,feedback,cube_groups,cube_rebinds,cube_deferred,cube_hits;} Present;
 enum { DRAW_TEXTURE_SLOTS=2048 };
 /* Only the GX2 owner touches these entries. Snapshot identities expire
  * at frame retirement. Across frames compare every byte, including mips. */
@@ -2579,12 +2645,18 @@ static void render(HalView view,void *ctx){
         }
         OSTime draw_start=OSGetSystemTime();
         HalNvMesh mesh={0};
-        bool packed=c->run!=NULL;
+        bool packed=c->run!=NULL||c->raw;
         if(packed){
-            const unsigned bytes=c->vc*(c->four?80:40);
+            const unsigned bytes=c->vc*stream_stride(c);
             const unsigned bound=bytes>FETCH_WINDOW?bytes:FETCH_WINDOW;
-            unsigned remaining=c->run->used-c->view;
-            mesh.vertices.buffer=c->run->data+c->view;
+            unsigned remaining=c->run?c->run->used-c->view:bytes;
+            mesh.vertices.buffer=c->run?c->run->data+c->view:c->vertices;
+            if(!c->run){
+                unsigned n=(unsigned)(c->indices-c->vertices)+c->ic*2u;
+                DCFlushRange(c->vertices,n);
+                GX2Invalidate(GX2_INVALIDATE_MODE_ATTRIBUTE_BUFFER,c->vertices,n);
+                flushes++;
+            }
             mesh.vertices.elemCount=remaining<bound?remaining:bound;
             mesh.vertices.elemSize=1;
             mesh.indices.buffer=c->indices;mesh.index_size=2;
@@ -2594,7 +2666,7 @@ static void render(HalView view,void *ctx){
         bool uploaded=packed||(c->four?hal_nv2a_mesh_upload_extended(&mesh,c->vertices,(size_t)c->vc*80,c->vc,c->indices,(size_t)c->ic*2,c->ic,2):hal_nv2a_mesh_upload(&mesh,c->vertices,(size_t)c->vc*40,c->vc,c->indices,(size_t)c->ic*2,c->ic,2));
         bool ok=uploaded&&t==count;
         if(ok){
-            const WHBGfxShaderGroup *shader=c->movie?&movie_shader:c->projected?&projected_group:
+            const WHBGfxShaderGroup *shader=c->raw?&stream_views[c->four-1]:c->movie?&movie_shader:c->projected?&projected_group:
                 c->four?&a.four_shader[c->four-1]:a.cfg.shader;
             /* Clear-only frames do not exercise the fetch/texture path.
              * Separate the first few submissions once, never in steady state. */
@@ -2617,7 +2689,7 @@ static void render(HalView view,void *ctx){
                     " vs_addr=%p vs_alloc=%u ps_addr=%p ps_alloc=%u fetch=%u fetch_addr=%p fetch_alloc=%u"
                     " vb_align=%u ib_align=%u tex_align=%u",
                     a.initial_draws+1,hal_gx2_frames(),shader->vertexShader->size,shader->pixelShader->size,
-                    c->four,packed?(c->four?80u:40u):(unsigned)sizeof(HalNvVertex),c->vc,c->ic,
+                    c->four,packed?stream_stride(c):(unsigned)sizeof(HalNvVertex),c->vc,c->ic,
                     mesh.vertices.buffer,mesh.indices.buffer,tex?tex->image:NULL,tex?tex->format:0,
                     tex?tex->width:0,tex?tex->height:0,tex?tex->pitch:0,
                     shader->vertexShader->program,shader->vertexShader->gx2rBuffer.elemSize,
@@ -2630,7 +2702,7 @@ static void render(HalView view,void *ctx){
             }
             if(packed){
                 bool rebound=false;
-                ok=hal_nv2a_draw_aligned(&mesh,shader,&c->state,m,c->four?80:40,&rebound);
+                ok=hal_nv2a_draw_aligned(&mesh,shader,&c->state,c->raw?c->mvp:m,stream_stride(c),&rebound);
                 if(ok){streamed++;binds+=rebound;}
             }else ok=hal_nv2a_draw(&mesh,shader,&c->state,m);
             if(probe&&ok){
@@ -2642,6 +2714,7 @@ static void render(HalView view,void *ctx){
             if(ok&&c->projected)p->projected_draws++;
             else if(ok&&c->matrix){
                 p->matrix_draws++;p->matrix_vertices+=c->vc;
+                if(c->raw){p->raw_draws++;p->raw_vertices+=c->vc;}
                 if(c->lighting)p->lit_vertices+=c->vc;
                 if(c->fogged)p->fog_vertices+=c->vc;
             }
@@ -2771,6 +2844,10 @@ bool hal_xr_nv2a_present(HalFramePlan plan,HalDrawView extra,HalDrawOverlay ov,v
     }
     OSTime begin=OSGetSystemTime();
     if(!hal_nv2a_frame(plan,render,overlay,&p))p.errors++;
+    if(xr_telemetry_note&&p.matrix_draws&&(!(hal_gx2_frames()%60)||p.errors))
+        xr_telemetry_note("telemetry=gx2_stream32 frame=%u ready=%u draws=%u vertices=%u cpu_matrix_draws=%u cpu_matrix_vertices=%u errors=%u",
+            hal_gx2_frames(),(unsigned)stream_ready,p.raw_draws,p.raw_vertices,
+            p.matrix_draws-p.raw_draws,p.matrix_vertices-p.raw_vertices,p.errors);
     if(checkpoint){
         xr_telemetry_note("telemetry=gx2_present_result n=%u surface=%08x draws=%u errors=%u fault=%u",
                           a.prepared,p.frame.surface,p.draws,p.errors,hal_gx2_fault_code());

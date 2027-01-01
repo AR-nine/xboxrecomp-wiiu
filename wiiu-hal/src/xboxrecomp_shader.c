@@ -34,6 +34,7 @@
 #include <stddef.h>
 #include <string.h>
 #include <gx2/event.h>
+#include <gx2/utils.h>
 #include <gx2/mem.h>
 #include <coreinit/cache.h>
 #include <coreinit/memdefaultheap.h>
@@ -127,7 +128,7 @@ static bool load_programs(WHBGfxShaderGroup *s,const uint8_t *data){
     return true;
 }
 
-static bool init_fetch(WHBGfxShaderGroup *s){
+static bool init_fetch_order(WHBGfxShaderGroup *s,GX2EndianSwapMode order){
     const GX2FetchShaderType type=GX2_FETCH_SHADER_TESSELLATION_NONE;
     const GX2TessellationMode mode=GX2_TESSELLATION_MODE_DISCRETE;
     if(!s->numAttributes||s->numAttributes>sizeof s->attributes/sizeof *s->attributes)return false;
@@ -139,15 +140,34 @@ static bool init_fetch(WHBGfxShaderGroup *s){
     hal_gx2_alloc_note("shader_fetch",code,capacity);
     if(!aligned_program(code))return false;
     memset(code,0,capacity);
-    /* All streams in this loader contain native Espresso float words.
-     * Do not leave byte order to the default fetch format inference. */
-    for(unsigned i=0;i<s->numAttributes;i++)
-        s->attributes[i].endianSwap=GX2_ENDIAN_SWAP_8_IN_32;
+    for(unsigned i=0;i<s->numAttributes;i++)s->attributes[i].endianSwap=order;
     GX2InitFetchShaderEx(&s->fetchShader,code,s->numAttributes,s->attributes,type,mode);
     if(s->fetchShader.program!=code||s->fetchShader.size!=bytes)return false;
     DCFlushRange(code,capacity);
     GX2Invalidate(GX2_INVALIDATE_MODE_SHADER,code,capacity);
     return true;
+}
+static bool init_fetch(WHBGfxShaderGroup *s){
+    return init_fetch_order(s,GX2_ENDIAN_SWAP_8_IN_32);
+}
+/* The whole record remains in little-endian guest order. The CMP bytes
+ * must arrive intact, with only D3DCOLOR selecting B,G,R,A. */
+bool hal_xr_stream32_load(WHBGfxShaderGroup *s){
+    if(!hal_gx2_owner()||!s)return false;
+    memset(s,0,sizeof *s);
+    if(!load_programs(s,kelvin_stream_matrix_data))return false;
+    const GX2UniformBlock *b=GX2GetVertexUniformBlock(s->vertexShader,"LightingBlock");
+    if(!b||b->size!=256||s->vertexShader->mode!=GX2_SHADER_MODE_UNIFORM_BLOCK||
+       !WHBGfxInitShaderAttribute(s,"aPosition",0,0,GX2_ATTRIB_FORMAT_FLOAT_32_32_32)||
+       !WHBGfxInitShaderAttribute(s,"aColor",0,16,GX2_ATTRIB_FORMAT_UNORM_8_8_8_8)||
+       !WHBGfxInitShaderAttribute(s,"aCMP",0,20,GX2_ATTRIB_FORMAT_UNORM_8_8_8_8)||
+       !WHBGfxInitShaderAttribute(s,"aUV",0,24,GX2_ATTRIB_FORMAT_FLOAT_32_32)||
+       !WHBGfxInitShaderAttribute(s,"aFog",0,12,GX2_ATTRIB_FORMAT_UNORM_8_8_8_8))goto fail;
+    s->attributes[1].mask=GX2_COMP_MAP(2,1,0,3);
+    if(init_fetch_order(s,GX2_ENDIAN_SWAP_NONE))return true;
+fail:
+    release_group(s);
+    return false;
 }
 static bool load_basic(WHBGfxShaderGroup *s,const uint8_t *data){
     if(!hal_gx2_owner()||!s)return false;
