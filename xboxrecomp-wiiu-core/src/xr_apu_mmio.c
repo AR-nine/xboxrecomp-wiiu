@@ -1,7 +1,8 @@
 /* MCPX front-end register subset, based on upstream apu_core.c and apu_regs.h.
- * Stereo PCM subset for static and streamed voices. No GP DSP execution. */
+ * PCM and static Xbox ADPCM voices. No GP DSP execution. */
 #include "xr_boot.h"
 #include "xr_apu_mmio.h"
+#include "xr_apu_port.h"
 #include "xr_ram_scalar.h"
 #include "xr_telemetry.h"
 #include "apu_regs.h"
@@ -61,6 +62,9 @@ struct XrApuMmio {
     /* Never cache guest DMA mappings or pointers across ticks. */
     uint32_t live_mask[VOICE_WORDS],release_mask[VOICE_WORDS];
     uint16_t gain[4096];
+    /* Shared scratch under the APU lock. The block tag is local to each
+     * voice service, so a remap or a guest write cannot leave stale PCM. */
+    int16_t adpcm[2*XR_ADPCM_FRAMES];
     struct {int16_t pitch;uint32_t step;} rate[MCPX_HW_MAX_VOICES];
     uint16_t pending[MCPX_HW_MAX_VOICES];
     unsigned pending_count;
@@ -289,6 +293,27 @@ static inline const uint8_t *pcm_pointer(PcmReader *r,uint32_t off){
     }
     return r->page+(off&4095);
 }
+__attribute__((weak)) bool xr_port_decode_adpcm(const uint8_t *block,size_t bytes,
+                                                unsigned ch,int16_t *out,size_t capacity){
+    return xr_apu_decode_adpcm(block,bytes,ch,out,capacity);
+}
+
+/* The header or the last group of nibbles can cross an SGE boundary.
+ * Resolve both pages before decoding anything into the current mix. */
+static bool read_adpcm(PcmReader *r,uint32_t off,unsigned ch,int16_t *out){
+    const uint8_t *p=pcm_pointer(r,off);
+    if(!p)return false;
+    uint8_t split[72];
+    unsigned n=36*ch,available=4096-(off&4095);
+    if(available<n){
+        const uint8_t *q=pcm_pointer(r,off+available);
+        if(!q)return false;
+        memcpy(split,p,available);
+        memcpy(split+available,q,n-available);
+        p=split;
+    }
+    return xr_port_decode_adpcm(p,n,ch,out,2*XR_ADPCM_FRAMES);
+}
 static inline bool read_pcm(PcmReader *r,uint32_t off,unsigned sample,int *out){
     /* Take the most significant 16 bits of right-aligned guest PCM. */
     if(sample)off+=sample-1;
@@ -341,6 +366,17 @@ static inline void mix_packed(int32_t *dst,const uint8_t *src,unsigned n,
                               unsigned bytes,unsigned sample,unsigned ch){
     if(!(gl|gr))return;
     unsigned shift=(sample-1)*8;
+    /* Most SFX are mono S16 or S24 in a 32-bit slot. Share one signed
+     * Q15 product when panning is centered. Keep truncation toward zero. */
+    if(ch==1&&gl==gr){
+        for(unsigned i=0;i<n;i++,phase+=step){
+            int value=(int16_t)(xr_ram_scalar_read(src+(phase>>21)*bytes,bytes)>>shift);
+            int scaled=value*gl/32768;
+            dst[2*i]+=scaled;
+            dst[2*i+1]+=scaled;
+        }
+        return;
+    }
     for(unsigned i=0;i<n;i++,phase+=step){
         const uint8_t *p=src+(phase>>21)*bytes*ch;
         int left=(int16_t)(xr_ram_scalar_read(p,bytes)>>shift);
@@ -362,7 +398,7 @@ static void mix_buffer_locked(XrApuMmio *a,uint32_t va,uint32_t fmt,
     unsigned spb=1+((fmt>>16)&31);
     bool loop=(fmt&NV_PAVS_VOICE_CFG_FMT_LOOP)!=0;
     uint32_t table=a->reg[NV_PAPU_VPSGEADDR/4];
-    if(!table||(table&7)||cs==2||ch>spb||(loop&&lbo>ebo))return;
+    if(!table||(table&7)||ch>spb||(loop&&lbo>ebo))return;
     uint64_t now=a->clock.vp_frames;
     if(now<=a->stream_period)return;
     if(dt>now-a->stream_period)dt=now-a->stream_period;
@@ -383,7 +419,8 @@ static void mix_buffer_locked(XrApuMmio *a,uint32_t va,uint32_t fmt,
     /* Keep phase + 32 * step within 32 bits on the hot path. Padded
      * frames, byte PCM, odd bases and extreme pitches stay on the
      * checked reader, as do stereo pairs straddling a page boundary. */
-    bool packed=sample&&spb==ch&&!(ba&(bytes-1))&&step<=(UINT32_MAX-0x1fffffu)/32;
+    uint32_t block=UINT32_MAX;
+    bool packed=cs!=2&&sample&&spb==ch&&!(ba&(bytes-1))&&step<=(UINT32_MAX-0x1fffffu)/32;
     unsigned frame_shift=(bytes==4?2u:1u)+(ch-1);
     for(uint64_t t=now-dt+1;t<=now;t++){
         PeriodMix *slot=&a->mix[t%MIX_PERIODS];
@@ -418,9 +455,20 @@ static void mix_buffer_locked(XrApuMmio *a,uint32_t va,uint32_t fmt,
                 }
             }
             int left,right;
-            if(!read_pcm(&reader,address,sample,&left))return;
-            right=left;
-            if(ch==2&&!read_pcm(&reader,address+bytes,sample,&right))return;
+            if(cs==2){
+                uint32_t index=pos/XR_ADPCM_FRAMES;
+                if(index!=block){
+                    if(!read_adpcm(&reader,ba+index*36u*spb,ch,a->adpcm))return;
+                    block=index;
+                }
+                unsigned k=(pos%XR_ADPCM_FRAMES)*ch;
+                left=a->adpcm[k];
+                right=a->adpcm[k+ch-1];
+            }else{
+                if(!read_pcm(&reader,address,sample,&left))return;
+                right=left;
+                if(ch==2&&!read_pcm(&reader,address+bytes,sample,&right))return;
+            }
             int32_t *dst=period_pcm(slot,t);
             dst[2*i]+=left*gl/32768;
             dst[2*i+1]+=right*gr/32768;
@@ -433,7 +481,7 @@ static void mix_buffer_locked(XrApuMmio *a,uint32_t va,uint32_t fmt,
 }
 
 /* Static buffer playback clock. CBO/EBO/LBO are sample indices, even for
- * ADPCM (upstream decodes 64 samples per compressed block). ADPCM remains timing-only. SSL streams retain their
+ * ADPCM (64 source frames per compressed block). SSL streams retain their
  * separate sink-backed cursor; multipass voices have no linear buffer. */
 static bool timed_format(uint32_t fmt){
     unsigned sample=(fmt>>28)&3,container=fmt>>30;
@@ -1066,7 +1114,7 @@ static bool voice_on(XrApuMmio *a,uint32_t arg){
     clock_locked(a);a->sample_frame[h]=a->clock.vp_frames;a->sample_fraction[h]=0;
     uint32_t fmt=vg(a,va,NV_PAVS_VOICE_CFG_FMT);
     if(stream_format(fmt))a->streams[h].drained=drained;
-    xr_telemetry_note("telemetry=apu_voice_on handle=%04x list=%u format=%08x renderer=%s ebo=%u",h,list,fmt,timed_format(fmt)?((fmt>>30)==2?"buffer_timing":"buffer_pcm"):stream_format(fmt)?"stream_pcm":"unmodeled",vg(a,va,NV_PAVS_VOICE_PAR_NEXT)&0xffffffu);
+    xr_telemetry_note("telemetry=apu_voice_on handle=%04x list=%u format=%08x renderer=%s ebo=%u",h,list,fmt,timed_format(fmt)?((fmt>>30)==2?"buffer_adpcm":"buffer_pcm"):stream_format(fmt)?"stream_pcm":"unmodeled",vg(a,va,NV_PAVS_VOICE_PAR_NEXT)&0xffffffu);
     return true;
 }
 /* Port upstream VP configuration and command state, not playback. */

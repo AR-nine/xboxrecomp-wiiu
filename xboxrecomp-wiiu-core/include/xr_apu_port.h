@@ -21,6 +21,9 @@ typedef enum { XR_APU_PCM16=0, XR_APU_XBOX_ADPCM=1 } XrApuFormat;
 /* Decode a complete 36-byte-per-channel Xbox IMA block, interleaved PCM16.
  * Output capacity is in int16_t elements, not bytes. */
 bool xr_apu_decode_adpcm(const uint8_t *block,size_t bytes,unsigned channels,int16_t *out,size_t capacity);
+/* Optional executable override of the static voice decoder. Same contract
+ * as xr_apu_decode_adpcm, called under the VP lock without allocation. */
+bool xr_port_decode_adpcm(const uint8_t *block,size_t bytes,unsigned channels,int16_t *out,size_t capacity);
 typedef struct XrApuVoices XrApuVoices;
 typedef struct {uint64_t address;uint32_t frames,loop_start,loop_end,step_q16;unsigned channels;bool loop;float gain_l,gain_r;XrApuFormat format;} XrApuVoiceConfig;
 XrApuVoices *xr_apu_voices_create(XrMemory *mem);

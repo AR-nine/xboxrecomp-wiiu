@@ -4,6 +4,7 @@
 #include "xr_ohci.h"
 #include "xr_nvnet.h"
 #include "xr_apu_mmio.h"
+#include "xr_apu_port.h"
 #include "xr_ac97.h"
 #include <whb/proc.h>
 #include <whb/sdcard.h>
@@ -837,6 +838,49 @@ int main(void){WHBProcInit();unsigned checks=0,fail=0;
                 CHECK(xr_guest_store(&m,XR_APU_BASE+0x20128,4,h));
                 xr_apu_stream_set_sink(apu,pcm_submit);
             }
+            /* Two ADPCM blocks at 4x pitch produce one 32-frame VP period.
+             * The first header starts on the last word of the first SGE,
+             * followed by a physically disjoint page. Compare all samples,
+             * including the second predictor and the guest-visible EBO. */
+            for(unsigned ch=1;ch<=2;ch++){
+                unsigned h=8+ch,va=0x7000+128*h;
+                uint8_t data[144];
+                int16_t ref[256];
+                for(unsigned j=0;j<sizeof data;j++)data[j]=(uint8_t)(9+37*j);
+                CHECK(xr_apu_decode_adpcm(data,36*ch,ch,ref,64*ch)&&
+                      xr_apu_decode_adpcm(data+36*ch,36*ch,ch,ref+64*ch,64*ch));
+                CHECK(xr_memory_ram_write(&m,0xcffc,data,4)&&
+                      xr_memory_ram_write(&m,0xe000,data+4,72*ch-4));
+                CHECK(xr_guest_store(&m,XR_APU_BASE+0x1000,4,0x71)&&
+                      xr_guest_store(&m,XR_APU_BASE+0x1100,4,0)&&
+                      xr_guest_store(&m,XR_APU_BASE+0x2054,4,0xffff));
+                CHECK(xr_guest_store(&m,va+4,4,ch==1?0x9000e0c3u:0x9801e0c3u)&&
+                      xr_guest_store(&m,va+0x20,4,4092)&&xr_guest_store(&m,va+0x60,4,0)&&
+                      xr_guest_store(&m,va+0x5c,4,127)&&xr_guest_store(&m,va+0x7c,4,0x20000000));
+                memset(pcm_block,0,sizeof pcm_block);
+                xr_apu_stream_set_sink(apu,pcm_capture);
+                CHECK(xr_guest_store(&m,XR_APU_BASE+0x20120,4,0x10000)&&
+                      xr_guest_store(&m,XR_APU_BASE+0x20124,4,0x22000000|h));
+                xr_sleep_ns(5000000);xr_apu_tick(apu);
+                bool ok=pcm_block[0]!=0;
+                for(unsigned j=0;j<32;j++){
+                    if(pcm_block[2*j]!=ref[4*j*ch]||
+                       pcm_block[2*j+1]!=ref[4*j*ch+ch-1])ok=false;
+                }
+                CHECK(ok&&xr_guest_load(&m,va+0x58,4,&v)&&(v&0xffffff)==127);
+                CHECK(xr_guest_load(&m,va+0x54,4,&v)&&!(v&0x200000));
+            }
+            /* An unmapped tail page must not leak the last decoded block.
+             * The voice clock still reaches EBO and clears ACTIVE. */
+            xr_apu_stream_set_sink(apu,pcm_submit);
+            pcm_frames=0;
+            CHECK(xr_guest_store(&m,0xa108,4,0)&&xr_guest_store(&m,XR_APU_BASE+0x2054,4,0xffff));
+            CHECK(xr_guest_store(&m,0x7584,4,0x9000e0c3)&&xr_guest_store(&m,0x75a0,4,4092)&&
+                  xr_guest_store(&m,0x75dc,4,31)&&xr_guest_store(&m,0x75fc,4,0));
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x20124,4,0x2200000b));
+            xr_sleep_ns(5000000);xr_apu_tick(apu);
+            CHECK(!pcm_frames&&xr_guest_load(&m,0x75d4,4,&v)&&!(v&0x200000));
+            CHECK(xr_guest_store(&m,0xa108,4,0xe000));
             /* Looping ADPCM must never emit a premature completion. */
             CHECK(xr_guest_store(&m,XR_APU_BASE+0x1000,4,0x71)&&xr_guest_store(&m,XR_APU_BASE+0x1100,4,0));
             CHECK(xr_guest_store(&m,XR_APU_BASE+0x2054,4,0xffff));
@@ -849,6 +893,9 @@ int main(void){WHBProcInit();unsigned checks=0,fail=0;
             CHECK(xr_guest_load(&m,0x996e,2,&v)&&v==0x8000);
             xr_apu_mmio_destroy(apu);CHECK(!xr_guest_load(&m,XR_APU_BASE+0x1100,1,&v));
         }
+        /* The preceding looping ADPCM voice now produces real audio.
+         * Count AC97 submissions independently of the MCPX sink. */
+        pcm_frames=0;pcm_first=0;
         XrAc97 *ac=xr_ac97_create(&m,pcm_submit);CHECK(ac!=NULL);
         if(ac){
             uint32_t a=XR_AC97_BASE;
