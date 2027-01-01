@@ -9,6 +9,7 @@
 #include "nv2a_backend_common.h"
 #include "nv2a_wiiu_vertex.h"
 #include "xr_pvideo.h"
+#include "xr_pb_writes.h"
 #include "apu_xaudio2.h"
 #include <whb/proc.h>
 #include <whb/sdcard.h>
@@ -1008,6 +1009,28 @@ static void icall_test(const char *root){
 done:xr_thread_guest_destroy(&a);xr_thread_guest_destroy(&b);xr_icall_destroy(table);xr_nt_destroy(nt);xr_pages_destroy(pages);
 }
 static void input_latch_test(void){
+    {
+        XrPbWrites w={0};
+        uint32_t offset,n;
+        xr_pb_writes_reset(&w);
+        uint64_t first=w.epoch;
+        xr_pb_written(&w,8,16);
+        xr_pb_written(&w,48,64);
+        CHECK(xr_pb_dirty_span(&w,first,16,32,&offset,&n)&&n==0);
+        xr_pb_written(&w,10,17);
+        CHECK(xr_pb_dirty_span(&w,first,16,32,&offset,&n)&&offset==0&&n==1);
+        uint64_t prev=w.epoch;
+        xr_pb_written(&w,47,51);
+        CHECK(xr_pb_dirty_span(&w,prev,16,32,&offset,&n)&&offset==31&&n==1);
+        CHECK(xr_pb_dirty_span(&w,first,16,32,&offset,&n)&&offset==0&&n==32);
+        xr_pb_writes_reset(&w);
+        CHECK(!xr_pb_dirty_span(&w,prev,16,32,&offset,&n));
+        prev=w.epoch;
+        for(unsigned i=0;i<XR_PB_WRITES;i++)xr_pb_written(&w,24,28);
+        CHECK(xr_pb_dirty_span(&w,prev,16,32,&offset,&n)&&offset==8&&n==4);
+        xr_pb_written(&w,24,28);
+        CHECK(!xr_pb_dirty_span(&w,prev,16,32,&offset,&n));
+    }
     HalButtonLatch l={0};
     hal_button_latch_update(&l,HAL_INPUT_A,0);
     hal_button_latch_update(&l,0,0);

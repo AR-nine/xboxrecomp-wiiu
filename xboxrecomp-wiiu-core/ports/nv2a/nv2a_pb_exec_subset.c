@@ -2,6 +2,7 @@
  * Registers/packet layout checked against upstream nv2a_pb_exec.c. This is
  * deliberately a subset, NOT a replacement for its complete semantics. */
 #include "xr_pb_exec.h"
+#include "xr_pb_writes.h"
 #include "nv2a_state.h"
 #include "xr_guest_pages.h"
 #include "xr_nv2a_walk_internal.h"
@@ -69,9 +70,13 @@ static const struct nv2a_pb_backend *backend;
 static XrMemory *mem;static NV2AState *device;
 /* A submit owns its GPU inputs until completion. End the validation
  * interval early whenever a method can modify the guest backing store. */
-static uint64_t ram_epoch;
+static XrPbWrites writes;
 static bool walking;
-uint64_t nv2a_pb_ram_epoch(void){return walking?ram_epoch:0;}
+uint64_t nv2a_pb_ram_epoch(void){return walking?writes.epoch:0;}
+bool nv2a_pb_ram_dirty(uint64_t since,uint32_t base,uint32_t size,uint32_t *off,uint32_t *length){
+    return walking&&base<XR_RAM_BYTES&&size<=XR_RAM_BYTES-base&&
+        xr_pb_dirty_span(&writes,since,base,size,off,length);
+}
 static bool fault,texture_enabled,texture_offset_set,texture_format_supported,flip_armed;
 static unsigned matrix_mask;
 static unsigned depth_probes[16];
@@ -224,7 +229,7 @@ static bool copy_rows(const XrNv2aObject *src,const XrNv2aObject *dst,
     bool ok=true;
     if(overlap)for(uint32_t i=0;i<count&&ok;i++)
         ok=xr_memory_ram_read(mem,(uint32_t)((int64_t)src->base+in+(int64_t)i*ipitch),buf+(size_t)i*length,length);
-    ++ram_epoch;
+    xr_pb_written(&writes,dlo,dhi);
     for(uint32_t i=0;i<count&&ok;i++){
         if(!overlap)ok=xr_memory_ram_read(mem,(uint32_t)((int64_t)src->base+in+(int64_t)i*ipitch),buf,length);
         if(ok)ok=xr_memory_ram_write(mem,(uint32_t)((int64_t)dst->base+out+(int64_t)i*opitch),buf+(overlap?(size_t)i*length:0),length);
@@ -240,7 +245,7 @@ static bool m2mf(Subchannel *s,uint32_t notify){
     if(count>2047||!copy_rows(&s->dma[1],&s->dma[2],s->value[NV039_OFFSET_IN/4],s->value[NV039_OFFSET_OUT/4],
            (int32_t)s->value[NV039_PITCH_IN/4],(int32_t)s->value[NV039_PITCH_OUT/4],length,count))return false;
     uint64_t time=xr_nv2a_notifier_time(device);
-    ++ram_epoch;
+    xr_pb_written(&writes,record,record+16);
     if(!xr_guest_store(mem,record,8,time)||!xr_guest_store(mem,record+8,4,0)||
        !xr_guest_store(mem,record+12,4,0))return false;
     if(notify)xr_nv2a_buffer_notify(device);
@@ -323,7 +328,7 @@ static bool zpass_method(Subchannel *s,uint32_t method,uint32_t p){
        !xr_guest_store(mem,address+8,4,count))goto done;
     __atomic_thread_fence(__ATOMIC_RELEASE);
     if(!xr_guest_store(mem,address+12,4,0))goto done;
-    ++ram_epoch;
+    xr_pb_written(&writes,address,address+16);
     static unsigned logs;
     if(logs++<8)xr_telemetry_note("telemetry=nv2a_zpass dma=%08x offset=%08x address=%08x estimate=%u",dma->base,off,address,count);
     ok=true;
@@ -337,7 +342,7 @@ static bool semaphore(Subchannel *s,bool release,uint32_t p){
     XrNv2aObject *o=&s->dma[i];uint32_t off=s->sem_offset,address;
     if((off&3)||!dma_range(o,off,4,release,&address))return false;
     uint64_t v;
-    if(release)++ram_epoch;
+    if(release)xr_pb_written(&writes,address,address+4);
     return release?xr_guest_store(mem,address,4,p):
         (xr_guest_load(mem,address,4,&v)&&v==p);
 }
@@ -1503,10 +1508,10 @@ static bool stream_payload(uint32_t m,const uint8_t *src,uint32_t count){
     return true;
 }
 static XrPbResult execute(uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words,bool relative){if(words)*words=0;if(!device||fault)return XR_PB_SINK_REJECTED;uint32_t n=0;
-    bool nested=walking;walking=true;++ram_epoch;
+    bool nested=walking;walking=true;xr_pb_writes_reset(&writes);
     XrPbResult r=xr_nv2a_walk_streams(device,mem,lo,hi,get,put,budget,&n,relative,method,stream_payload,state_packet);
     walking=nested;
-    if(nested)++ram_epoch;
+    if(nested)xr_pb_writes_reset(&writes);
     if(words)*words=n;
     if(r)fault=true;
     return r;

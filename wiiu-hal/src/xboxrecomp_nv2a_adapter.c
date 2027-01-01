@@ -14,6 +14,7 @@ extern float nv2a_pb_point_size(void);
 extern void xr_telemetry_note(const char *,...) __attribute__((weak));
 extern void xr_telemetry_checkpoint(void) __attribute__((weak));
 extern uint64_t nv2a_pb_ram_epoch(void) __attribute__((weak));
+extern bool nv2a_pb_ram_dirty(uint64_t,uint32_t,uint32_t,uint32_t *,uint32_t *) __attribute__((weak));
 #include "hal/kelvin_texel.h"
 #include "hal/kelvin_clip.h"
 #include "nv2a_arena.h"
@@ -526,9 +527,13 @@ static void keep_encoded(Cmd *c,size_t expanded,size_t packed){
 static bool snapshot_matches(Cmd *old,const Texture *t,size_t bytes){
     uint64_t epoch=snapshot_epoch(t->color);
     if(epoch&&old->tex_epoch==epoch)return true;
+    uint32_t off=0,n=0;
+    bool tracked=epoch&&old->tex_epoch&&nv2a_pb_ram_dirty&&
+        nv2a_pb_ram_dirty(old->tex_epoch,t->offset,bytes,&off,&n);
+    if(tracked&&!n){old->tex_epoch=epoch;return true;}
     const uint8_t *ram=guest_span(t->offset,bytes);
     if(ram){
-        if(!hal_texture_equal(ram,old->tex,bytes))return false;
+        if(tracked?memcmp(ram+off,old->tex+off,n)!=0:!hal_texture_equal(ram,old->tex,bytes))return false;
         old->tex_epoch=epoch;
         return true;
     }
@@ -600,6 +605,7 @@ static size_t mark_primary(Cmd *c){
     size_t n=(size_t)c->target_pitch*c->target_h;
     if(n>BUDGET-a.build.bytes||!(c->rt_initial=malloc(n)))return 0;
     if(!read_guest(c->surface,c->rt_initial,n)){free(c->rt_initial);c->rt_initial=NULL;return 0;}
+    c->validated_epoch=nv2a_pb_ram_epoch?nv2a_pb_ram_epoch():0;
     c->rt_seed=true;c->rt_owner=c;return n;
 }
 static bool alias_failure(unsigned reason,const Cmd *q,uint32_t at){
@@ -645,6 +651,16 @@ static bool texture_target(const Cmd *c,const Texture *t,Cmd **out){
     uint64_t epoch=nv2a_pb_ram_epoch?nv2a_pb_ram_epoch():0;
     if(epoch&&p->validated_epoch==epoch){
         *out=p;return true;
+    }
+    uint32_t first,changed;
+    if(epoch&&p->validated_epoch&&nv2a_pb_ram_dirty&&bytes<=UINT32_MAX&&
+       nv2a_pb_ram_dirty(p->validated_epoch,t->offset,(uint32_t)bytes,&first,&changed)){
+        const uint8_t *part=changed?guest_span(t->offset+first,changed):NULL;
+        if(!changed||(part&&!memcmp(part,p->rt_initial+first,changed))){
+            p->validated_epoch=epoch;
+            *out=p;return true;
+        }
+        /* Retain the full diagnostic path on any mismatch. */
     }
     const uint8_t *ram=guest_span(t->offset,(size_t)bytes);
     if(ram){
@@ -1112,6 +1128,7 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
           (g->color_keep&(bpp==2?0xffffffu:0xffffffffu))||rows||!full_quad_target(d,g->clip_w,g->clip_h);
         size_t n=(size_t)g->pitch*g->clip_h;
         if(n>BUDGET-a.build.bytes||!(c->rt_initial=malloc(n))||!read_guest(c->surface,c->rt_initial,n))goto fail;
+        c->validated_epoch=nv2a_pb_ram_epoch?nv2a_pb_ram_epoch():0;
         c->rt_owner=c;c->target_w=g->clip_w;c->target_h=g->clip_h;bytes+=n;
     }
     if(rows){
@@ -1355,6 +1372,7 @@ static void queue_clear(bool depth,uint32_t mask){
             if(marker_bytes<=BUDGET-a.build.bytes){
                 c->rt_initial=malloc(marker_bytes);
                 if(c->rt_initial&&read_guest(c->surface,c->rt_initial,marker_bytes)){
+                    c->validated_epoch=nv2a_pb_ram_epoch?nv2a_pb_ram_epoch():0;
                     c->rt_owner=c;c->target_w=g->clip_w;c->target_h=g->clip_h;
                 }else{free(c->rt_initial);c->rt_initial=NULL;marker_bytes=0;}
             }else marker_bytes=0;
