@@ -411,6 +411,26 @@ int main(void){
                     CHECK(!memcmp(actual+20*i,ref,16));
                 }
             }
+            /* Distinguish both neighbours of unit W, signed zero and
+             * negative W. An invalid W in the second vertex rejects both. */
+            {
+                const float translation[16]={0,0,0,1,0,0,0,-2,0,0,0,4,0,0,0,8};
+                const uint32_t ws[]={0x3f7fffffu,0x3f800000u,0x3f800001u,
+                                     0x80000000u,0xbf800000u};
+                for(unsigned i=0;i<sizeof ws/sizeof *ws;i++){
+                    source[23]=ws[i];
+                    float pos[4],ref[4];
+                    memcpy(pos,source+20,16);
+                    hal_kelvin_clip(ref,translation,pos);
+                    CHECK(hal_kelvin_pack_matrix(actual,source,2,translation,false,0,false,HAL_PACK_PRIMARY));
+                    CHECK(!memcmp(actual+10,ref,16));
+                }
+                source[23]=0x7fc00000u;
+                CHECK(!hal_kelvin_pack_matrix(actual,source,2,rows,false,0,false,HAL_PACK_PRIMARY));
+                source[23]=0x7f800000u;
+                CHECK(!hal_kelvin_pack_matrix(actual,source,2,rows,true,0,false,HAL_PACK_PRIMARY));
+                source[23]=0xbf800000u;
+            }
             source[19]=0x7fc00000u;
             CHECK(hal_kelvin_pack_matrix(actual,source,2,rows,true,0,true,HAL_PACK_PRIMARY));
             CHECK(!hal_kelvin_pack_matrix(actual,source,2,rows,true,0,false,HAL_PACK_PRIMARY));

@@ -123,16 +123,29 @@ static inline __attribute__((always_inline)) bool hal_kelvin_pack_loop(
     for(unsigned i=0;i<count;i++,src+=20,dst+=extended?20:10){
         const NativeLane *p=(const NativeLane *)src;
         const float x=p[0],y=p[1],z=p[2],w=p[3];
-        const bool unit=src[3]==0x3f800000u;
+        /* Keep W in the FPU. Reinterpreting it as a word here makes GCC
+         * spill it to the stack and reload it for each row on Espresso. */
+        const bool unit=w==1.f;
+        float clip[4];
         #pragma GCC unroll 4
         for(unsigned k=0;k<4;k++){
             const float *r=rows+4*k;
-            float clip=r[0]*x+r[1]*y+r[2]*z+(unit?r[3]:r[3]*w);
-            /* Keep the rounded DP4 result in an FPR through stfs. An
-             * ordered comparison rejects both NaN and infinity, including
-             * overflow from finite inputs, without a stack bit cast. */
-            if(!(__builtin_fabsf(clip)<=__FLT_MAX__))return false;
-            ((NativeLane *)dst)[k]=clip;
+            /* Preserve the original PPC multiply/add rounding when GCC
+             * schedules independent rows together. */
+#if defined(__PPC__) || defined(__powerpc__)
+            float xy=__builtin_fmaf(x,r[0],y*r[1]);
+            float xyz=__builtin_fmaf(z,r[2],xy);
+#else
+            float xyz=r[0]*x+r[1]*y+r[2]*z;
+#endif
+            clip[k]=xyz+(unit?r[3]:r[3]*w);
+        }
+        /* Compute independent rows before the first possible exit so
+         * the loop can keep matrix coefficients in registers. */
+        #pragma GCC unroll 4
+        for(unsigned k=0;k<4;k++){
+            if(!(__builtin_fabsf(clip[k])<=__FLT_MAX__))return false;
+            ((NativeLane *)dst)[k]=clip[k];
         }
         #define COPY_LANE(d,s) do { uint32_t lane=src[s]; \
             flags|=hal_kelvin_invalid_lane(lane); dst[d]=lane; } while(0)

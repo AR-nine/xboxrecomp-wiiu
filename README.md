@@ -53,6 +53,21 @@ checks in 12 suites, including the port stop fixture. With 512 MiB of
 MEM2 held, the adapter verified five mip levels each for BC1, BC2 and
 BC3 expanded to RGBA8.
 
+### Matrix submission on Espresso
+
+The matrix packer compares W to 1 in the FPU and schedules the four
+clip rows before checking their results. The PPC build retains the
+previous fused multiply-add order. No arena readback, additional
+texture conversion or changes to the GX2 cache flush policy are needed.
+
+Cemu 2.6 run 664 passed 10,581 checks in 13 suites including two
+private port tests. The 670 adapter checks covered the adjacent float
+values around unit W, signed zero, negative W and rejection of nonfinite
+inputs. The test held 512 MiB of MEM2 and exercised BC1/2/3 to RGBA8.
+A separate local comparison against the prior packer produced identical
+bytes for 6,912 batches (224,748 vertices, both strides and all four
+color modes). Console frame times require a hardware run.
+
 ## NV097 visibility reports
 
 Kelvin binds its report DMA object at `0x01a8`. The separate color DMA
