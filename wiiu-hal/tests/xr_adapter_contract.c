@@ -20,6 +20,8 @@
 #include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
+static bool native_hd;
+bool hal_xr_widescreen(void){return native_hd;}
 /* Provide a distinct prepared base. Return a short level and then misses
  * to verify that even a partially cached chain uses the regular decoder. */
 static unsigned prepared_requests;
@@ -713,6 +715,8 @@ int main(void){
             CHECK(box.x==41&&box.y==9&&box.w==80&&box.h==25);
             box=hal_nv2a_scissor(&clip,view);
             CHECK(box.x==221&&box.y==13&&box.w==121&&box.h==38);
+            box=hal_nv2a_scissor(&clip,(HalNvRect){0,0,1280,720});
+            CHECK(box.x==82&&box.y==13&&box.w==160&&box.h==38);
             HalNvVertexKey vert={0};
             float mvp[16]={0},light[48]={0};
             CHECK(hal_nv2a_vertex_update(&vert,false,mvp,NULL));
@@ -1085,6 +1089,7 @@ int main(void){
          * them, then change a single byte in the producer's last snapshot. */
         {
             HalXrNvStats before=hal_xr_nv2a_stats();
+            native_hd=true;
             const unsigned scene=0x280000,scan[2]={0x10000,0x140000};
             g.format=0x128;g.pitch=2560;g.clip_w=640;g.clip_h=480;
             v.rc_set=0;
@@ -1101,6 +1106,8 @@ int main(void){
             }
             for(unsigned i=0;i<4;i++)CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
             s=hal_xr_nv2a_stats();
+            CHECK(s.hd_scene==before.hd_scene+4);
+            CHECK(s.hd_display==before.hd_display+4);
             CHECK(s.rt_reused==before.rt_reused+5);
             CHECK(s.rt_preserved==before.rt_preserved+4&&s.rt_reseeds==before.rt_reseeds+1);
             CHECK(s.offscreen_samples==before.offscreen_samples+4);
@@ -1115,6 +1122,7 @@ int main(void){
                 CHECK(hal_xr_nv2a_stats().rt_feedback==s.rt_feedback+1);
             }
             CHECK(hal_xr_nv2a_stats().texture_uploads==s.texture_uploads+1);
+            native_hd=false;
             g.color_offset=16;
         }
         /* Six Morton render targets sampled by a cubemap combiner. First

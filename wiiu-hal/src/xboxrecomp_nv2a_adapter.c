@@ -89,7 +89,7 @@ typedef struct Cmd {
     struct Cmd *rt_owner,*rt_source,*extra[6];
     unsigned four;
     uint8_t *rt_initial;
-    bool rt_needed,rt_seed;
+    bool rt_needed,rt_seed,hd;
     float rgba[4],depth;
     uint8_t *vertices,*indices,*tex;
     MeshRun *run;
@@ -1775,8 +1775,15 @@ static bool upload_levels(HalGX2Texture *tex,const HalTexMipLevel *levels,
     if(hal_gx2_texture_create_mips(tex,levels,count,filtered))return true;
     return trim_optional_storage()&&hal_gx2_texture_create_mips(tex,levels,count,filtered);
 }
+/* Logical RAM spans, texture pitches and matrices always remain in guest
+ * pixels. Only actual scene / scan color and matching depth get scaled. */
+extern bool hal_xr_widescreen(void) __attribute__((weak));
 static bool create_target(HalGX2Offscreen *target,const Cmd *c){
     GX2SurfaceFormat format=target_gx2_format(c->target_format);
+    if(c->hd){
+        if(hal_gx2_offscreen_create(target,1280,720,format))return true;
+        if(xr_telemetry_note)xr_telemetry_note("telemetry=gx2_hd_fallback surface=%08x",c->surface);
+    }
     if(hal_gx2_offscreen_create(target,c->target_w,c->target_h,format))return true;
     return trim_optional_storage()&&hal_gx2_offscreen_create(target,c->target_w,c->target_h,format);
 }
@@ -1793,6 +1800,8 @@ typedef struct {
     HalGX2Offscreen target;
     uint64_t stamp;
     const void *verified;
+    unsigned logical_w,logical_h;
+    bool hd;
 } History;
 static History history[HISTORY_COUNT];
 static uint64_t stamp;
@@ -1836,7 +1845,7 @@ static bool overlap(uint32_t x,size_t nx,uint32_t y,size_t ny){
 static bool take_color(const Cmd *c,HalGX2Offscreen *dst,Present *p){
     History *s=previous_color(c->surface);
     if(!s)return false;
-    if(s->pitch!=c->target_pitch||s->format!=c->target_format||
+    if(s->hd!=c->hd||s->pitch!=c->target_pitch||s->format!=c->target_format||
        s->bytes!=c->target_pitch*c->target_h){
         forget_color(s);
         return false;
@@ -1858,7 +1867,7 @@ static void retain_color(Cmd *c,HalGX2Offscreen *target){
         if(history[i].stamp<s->stamp)s=&history[i];
     forget_color(s);
     *s=(History){c->surface,c->target_pitch,c->target_format,
-        c->target_pitch*c->target_h,c->rt_initial,*target,++stamp,NULL};
+        c->target_pitch*c->target_h,c->rt_initial,*target,++stamp,NULL,c->target_w,c->target_h,c->hd};
     c->rt_initial=NULL;
     memset(target,0,sizeof *target);
 }
@@ -1868,8 +1877,8 @@ static HalGX2Offscreen *prior_texture(const Cmd *x){
     History *s=previous_color(x->texture_offset);
     if(!s||((s->format&0xff00)==0x200)!=face||x->mip.image.length!=s->bytes||
        (face?x->mip.image.width*4u:x->mip.image.row_bytes)!=s->pitch||
-       x->mip.image.width!=s->target.color.surface.width||
-       x->mip.image.height!=s->target.color.surface.height)return NULL;
+       x->mip.image.width!=s->logical_w||
+       x->mip.image.height!=s->logical_h)return NULL;
     if(s->verified==x->tex)return &s->target;
     OSTime start=OSGetSystemTime();
     bool equal=hal_texture_rows_equal(x->tex,s->marker,s->bytes,s->pitch);
@@ -2507,6 +2516,25 @@ static void render(HalView view,void *ctx){
     HalGX2Texture faces[HAL_GX2_FACE_COUNT]={0};
     for(Cmd *q=p->frame.head;q;q=q->next)
         if(full_attachment(q)&&q->rt_needed){scene_frame=true;break;}
+    if(hal_xr_widescreen && hal_xr_widescreen()){
+        for(Cmd *q=p->frame.head;q;q=q->next){
+            Cmd *owner=q->rt_owner;
+            if(!owner || !full_attachment(owner) || owner->cube_target ||
+               owner->target_w!=640 || owner->target_h!=480)continue;
+            if(q->surface==p->frame.surface){
+                if(scene_frame || previous_color(q->surface) ||
+                   (q->guest_draw && q->state.depth_test)){
+                    owner->hd=owner->rt_needed=true;
+                }
+                /* The full-size color source of the final resolve is the
+                 * main scene. Keep secondary bloom and feedback taps small. */
+                Cmd *scene=q->rt_source;
+                if(scene && full_attachment(scene) && !scene->cube_target &&
+                   scene->target_w==640 && scene->target_h==480 &&
+                   scene->surface!=q->surface)scene->hd=true;
+            }
+        }
+    }
     for(Cmd *c=p->frame.head;c;c=c->next){
         HalGX2Offscreen *dest=NULL;
         bool display=c->surface==p->frame.surface;
@@ -2539,6 +2567,18 @@ static void render(HalView view,void *ctx){
             if(!rt[i].owner){
                 if(retainable(c))rt[i].preserve=take_color(c,&rt[i].target,p);
                 if(c!=c->rt_owner||(!rt[i].target.valid&&!create_target(&rt[i].target,c))){p->errors++;continue;}
+                if(c->hd){
+                    const GX2Surface *color=&rt[i].target.color.surface,*depth=&rt[i].target.depth.surface;
+                    bool hd=color->width==1280&&color->height==720&&depth->width==1280&&depth->height==720;
+                    if(hd){
+                        OSLockMutex(&a.lock);
+                        unsigned hits=display?++a.stats.hd_display:++a.stats.hd_scene;
+                        OSUnlockMutex(&a.lock);
+                        if(hits==1 && xr_telemetry_note)
+                            xr_telemetry_note("telemetry=gx2_hd display=%u addr=%08x color=%ux%u depth=%ux%u",
+                                display,c->surface,color->width,color->height,depth->width,depth->height);
+                    }
+                }
                 rt[i].owner=c->rt_owner;
             }
             dest=&rt[i].target;preserve=rt[i].preserve;
