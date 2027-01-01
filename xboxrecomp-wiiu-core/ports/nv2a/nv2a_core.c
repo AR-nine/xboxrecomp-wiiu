@@ -15,6 +15,11 @@
 #include "xr_telemetry.h"
 #include "xr_profile.h"
 #include "xr_pvideo.h"
+#include "xr_nv2a_walk_internal.h"
+#include <coreinit/core.h>
+#include <coreinit/event.h>
+#include <coreinit/time.h>
+#include <coreinit/thread.h>
 
 /* ============================================================
  * Global state
@@ -959,7 +964,7 @@ NV2AState *xr_nv2a_create(XrMemory *mem){
     NV2AState *d=nv2a_init_standalone(vram,XR_RAM_BYTES,ramin,1024*1024);
     if(!d){free(ramin);return NULL;}d->guest_memory=mem;return d;
 }
-void xr_nv2a_destroy(NV2AState *d){if(!d||d!=g_nv2a)return;free(d->ramin_ptr);free(d->mmio_shadow);free(d);g_nv2a=NULL;}
+void xr_nv2a_destroy(NV2AState *d){if(!d||d!=g_nv2a)return;xr_nv2a_worker_stop(d);free(d->ramin_ptr);free(d->mmio_shadow);free(d);g_nv2a=NULL;}
 /* DMA holds the PFIFO mutex across the flip callback. The presenter
  * must be able to retire pending frames while the producer waits for
  * queue space. PCRTC catches up from its monotonic clock next tick. */
@@ -978,7 +983,12 @@ void xr_nv2a_tick(NV2AState *d){
 bool xr_nv2a_is_bound(XrMemory *mem){return mem&&g_nv2a&&g_nv2a->guest_memory==mem&&mem->nv2a.ctx==g_nv2a;}
 bool xr_nv2a_irq_pending(XrMemory *mem){
     NV2AState *d=g_nv2a;if(!d||d->guest_memory!=mem||mem->nv2a.ctx!=d)return false;
-    qemu_mutex_lock(&d->pfifo.lock);pcrtc_update(d);bool asserted=d->irq_asserted;
+    /* IRQ 3 is level-triggered and is polled before APU IRQ 5. Defer a
+     * busy poll without acknowledging it or blocking audio on a draw. */
+    if(d->queue){
+        if(!OSTryLockMutex(&d->pfifo.lock.cs))return false;
+    }else qemu_mutex_lock(&d->pfifo.lock);
+    pcrtc_update(d);bool asserted=d->irq_asserted;
     qemu_mutex_unlock(&d->pfifo.lock);return asserted;
 }
 void xr_nv2a_set_method_sink(NV2AState *d,XrNv2aMethodSink cb,void *ctx){if(d){d->method_sink=cb;d->method_context=ctx;}}
@@ -1101,14 +1111,158 @@ static const char *dma_kick(NV2AState *d,uint32_t *words,const char **mode,uint3
     switch(result){case XR_PB_BAD_ADDRESS:return "bad_address";case XR_PB_BAD_COMMAND:return "bad_command";case XR_PB_LIMIT:return "budget";default:return "sink_rejected";}
 }
 static bool valid_access(NV2AState *d,uint32_t a,unsigned n){return d&&(n==1||n==2||n==4||n==8)&&a<MMIO_BYTES&&n<=MMIO_BYTES-a;}
-static bool bus_read(void *ctx,uint32_t a,unsigned n,uint64_t *v){
+/* The producer lock orders USER writes from all guest threads. The CPU1
+ * worker never takes that lock. Only it runs a queued PUT, under the normal
+ * PFIFO mutex, and only dma_kick may advance GET. One slot may be executing
+ * while the guest assembles and posts the next slot. */
+typedef struct {
+    OSEvent ready,accepted,retired;
+    uint32_t address,value,capacity;
+    uint8_t *copy;
+    bool released,quit;
+} DmaJob;
+typedef struct XrDmaQueue {
+    OSMutex submit;
+    DmaJob jobs[2],*current;
+    XrThread *thread;
+    uint32_t next;
+    uint64_t released_at,async_ticks;
+    XrNvWorkerStats stats;
+} XrDmaQueue;
+static bool write_locked(void *,uint32_t,unsigned,uint64_t);
+static bool read_locked(void *,uint32_t,unsigned,uint64_t *);
+
+static int dma_worker(void *arg){
+    NV2AState *d=arg;
+    XrDmaQueue *q=d->queue;
+    q->stats.core=OSGetCoreId();
+    for(unsigned i=0;;i^=1){
+        DmaJob *job=&q->jobs[i];
+        OSWaitEvent(&job->ready);
+        if(job->quit)break;
+        q->current=job;
+        job->released=false;
+        q->stats.submitted++;
+        q->stats.slots|=1u<<i;
+        write_locked(d,job->address,4,job->value);
+        if(job->released)q->async_ticks+=OSGetSystemTime()-q->released_at;
+        q->current=NULL;
+        if(!job->released)OSSignalEvent(&job->accepted);
+        OSSignalEvent(&job->retired);
+        if(q->stats.submitted==1||!(q->stats.submitted&255u))
+            xr_telemetry_note("telemetry=nv2a_worker core=%u puts=%u snapshots=%u slots=%u post_ack_us=%llu",
+                q->stats.core,q->stats.submitted,q->stats.snapshots,q->stats.slots,
+                (unsigned long long)OSTicksToMicroseconds(q->async_ticks));
+    }
+    return 0;
+}
+bool xr_nv2a_worker_start(NV2AState *d){
+    if(!d||d->queue||!d->dma_sink)return false;
+    XrDmaQueue *q=calloc(1,sizeof *q);
+    if(!q)return false;
+    OSInitMutex(&q->submit);
+    for(unsigned i=0;i<2;i++){
+        OSInitEvent(&q->jobs[i].ready,false,OS_EVENT_MODE_AUTO);
+        OSInitEvent(&q->jobs[i].accepted,false,OS_EVENT_MODE_AUTO);
+        OSInitEvent(&q->jobs[i].retired,true,OS_EVENT_MODE_MANUAL);
+    }
+    d->queue=q;
+    q->thread=xr_thread_start_affinity(dma_worker,d,512*1024,16,OS_THREAD_ATTRIB_AFFINITY_CPU1);
+    if(!q->thread){d->queue=NULL;free(q);return false;}
+    return true;
+}
+static void drain_submitted(XrDmaQueue *q){
+    OSWaitEvent(&q->jobs[0].retired);
+    OSWaitEvent(&q->jobs[1].retired);
+}
+void xr_nv2a_worker_drain(NV2AState *d){
+    XrDmaQueue *q=d?d->queue:NULL;
+    if(!q)return;
+    OSLockMutex(&q->submit);
+    drain_submitted(q);
+    OSUnlockMutex(&q->submit);
+}
+/* Lifecycle operations require stopped guest workers and a live backend. */
+XrNvWorkerStats xr_nv2a_worker_stop(NV2AState *d){
+    XrDmaQueue *q=d?d->queue:NULL;
+    if(!q)return (XrNvWorkerStats){0};
+    drain_submitted(q);
+    DmaJob *job=&q->jobs[q->next];
+    job->quit=true;
+    OSSignalEvent(&job->ready);
+    if(!xr_thread_join(&q->thread,NULL))abort();
+    XrNvWorkerStats stats=q->stats;
+    d->queue=NULL;
+    for(unsigned i=0;i<2;i++)free(q->jobs[i].copy);
+    free(q);
+    return stats;
+}
+
+/* Called under PFIFO to capture a candidate contiguous range.
+ * The Xbox owns its bound DMA resources until the real GET/reference
+ * fence. Copy command words so the CPU can immediately reuse the ring. */
+const uint8_t *xr_nv2a_snapshot(NV2AState *d,const uint8_t *src,uint32_t size){
+    XrDmaQueue *q=d->queue;
+    DmaJob *job=q?q->current:NULL;
+    if(!job||job->released||!size||size>2u*1024*1024)return NULL;
+    if(size>job->capacity){
+        unsigned capacity=(size+65535u)&~65535u;
+        uint8_t *p=realloc(job->copy,capacity);
+        if(!p)return NULL;
+        job->capacity=capacity;job->copy=p;
+    }
+    memcpy(job->copy,src,size);
+    return job->copy;
+}
+void xr_nv2a_snapshot_ready(NV2AState *d){
+    XrDmaQueue *q=d->queue;
+    DmaJob *job=q->current;
+    job->released=true;
+    q->stats.snapshots++;
+    q->released_at=OSGetSystemTime();
+    OSSignalEvent(&job->accepted);
+}
+static bool bus_read(void *ctx,uint32_t addr,unsigned n,uint64_t *v){
+    NV2AState *d=ctx;
+    XrDmaQueue *q=d?d->queue:NULL;
+    if(!q)return read_locked(ctx,addr,n,v);
+    OSLockMutex(&q->submit);
+    drain_submitted(q);
+    bool ok=read_locked(ctx,addr,n,v);
+    OSUnlockMutex(&q->submit);
+    return ok;
+}
+static bool bus_write(void *ctx,uint32_t addr,unsigned n,uint64_t v){
+    NV2AState *d=ctx;
+    XrDmaQueue *q=d?d->queue:NULL;
+    if(!q)return write_locked(ctx,addr,n,v);
+    OSLockMutex(&q->submit);
+    bool ok=true;
+    if(n==4&&addr>=USER_BASE&&addr<USER_BASE+32*0x10000u&&
+       (addr&0xffff)==NV_USER_DMA_PUT){
+        DmaJob *job=&q->jobs[q->next];
+        OSWaitEvent(&job->retired);
+        OSResetEvent(&job->retired);
+        job->address=addr;job->value=(uint32_t)v;
+        q->next^=1;
+        OSSignalEvent(&job->ready);
+        OSWaitEvent(&job->accepted);
+    }else{
+        drain_submitted(q);
+        ok=write_locked(ctx,addr,n,v);
+    }
+    OSUnlockMutex(&q->submit);
+    return ok;
+}
+
+static bool read_locked(void *ctx,uint32_t a,unsigned n,uint64_t *v){
     NV2AState *d=ctx;if(!v||!valid_access(d,a,n))return false;
     qemu_mutex_lock(&d->pfifo.lock);uint64_t result=0;unsigned done=0;
     while(done<n){uint32_t addr=a+done,aligned=addr&~3u;unsigned lane=addr&3,c=4-lane;if(c>n-done)c=n-done;
         uint32_t mask=c==4?UINT32_MAX:(1u<<(8*c))-1;result|=(uint64_t)((word_read(d,aligned)>>(lane*8))&mask)<<(8*done);done+=c;}
     *v=result;qemu_mutex_unlock(&d->pfifo.lock);return true;
 }
-static bool bus_write(void *ctx,uint32_t a,unsigned n,uint64_t v){
+static bool write_locked(void *ctx,uint32_t a,unsigned n,uint64_t v){
     NV2AState *d=ctx;if(!valid_access(d,a,n))return false;
     qemu_mutex_lock(&d->pfifo.lock);unsigned done=0;bool kick=false,doorbell=false;
     while(done<n){uint32_t addr=a+done,aligned=addr&~3u;unsigned lane=addr&3,c=4-lane;if(c>n-done)c=n-done;

@@ -853,6 +853,29 @@ not validate physical SD persistence or Espresso cache behavior.
 
 ## Verification
 
+### CPU1 push-buffer worker
+
+Default-main keeps Xbox threads on CPU2 and audio on CPU0. A joinable
+CPU1 worker handles 32-bit USER PUT writes, including the PFIFO walk,
+vertex packing and texture snapshots. Only the presenter calls GX2.
+Startup falls back to inline execution if the worker cannot start.
+
+Two slots alternate. For linear Kelvin packets of 64 bytes to 2 MiB the
+worker validates a private copy before returning control to the guest.
+The guest can overwrite command words then. Referenced vertex and texture
+storage must remain valid until the device fence, as on asynchronous DMA
+hardware. GET advances on successful execution only. Register reads,
+control writes and memory teardown drain pending work. Branches, class
+changes, semaphores, reports and blits retain ordered execution with
+the submitting thread waiting. The adapter keeps the resulting immutable
+frame alive through GX2 retirement.
+
+`telemetry=nv2a_worker` reports the CPU, cumulative PUTs, early releases
+(`snapshots`), slot mask and elapsed worker time after release
+(`post_ack_us`). That last value is potential overlap. It does not measure
+time saved. With parallel submission, `guest_us` is the residual interval
+outside PFIFO work and cannot measure total CPU2 utilization.
+
 ### GX2 vertex submission on Espresso
 
 Compatible indexed draws use a 32-byte guest-order snapshot instead of

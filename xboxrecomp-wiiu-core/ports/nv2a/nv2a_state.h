@@ -90,6 +90,7 @@ typedef struct NV2AState {
     uint32_t dma_reference[32];
     bool user_pending, dma_physical;
     void *dma_context;
+    struct XrDmaQueue *queue;
 
     VGACommonState vga;
     GraphicHwOps hw_ops;

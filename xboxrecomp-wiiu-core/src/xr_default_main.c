@@ -243,6 +243,7 @@ int main(int argc,char **argv){
     xr_boot_stage("audio_worker.begin");
     audio_worker=xr_thread_start_affinity(audio_run,&audio,96*1024,15,OS_THREAD_ATTRIB_AFFINITY_CPU0);
     note(log,"apu_worker=%s",audio_worker?"started":"frame_fallback");
+    note(log,"nv2a_cpu1=%s",xr_nv2a_worker_start(gpu)?"started":"inline");
     xr_boot_stage("guest_worker.begin");
     worker=xr_thread_start_affinity(guest_run,&job,2*1024*1024,16,OS_THREAD_ATTRIB_AFFINITY_CPU2);
     if(!worker){note(log,"error=thread_create");goto cleanup;}
@@ -349,6 +350,7 @@ int main(int argc,char **argv){
         if(elapsed<16666667u)xr_sleep_ns(16666667u-elapsed);
     }
     if(!xr_thread_join(&worker,&guest_status)){note(log,"error=thread_join");goto cleanup;}
+    xr_nv2a_worker_stop(gpu);
     /* Guest may publish a final frame just after the preceding poll. */
     if(!xr_default_stop_requested()&&hal_xr_nv2a_present(hal_display_plan(&state),p->draw_extra,p->overlay,p->context))presented++;
     xr_telemetry_heartbeat(xa2_samples_played(),frames,presented,true,true);
@@ -367,6 +369,7 @@ cleanup:
     if(audio_worker&&!xr_thread_join(&audio_worker,NULL)){
         note(log,"fatal=audio_join_failed");abort();
     }
+    if(gpu)xr_nv2a_worker_stop(gpu);
     if(file)fclose(file);
     if(memory.ram)xr_memory_bind(&memory,(XrMmioDevice){0},(XrMmioDevice){0});
     if(nic)xr_nvnet_destroy(nic);

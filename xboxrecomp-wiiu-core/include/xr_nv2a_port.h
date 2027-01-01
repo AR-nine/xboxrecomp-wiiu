@@ -7,9 +7,14 @@ extern "C" {
 typedef struct NV2AState NV2AState;
 typedef bool (*XrNv2aMethodSink)(void *,uint32_t,uint32_t,uint32_t);
 /* Single upstream register-model instance; owner serializes lifecycle/methods.
- * Synchronous single-channel DMA subset; no IRQ injection or complete PGRAPH. */
+ * Single-channel DMA subset with optional CPU1 submission. */
 NV2AState *xr_nv2a_create(XrMemory *mem);
 void xr_nv2a_destroy(NV2AState *d);
+/* Start before attaching guest workers. Stop after guest exit, before HAL teardown. */
+typedef struct {uint32_t submitted,snapshots,core,slots;} XrNvWorkerStats;
+bool xr_nv2a_worker_start(NV2AState *d);
+void xr_nv2a_worker_drain(NV2AState *d);
+XrNvWorkerStats xr_nv2a_worker_stop(NV2AState *d);
 XrMmioDevice xr_nv2a_bus(NV2AState *d);
 /* Advance nominal display timing from the monotonic clock without MMIO
  * reads. Serialized with guest bus accesses; call before device teardown. */

@@ -1592,9 +1592,34 @@ static bool stream_payload(uint32_t sub,uint32_t m,const uint8_t *src,
     xr_telemetry_nv_kelvin_stream(sub,m,stream_word(src),count);
     return true;
 }
+/* Inspect headers on the immutable copy. Reject implicit class changes,
+ * control flow, reads/writes of guest synchronization words, queries and
+ * any class that can blit or notify. These keep the synchronous live walk. */
+static bool linear_kelvin(const uint8_t *data,unsigned bytes){
+    for(unsigned i=0;i<bytes;){
+        uint32_t w=stream_word(data+i),mode=w&0xe0030003u;
+        unsigned n=(w>>18)&0x7ff,sub=(w>>13)&7,first=w&0x1ffc;
+        if(mode&&mode!=0x40000000u)return false;
+        i+=4;
+        if(n>(bytes-i)/4)return false;
+        if(!n)continue;
+        unsigned last=first+(mode?0:4*(n-1));
+        if(subs[sub].bound?subs[sub].object.klass!=0x97:(sub!=0||kelvin_bound))return false;
+        /* SET_REFERENCE only writes a PFIFO register. Its read is
+         * serialized with the actual completion of the worker. */
+        if(first==0x50&&last==first){i+=n*4;continue;}
+        if(first<0x100||last>=0x2000||
+           (first<=0x1d8&&last>=0x1d4)||
+           (first<=NV097_GET_REPORT&&last>=NV097_CLEAR_REPORT_VALUE)||
+           (first<=NV097_BACK_END_WRITE_SEMAPHORE_RELEASE&&
+            last>=NV097_BACK_END_WRITE_SEMAPHORE_RELEASE))return false;
+        i+=n*4;
+    }
+    return true;
+}
 static XrPbResult execute(uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words,bool relative){if(words)*words=0;if(!device||fault)return XR_PB_SINK_REJECTED;uint32_t n=0;
     bool nested=walking;walking=true;xr_pb_writes_reset(&writes);
-    XrPbResult r=xr_nv2a_walk_streams(device,mem,lo,hi,get,put,budget,&n,relative,method,stream_payload,state_packet);
+    XrPbResult r=xr_nv2a_walk_streams(device,mem,lo,hi,get,put,budget,&n,relative,method,stream_payload,state_packet,nested?NULL:linear_kelvin);
     walking=nested;
     if(nested)xr_pb_writes_reset(&writes);
     if(words)*words=n;
@@ -1614,6 +1639,6 @@ static XrPbResult dma_execute(void *ctx,uint32_t lo,uint32_t hi,uint32_t get,uin
     return r;
 }
 bool xr_pb_init(XrMemory *m,NV2AState *gpu){if(mem||!m||!m->ram||!gpu)return false;mem=m;device=gpu;immediate=false;imm_high_water=NV_MAX_INLINE/IMM_WORDS;prepare_components();memset(depth_probes,0,sizeof depth_probes);memset(texture_seen,0,sizeof texture_seen);memset(blend_seen,0,sizeof blend_seen);line_smooth_noted=false;memset(&g,0,sizeof g);memset(&v,0,sizeof v);for(unsigned i=0;i<16;i++)v.inl[i][3]=1.f;memset(subs,0,sizeof subs);channel=xr_nv2a_channel(gpu);kelvin_bound=false;kelvin_instance=kelvin_sub=dma_bind_logs=0;memset(matrix,0,sizeof matrix);for(unsigned i=0;i<4;i++)matrix[i][i]=1;matrix_mask=inline_attr_mask=0;fault=texture_enabled=texture_offset_set=texture_format_supported=flip_armed=false;xr_nv2a_set_method_sink(gpu,method,NULL);xr_nv2a_set_dma_sink(gpu,dma_execute,NULL);return true;}
-void xr_pb_shutdown(void){if(device){xr_nv2a_set_dma_sink(device,NULL,NULL);xr_nv2a_set_method_sink(device,NULL,NULL);}stencil_reset();free(imm_storage);imm_storage=NULL;imm_capacity=0;immediate=false;free(transform_vertices);transform_vertices=NULL;transform_capacity=0;free(program_vertices);free(flat_vertices);program_vertices=flat_vertices=NULL;program_capacity=flat_capacity=0;device=NULL;mem=NULL;backend=NULL;}
+void xr_pb_shutdown(void){if(device){xr_nv2a_worker_stop(device);xr_nv2a_set_dma_sink(device,NULL,NULL);xr_nv2a_set_method_sink(device,NULL,NULL);}stencil_reset();free(imm_storage);imm_storage=NULL;imm_capacity=0;immediate=false;free(transform_vertices);transform_vertices=NULL;transform_capacity=0;free(program_vertices);free(flat_vertices);program_vertices=flat_vertices=NULL;program_capacity=flat_capacity=0;device=NULL;mem=NULL;backend=NULL;}
 bool xr_pb_faulted(void){return fault;}
 XrPbResult xr_pb_execute(uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words){uint32_t n=0;XrPbResult r=execute(lo,hi,get,put,budget,&n,false);if(words)*words=n;xr_telemetry_nv_walk(r,n);return r;}

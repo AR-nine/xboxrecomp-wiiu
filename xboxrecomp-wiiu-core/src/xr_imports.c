@@ -1,4 +1,5 @@
 #include "xr_imports.h"
+#include "xr_nv2a_port.h"
 #include "xr_io.h"
 #include "xr_telemetry.h"
 #include "xr_xbe_loader.h"
@@ -71,6 +72,12 @@ static uint32_t open_file(XrImports *r,uint32_t out,uint32_t desired,uint32_t at
 }
 static uint32_t invoke(XrImports *r,unsigned ord,const uint32_t *a){
     XrMemory *m=r->memory;XrNt *nt=r->nt;XrHandle h;uint32_t v,p;bool prev;XrNtStatus st;
+    /* The DMA aperture pin does not cover the indexed resources.
+     * Retire pending device reads before changes in page lifetime or
+     * permissions. Never wait for PFIFO under the allocator lock. */
+    if((ord==17||ord==170||ord==171||ord==182||ord==183||ord==184||ord==199||
+        (ord==175&&a[2])||(ord==176&&a[1]))&&xr_nv2a_is_bound(m))
+        xr_nv2a_worker_drain(m->nv2a.ctx);
     switch(ord){
     case 62:case 74:case 81:case 83:case 84:case 85:case 359:return xr_io_import(r,ord,a);
     case 47:return xr_recomp_shutdown_register(r,a[0],a[1]);

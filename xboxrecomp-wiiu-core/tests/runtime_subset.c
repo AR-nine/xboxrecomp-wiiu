@@ -866,6 +866,44 @@ int main(void){WHBProcInit();if(!WHBMountSdCard()){WHBProcShutdown();return 2;}
         CHECK(xr_guest_load(&mem,0xfd003240,4,&v)&&v==phys&&xr_guest_load(&mem,0xfd003244,4,&v)&&v==phys);
         CHECK(xr_guest_store(&mem,phys,4,(1u<<18)|0x200)&&xr_guest_store(&mem,phys+4,4,640u<<16));
         CHECK(xr_guest_store(&mem,0xfd800040,4,phys+8)&&xr_guest_load(&mem,0xfd800044,4,&v)&&v==phys+8&&!xr_pb_faulted());
+        /* Reuse each source span as soon as PUT returns. A worker that
+         * retains a RAM pointer instead of a snapshot sees the poison.
+         * Only the final GET may drain the two alternating CPU1 slots. */
+        bool started=xr_nv2a_worker_start(gpu);
+        CHECK(started);
+        if(started){
+            enum { BATCHES=32, BATCH_WORDS=24, BATCH_BYTES=BATCH_WORDS*4 };
+            uint8_t poison[BATCH_BYTES];
+            memset(poison,0xff,sizeof poison);
+            uint32_t cursor=phys+8,width=0;
+            for(unsigned i=0;i<BATCHES;i++){
+                bool written=xr_guest_store(&mem,cursor,4,0x40000000u|((BATCH_WORDS-1u)<<18)|0x200u);
+                for(unsigned j=1;j<BATCH_WORDS;j++)
+                    written=written&&xr_guest_store(&mem,cursor+j*4,4,(320u+i*BATCH_WORDS+j)<<16);
+                CHECK(written&&xr_guest_store(&mem,0xfd800040,4,cursor+BATCH_BYTES));
+                CHECK(xr_memory_write(&mem,cursor,poison,sizeof poison));
+                cursor+=BATCH_BYTES;
+            }
+            CHECK(xr_guest_load(&mem,0xfd800044,4,&v)&&v==phys+8+BATCHES*BATCH_BYTES);
+            /* A branch cannot be rebased into the linear copy. Jump over
+             * poison and execute the last register write synchronously. */
+            CHECK(xr_guest_store(&mem,cursor,4,(cursor+88)|1u));
+            CHECK(xr_guest_store(&mem,cursor+4,4,0xffffffffu));
+            CHECK(xr_guest_store(&mem,cursor+88,4,(1u<<18)|0x204));
+            CHECK(xr_guest_store(&mem,cursor+92,4,480u<<16));
+            cursor+=96;
+            CHECK(xr_guest_store(&mem,0xfd800040,4,cursor));
+            XrNvWorkerStats st=xr_nv2a_worker_stop(gpu);
+            uint32_t height=0;
+            CHECK(xr_pb_method_state(0,0x204,&height)&&height==(480u<<16));
+            if(report)fprintf(report,"dma_worker submitted=%u snapshots=%u core=%u slots=%x\n",
+                              st.submitted,st.snapshots,st.core,st.slots);
+            CHECK(st.submitted==BATCHES+1&&st.snapshots==BATCHES);
+            CHECK(st.core==1&&st.slots==3);
+            CHECK(!xr_pb_faulted()&&xr_pb_method_state(0,0x200,&width)&&
+                  width==((320u+BATCHES*BATCH_WORDS-1u)<<16));
+            CHECK(xr_guest_load(&mem,0xfd003244,4,&v)&&v==cursor);
+        }
         /* A non-RAM target is rejected even with an exact allocation base. */
         CHECK(xr_guest_store(&mem,0xfd7011c0,4,0x00030002)&&xr_guest_store(&mem,0xfd003244,4,0));
         CHECK(xr_guest_store(&mem,0xfd800040,4,phys)&&xr_guest_load(&mem,0xfd800044,4,&v)&&v==0&&!xr_pb_faulted());
@@ -878,7 +916,8 @@ int main(void){WHBProcInit();if(!WHBMountSdCard()){WHBProcShutdown();return 2;}
             while(fgets(line,sizeof line,trace)){
                 empty|=strstr(line,"status=done mode=physical")&&strstr(line,"instance=0000011c words=0");
                 detail|=strstr(line,"mode=object instance=0000011c inst_w0=00030002 inst_w1=ffffffff")&&strstr(line,"inst_w2=")&&strstr(line,"inst_w3=13579bdf inst_valid=1");
-                counts|=strstr(line,"pb_accepted=1 pb_rejected=1")&&strstr(line,"nv2a_accepted=1 nv2a_rejected=0");
+                /* Original PUT + 32 batches of 23 methods and the branch. */
+                counts|=strstr(line,"pb_accepted=34 pb_rejected=1")&&strstr(line,"nv2a_accepted=738 nv2a_rejected=0");
             }fclose(trace);CHECK(empty&&detail&&counts);}
         /* Linear DMA object at PRAMIN+0x100. Object-relative jump to +8. */
         CHECK(xr_guest_store(&mem,0xfd700100,4,2)&&xr_guest_store(&mem,0xfd700104,4,0xff)&&xr_guest_store(&mem,0xfd700108,4,0x4000));
