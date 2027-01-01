@@ -2512,3 +2512,7 @@ the guest kept polling. This mitigation still needs a long hardware run.
 
 Cemu regression 538 passed 10,111 checks in 11 suites, including hash
 collisions and linear texture refresh guards.
+
+### Single-bank SSL recovery
+
+A streaming voice can consume a refilled alternate bank even when the selected descriptor is empty. Bank selection, sample position and completion are committed together after sink acceptance. The Cafe contract covers eight B segments with A empty, a rejected mix and a single completion. Repeated polling of the same released critical section backs off every 128 polls after four sustained bursts, only outside other owned sections.

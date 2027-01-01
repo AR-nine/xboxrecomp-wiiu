@@ -819,9 +819,9 @@ XrNtStatus xr_nt_critical_leave(XrNt *nt,uint32_t guest){
     if(!--c->depth){c->owner=NULL;OSThread *host=OSGetCurrentThread();CsPoll *p=cs_poll_slot(nt,host);
         if(p){uint32_t epoch=atomic_load_explicit(&cs_present_epoch,memory_order_relaxed);
             if(p->epoch!=epoch){p->epoch=epoch;p->count=p->streak=0;}
-            if(p->guest!=guest)p->streak=0;
+            if(p->guest!=guest)p->count=p->streak=0;
             p->guest=guest;
-            if(++p->count>=1000){p->count=0;yield=true;
+            if(++p->count>=(p->streak>=4?128u:1000u)){p->count=0;yield=true;
                 /* Nested *different* sections must also be released first. */
                 for(Critical *other=nt->critical;other;other=other->next)if(other->owner==host){yield=false;break;}
                 if(yield){n=++nt->cs_yields;if(p->streak<16)p->streak++;streak=p->streak;}

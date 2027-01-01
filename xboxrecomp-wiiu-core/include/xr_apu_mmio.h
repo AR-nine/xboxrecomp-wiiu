@@ -1,6 +1,8 @@
 #ifndef XR_APU_MMIO_H
 #define XR_APU_MMIO_H
 #include "xr_cafe_platform.h"
+/* Both bank counts are segment counts, not packed descriptor words. */
+static inline bool xr_ssl_ready(unsigned a,unsigned b){return a!=0 || b!=0;}
 typedef struct XrApuMmio XrApuMmio;
 XrApuMmio *xr_apu_mmio_create(XrMemory *m);
 /* Scheduled audio periods, not completed DSP instructions. */

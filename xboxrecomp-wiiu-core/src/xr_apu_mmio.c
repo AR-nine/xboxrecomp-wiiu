@@ -100,7 +100,7 @@ static void pending_streams(XrApuMmio *a){
     a->pending_count=0;
     for(unsigned w=0;w<VOICE_WORDS;w++)for(uint32_t mask=a->live_mask[w];mask;mask&=mask-1){
         unsigned h=w*32+__builtin_ctz(mask);
-        if((a->ssl[h][0]|a->ssl[h][1])&255)
+        if(xr_ssl_ready(a->ssl[h][0]&255,a->ssl[h][1]&255))
             a->pending[a->pending_count++]=(uint16_t)h;
     }
 }
@@ -630,6 +630,16 @@ static unsigned stream_locked(XrApuMmio *a,const PeriodMix *slot){
         uint32_t step=pitch_step(a,h,pitch)>>5;
         StreamAdvance p={.h=h,.va=va,.next=a->streams[h]};
         PcmStream *s=&p.next;
+        /* A producer can refill the bank it just released first. Select
+         * on the transaction copy so a rejected sink cannot consume it.
+         * Never synthesize completion for the empty descriptor. */
+        if(!(a->ssl[h][s->bank]&255) && (a->ssl[h][s->bank^1]&255)){
+            s->bank^=1;
+            s->seg=s->high=0;
+            s->cursor=0;
+            s->guarded=s->handoff=false;
+            s->budget=s->cooldown=0;
+        }
         const SslCadence *cad=&a->cadence[h];
         bool burst=cad->source&&cad->format==fmt&&cad->played<cad->interval;
         unsigned j=0;

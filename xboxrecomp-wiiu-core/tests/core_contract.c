@@ -223,6 +223,22 @@ int main(void){WHBProcInit();unsigned checks=0,fail=0,first_fail=0;
             CHECK(xr_guest_store(&m,XR_APU_BASE+0x2034,4,0x9000));
             CHECK(xr_guest_store(&m,XR_APU_BASE+0x115c,4,0x9800));
             CHECK(xr_guest_store(&m,XR_APU_BASE+0x1004,4,0x61));
+            /* Initial bank A empty. Eight four-frame segments in B must
+             * notify B once only, including after a rejected period. */
+            CHECK(xr_ssl_ready(0,8)&&xr_ssl_ready(1,0)&&!xr_ssl_ready(0,0));
+            for(unsigned j=0;j<8;j++)
+                CHECK(xr_guest_store(&m,0x9000+j*8,4,0xe000)&&xr_guest_store(&m,0x9004+j*8,4,0x850004));
+            for(unsigned j=0;j<4;j++)CHECK(xr_guest_store(&m,0xe000+j*4,4,0x12341234));
+            CHECK(xr_guest_store(&m,0x986e,2,0x8000)&&xr_guest_store(&m,0x987e,2,0x8000));
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x2035c,4,8));
+            xr_apu_stream_set_sink(apu,pcm_reject);
+            CHECK(!xr_apu_stream_step(apu)&&xr_guest_load(&m,0x987e,2,&v)&&v==0x8000);
+            xr_apu_stream_set_sink(apu,pcm_submit);
+            CHECK(xr_apu_stream_step(apu)==32&&pcm_first==0x1234);
+            CHECK(xr_guest_load(&m,0x987e,2,&v)&&v==0x101&&xr_guest_load(&m,0x986e,2,&v)&&v==0x8000);
+            CHECK(!xr_apu_stream_step(apu)&&xr_apu_clock(apu,&c0)&&c0.ssl_packets==1);
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x1000,4,0x61)&&!xr_apu_irq_pending(&m));
+            pcm_frames=0;pcm_first=0;
             CHECK(xr_guest_store(&m,XR_APU_BASE+0x20320,4,1));
             CHECK(xr_guest_store(&m,0x9000,4,0xe000)&&xr_guest_store(&m,0x9004,4,0x00850020));
             for(unsigned j=0;j<32;j++)CHECK(xr_guest_store(&m,0xe000+j*4,4,0x10001000));
@@ -245,7 +261,7 @@ int main(void){WHBProcInit();unsigned checks=0,fail=0,first_fail=0;
             xr_apu_stream_set_sink(apu,pcm_submit);CHECK(xr_apu_stream_step(apu)==32);
             CHECK(pcm_pair[0]==0x1000&&pcm_pair[2]==0x2000&&pcm_pair[3]==0x3000);
             CHECK(xr_guest_load(&m,0x986e,2,&v)&&v==0x101&&xr_guest_load(&m,0x987e,2,&v)&&v==0x101);
-            CHECK(xr_apu_clock(apu,&c0)&&c0.ssl_packets==3);
+            CHECK(xr_apu_clock(apu,&c0)&&c0.ssl_packets==4);
             /* A late refill must not replay either released descriptor. The
              * paced last bank still completes, even with no further input. */
             CHECK(xr_guest_store(&m,0x987e,2,0x8000)&&xr_guest_store(&m,0x9004,4,0x850200));
@@ -264,7 +280,7 @@ int main(void){WHBProcInit();unsigned checks=0,fail=0,first_fail=0;
                 prior=pos;
             }
             CHECK(continuous&&accepted>16&&accepted<40);
-            CHECK(xr_apu_clock(apu,&c1)&&c1.ssl_packets==4&&c1.ssl_starvations==c0.ssl_starvations+1&&c1.ssl_paced_periods>0);
+            CHECK(xr_apu_clock(apu,&c1)&&c1.ssl_packets==5&&c1.ssl_starvations==c0.ssl_starvations+1&&c1.ssl_paced_periods>0);
             CHECK(xr_guest_load(&m,0x987e,2,&v)&&v==0x101);
             CHECK(xr_guest_store(&m,0x9004,4,0x850020)&&xr_guest_store(&m,XR_APU_BASE+0x20320,4,1));
             CHECK(xr_apu_stream_step(apu)==32&&xr_apu_stream_step(apu)==0);
