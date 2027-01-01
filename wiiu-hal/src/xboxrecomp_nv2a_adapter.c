@@ -172,7 +172,9 @@ static bool alloc_stream(Cmd *c){
          * fragmented-heap retry below still bound all reservations. */
         unsigned cap=a.arena_hint;
         if(run){
-            cap=run->capacity<1024*1024?2*run->capacity:2*1024*1024;
+            /* The producer publishes one flush per run, including indices.
+             * Let bursts grow to 4 MiB before splitting the next range. */
+            cap=run->capacity<2*1024*1024?2*run->capacity:4*1024*1024;
             if(cap<512*1024)cap=512*1024;
         }
         if(cap<end)cap=end;
@@ -1165,9 +1167,11 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
          * dcbz allocates a cache line without fetching obsolete MEM2 data.
          * Only use it for complete lines owned by this arena slice, never
          * shared edges, fallback allocations, indices or borrowed data. */
-        for(unsigned first=0;first<c->vc;first+=32){
+        /* Even extended input + output fits in 10 KiB per tile. */
+        enum { PACK_TILE=64 };
+        for(unsigned first=0;first<c->vc;first+=PACK_TILE){
             unsigned n=c->vc-first;
-            if(n>32)n=32;
+            if(n>PACK_TILE)n=PACK_TILE;
             uint8_t *out=c->vertices+(size_t)first*stride;
 #ifdef ESPRESSO
             if(c->run){

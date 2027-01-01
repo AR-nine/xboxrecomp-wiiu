@@ -319,6 +319,27 @@ int main(void){
                     CHECK(!memcmp(actual+i*words,ref,4*words));
                 }
             }
+            /* Full prefetch tile plus the single-record tail. Compare
+             * every lane and both guard words for each fetch stride. */
+            static uint32_t stream[65*20],packed[65*20+2];
+            for(unsigned j=0;j<65;j++)memcpy(stream+20*j,source+20*(j&1),80);
+            for(unsigned ext=0;ext<=1;ext++){
+                unsigned words=ext?20:10;
+                packed[0]=packed[65*words+1]=0xfeedc0de;
+                CHECK(hal_kelvin_pack_matrix(packed+1,stream,64,rows,ext,0,false,HAL_PACK_PRIMARY));
+                CHECK(hal_kelvin_pack_matrix(packed+1+64*words,stream+64*20,1,rows,ext,0,false,HAL_PACK_PRIMARY));
+                CHECK(packed[0]==0xfeedc0de&&packed[65*words+1]==0xfeedc0de);
+                bool exact=true;
+                for(unsigned j=0;j<65;j++){
+                    float ref[20]={0};
+                    hal_kelvin_clip(ref,rows,in[j&1]);
+                    memcpy(ref+4,in[j&1]+8,8);
+                    memcpy(ref+6,in[j&1]+4,16);
+                    memcpy(ref+16,in[j&1]+16,16);
+                    if(memcmp(packed+1+j*words,ref,4*words))exact=false;
+                }
+                CHECK(exact);
+            }
             /* Single-UV fog exports the fog vector but ignores UV1.
              * Poison the inactive lane and check both output vertices. */
             source[10]=0x7fc00000u;
