@@ -50,3 +50,32 @@ static inline bool xr_indexed_view(const uint8_t *src,unsigned limit,XrIndexedDr
     out->words=at+2;out->runs=runs;
     return true;
 }
+
+/* Optional engine transport. Keep this opaque record in the same ordered
+ * FIFO as binding changes. No guest pointers survive submission and its
+ * span never changes a subsequent PUT, branch, or fence address. */
+#define XR_NATIVE_MESH_TAG UINT32_C(0xc67a1e00)
+static inline unsigned xr_mesh_meta(unsigned words,unsigned prim,unsigned count) {
+    return (words<<16)|(prim<<12)|count;
+}
+
+/* The tag has already been consumed. Only the three original reservation
+ * lengths (no prefix / bulk / prefix+bulk) are valid. Verify the trailer
+ * before accessing the index span, even when the allocation wraps later. */
+static inline bool xr_native_view(const uint8_t *src,unsigned limit,XrIndexedDraw *out) {
+    if(limit<5)return false;
+    unsigned meta=xr_draw_word(src),n=meta&4095,prim=(meta>>12)&15;
+    unsigned words=meta>>16,base=4+n/2+2*(n&1);
+    if((prim!=5 && prim!=6)||n<3||n>XR_INDEX_LIMIT||(prim==5&&n%3)||
+       words<base||words>base+2||words>limit||
+       xr_draw_word(src+4*(words-1))!=~meta)return false;
+    out->pairs[0]=src+4;
+    out->lengths[0]=n/2;
+    out->runs=1;
+    out->indices=n;
+    out->primitive=prim;
+    out->words=words;
+    const uint8_t *tail=src+4+4*(n/2);
+    out->odd=(n&1)?(unsigned)tail[0]|((unsigned)tail[1]<<8):0;
+    return true;
+}

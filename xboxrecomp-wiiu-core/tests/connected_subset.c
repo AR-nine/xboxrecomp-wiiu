@@ -60,6 +60,15 @@ static void indexed_test(void){
     CHECK(!xr_indexed_view(p,12,&draw));
     w[1]=__builtin_bswap32(0x40001800|(512u<<18));
     CHECK(!xr_indexed_view(p,12,&draw));
+    unsigned meta=xr_mesh_meta(7,5,3);
+    w[0]=__builtin_bswap32(meta);w[1]=__builtin_bswap32(0x00030001);
+    w[2]=__builtin_bswap32(7);w[6]=~w[0];
+    for(unsigned n=0;n<7;n++)CHECK(!xr_native_view(p,n,&draw));
+    CHECK(xr_native_view(p,8,&draw)&&draw.words==7&&draw.indices==3);
+    CHECK(draw.runs==1&&draw.odd==7&&xr_draw_word(draw.pairs[0])==0x00030001);
+    w[6]=0;CHECK(!xr_native_view(p,8,&draw));
+    w[0]=__builtin_bswap32(xr_mesh_meta(7,5,4));w[6]=~w[0];
+    CHECK(!xr_native_view(p,8,&draw));
 }
 
 static void packet_test(NV2AState *gpu){
