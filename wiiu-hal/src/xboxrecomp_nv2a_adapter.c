@@ -1,4 +1,5 @@
 #include <gx2/utils.h>
+#include <stddef.h>
 #include <coreinit/cache.h>
 #include <gx2r/surface.h>
 #include "hal/xboxrecomp_adapter.h"
@@ -75,9 +76,39 @@ enum { MOVIE_SLOTS=MAX_PENDING+4 };
 static Movie movies[MOVIE_SLOTS];
 static WHBGfxShaderGroup movie_shader;
 static bool movie_ready;
-typedef struct Cmd {Movie *movie;TextureSource *pin;struct Cmd *next,*tex_next,*surface_next,*checked_tail;uint64_t validated_epoch,tex_epoch;bool matrix,lighting,fogged,projected,native,cube_face,cube_target,pooled;float mvp[16];Kind kind;uint32_t surface,target_w,target_h,target_pitch,target_format,target_zeta;struct Cmd *rt_owner,*rt_source,*extra[6];unsigned four;float factors[19][4];uint8_t *rt_initial;bool rt_needed,rt_seed;float rgba[4],depth;HalNvDrawState state;uint8_t *vertices,*indices,*tex;MeshRun *run;unsigned view,base_vertex;uint32_t vc,ic,texture_offset,texture_guest_format,texture_fail;HalTexMipLevel mip;unsigned mip_count,p8_length;uint32_t p8_palette;size_t texture_bytes,packed_bytes;uint8_t *packed_source;uint32_t mip_filter,mip_control;bool filtered,guest_draw,yuv,shared_tex,force_alpha;GX2TexBorderType border;GX2TexClampMode clamp_u,clamp_v;} Cmd;
-/* Only the push-buffer producer allocates from these zeroed pages.
- * Frame ownership transfers intact to the presentation queue. */
+typedef struct Cmd {
+    Movie *movie;
+    TextureSource *pin;
+    struct Cmd *next,*tex_next,*surface_next,*checked_tail;
+    uint64_t validated_epoch,tex_epoch;
+    bool matrix,lighting,fogged,projected,native,cube_face,cube_target,pooled;
+    Kind kind;
+    uint32_t surface,target_w,target_h,target_pitch,target_format,target_zeta;
+    struct Cmd *rt_owner,*rt_source,*extra[6];
+    unsigned four;
+    uint8_t *rt_initial;
+    bool rt_needed,rt_seed;
+    float rgba[4],depth;
+    uint8_t *vertices,*indices,*tex;
+    MeshRun *run;
+    unsigned view,base_vertex;
+    uint32_t vc,ic,texture_offset,texture_guest_format,texture_fail;
+    HalTexMipLevel mip;
+    unsigned mip_count,p8_length;
+    uint32_t p8_palette;
+    size_t texture_bytes,packed_bytes;
+    uint8_t *packed_source;
+    uint32_t mip_filter,mip_control;
+    bool filtered,guest_draw,yuv,shared_tex,force_alpha;
+    GX2TexBorderType border;
+    GX2TexClampMode clamp_u,clamp_v;
+    /* Draw only. Additional sampler records never read this suffix. */
+    float mvp[16];
+    float factors[19][4];
+    HalNvDrawState state;
+} Cmd;
+/* The push-buffer producer initializes records on demand. Ownership
+ * transfers intact to the presentation queue. */
 enum { DRAW_PAGE=32 };
 typedef struct DrawPage {struct DrawPage *next;unsigned used;Cmd records[DRAW_PAGE];} DrawPage;
 typedef struct {Cmd *head,*tail;MeshRun *runs;DrawPage *pages;unsigned reserved,payload,used;size_t bytes;unsigned count;bool bad,video;uint32_t surface;
@@ -176,12 +207,16 @@ static Cmd *alloc_draw(unsigned n){
     DrawPage *p=f->pages;
     if(!p||n>DRAW_PAGE-p->used){
         if(sizeof *p>BUDGET-f->bytes)return calloc(n,sizeof(Cmd));
-        p=calloc(1,sizeof *p);
+        p=malloc(sizeof *p);
         if(!p)return calloc(n,sizeof(Cmd));
+        p->used=0;
         p->next=f->pages;f->pages=p;f->bytes+=sizeof *p;
     }
     Cmd *c=p->records+p->used;
-    p->used+=n;c->pooled=true;
+    p->used+=n;
+    memset(c,0,sizeof *c);
+    for(unsigned i=1;i<n;i++)memset(c+i,0,offsetof(Cmd,mvp));
+    c->pooled=true;
     return c;
 }
 static void free_cmd(Cmd *c){
@@ -221,7 +256,8 @@ static bool append(Cmd *c,size_t bytes){
     a.surface_tail[h]=c;
     for(unsigned i=0;i<7;i++){
         Cmd *x=i?c->extra[i-1]:c;
-        if(!x||!x->tex||x->shared_tex)continue;
+        if(!x)break; /* extra samplers are always consecutive */
+        if(!x->tex||x->shared_tex)continue;
         h=bucket(x->texture_offset);
         x->tex_next=a.tex_head[h];a.tex_head[h]=x;
     }

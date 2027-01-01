@@ -2406,7 +2406,28 @@ The CafeOS MMX pass combines six adjacent register operations into a two-lane bu
 
 Vertex unpacking shares signed CMP11/10 and normalized byte tables across array and inline paths. Sampling follows work dispatched after the bootstrap thread hands off execution.
 
-Streamed draws reuse shader, blend, alpha, depth and culling state only within a GX2 binding epoch. Context restores, probes, non-stream draws and failed submissions invalidate reuse. Texture slots, uniform uploads, target clipping and hardware cache maintenance remain independent.
+### Streamed draw submission
+
+A programmable vertex draw skips inactive fixed-function transform registers
+in 32-bit groups. The full deferred state remains intact for a later
+fixed-function draw. Command pages initialize only allocated records.
+Auxiliary samplers skip the matrix, combiner factors and draw state that
+belong exclusively to the primary command.
+
+Within a valid GX2 binding epoch, adjacent stream draws can retain the
+pixel uniform block when the shader group, VS, PS and all 304 native
+factor bytes match. A miss still publishes the new uniform with the
+hardware cache flush and invalidation. External draws, probes and context
+changes disarm reuse. A full viewport, scissor or RGBA mask is reused
+only after a draw restored that state at the same target dimensions.
+Native-size clips use integer coordinates directly. Scaled clips keep
+outward rounding and the 4:3 display offset.
+
+Cemu ran 10,386 checks across 12 suites, including 599 adapter checks
+with 512 MiB of MEM2 reserved. Tests include retained XF state, a changed
+factor, a shader reset, a partial clip, a write mask and a return to
+full-target drawing. The adapter completed 361 stress frames with no
+GX2 fault. Physical console timing requires a separate run.
 
 The first eight late SSL refills report voice, elapsed VP periods and descriptor counts after AX accepts the mix. See the streaming mixer notes above for native-rate playback and the private DMA reserve.
 

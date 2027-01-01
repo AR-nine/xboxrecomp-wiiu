@@ -7,7 +7,7 @@
 #include "hal/gx2_clip_exports.h"
 #include "hal/gx2_wiiu.h"
 #include "xr_mem2_pressure.h"
-#include "hal/nv2a_gx2.h"
+#include "../src/nv2a_arena.h"
 #include "nv2a_combiner.h"
 #include "nv2a_wiiu_combiner_variant.h"
 #include "apu_xaudio2.h"
@@ -613,6 +613,27 @@ int main(void){
                 hal_gx2_texture_destroy(&view);
             }
         }
+        /* Native target, pillarboxed display and a partial, scaled clip. */
+        {
+            HalNvDrawState clip={.source_w=640,.source_h=480,.clip_w=640,.clip_h=480};
+            HalNvRect view=hal_nv2a_fit_480(1280,720);
+            HalNvRect box=hal_nv2a_scissor(&clip,view);
+            CHECK(box.x==160&&box.y==0&&box.w==960&&box.h==720);
+            clip.clip_x=41;clip.clip_y=9;clip.clip_w=80;clip.clip_h=25;
+            box=hal_nv2a_scissor(&clip,(HalNvRect){0,0,640,480});
+            CHECK(box.x==41&&box.y==9&&box.w==80&&box.h==25);
+            box=hal_nv2a_scissor(&clip,view);
+            CHECK(box.x==221&&box.y==13&&box.w==121&&box.h==38);
+            HalNvPixelKey key={0};
+            float values[19*4]={0};
+            CHECK(hal_nv2a_pixel_update(&key,false,values));
+            CHECK(!hal_nv2a_pixel_update(&key,true,values));
+            values[19*4-1]=1.f;
+            CHECK(hal_nv2a_pixel_update(&key,true,values));
+            CHECK(hal_nv2a_pixel_update(&key,false,values)); /* shader or context reset */
+            CHECK(!hal_nv2a_pixel_update(&key,true,NULL));
+            CHECK(hal_nv2a_pixel_update(&key,true,values));
+        }
         /* Four draws share one GPU offset. An interior byte changes in
          * this dynamic linear image, so the next draw must force upload. */
         g.tex.width=g.tex.height=4;g.tex.pitch=16;memset(guest+128,0xff,64);
@@ -1138,12 +1159,19 @@ int main(void){
             CHECK(fabsf(actual[1]-(af*a1*(1-a0)+1-af))<.0001f);
             CHECK(fabsf(actual[2]-(af*(1-a1)+1-af))<.0001f&&fabsf(actual[3]-1)<.0001f);
 
-            hooks->on_draw(&four);
+            /* Repeat the same block, change its second factor and clip,
+             * then return to the full target before it is sampled. */
+            uint32_t keep=g.color_keep;
+            hooks->on_draw(&four);hooks->on_draw(&four);
+            g.clip_x=2;g.clip_w=316;g.color_keep=0xff000000;
+            v.rc_f0[1]^=0x00010000;hooks->on_draw(&four);
+            g.clip_x=0;g.clip_w=320;g.color_keep=keep;
+            v.rc_f0[1]^=0x00010000;hooks->on_draw(&four);
             g.color_offset=16;g.pitch=2560;g.format=0x128;g.clip_w=640;g.clip_h=480;
             v=(struct nv2a_pb_vsh){0};g.tex=(Texture){.offset=base,.width=320,.height=240,.pitch=640,.color=0x11,.addr_u=3,.addr_v=3,.valid=1};
             memset(tex_regs,0,sizeof tex_regs);hooks->on_draw(&d);hooks->on_flip(16,2560);
             CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
-            s=hal_xr_nv2a_stats();CHECK(s.offscreen_passes==old.offscreen_passes+2&&s.offscreen_samples==old.offscreen_samples+1);
+            s=hal_xr_nv2a_stats();CHECK(s.offscreen_passes==old.offscreen_passes+5&&s.offscreen_samples==old.offscreen_samples+1);
             CHECK(s.draws_presented==old.draws_presented+1&&!s.render_errors&&!s.rejected);
         }
         g.tex=saved_tex;v=saved_v;g.format=saved_format;g.pitch=saved_pitch;

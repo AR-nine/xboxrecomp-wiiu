@@ -183,7 +183,8 @@ bool hal_nv2a_draw_aligned(const HalNvMesh *m,const WHBGfxShaderGroup *shader,
      * bindings. Disarm before any command so all error exits are cold. */
     static struct {
         bool valid;
-        unsigned epoch;
+        unsigned epoch,target_w,target_h;
+        HalNvPixelKey pixel;
         const WHBGfxShaderGroup *shader;
         const GX2VertexShader *vs;
         const GX2PixelShader *ps;
@@ -205,7 +206,8 @@ bool hal_nv2a_draw_aligned(const HalNvMesh *m,const WHBGfxShaderGroup *shader,
      * identity case rather than allocating and fencing a second copy. */
     const GX2VertexShader *vs=shader->vertexShader;
     if(identity&&vs==identity_source&&identity_variant)vs=identity_variant;
-    if(!reuse||cache.shader!=shader||cache.vs!=vs||cache.ps!=shader->pixelShader){
+    bool same_shader=reuse&&cache.shader==shader&&cache.vs==vs&&cache.ps==shader->pixelShader;
+    if(!same_shader){
         GX2SetShaderMode(shader->vertexShader->mode);
         GX2SetFetchShader(&shader->fetchShader);
         GX2SetVertexShader(vs);
@@ -247,21 +249,28 @@ bool hal_nv2a_draw_aligned(const HalNvMesh *m,const WHBGfxShaderGroup *shader,
         if(s->guest_blend)guest_blend(s);else hal_gx2_blend(s->blend);
     }
     float point_w=s->point_size>0?s->point_size:1.f,point_h=point_w;
+    bool viewport=false,scissor=false,channels=false;
     if(s->guest_clip){
         /* Vertices already use full-target NDC. Clip in physical output
          * pixels instead of applying the guest viewport a second time. */
         HalNvRect rect={0,0,target_w,target_h};
         if(s->fit_display&&s->source_w==640&&s->source_h==480)
             rect=hal_nv2a_fit_480(target_w,target_h);
-        unsigned x=(uint64_t)s->clip_x*rect.w/s->source_w,y=(uint64_t)s->clip_y*rect.h/s->source_h;
-        unsigned r=((uint64_t)(s->clip_x+s->clip_w)*rect.w+s->source_w-1)/s->source_w;
-        unsigned b=((uint64_t)(s->clip_y+s->clip_h)*rect.h+s->source_h-1)/s->source_h;
+        HalNvRect box=hal_nv2a_scissor(s,rect);
+        /* Only the previous streamed guest clip guarantees full coverage
+         * and RGBA on return. Context restores change the binding epoch. */
+        bool restored=reuse&&cache.target_w==target_w&&cache.target_h==target_h;
+        viewport=!restored||rect.x||rect.y||rect.w!=target_w||rect.h!=target_h;
+        scissor=!restored||box.x||box.y||box.w!=target_w||box.h!=target_h;
+        channels=!restored||s->color_keep;
         if(s->primitive==HAL_NV_POINTS){
             point_w=point_w*rect.w/s->source_w;
             point_h=point_h*rect.h/s->source_h;
         }
-        GX2SetViewport(rect.x,rect.y,rect.w,rect.h,0,1);
-        GX2SetScissor(rect.x+x,rect.y+y,r-x,b-y);
+        if(viewport)GX2SetViewport(rect.x,rect.y,rect.w,rect.h,0,1);
+        if(scissor)GX2SetScissor(box.x,box.y,box.w,box.h);
+    }
+    if(channels){
         unsigned mask=0;
         if(!(s->color_keep&0xff0000))mask|=GX2_CHANNEL_MASK_R;
         if(!(s->color_keep&0xff00))mask|=GX2_CHANNEL_MASK_G;
@@ -270,8 +279,12 @@ bool hal_nv2a_draw_aligned(const HalNvMesh *m,const WHBGfxShaderGroup *shader,
         GX2SetTargetChannelMasks((GX2ChannelMask)mask,0,0,0,0,0,0,0);
     }
     if(s->texture)hal_gx2_texture_bind(s->texture,s->sampler_slot);
-    if(s->combiner_factors||s->extra_count){
-        if(s->combiner_factors&&!pixel_factors(shader->pixelShader,s->combiner_factors))return false;
+    /* An unchanged CombinerBlock is still bound. A hit neither advances
+     * the uniform ring nor modifies a slot that Latte might be reading. */
+    bool publish=stream?hal_nv2a_pixel_update(&cache.pixel,same_shader,s->combiner_factors)
+                       :s->combiner_factors!=NULL;
+    if(publish&&!pixel_factors(shader->pixelShader,s->combiner_factors))return false;
+    if(s->extra_count){
         unsigned first=s->extra_count==HAL_GX2_FACE_COUNT?HAL_GX2_FACE_FIRST:1;
         for(unsigned i=0;i<s->extra_count;i++){
             hal_gx2_texture_bind(s->extra_texture[i],first+i);
@@ -294,12 +307,11 @@ bool hal_nv2a_draw_aligned(const HalNvMesh *m,const WHBGfxShaderGroup *shader,
     if(m->index_count)GX2DrawIndexedEx(mode,count,m->index_size==2?GX2_INDEX_TYPE_U16:GX2_INDEX_TYPE_U32,m->indices.buffer,0,1);
     else GX2DrawEx(mode,count,0,1);
     if(s->probe_coverage)GX2SetColorControl(GX2_LOGIC_OP_COPY,0,FALSE,TRUE);
-    if(s->guest_clip){
-        GX2SetViewport(0,0,target_w,target_h,0,1);
-        GX2SetScissor(0,0,target_w,target_h);
-        GX2SetTargetChannelMasks(GX2_CHANNEL_MASK_RGBA,0,0,0,0,0,0,0);
-    }
+    if(viewport)GX2SetViewport(0,0,target_w,target_h,0,1);
+    if(scissor)GX2SetScissor(0,0,target_w,target_h);
+    if(channels)GX2SetTargetChannelMasks(GX2_CHANNEL_MASK_RGBA,0,0,0,0,0,0,0);
     if(stream){
+        cache.target_w=target_w;cache.target_h=target_h;
         cache.epoch=epoch;cache.shader=shader;cache.vs=vs;cache.ps=shader->pixelShader;
         memcpy(&cache.draw,s,offsetof(HalNvDrawState,texture));
         cache.valid=true;

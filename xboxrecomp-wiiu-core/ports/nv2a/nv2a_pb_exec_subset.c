@@ -92,6 +92,9 @@ typedef struct {
     uint32_t zpass_draws,zpass_count;
 } Subchannel;
 static Subchannel subs[8];
+/* Filter whole register words at END. Keep the original bits for later
+ * fixed-function draws, even when a program ignores their XF state. */
+static uint32_t program_ignore[METHOD_WORDS/32];
 /* Indexed by register, not by writes. END must still check the current
  * enables on every draw, even when this packet did not touch the bit. */
 static inline void defer_state(Subchannel *s,uint32_t method,bool active){
@@ -414,21 +417,19 @@ static bool render_state_supported(const Subchannel *s){
     }
     bool deferred=false;unsigned logged=0;
     bool program=(v.mode&3)==2;
+    bool unlit=!program&&!s->value[0x314/4]&&!v.fog_enable;
     for(unsigned group=0;group<METHOD_WORDS/32;group++){
       uint32_t bits=s->deferred[group];
+      if(program)bits&=~program_ignore[group];
       while(bits){
         unsigned bit=__builtin_clz(bits),i=group*32+bit;
         bits&=~(0x80000000u>>bit);
         uint32_t m=i*4;
-        /* Fixed-function matrix / texgen state is not read by a vertex program. */
-        if(program&&((m>=0x440&&m<0x7c0)||(m>=0x840&&m<0x940)||
-            (m>=0x9d0&&m<0x9e0)||(m>=0xa20&&m<0xa30)||(m>=0xa50&&m<0xa60)||(m>=0xaf0&&m<0xb00)||
-            m==0x294||m==0x43c||m==0x9fc||m==0x37c))continue;
         /* Unlit, explicit UV draws use the composite (already in screen
          * units). Model/view, projection and texgen planes are not applied
          * a second time. Enables for lighting, texgen and texture matrices
          * remain validated independently. */
-        if(!program&&!s->value[0x314/4]&&!v.fog_enable){
+        if(unlit){
             if(m==0x294||m==0x43c||(m>=0x440&&m<0x680)||
                (m>=0x840&&m<0x940)||(m>=0x9d0&&m<0x9e0)||
                (m>=0xa20&&m<0xa30)||(m>=0xa50&&m<0xa60)||
@@ -616,6 +617,13 @@ static inline void stream_normal(uint32_t w,float o[4]){
     o[2]=cmp10[w>>22];o[3]=1.f;
 }
 static void prepare_components(void){
+    for(unsigned i=0;i<METHOD_WORDS;i++){
+        unsigned m=i*4;
+        if(((m>=0x440&&m<0x7c0)||(m>=0x840&&m<0x940)||
+            (m>=0x9d0&&m<0x9e0)||(m>=0xa20&&m<0xa30)||(m>=0xa50&&m<0xa60)||(m>=0xaf0&&m<0xb00)||
+            m==0x294||m==0x43c||m==0x9fc||m==0x37c))
+            program_ignore[i/32]|=0x80000000u>>(i&31);
+    }
     for(unsigned k=0;k<256;k++)unorm8[k]=k/255.f;
     for(unsigned k=0;k<2048;k++){
         float v[4];

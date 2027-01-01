@@ -110,6 +110,9 @@ static void render_test(void){
         const unsigned inputs[]={0,3,9},outputs[]={0,3,9};
         for(unsigned i=0;i<3;i++){cmd(0xb00,0);cmd(0xb04,(1u<<21)|(inputs[i]<<9)|0x1b);cmd(0xb08,2u<<26);cmd(0xb0c,0xf800|(outputs[i]<<3)|(i==2));}
         cmd(0x1ea0,0);cmd(0x1e94,6);
+        /* A VSH draw ignores fixed-function XF state across a
+         * 32-register boundary but preserves their actual constant rows. */
+        cmd(0x6fc,word(2.f));cmd(0x700,word(3.f));cmd(0x7bc,word(4.f));
         /* D-only final source equals AB*1; general stage SUM = AB. */
         cmd(0x1e60,1);cmd(0x288,0xc);cmd(0x28c,0x1c80);cmd(0xac0,0x04080000);cmd(0x260,0x14180000);cmd(0x1e40,0xc00);cmd(0xaa0,0xc00);
         /* Inactive stage state must not disable the draw. */
@@ -120,6 +123,10 @@ static void render_test(void){
         for(unsigned i=0;i<4;i++){push(word((i==0||i==3)?60.f:540.f));push(word(i<2?60.f:400.f));push(0xffffffff);push(word((i==0||i==3)?0.f:1.f));push(word(i<2?0.f:1.f));}
         cmd(0x17fc,0);cmd(0x12c,0);cmd(0x130,0);
         CHECK(run());s=hal_xr_nv2a_stats();CHECK(s.accepted==5&&s.frames==5&&s.rejected==0);CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+        CHECK(xr_pb_method_state(0,0x6fc,&retained)&&retained==word(2.f));
+        CHECK(nv2a_pb_vsh_state()->c[0x47][3]==2.f&&nv2a_pb_vsh_state()->c[0x4c][0]==3.f);
+        CHECK(nv2a_pb_vsh_state()->c[0x5f][3]==4.f);
+        pos=0x4000;cmd(0x6fc,0);cmd(0x700,0);cmd(0x7bc,0);CHECK(run());
         /* Linear packed YUY2 and UYVY: distinct row padding, pixel-space UVs,
          * synthetic black/white/red pairs. Both must reach real GX2 draws. */
         for(unsigned i=0;i<2;i++){
