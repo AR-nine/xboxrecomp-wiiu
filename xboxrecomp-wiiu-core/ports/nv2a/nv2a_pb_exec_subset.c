@@ -744,6 +744,8 @@ extern void hal_xr_stream32_draw(const struct nv2a_pb_draw *,const float [4][4],
 extern void hal_xr_indexed_draw(const struct nv2a_pb_draw *,const float [4][4],
                                  const float *,const float *,const float [12][4]) __attribute__((weak));
 extern bool hal_xr_skin_ready(const struct nv2a_pb_backend *) __attribute__((weak));
+extern void hal_xr_indexed_skin_draw(const struct nv2a_pb_draw *,const float [4][4],
+                             const float *,const float *,const float [12][4]) __attribute__((weak));
 extern void hal_xr_skin_draw(const struct nv2a_pb_draw *,const float [4][4],
                              const float *,const float *,const float [12][4]) __attribute__((weak));
 static bool stream32_params(const XrMatrixPlan *m,bool fog,float k[12][4]){
@@ -1277,7 +1279,9 @@ static bool emit(const Subchannel *s,IndexedMesh *mesh){
         }
     }
     if(g.tex.valid&&!texture_seen[g.tex.color]){texture_seen[g.tex.color]=true;xr_telemetry_note("telemetry=nv2a_texture_draw format=%02x width=%u height=%u pitch=%u offset=%08x filter=%08x",g.tex.color,g.tex.width,g.tex.height,g.tex.pitch,g.tex.offset,g.tex.filter);}
-    if(accelerated&&xr_vsh_extended(&matrix))
+    if(accelerated&&xr_vsh_extended(&matrix)&&mesh&&hal_xr_indexed_skin_draw)
+        hal_xr_indexed_skin_draw(&d,matrix.rows,matrix.scale,matrix.offset,params);
+    else if(accelerated&&xr_vsh_extended(&matrix))
         hal_xr_skin_draw(&d,matrix.rows,matrix.scale,matrix.offset,params);
     else if(raw&&mesh&&hal_xr_indexed_draw)
         hal_xr_indexed_draw(&d,matrix.rows,matrix.scale,matrix.offset,params);

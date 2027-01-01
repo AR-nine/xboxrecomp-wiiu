@@ -162,9 +162,9 @@ static void release_runs(MeshRun *run){
 /* Keep fetch ranges local. A whole-frame binding makes drivers validate
  * megabytes of unrelated geometry for every small draw. Larger meshes
  * always get a dedicated view with a zero base and the full U16 range. */
-/* A shared fetch view can address 13,107 short or 6,553 long vertices.
+/* One shared fetch view addresses up to 32768 short or 13107 long vertices.
  * Preserve the U16 base constraint even on a mixed-index frame. */
-enum { FETCH_WINDOW=512*1024 };
+enum { FETCH_WINDOW=1024*1024 };
 _Static_assert(FETCH_WINDOW/32<65536,"vertex bias fits U16");
 static bool plan_stream(Cmd *c,bool preview){
     Frame *f=&a.build;
@@ -1583,6 +1583,11 @@ void hal_xr_indexed_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
         const float *scale,const float *offset,const float params[12][4]){
     submit_draw(d,rows,scale,offset,params[11][0]!=0.f,params[11][3]>=0.f,params,true,false);
 }
+/* Same proven dense list as hal_xr_indexed_draw, with extended attributes. */
+void hal_xr_indexed_skin_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
+        const float *scale,const float *offset,const float params[12][4]){
+    submit_draw(d,rows,scale,offset,params[11][0]<4.f,params[11][3]>=0.f,params,true,true);
+}
 void hal_xr_skin_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
         const float *scale,const float *offset,const float params[12][4]){
     submit_draw(d,rows,scale,offset,params[11][0]<4.f,params[11][3]>=0.f,params,false,true);
@@ -2296,7 +2301,10 @@ static void unpack_for_upload(Cmd *c){
 }
 /* Retain the upload allocations until one completion fence covers the
  * whole batch. Limit both command count and transient MEM2 usage. */
-typedef struct {HalNvMesh mesh[16];unsigned count;size_t bytes;} MeshBatch;
+/* Retain fallback meshes together until a fence. Reuse the same byte
+ * ceiling under memory pressure, even for a large number of tiny quads. */
+enum { RETIRE_BATCH=32 };
+typedef struct {HalNvMesh mesh[RETIRE_BATCH];unsigned count;size_t bytes;} MeshBatch;
 static bool retire_meshes(MeshBatch *batch){
     if(!batch->count)return true;
     if(!hal_gx2_sync_at("mesh_retire"))return false;
@@ -2873,7 +2881,7 @@ static void render(HalView view,void *ctx){
             batch.bytes+=(size_t)c->vc*(c->four?80:40)+(size_t)c->ic*2;
         }
         hal_gx2_offscreen_destroy(&snapshot);
-        if((batch.count==16||batch.bytes>=2u*1024*1024)&&!retire_meshes(&batch)){
+        if((batch.count==RETIRE_BATCH||batch.bytes>=2u*1024*1024)&&!retire_meshes(&batch)){
             p->errors++;break;
         }
     }
