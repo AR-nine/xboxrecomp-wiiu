@@ -876,6 +876,19 @@ frame alive through GX2 retirement.
 time saved. With parallel submission, `guest_us` is the residual interval
 outside PFIFO work and cannot measure total CPU2 utilization.
 
+The guest thread keeps its precise last function address in its own
+CPU context. Heartbeat readers receive a snapshot every 128 targets,
+at a memory fault and on detach. A fault report uses the exact local
+address. Allow for up to 127 pending entries per thread in a heartbeat.
+
+Cemu run 716 passed 11,553 checks across 15 runtime and integration
+suites. The worker stress case used both slots on CPU1, overwrote
+the original commands after 32 early releases and ran one ordered
+branch submission. The adapter passed 670 checks with 512 MiB of MEM2
+reserved, including three forced RGBA8 mip chains. These tests cover
+submission and memory lifetime. Inspect moving reflections on Latte
+to check the final image.
+
 ### GX2 vertex submission on Espresso
 
 Compatible indexed draws use a 32-byte guest-order snapshot instead of
