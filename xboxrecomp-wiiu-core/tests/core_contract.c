@@ -432,7 +432,19 @@ int main(void){WHBProcInit();unsigned checks=0,fail=0;
                 CHECK(xr_apu_ssl_playback(apu,1,&t)&&t.single_bank_starts==(pass==0?1:2)&&
                       t.output_frames==(pass+1)*3840&&t.source_q16==((uint64_t)(pass+1)*3528<<16));
             }
+            /* The next owner cannot inherit an expired wait. EOF before
+             * its first AX period must still drain the tagged 44.1 kHz tail. */
+            CHECK(xr_apu_watch_ssl_pcm(apu,1,active_source,44100));
+            source_id=26;
+            CHECK(xr_guest_store(&m,aa,4,0x102)&&!xr_apu_stream_step(apu));
+            xr_sleep_ns(270000000);
+            source_id=27;
+            CHECK(!xr_apu_stream_step(apu));
             source_id=0;
+            continuous=true;
+            for(unsigned i=0;i<120;i++)if(xr_apu_stream_step(apu)!=32)continuous=false;
+            CHECK(continuous&&!xr_apu_stream_step(apu)&&xr_apu_ssl_playback(apu,1,&t)&&
+                  t.single_bank_starts==0&&t.output_frames==3840&&t.source_q16==((uint64_t)3528<<16));
             for(unsigned i=0;i<960;i++)if(!xr_guest_store(&m,0xe000+4*i,4,0xe0002000))loaded=false;
             CHECK(loaded);
             CHECK(xr_apu_watch_ssl(apu,1,NULL));
