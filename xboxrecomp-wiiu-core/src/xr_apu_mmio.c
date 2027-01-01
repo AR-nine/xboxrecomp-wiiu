@@ -26,7 +26,14 @@ typedef struct {
 } SslCadence;
 enum { MIX_PERIODS=64, VOICE_WORDS=(MCPX_HW_MAX_VOICES+31)/32 };
 typedef struct {uint64_t period;int32_t pcm[64];} PeriodMix;
+typedef struct {
+    uint64_t since, next; /* VP frames, 1500 Hz */
+    unsigned traps;
+    bool warned;
+} IdleStop;
 struct XrApuMmio {
+    uint32_t idle_mask[VOICE_WORDS];
+    IdleStop stops[MCPX_HW_MAX_VOICES];
     PeriodMix mix[MIX_PERIODS];
     uint32_t idle_deferred, idle_reads;
     bool idle_stream;
@@ -38,7 +45,7 @@ struct XrApuMmio {
     struct {int16_t pitch;uint32_t step;} rate[MCPX_HW_MAX_VOICES];
     uint16_t pending[MCPX_HW_MAX_VOICES];
     unsigned pending_count;
-    XrMemory *m;OSMutex lock;uint64_t clock_start,clock_last;XrApuClock clock;uint32_t gp_stage[4096],gp_bad_cmd,gp_bad_sge;uint32_t reg[0x80000/4];unsigned trace;uint32_t vp_seen[0x1000/4/32];bool idle_dirty,idle_pending[MCPX_HW_MAX_VOICES];uint64_t release_frame[MCPX_HW_MAX_VOICES],sample_frame[MCPX_HW_MAX_VOICES];uint32_t sample_fraction[MCPX_HW_MAX_VOICES];struct {uint32_t address,count;} polls[128];uint32_t hrtf[HRTF_ENTRY_COUNT][16],ssl[MCPX_HW_MAX_VOICES][2];bool voice_lock[MCPX_HW_MAX_VOICES];PcmStream streams[MCPX_HW_MAX_VOICES];XrApuStreamSubmit submit;uint64_t stream_period;unsigned stream_trace;};
+    XrMemory *m;OSMutex lock;uint64_t clock_start,clock_last;XrApuClock clock;uint32_t gp_stage[4096],gp_bad_cmd,gp_bad_sge;uint32_t reg[0x80000/4];unsigned trace;uint32_t vp_seen[0x1000/4/32];bool idle_dirty;uint64_t release_frame[MCPX_HW_MAX_VOICES],sample_frame[MCPX_HW_MAX_VOICES];uint32_t sample_fraction[MCPX_HW_MAX_VOICES];struct {uint32_t address,count;} polls[128];uint32_t hrtf[HRTF_ENTRY_COUNT][16],ssl[MCPX_HW_MAX_VOICES][2];bool voice_lock[MCPX_HW_MAX_VOICES];PcmStream streams[MCPX_HW_MAX_VOICES];XrApuStreamSubmit submit;uint64_t stream_period;unsigned stream_trace;};
 /* Calculate scheduled periods from a fixed time origin; no drift,
  * no dependency on the UI thread's presentation frequency. */
 static void clock_locked(XrApuMmio *a){
@@ -183,7 +190,9 @@ static bool voice_off(XrApuMmio *a,unsigned h){
     if(!xr_guest_store(a->m,va+NV_PAVS_VOICE_PAR_STATE,4,state&~NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE))return false;
     a->live_mask[h/32]&=~(1u<<(h%32));
     a->release_mask[h/32]&=~(1u<<(h%32));
-    a->idle_pending[h]=true;a->idle_dirty=true;
+    a->stops[h]=(IdleStop){.since=a->clock.vp_frames};
+    a->idle_mask[h/32]|=1u<<(h%32);
+    a->idle_dirty=true;
     if(fmt&NV_PAVS_VOICE_CFG_FMT_DATA_TYPE)
         xr_telemetry_note("telemetry=ssl_stop voice=%04x fmt=%08x bank=%u a=%u b=%u packets=%u",
             h,fmt,bank,a->ssl[h][0]&255,a->ssl[h][1]&255,a->clock.ssl_packets);
@@ -422,8 +431,74 @@ static bool fe_busy(const uint32_t *r){
     return (r[NV_PAPU_FECTL/4]&NV_PAPU_FECTL_FEMETHMODE)==NV_PAPU_FECTL_FEMETHMODE_TRAPPED ||
            (r[NV_PAPU_ISTS/4]&NV_PAPU_ISTS_FETINTSTS);
 }
+/* VOICE_OFF completes the DMA notifier once. SE2FE_IDLE_VOICE instead
+ * describes a level on the VP lists. A driver can acknowledge the trap
+ * while its voice manager is busy and leave the voice linked. Rescan it
+ * after FE release, prioritizing new stops over retries of earlier ones. */
+static void idle_service_locked(XrApuMmio *a){
+    if(!a->idle_dirty)return;
+    uint32_t *r=a->reg,linked[VOICE_WORDS]={0};
+    uint64_t now=a->clock.vp_frames;
+    bool ready=!fe_busy(r)&&(r[NV_PAPU_FETFORCE1/4]&NV_PAPU_FETFORCE1_SE2FE_IDLE_VOICE)&&
+        (r[NV_PAPU_FECTL/4]&NV_PAPU_FECTL_FEMETHMODE)==NV_PAPU_FECTL_FEMETHMODE_FREE_RUNNING;
+    const unsigned tops[]={NV_PAPU_TVL2D,NV_PAPU_TVL3D,NV_PAPU_TVLMP};
+    unsigned pick=MCPX_HW_MAX_VOICES;
+    uint32_t pick_fmt=0;
+    for(unsigned list=0;list<3;list++){
+        unsigned h=r[tops[list]/4]&0xffff;
+        while(h<MCPX_HW_MAX_VOICES){
+            unsigned w=h/32;
+            uint32_t bit=1u<<(h%32),va;
+            if((linked[w]&bit)||!voice_addr(a,h,&va))break;
+            linked[w]|=bit;
+            if(a->idle_mask[w]&bit){
+                IdleStop *s=&a->stops[h];
+                uint32_t state=vg(a,va,NV_PAVS_VOICE_PAR_STATE),fmt=vg(a,va,NV_PAVS_VOICE_CFG_FMT);
+                /* A stale descriptor write can put ACTIVE back. VOICE_ON
+                 * cancels the stop under this same lock before any rescan. */
+                if(!a->voice_lock[h]&&(state&NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE))
+                    vs(a,va,NV_PAVS_VOICE_PAR_STATE,NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE,0);
+                if(!s->warned&&now-s->since>150){
+                    s->warned=true;
+                    xr_telemetry_note("telemetry=apu_stop_wait handle=%04x state=%08x active_mask=%08x fmt=%08x locked=%u traps=%u fectl=%08x ists=%08x wait_ms=%u",
+                        h,state,NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE,fmt,(unsigned)a->voice_lock[h],
+                        s->traps,r[NV_PAPU_FECTL/4],r[NV_PAPU_ISTS/4],(unsigned)((now-s->since)*2/3));
+                }
+                if(ready&&!a->voice_lock[h]&&now>=s->next&&
+                   (pick==MCPX_HW_MAX_VOICES||s->next<a->stops[pick].next)){
+                    pick=h;
+                    pick_fmt=fmt;
+                }
+            }
+            h=vg(a,va,NV_PAVS_VOICE_TAR_PITCH_LINK)&0xffff;
+        }
+    }
+    a->idle_dirty=false;
+    for(unsigned w=0;w<VOICE_WORDS;w++){
+        /* The driver splices the VP list in guest RAM. Allow a first
+         * delivery to survive a transient gap, never trap a detached id. */
+        for(uint32_t gone=a->idle_mask[w]&~linked[w];gone;gone&=gone-1){
+            unsigned b=__builtin_ctz(gone);
+            IdleStop *s=&a->stops[w*32+b];
+            if(s->traps||now-s->since>150)a->idle_mask[w]&=~(1u<<b);
+        }
+        if(a->idle_mask[w])a->idle_dirty=true;
+    }
+    if(pick==MCPX_HW_MAX_VOICES)return;
+    IdleStop *s=&a->stops[pick];
+    s->traps++;
+    /* Keep the original single trap for persistent streams. Rate limit
+     * reassertion for grouped voices awaiting their last subvoice. */
+    if(pick_fmt&NV_PAVS_VOICE_CFG_FMT_PERSIST)a->idle_mask[pick/32]&=~(1u<<(pick%32));
+    s->next=now+(s->warned?30:6);
+    a->idle_stream=(pick_fmt&NV_PAVS_VOICE_CFG_FMT_DATA_TYPE)!=0;
+    a->idle_deferred=a->idle_reads=0;
+    r[NV_PAPU_FEDECMETH/4]=SE2FE_IDLE_VOICE;r[NV_PAPU_FEDECPARAM/4]=pick;
+    r[NV_PAPU_FECTL/4]=(r[NV_PAPU_FECTL/4]&~(NV_PAPU_FECTL_FEMETHMODE|NV_PAPU_FECTL_FETRAPREASON))|NV_PAPU_FECTL_FEMETHMODE_TRAPPED|NV_PAPU_FECTL_FETRAPREASON_REQUESTED;
+    r[NV_PAPU_ISTS/4]|=NV_PAPU_ISTS_FETINTSTS;apu_irq_update(a);
+    if(s->traps<=2)xr_telemetry_note("telemetry=apu_voice_idle handle=%04x trap=%u",pick,s->traps);
+}
 static void voice_service_locked(XrApuMmio *a){
-    uint32_t *r=a->reg;
     buffer_clock_locked(a);
     for(unsigned w=0;w<VOICE_WORDS;w++)for(uint32_t mask=a->release_mask[w];mask;mask&=mask-1){
         unsigned h=w*32+__builtin_ctz(mask);
@@ -436,28 +511,7 @@ static void voice_service_locked(XrApuMmio *a){
         vs(a,va,NV_PAVS_VOICE_CUR_ECNT,UINT32_MAX,ea|(ef<<16));
         if(!ea)voice_off(a,h);else if(!ef)vs(a,va,NV_PAVS_VOICE_PAR_STATE,NV_PAVS_VOICE_PAR_STATE_EFCUR,0x07000000u);
     }
-    if(!a->idle_dirty||fe_busy(r)||!(r[NV_PAPU_FETFORCE1/4]&NV_PAPU_FETFORCE1_SE2FE_IDLE_VOICE)||
-       (r[NV_PAPU_FECTL/4]&NV_PAPU_FECTL_FEMETHMODE)!=NV_PAPU_FECTL_FEMETHMODE_FREE_RUNNING)return;
-    bool locked_pending=false;
-    const unsigned tops[]={NV_PAPU_TVL2D,NV_PAPU_TVL3D,NV_PAPU_TVLMP};
-    for(unsigned list=0;list<3;list++){
-        unsigned h=r[tops[list]/4]&0xffff;
-        for(unsigned i=0;i<MCPX_HW_MAX_VOICES&&h<MCPX_HW_MAX_VOICES;i++){
-            uint32_t va;if(!voice_addr(a,h,&va))break;
-            if(a->idle_pending[h]&&a->voice_lock[h])locked_pending=true;
-            if(a->idle_pending[h]&&!a->voice_lock[h]&&!(vg(a,va,NV_PAVS_VOICE_PAR_STATE)&NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE)){
-                a->idle_pending[h]=false;
-                a->idle_stream=(vg(a,va,NV_PAVS_VOICE_CFG_FMT)&NV_PAVS_VOICE_CFG_FMT_DATA_TYPE)!=0;
-                a->idle_deferred=a->idle_reads=0;
-                r[NV_PAPU_FEDECMETH/4]=SE2FE_IDLE_VOICE;r[NV_PAPU_FEDECPARAM/4]=h;
-                r[NV_PAPU_FECTL/4]=(r[NV_PAPU_FECTL/4]&~(NV_PAPU_FECTL_FEMETHMODE|NV_PAPU_FECTL_FETRAPREASON))|NV_PAPU_FECTL_FEMETHMODE_TRAPPED|NV_PAPU_FECTL_FETRAPREASON_REQUESTED;
-                r[NV_PAPU_ISTS/4]|=NV_PAPU_ISTS_FETINTSTS;apu_irq_update(a);
-                xr_telemetry_note("telemetry=apu_voice_idle handle=%04x",h);return;
-            }
-            h=vg(a,va,NV_PAVS_VOICE_TAR_PITCH_LINK)&0xffff;
-        }
-    }
-    a->idle_dirty=locked_pending;
+    idle_service_locked(a);
 }
 static int16_t clip_pcm(int x){return x>32767?32767:x<-32768?-32768:(int16_t)x;}
 static bool stream_format(uint32_t fmt){
@@ -844,7 +898,7 @@ static bool voice_on(XrApuMmio *a,uint32_t arg){
     /* Some drivers restart the persistent voice after a late refill.
      * Keep the drain time separate from the restart cadence. */
     uint64_t drained=a->streams[h].drained;
-    a->streams[h]=(PcmStream){0};a->idle_pending[h]=false;
+    a->streams[h]=(PcmStream){0};a->idle_mask[h/32]&=~(1u<<(h%32));
     a->live_mask[h/32]|=1u<<(h%32);a->release_mask[h/32]&=~(1u<<(h%32));
     clock_locked(a);a->sample_frame[h]=a->clock.vp_frames;a->sample_fraction[h]=0;
     uint32_t fmt=vg(a,va,NV_PAVS_VOICE_CFG_FMT);
@@ -890,6 +944,7 @@ static bool vp_write(XrApuMmio *a,uint32_t m,uint32_t v){
         r[NV_PAPU_FECV/4]=v;return true;
     case NV1BA0_PIO_VOICE_ON:return voice_on(a,v);
     case NV1BA0_PIO_VOICE_OFF:
+        clock_locked(a);
         if(!voice_off(a,v&NV1BA0_PIO_VOICE_OFF_HANDLE))return false;
         vp[m/4]=v;return true;
     case NV1BA0_PIO_VOICE_RELEASE:
@@ -973,6 +1028,10 @@ static bool wr(void *ctx,uint32_t off,unsigned n,uint64_t value){
         ok=n==4&&vp_write(a,base-0x20000,word);
         if(!ok)xr_telemetry_note("telemetry=apu_vp_unsupported off=%05x data=%08x",off,word);
     }else{
+        if(base==NV_PAPU_VPVADDR&&old!=word){
+            memset(a->idle_mask,0,sizeof a->idle_mask);
+            a->idle_dirty=false;
+        }
         a->reg[base/4]=word;
         if((base==0x30000+NV_PAPU_GPRST||base==0x50000+NV_PAPU_EPRST)&&old!=word)
             xr_telemetry_note("telemetry=apu_dsp_control off=%05x old=%08x value=%08x execution=unmodeled",base,old,word);

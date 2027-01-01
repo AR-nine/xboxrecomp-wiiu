@@ -2522,3 +2522,9 @@ A streaming voice can consume a refilled alternate bank even when the selected d
 The MCPX front end keeps FEDECMETH and FEDECPARAM stable until the ISR has both acknowledged ISTS and released the trap in FECTL. Interleaved PIO still executes. The Cafe test models a guest handler reading the idle handle after an unrelated write, unlinking the old voice and starting fresh B-only PCM. It also checks the opposite acknowledgment order. Cemu run 554 passed 10,154 checks in 11 suites.
 
 For streaming diagnostics, compare ssl_stop, apu_voice_idle, ssl_idle_ack (reads mask 1 for method, 2 for argument), wavebank_read and the next apu_voice_on. Wave bank reads are sampled at the first request, every 64th request and on short/error returns. Track selection remains guest-owned. An idle voice alone cannot establish end of track or authorize replay.
+
+### Stopping a voice during a sound bank change
+
+A VOICE_OFF clears ACTIVE_VOICE (0x00200000) and completes the DMA notifier once. On the next VP walk the APU corrects a stale descriptor write that restored ACTIVE without VOICE_ON. DirectSound can acknowledge the front-end trap while its voice manager is busy, before unlinking the voice. An inactive non-persistent voice still on the list can signal idle again after both ISTS acknowledgment and FECTL release. New stops take priority. Unlinking or restarting retires the retry, and a retry never consumes another SSL packet.
+
+For a stop pending longer than 100 ms, look for `telemetry=apu_stop_wait` with the handle, descriptor state, active mask, lock, trap count and FE registers. The Cemu core contract exercises stale ACTIVE, an ignored first trap, a second voice, the DMA and SSL counters, unlink and restart. Run 569 passed 10,173 checks across 11 suites.

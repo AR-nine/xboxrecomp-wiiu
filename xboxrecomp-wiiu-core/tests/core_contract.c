@@ -426,6 +426,57 @@ int main(void){WHBProcInit();unsigned checks=0,fail=0,first_fail=0;
             CHECK(xr_guest_store(&m,XR_APU_BASE+0x1100,4,0)&&xr_guest_store(&m,XR_APU_BASE+0x202f8,4,2));
             CHECK(xr_guest_load(&m,XR_APU_BASE+0x1304,4,&v)&&v==next_voice);
             CHECK(xr_guest_store(&m,XR_APU_BASE+0x1000,4,0x71)&&!xr_apu_irq_pending(&m));
+            /* Bank change: a late descriptor write replays ACTIVE after
+             * VOICE_OFF. The busy driver acknowledges the first trap but
+             * leaves its stop flag set and both channels on the VP list. */
+            {
+                const uint32_t status=0x70d4, other=0x7354;
+                CHECK(xr_guest_store(&m,XR_APU_BASE+0x2054,4,0xffff)&&
+                      xr_guest_store(&m,0x7084,4,0x5901e0e6)&&
+                      xr_guest_store(&m,0x7304,4,0x5000e0c3));
+                CHECK(xr_guest_store(&m,XR_APU_BASE+0x20124,4,0x22000006)&&
+                      xr_guest_store(&m,XR_APU_BASE+0x20124,4,0x22000001));
+                CHECK(xr_guest_store(&m,XR_APU_BASE+0x202f8,4,1)&&
+                      xr_guest_store(&m,XR_APU_BASE+0x20320,4,0x102));
+                CHECK(xr_guest_load(&m,status,4,&v)&&(v&0x200000));
+                uint32_t stale=(uint32_t)v;
+                CHECK(xr_apu_clock(apu,&c0)&&xr_guest_store(&m,XR_APU_BASE+0x20128,4,1));
+                CHECK(xr_guest_load(&m,status,4,&v)&&!(v&0x200000));
+                CHECK(xr_guest_store(&m,status,4,stale|0x40000)&&
+                      xr_guest_store(&m,0x986e,2,0x8000));
+                xr_apu_tick(apu);
+                CHECK(xr_guest_load(&m,status,4,&v)&&v==((stale|0x40000)&~0x200000u));
+                CHECK(xr_guest_load(&m,XR_APU_BASE+0x1304,4,&v)&&v==1&&xr_apu_irq_pending(&m));
+                CHECK(xr_guest_store(&m,XR_APU_BASE+0x1000,4,0x71)&&
+                      xr_guest_store(&m,XR_APU_BASE+0x1100,4,0));
+                xr_sleep_ns(9000000);
+                CHECK(xr_guest_store(&m,XR_APU_BASE+0x20128,4,6));
+                xr_apu_tick(apu);
+                CHECK(xr_guest_load(&m,XR_APU_BASE+0x1304,4,&v)&&v==6&&
+                      xr_guest_load(&m,other,4,&v)&&!(v&0x200000));
+                CHECK(xr_guest_store(&m,0x70fc,2,0xffff)&&
+                      xr_guest_store(&m,XR_APU_BASE+0x1000,4,0x71)&&
+                      xr_guest_store(&m,XR_APU_BASE+0x1100,4,0));
+                xr_apu_tick(apu);
+                CHECK(xr_apu_irq_pending(&m)&&xr_guest_load(&m,XR_APU_BASE+0x1304,4,&v)&&v==1);
+                CHECK(xr_guest_load(&m,0x986e,2,&v)&&v==0x8000&&
+                      xr_apu_clock(apu,&c1)&&c1.ssl_packets==c0.ssl_packets);
+                CHECK(xr_guest_store(&m,XR_APU_BASE+0x1000,4,0x71)&&
+                      xr_guest_store(&m,XR_APU_BASE+0x1100,4,0)&&
+                      xr_guest_store(&m,XR_APU_BASE+0x2054,4,0xffff));
+                xr_sleep_ns(9000000);xr_apu_tick(apu);
+                CHECK(!xr_apu_irq_pending(&m));
+                /* A genuine restart before the next scan cancels the stop. */
+                CHECK(xr_guest_store(&m,XR_APU_BASE+0x20320,4,0)&&
+                      xr_guest_store(&m,status,4,0)&&
+                      xr_guest_store(&m,XR_APU_BASE+0x20124,4,0x22000001)&&
+                      xr_guest_store(&m,XR_APU_BASE+0x20128,4,1)&&
+                      xr_guest_store(&m,XR_APU_BASE+0x2054,4,0xffff)&&
+                      xr_guest_store(&m,XR_APU_BASE+0x20124,4,0x22000001)&&
+                      xr_guest_store(&m,XR_APU_BASE+0x1000,4,0x71));
+                xr_apu_tick(apu);
+                CHECK(!xr_apu_irq_pending(&m)&&xr_guest_load(&m,status,4,&v)&&(v&0x200000));
+            }
             /* A persistent stream restarted by the guest at a slow cadence.
              * Four 40 ms banks per burst, each split over two SG entries.
              * Train with two complete cycles, interrupt after two banks
