@@ -733,6 +733,14 @@ int main(void){
             CHECK(hal_nv2a_present_v(0,false)==0 && hal_nv2a_present_v(1,false)==1);
             clip.clip_y=0; CHECK(!hal_nv2a_safe_area(&clip));
             clip.clip_h=480; CHECK(!hal_nv2a_safe_area(&clip));
+            HalNvVertex left[4],right[4];
+            CHECK(hal_rear_quad(5,0,-1,left)&&!hal_rear_quad(4,0,-1,right));
+            CHECK(left[0].pos[0]==-1 && left[1].pos[0]==1 && left[0].pos[3]==1);
+            CHECK(hal_rear_quad(4,.6f,.8f,left)&&hal_rear_quad(0,.6f,.8f,right));
+            CHECK(fabsf(left[1].pos[0]-right[0].pos[0])<1e-6f&&
+                  fabsf(left[1].pos[3]-right[0].pos[3])<1e-6f);
+            CHECK(left[1].uv[0]==1 && right[0].uv[0]==0);
+            CHECK(!hal_rear_quad(2,0,1,left)&&!hal_rear_quad(3,1,0,left));
             HalNvVertexKey vert={0};
             float mvp[16]={0},light[48]={0};
             CHECK(hal_nv2a_vertex_update(&vert,false,mvp,NULL));

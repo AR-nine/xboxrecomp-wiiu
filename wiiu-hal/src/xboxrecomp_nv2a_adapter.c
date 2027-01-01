@@ -117,7 +117,9 @@ typedef struct {Cmd *head,*tail;MeshRun *runs;DrawPage *pages;unsigned reserved,
     uint64_t guest_ticks,dma_ticks,decode_ticks,phases[13];
     unsigned snapshot_hits,bc_pins,p8_pins,static_hits;
     uint64_t verify_ticks;
+    uint32_t heading;
 } Frame;
+extern uint32_t hal_xr_rear_heading(void) __attribute__((weak));
 /* The standalone adapter contract does not require a core telemetry sink. */
 extern void xr_profile_flip(uint64_t *,uint64_t *,uint64_t *) __attribute__((weak));
 extern void xr_profile_present(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,const uint64_t *) __attribute__((weak));
@@ -1496,6 +1498,7 @@ static void queue_clear(bool depth,uint32_t mask){
 static void on_clear(uint32_t p){if(p&0xf0)queue_clear(false,p&0xf0);}
 static void on_zclear(uint32_t p){if(p&2){reject(REJECT_CLEAR,p);return;}if(p&1)queue_clear(true,0);}
 static void on_flip(uint32_t surface,uint32_t pitch){
+    if(hal_xr_rear_heading)a.build.heading=hal_xr_rear_heading();
     ++a.frame;memset(a.targets[a.frame&1],0,sizeof a.targets[0]);a.last_target_end=0;
     memset(a.tex_head,0,sizeof a.tex_head);
     memset(a.surface_head,0,sizeof a.surface_head);
@@ -1722,7 +1725,7 @@ HalXrNvStats hal_xr_nv2a_stats(void){if(!a.registered)return (HalXrNvStats){0};O
     r.clip_diffuse=atomic_load_explicit(&a.clip_diffuse,memory_order_relaxed);
     r.four_submitted=atomic_load_explicit(&a.four_submitted,memory_order_relaxed);
     OSUnlockMutex(&a.lock);return r;}
-typedef struct {Frame frame;uint64_t bind_ticks;HalDrawView extra;HalDrawOverlay overlay;void *context;unsigned errors,draws,yuv_draws,offscreen_passes,offscreen_samples,four,raw_draws,raw_vertices,matrix_draws,matrix_vertices,lit_vertices,fog_vertices,projected_draws,reused,preserved,reseeds,feedback,cube_groups,cube_rebinds,cube_deferred,cube_hits;} Present;
+typedef struct {Frame frame;uint32_t rear[6];bool rear_valid;uint64_t bind_ticks;HalDrawView extra;HalDrawOverlay overlay;void *context;unsigned errors,draws,yuv_draws,offscreen_passes,offscreen_samples,four,raw_draws,raw_vertices,matrix_draws,matrix_vertices,lit_vertices,fog_vertices,projected_draws,reused,preserved,reseeds,feedback,cube_groups,cube_rebinds,cube_deferred,cube_hits;} Present;
 enum { DRAW_TEXTURE_SLOTS=2048 };
 /* Only the GX2 owner touches these entries. Snapshot identities expire
  * at frame retirement. Across frames compare every byte, including mips. */
@@ -2549,9 +2552,46 @@ static void probe_quad(void){
             (unsigned)valid,(unsigned)(valid&&probe_solid(&quad,0xffffffu)));
     }
 }
+/* Borrow history only after TV retirement. No Cmd or texture pointer
+ * survives the draw. The WHB swap fence owns the scratch until reuse. */
+static void draw_rear(Present *p){
+    static HalNvVertex v[2][16] __attribute__((aligned(256)));
+    _Static_assert(sizeof v[0]%GX2_VERTEX_BUFFER_ALIGNMENT==0,"fetch alignment");
+    HalGX2Texture tex[2]={0};
+    unsigned count=0;
+    float x=(int16_t)(p->frame.heading>>16)/32767.f,z=(int16_t)p->frame.heading/32767.f;
+    for(unsigned i=0;i<6&&count<2;i++){
+        if(!hal_rear_quad(i,x,z,v[count]))continue;
+        History *s=previous_color(p->rear[i]);
+        if(!s||s->logical_w!=128||s->logical_h!=128||s->pitch!=512||
+           (s->format&0xff00)!=0x200||!hal_gx2_offscreen_texture(&s->target,&tex[count],true))return;
+        hal_kelvin_face_sampler(&tex[count].sampler);
+        opaque_view(&tex[count]);
+        count++;
+    }
+    if(!count)return;
+    DCFlushRange(v,sizeof v);
+    GX2Invalidate(GX2_INVALIDATE_MODE_ATTRIBUTE_BUFFER,v,sizeof v);
+    float m[16];hal_mvp_identity(m);
+    for(unsigned i=0;i<count;i++){
+        HalNvMesh mesh={.vertex_count=4};
+        mesh.vertices.buffer=v[i];mesh.vertices.elemCount=4;mesh.vertices.elemSize=sizeof(HalNvVertex);
+        HalNvDrawState s={.texture=&tex[i],.primitive=HAL_NV_TRIANGLE_STRIP,.guest_clip=true,
+                         .clip_w=854,.clip_h=480,.source_w=854,.source_h=480};
+        if(!hal_nv2a_draw(&mesh,a.cfg.shader,&s,m)){p->errors++;return;}
+    }
+    static unsigned shown;
+    if(xr_telemetry_note&&!(shown++%120))
+        xr_telemetry_note("telemetry=gx2_rear frames=%u faces=%u heading=%08x source=%08x",
+                          shown,count,p->frame.heading,p->rear[0]);
+}
 static void render(HalView view,void *ctx){
     Present *p=ctx;
-    if(view!=HAL_VIEW_PRIMARY){if(p->extra)p->extra(view,p->context);return;}
+    if(view!=HAL_VIEW_PRIMARY){
+        if(view==HAL_VIEW_AUXILIARY&&p->rear_valid&&!p->errors)draw_rear(p);
+        if(p->extra)p->extra(view,p->context);
+        return;
+    }
     float m[16];hal_mvp_identity(m);
     unsigned hits=0,uploads=0,refreshes=0;
     RenderSlot rt[RT_SLOTS]={0};
@@ -2742,6 +2782,15 @@ static void render(HalView view,void *ctx){
                 for(unsigned i=0;i<HAL_GX2_FACE_COUNT;i++)
                     if(!c->extra[i]->rt_source)complete=false;
                 if(complete)cached_cube=c;
+                if(complete&&p->frame.heading&&!p->rear_valid){
+                    bool current=true;
+                    for(unsigned i=0;i<6;i++){
+                        const Cmd *owner=c->extra[i]->rt_source;
+                        if(owner->target_w!=128||owner->target_h!=128||!retainable(owner))current=false;
+                        p->rear[i]=owner->surface;
+                    }
+                    p->rear_valid=current;
+                }
             }
             phase[10]+=OSGetSystemTime()-cube_start;
             p->cube_groups++;

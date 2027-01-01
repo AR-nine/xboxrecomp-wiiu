@@ -8,6 +8,26 @@ bool hal_nv2a_draw_aligned(const HalNvMesh *,const WHBGfxShaderGroup *,
                           unsigned stride,bool *rebound,bool pass);
 void hal_nv2a_end_scissor(void);
 
+/* Map a side of the live environment cube onto a horizontal 90 degree
+ * auxiliary camera. At 16:9 the top and bottom cannot enter the frustum.
+ * Clip at each side boundary before submitting to avoid W=0 corners. */
+static inline bool hal_rear_quad(unsigned face,float fx,float fz,HalNvVertex out[4]){
+    if(face>5||face==2||face==3)return false;
+    float nx=face==0?1:face==1?-1:0,nz=face==4?1:face==5?-1:0;
+    float forward=nx*fx+nz*fz,right=nx*fz-nz*fx;
+    if(!(forward>0.f))return false;
+    /* x(s)=right+s*forward, w(s)=forward-s*right, -w <= x <= w. */
+    float l=-1,r=1;
+    if(right<0)l=-(forward+right)/(forward-right);
+    if(right>0)r=(forward-right)/(forward+right);
+    for(unsigned i=0;i<4;i++){
+        float s=i&1?r:l,w=forward-s*right;
+        out[i]=(HalNvVertex){.pos={right+s*forward,i<2?16.f/9:-16.f/9,.5f*w,w},
+                             .uv={.5f*(1+s),i>=2},.color={1,1,1,1}};
+    }
+    return true;
+}
+
 /* Screen-space correction for the original centred 640x448 aperture.
  * Crop exactly once, at final resolve. The HUD and 3D use the same UVs.
  * Never change offscreen texture coordinates or the shadow viewport. */
