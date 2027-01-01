@@ -2548,3 +2548,24 @@ the packet count. Watch for `ssl_refill_irq` and `ssl_refill_resumed`.
 The Cemu core contract (run 575, 583 checks) drops a completion,
 overwrites its status, services a new bank on the retry, and verifies
 new PCM, retirement and cancellation at EOF and source replacement.
+
+### Nonempty SSL banks and invalid segments
+
+The mixer validates each scatter/gather entry before sampling it. A
+missing descriptor, zero or out-of-range sample address, zero length,
+unmapped data or a cursor at or past the end retires just that segment.
+The next segment starts at offset zero. A valid transition keeps its
+fractional pitch. A mismatched PCM format or unsupported pitch gets
+100 ms to settle. The same watchdog covers a stationary cursor during
+accepted periods. Pauses, locks and restarts cancel the deadline.
+
+Look for `telemetry=ssl_segment` with the voice, bank, segment, cursor,
+descriptor address and word, PCM address, frame count and reason.
+A missing completion mapping reports `wait_notifier` and retains the
+bank for retry. Ownership, offsets and IRQs commit only after the audio
+sink accepts the period. The empty-bank refill mechanism is separate.
+
+The Cemu core fixture reaches frame offset 33 via a fractional pitch,
+then damages bank A with one segment while B has seven. Eight cases
+exercise invalid spans, lengths and stale format, an AX rejection,
+the first stereo words in B and exactly one completion per bank.

@@ -52,8 +52,10 @@ static bool control(XrMemory *m,XrOhci *o,unsigned address,const uint8_t setup[8
        !xr_guest_load(m,0x4084,4,&v)||v!=td||!xr_guest_load(m,td,4,&v)||(v>>28)!=0)return false;
     return xr_guest_store(m,base+0xc,4,2)&&xr_guest_load(m,0x4084,4,&v)&&v==0;
 }
-int main(void){WHBProcInit();unsigned checks=0,fail=0,first_fail=0;
-#define CHECK(x) do{checks++;if(!(x)){if(!fail)first_fail=__LINE__;fail++;}}while(0)
+/* Keep subsequent failures visible when an early PCM expectation fails. */
+static unsigned failure_lines[32],late_periods,late_accept,late_paced,late_events;
+int main(void){WHBProcInit();unsigned checks=0,fail=0;
+#define CHECK(x) do{checks++;if(!(x)){if(fail<32)failure_lines[fail]=__LINE__;fail++;}}while(0)
     {
         uint64_t next=0;
         unsigned pulses=0;
@@ -281,8 +283,12 @@ int main(void){WHBProcInit();unsigned checks=0,fail=0,first_fail=0;
                 if(pos&&pos<prior)continuous=false;
                 prior=pos;
             }
+            late_accept=accepted;
             CHECK(continuous&&accepted>16&&accepted<40);
             CHECK(xr_apu_clock(apu,&c1)&&c1.ssl_packets==5&&c1.ssl_starvations==c0.ssl_starvations+1&&c1.ssl_paced_periods>0);
+            late_periods=c1.vp_frames-c0.vp_frames;
+            late_events=c1.ssl_starvations-c0.ssl_starvations;
+            late_paced=c1.ssl_paced_periods;
             CHECK(xr_guest_load(&m,0x987e,2,&v)&&v==0x101);
             CHECK(xr_guest_store(&m,0x9004,4,0x850020)&&xr_guest_store(&m,XR_APU_BASE+0x20320,4,1));
             CHECK(xr_apu_stream_step(apu)==32&&xr_apu_stream_step(apu)==0);
@@ -473,6 +479,60 @@ int main(void){WHBProcInit();unsigned checks=0,fail=0,first_fail=0;
             source_id=8;
             CHECK(!xr_apu_stream_step(apu)&&!xr_apu_irq_pending(&m));
             CHECK(xr_apu_watch_ssl(apu,1,NULL));
+            /* An active stereo stream stalled at A:0, offset 33, with one
+             * segment in A and seven in B. Reach that offset through the
+             * real pitch accumulator, then change the owned descriptor.
+             * B spans exactly two periods and starts with a unique pair. */
+            {
+                const uint32_t good[]={0xf200,0x850040};
+                const uint32_t replacement[][2]={
+                    {0,0x850040},{XR_RAM_BYTES,0x850040},{XR_RAM_BYTES-4,0x850040},
+                    {0xf200,0},{0xf200,0x850000},{0xf200,0x850021},{0xf200,0x850020},
+                    {0xf200,0x010040} /* mono descriptor on a stereo voice */
+                };
+                const uint32_t alternate[]={
+                    0xf300,0x850020,0xf380,0x850004,0xf390,0x850004,0xf3a0,0x850004,
+                    0xf3b0,0x850004,0xf3c0,0x850008,0xf3e0,0x850008
+                };
+                CHECK(words(&m,0x9288,alternate,14)&&
+                      xr_guest_store(&m,0xf300,4,0x43211234)&&
+                      xr_guest_store(&m,0xf380,4,0x65452345));
+                for(unsigned k=0;k<sizeof replacement/sizeof replacement[0];k++){
+                    CHECK(words(&m,0x9280,good,2)&&
+                          xr_guest_store(&m,0x986e,2,0x8000)&&xr_guest_store(&m,0x987e,2,0x8000)&&
+                          xr_guest_store(&m,XR_APU_BASE+0x20320,4,0x5001)&&
+                          xr_guest_store(&m,0x70fe,2,256));
+                    CHECK(xr_apu_stream_step(apu)==32&&xr_guest_load(&m,0x70d8,4,&v)&&
+                          (v&0xffffff)==33&&!xr_apu_irq_pending(&m));
+                    CHECK(xr_guest_store(&m,0x70fe,2,0)&&
+                          xr_guest_store(&m,XR_APU_BASE+0x2035c,4,0x5107)&&
+                          words(&m,0x9280,replacement[k],2)&&xr_apu_clock(apu,&c0));
+                    if(replacement[k][1]==0x010040){
+                        /* Give a partially updated format a chance to settle.
+                         * An unchanged descriptor must not block B forever. */
+                        CHECK(!xr_apu_stream_step(apu)&&!xr_apu_irq_pending(&m));
+                        xr_sleep_ns(120000000);
+                    }
+                    xr_apu_stream_set_sink(apu,pcm_reject);
+                    CHECK(!xr_apu_stream_step(apu)&&!xr_apu_irq_pending(&m)&&
+                          xr_guest_load(&m,0x986e,2,&v)&&v==0x8000&&
+                          xr_apu_clock(apu,&c1)&&c1.ssl_packets==c0.ssl_packets);
+                    xr_apu_stream_set_sink(apu,pcm_submit);
+                    CHECK(xr_apu_stream_step(apu)==32&&pcm_pair[0]==0x1234&&pcm_pair[1]==0x4321);
+                    CHECK(xr_guest_load(&m,0x986e,2,&v)&&v==0x101&&
+                          xr_guest_load(&m,0x987e,2,&v)&&v==0x8000&&xr_apu_irq_pending(&m)&&
+                          xr_apu_clock(apu,&c1)&&c1.ssl_packets==c0.ssl_packets+1);
+                    /* Acknowledge A and retire its notifier before B finishes. */
+                    CHECK(xr_guest_store(&m,XR_APU_BASE+0x1000,4,0x71)&&
+                          xr_guest_store(&m,0x986e,2,0x8000)&&!xr_apu_irq_pending(&m));
+                    CHECK(xr_apu_stream_step(apu)==32&&pcm_pair[0]==0x2345&&pcm_pair[1]==0x6545);
+                    CHECK(xr_guest_load(&m,0x986e,2,&v)&&v==0x8000&&
+                          xr_guest_load(&m,0x987e,2,&v)&&v==0x101&&xr_apu_irq_pending(&m)&&
+                          xr_apu_clock(apu,&c1)&&c1.ssl_packets==c0.ssl_packets+2);
+                    CHECK(xr_guest_store(&m,XR_APU_BASE+0x1000,4,0x71)&&
+                          !xr_apu_stream_step(apu)&&!xr_apu_irq_pending(&m));
+                }
+            }
             CHECK(xr_guest_store(&m,XR_APU_BASE+0x20128,4,next_voice));
             xr_apu_tick(apu);
             CHECK(xr_guest_store(&m,XR_APU_BASE+0x1100,4,0)&&xr_guest_store(&m,XR_APU_BASE+0x202f8,4,2));
@@ -724,6 +784,10 @@ int main(void){WHBProcInit();unsigned checks=0,fail=0,first_fail=0;
         xr_memory_shutdown(&m);CHECK(!m.ram);}
     xr_mutex_init(&mutex);int n=5,code=0;XrThread *t=xr_thread_start(worker,&n,65536,16);CHECK(t!=NULL);if(t)CHECK(xr_thread_join(&t,&code)&&code==17&&counter==5&&!t);
     uint64_t before=xr_monotonic_ns();xr_sleep_ns(2000000);CHECK(xr_monotonic_ns()>=before+1000000);
-    if(WHBMountSdCard()){char path[256];snprintf(path,sizeof path,"%s/xr-core-file.bin",WHBGetSdCardMountPath());FILE *f=xr_file_open(path,"wb+");CHECK(f!=NULL);if(f){uint8_t a[4]={1,2,3,4},b[4]={0};size_t done=0;CHECK(xr_file_write(f,a,4,&done)&&done==4);CHECK(xr_file_seek(f,0,SEEK_SET));CHECK(xr_file_read(f,b,4,&done)&&done==4&&!memcmp(a,b,4));CHECK(xr_file_close(f));}snprintf(path,sizeof path,"%s/xr-core-report.txt",WHBGetSdCardMountPath());f=fopen(path,"w");if(f){fprintf(f,"checks=%u\nfail=%u\nram_ready=%d\n",checks,fail,ready);if(fail)fprintf(f,"first_failure_line=%u\n",first_fail);fclose(f);}WHBUnmountSdCard();}
+    if(WHBMountSdCard()){char path[256];snprintf(path,sizeof path,"%s/xr-core-file.bin",WHBGetSdCardMountPath());FILE *f=xr_file_open(path,"wb+");CHECK(f!=NULL);if(f){uint8_t a[4]={1,2,3,4},b[4]={0};size_t done=0;CHECK(xr_file_write(f,a,4,&done)&&done==4);CHECK(xr_file_seek(f,0,SEEK_SET));CHECK(xr_file_read(f,b,4,&done)&&done==4&&!memcmp(a,b,4));CHECK(xr_file_close(f));}snprintf(path,sizeof path,"%s/xr-core-report.txt",WHBGetSdCardMountPath());f=fopen(path,"w");if(f){fprintf(f,"checks=%u\nfail=%u\nram_ready=%d\n",checks,fail,ready);if(fail){
+        fprintf(f,"first_failure_line=%u\nfailure_lines=",failure_lines[0]);
+        for(unsigned i=0;i<fail&&i<32;i++)fprintf(f,"%s%u",i?",":"",failure_lines[i]);
+        fprintf(f,"\nlate_periods=%u accepted=%u paced=%u late=%u\n",late_periods,late_accept,late_paced,late_events);
+    }fclose(f);}WHBUnmountSdCard();}
     WHBProcShutdown();return fail?1:0;
 }

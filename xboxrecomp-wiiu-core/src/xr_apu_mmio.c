@@ -36,7 +36,15 @@ typedef struct {
     uint32_t generation, outstanding, retries;
     uint64_t due;
 } SslRefill;
+/* Separate from empty-bank retries. Time only failed attempts at the
+ * current position, never time during which AX refused a valid mix. */
+typedef struct {
+    uint64_t due;
+    unsigned reports;
+    bool stationary;
+} SslWatch;
 struct XrApuMmio {
+    SslWatch watch[MCPX_HW_MAX_VOICES];
     SslRefill refill[MCPX_HW_MAX_VOICES];
     uint32_t idle_mask[VOICE_WORDS];
     IdleStop stops[MCPX_HW_MAX_VOICES];
@@ -547,7 +555,7 @@ typedef struct {
     uint16_t lag;
     uint8_t played;
     uint16_t refill_gap;
-    bool resumed,guard_started,burst;
+    bool resumed,guard_started,burst,skipped;
 } StreamAdvance;
 
 static inline int ssl_sample(const uint8_t *p,unsigned k){
@@ -744,6 +752,72 @@ static void refill_locked(XrApuMmio *a,unsigned h){
         xr_telemetry_note("telemetry=ssl_refill_irq voice=%04x generation=%u attempt=%u bank=%u outstanding=%u status_a=%04x status_b=%04x repaired=%u",
                           h,r->generation,r->retries,a->streams[h].bank,r->outstanding,status[0],status[1],repaired);
 }
+enum { SSL_STALL_PERIODS=150 }; /* 100 ms at 1500 VP periods/s */
+static void ssl_report(XrApuMmio *a,unsigned h,const PcmStream *s,const char *reason,
+                       uint64_t entry,uint32_t address,uint32_t desc,int pitch){
+    unsigned n=++a->watch[h].reports;
+    if(n>8 && (n&(n-1)))return;
+    xr_telemetry_note("telemetry=ssl_segment voice=%04x reason=%s bank=%u seg=%u cursor=%u a=%u b=%u entry=%llx addr=%08x desc=%08x frames=%u pitch=%d count=%u",
+        h,reason,s->bank,s->seg,(unsigned)(s->cursor>>16),a->ssl[h][0]&255,a->ssl[h][1]&255,
+        (unsigned long long)entry,address,desc,desc&65535,pitch,n);
+}
+/* A descriptor may be unplayable even though SET_SSL has advertised
+ * segments. Separate validation from interpolation and packet retirement.
+ * Never keep a guest pointer across a period or an AX retry. */
+typedef struct {
+    const uint8_t *pcm;
+    unsigned frames;
+    uint32_t notify;
+} SslSegment;
+typedef enum { SSL_WAIT, SSL_SKIP, SSL_PLAY } SslDecision;
+
+static __attribute__((noinline)) SslDecision ssl_segment(XrApuMmio *a,unsigned h,
+        const PcmStream *s,unsigned ch,int pitch,uint32_t step,bool stalled,SslSegment *out){
+    unsigned bank=s->bank;
+    uint32_t cfg=a->ssl[h][bank],n=cfg&255;
+    SslWatch *watch=&a->watch[h];
+    uint32_t table=a->reg[NV_PAPU_VPSSLADDR/4];
+    uint64_t ent=(uint64_t)table+8ull*((cfg>>8)+s->seg);
+    uint64_t pa=0,len=0;
+    bool readable=s->seg<n&&table&&ent<=XR_RAM_BYTES-8&&
+        xr_guest_load(a->m,(uint32_t)ent,4,&pa)&&xr_guest_load(a->m,(uint32_t)ent+4,4,&len);
+    unsigned frames=(unsigned)len&65535;
+    uint64_t end=(uint64_t)frames<<16;
+    uint32_t notify=0;
+    if(s->seg+1>=n){
+        uint32_t base=a->reg[NV_PAPU_FENADDR/4];
+        uint64_t addr=(uint64_t)base+16ull*(MCPX_HW_NOTIFIER_BASE_OFFSET+h*MCPX_HW_NOTIFIER_COUNT+bank)+14;
+        if(!base||addr>XR_RAM_BYTES-2||!xr_ram_span(a->m,(uint32_t)addr,2)){
+            /* Never release ownership without a safe notifier. */
+            if(stalled){
+                ssl_report(a,h,s,"wait_notifier",ent,pa,len,pitch);
+                watch->due=a->clock.vp_frames+SSL_STALL_PERIODS;
+            }
+            return SSL_WAIT;
+        }
+        notify=(uint32_t)addr;
+    }
+    const uint8_t *pcm=NULL;
+    const char *bad=NULL;
+    if(!readable)bad="descriptor";
+    else if(!pa||pa>=XR_RAM_BYTES||2ull*ch*frames>XR_RAM_BYTES-pa)bad="address";
+    else if(!frames)bad="length";
+    else if(s->cursor>=end)bad="cursor";
+    else if(!step||((len>>16)&3)!=1||1+((len>>18)&31)!=ch||((len>>23)&1)!=(ch==2)){
+        /* The guest may still be publishing the format. */
+        if(!stalled)return SSL_WAIT;
+        bad=step?"stalled_format":"stalled_pitch";
+    }else if(stalled&&watch->stationary)bad="stalled_cursor";
+    else if(!(pcm=xr_ram_span(a->m,(uint32_t)pa,2u*ch*frames)))bad="mapping";
+    out->notify=notify;
+    if(bad){
+        ssl_report(a,h,s,bad,ent,pa,len,pitch);
+        return SSL_SKIP;
+    }
+    out->frames=frames;
+    out->pcm=pcm;
+    return SSL_PLAY;
+}
 static unsigned stream_locked(XrApuMmio *a,const PeriodMix *slot){
     if(!a->submit)return 0;
     StreamAdvance changes[MCPX_HW_MAX_VOICES];unsigned count=0;int32_t mix[64];
@@ -751,13 +825,17 @@ static unsigned stream_locked(XrApuMmio *a,const PeriodMix *slot){
     else memset(mix,0,sizeof mix);
     for(unsigned id=0;id<a->pending_count;id++){
         unsigned h=a->pending[id];uint32_t va;
-        if(a->voice_lock[h]||!voice_addr(a,h,&va))continue;
+        SslWatch *watch=&a->watch[h];
+        if(a->voice_lock[h]||!voice_addr(a,h,&va)){watch->due=0;continue;}
         uint32_t state=voice_field(a->m->ram+va,NV_PAVS_VOICE_PAR_STATE),fmt=voice_field(a->m->ram+va,NV_PAVS_VOICE_CFG_FMT);
-        if(!(state&NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE)||(state&NV_PAVS_VOICE_PAR_STATE_PAUSED)||!stream_format(fmt))continue;
+        if(!(state&NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE)||(state&NV_PAVS_VOICE_PAR_STATE_PAUSED)||!stream_format(fmt)){
+            watch->due=0;
+            continue;
+        }
         unsigned ch=(fmt&NV_PAVS_VOICE_CFG_FMT_STEREO)?2:1;
         int16_t pitch=(int16_t)(voice_field(a->m->ram+va,NV_PAVS_VOICE_TAR_PITCH_LINK)>>16);
-        if(pitch< -12288||pitch>12288)continue;
-        uint32_t step=pitch_step(a,h,pitch)>>5;
+        uint32_t step=(pitch< -12288||pitch>12288)?0:pitch_step(a,h,pitch)>>5;
+        bool stalled=watch->due && a->clock.vp_frames>=watch->due;
         StreamAdvance p={.h=h,.va=va,.next=a->streams[h]};
         PcmStream *s=&p.next;
         /* A producer can refill the bank it just released first. Select
@@ -779,21 +857,23 @@ static unsigned stream_locked(XrApuMmio *a,const PeriodMix *slot){
         while(j<32&&!p.notify[s->bank]){
             unsigned bank=s->bank;
             uint32_t cfg=a->ssl[h][bank],n=cfg&255;
-            if(!n||s->seg>=n)break;
-            uint64_t ent=(uint64_t)a->reg[NV_PAPU_VPSSLADDR/4]+8ull*((cfg>>8)+s->seg);
-            uint64_t pa,len;
-            if(!a->reg[NV_PAPU_VPSSLADDR/4]||ent>XR_RAM_BYTES-8||!xr_guest_load(a->m,(uint32_t)ent,4,&pa)||!xr_guest_load(a->m,(uint32_t)ent+4,4,&len))break;
-            unsigned frames=(unsigned)len&65535;
-            if(!frames||((len>>16)&3)!=1||1+((len>>18)&31)!=ch||((len>>23)&1)!=(ch==2)||pa>=XR_RAM_BYTES||2ull*ch*frames>XR_RAM_BYTES-pa)break;
-            const uint8_t *pcm=xr_ram_span(a->m,(uint32_t)pa,2u*ch*frames);if(!pcm)break;
-            uint64_t end=(uint64_t)frames<<16;
-            uint32_t notify=0;
-            if(s->seg+1==n){
-                uint64_t addr=(uint64_t)a->reg[NV_PAPU_FENADDR/4]+16ull*(MCPX_HW_NOTIFIER_BASE_OFFSET+h*MCPX_HW_NOTIFIER_COUNT+bank)+14;
-                if(!a->reg[NV_PAPU_FENADDR/4]||addr>XR_RAM_BYTES-2||!xr_ram_span(a->m,(uint32_t)addr,2))break;
-                notify=(uint32_t)addr;
-            }
+            if(!n)break;
+            SslSegment desc;
+            SslDecision decision=ssl_segment(a,h,s,ch,pitch,step,stalled,&desc);
+            if(decision==SSL_WAIT)break;
+            stalled=false;
+            uint32_t notify=desc.notify;
             bool last=p.notify[1-bank]||!(a->ssl[h][1-bank]&255);
+            if(decision==SSL_SKIP){
+                s->cursor=0;
+                s->budget=s->cooldown=0;
+                s->guarded=false;
+                p.skipped=true;
+                goto finished_segment;
+            }
+            const uint8_t *pcm=desc.pcm;
+            unsigned frames=desc.frames;
+            uint64_t end=(uint64_t)frames<<16;
             if(!last){
                 /* A ready alternate bank is a better reserve than a
                  * synthesized extension. Never delay the next notifier. */
@@ -878,7 +958,9 @@ static unsigned stream_locked(XrApuMmio *a,const PeriodMix *slot){
                 if(pos>s->high)s->high=pos;
                 break;
             }
-            s->cursor-=end;s->seg++;s->high=0;
+            s->cursor-=end; /* preserve fractional pitch across valid boundaries */
+finished_segment:
+            s->seg++;s->high=0;
             if(notify){
                 p.notify[bank]=notify;s->bank^=1;s->seg=0;
                 s->expired=last&&s->guarded;
@@ -888,7 +970,11 @@ static unsigned stream_locked(XrApuMmio *a,const PeriodMix *slot){
             }
         }
         p.played=(uint8_t)j;
-        if(j||p.notify[0]||p.notify[1])changes[count++]=p;
+        if(j||p.skipped||p.notify[0]||p.notify[1])changes[count++]=p;
+        else if(!watch->due && xr_ssl_ready(a->ssl[h][0]&255,a->ssl[h][1]&255)){
+            watch->due=a->clock.vp_frames+SSL_STALL_PERIODS;
+            watch->stationary=false;
+        }
     }
     if(!count&&!slot)return 0;
     int16_t pcm[64];for(unsigned i=0;i<64;i++)pcm[i]=clip_pcm(mix[i]);
@@ -902,6 +988,13 @@ static unsigned stream_locked(XrApuMmio *a,const PeriodMix *slot){
                 xr_telemetry_note("telemetry=ssl_refill_resumed voice=%04x generation=%u attempts=%u frames=%u",
                                   p->h,r->generation,r->retries,(unsigned)p->played);
             r->retries=0;
+        }
+        SslWatch *watch=&a->watch[p->h];
+        if(p->skipped||p->notify[0]||p->notify[1]||s->cursor!=p->next.cursor||
+           s->seg!=p->next.seg||s->bank!=p->next.bank)watch->due=0;
+        else if(!watch->due){
+            watch->due=a->clock.vp_frames+SSL_STALL_PERIODS;
+            watch->stationary=true;
         }
         *s=p->next;
         if(p->resumed&&++a->clock.ssl_starvations<=8)
@@ -977,6 +1070,7 @@ static bool voice_on(XrApuMmio *a,uint32_t arg){
      * Keep the drain time separate from the restart cadence. */
     uint64_t drained=a->streams[h].drained;
     forget_refill(&a->refill[h]);
+    a->watch[h]=(SslWatch){0};
     a->streams[h]=(PcmStream){0};a->idle_mask[h/32]&=~(1u<<(h%32));
     a->live_mask[h/32]|=1u<<(h%32);a->release_mask[h/32]&=~(1u<<(h%32));
     clock_locked(a);a->sample_frame[h]=a->clock.vp_frames;a->sample_fraction[h]=0;
@@ -1033,6 +1127,7 @@ static bool vp_write(XrApuMmio *a,uint32_t m,uint32_t v){
         clock_locked(a);buffer_voice_clock_locked(a,v&NV1BA0_PIO_VOICE_PAUSE_HANDLE);
         uint32_t va;
         if(!voice_addr(a,v&NV1BA0_PIO_VOICE_PAUSE_HANDLE,&va))return false;
+        a->watch[v&NV1BA0_PIO_VOICE_PAUSE_HANDLE].due=0;
         a->streams[v&NV1BA0_PIO_VOICE_PAUSE_HANDLE].drained=0;
         vs(a,va,NV_PAVS_VOICE_PAR_STATE,NV_PAVS_VOICE_PAR_STATE_PAUSED,
            (v&NV1BA0_PIO_VOICE_PAUSE_ACTION)?NV_PAVS_VOICE_PAR_STATE_PAUSED:0);
@@ -1042,12 +1137,14 @@ static bool vp_write(XrApuMmio *a,uint32_t m,uint32_t v){
     case NV1BA0_PIO_VOICE_LOCK:
         clock_locked(a);buffer_voice_clock_locked(a,r[NV_PAPU_FECV/4]);
         if(r[NV_PAPU_FECV/4]>=MCPX_HW_MAX_VOICES)return false;
+        a->watch[r[NV_PAPU_FECV/4]].due=0;
         a->voice_lock[r[NV_PAPU_FECV/4]]=(v&1)!=0;return true;
     case NV1BA0_PIO_SET_VOICE_SSL_A:case NV1BA0_PIO_SET_VOICE_SSL_B:{
         unsigned h=r[NV_PAPU_FECV/4],bank=m==NV1BA0_PIO_SET_VOICE_SSL_B;
         if(h>=MCPX_HW_MAX_VOICES)return false;
         a->refill[h].outstanding&=~(1u<<bank);
         if(v&255)a->refill[h].due=0;
+        if(bank==a->streams[h].bank)a->watch[h].due=0;
         a->ssl[h][bank]=v;
         if(a->stream_trace++<24)xr_telemetry_note("telemetry=apu_ssl_config voice=%04x bank=%u value=%08x",h,bank,v);
         return true;
@@ -1114,7 +1211,10 @@ static bool wr(void *ctx,uint32_t off,unsigned n,uint64_t value){
         if(!ok)xr_telemetry_note("telemetry=apu_vp_unsupported off=%05x data=%08x",off,word);
     }else{
         if(old!=word&&(base==NV_PAPU_VPVADDR||base==NV_PAPU_VPSSLADDR||base==NV_PAPU_FENADDR))
-            for(unsigned h=0;h<MCPX_HW_MAX_VOICES;h++)forget_refill(&a->refill[h]);
+            for(unsigned h=0;h<MCPX_HW_MAX_VOICES;h++){
+                forget_refill(&a->refill[h]);
+                a->watch[h].due=0;
+            }
         if(base==NV_PAPU_VPVADDR&&old!=word){
             memset(a->idle_mask,0,sizeof a->idle_mask);
             a->idle_dirty=false;
