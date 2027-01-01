@@ -14,6 +14,11 @@ typedef struct {
     float uv1_scale,uv1_offset;
     bool color,uv,fog,project_uv1;
 } XrMatrixPlan;
+/* Reflection directions are sensitive to CMP reconstruction and rounding
+ * at cube seams. Preserve the CPU D0/T1 calculation and the GX2 clip rows. */
+static inline bool xr_vsh_stream_allowed(const XrMatrixPlan *plan, uint32_t shader_prog) {
+    return shader_prog != 0x61 && plan->light != XR_LIGHT_CUBE && !plan->project_uv1;
+}
 bool xr_vsh_lower(const XrVshProgram *,const float c[][4],XrMatrixPlan *);
 /* Evaluate a recognized lighting family, preserving the NV2A D0 and T1
  * outputs independently of clip position. */

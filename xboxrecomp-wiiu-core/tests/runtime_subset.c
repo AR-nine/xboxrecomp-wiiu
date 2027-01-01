@@ -140,6 +140,11 @@ static void test_directional_vsh(void){
         XrMatrixPlan cube={0};
         float (*k)[4]=cube.effects;
         cube.light=XR_LIGHT_CUBE;
+        CHECK(!xr_vsh_stream_allowed(&cube,0x61));
+        CHECK(!xr_vsh_stream_allowed(&cube,0x21));
+        CHECK(!xr_vsh_stream_allowed(&matrix,0x61));
+        CHECK(xr_vsh_stream_allowed(&matrix,0x21));
+        CHECK(xr_vsh_stream_allowed(&matrix,1));
         k[0][0]=k[1][1]=k[2][2]=1.f;
         k[3][3]=.25f;k[6][3]=.5f;
         k[7][2]=4.f;k[8][0]=.125f;k[8][1]=.5f;k[8][2]=k[8][3]=1.f;

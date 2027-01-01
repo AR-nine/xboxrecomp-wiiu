@@ -693,7 +693,7 @@ extern bool hal_xr_stream32_ready(const struct nv2a_pb_backend *) __attribute__(
 extern void hal_xr_stream32_draw(const struct nv2a_pb_draw *,const float [4][4],
                                  const float *,const float *,const float [12][4]) __attribute__((weak));
 static bool stream32_params(const XrMatrixPlan *m,bool fog,float k[12][4]){
-    if(m->project_uv1||!hal_xr_stream32_ready||!hal_xr_stream32_draw||
+    if(!xr_vsh_stream_allowed(m,v.shader_prog)||!hal_xr_stream32_ready||!hal_xr_stream32_draw||
        !hal_xr_stream32_ready(backend))return false;
     memcpy(k,m->effects,sizeof m->effects);
     if(m->fog)memcpy(k[9],m->rows[2],16);else memset(k[9],0,16);

@@ -130,6 +130,13 @@ static void test(XrMemory *m,const char *root){
     CHECK(pages&&nt);if(!pages||!nt)goto done;
     CHECK(xr_thread_guest_init(&t,m,pages,65536,0,0,0));CHECK(xr_thread_guest_init(&worker,m,pages,65536,0,0,0));
     bool attached=xr_recomp_attach(&c,&t,&imports,NULL);CHECK(attached);if(!attached)goto done;
+    /* Faults need the exact per-thread VA even between heartbeat samples. */
+    for(unsigned i=0;i<127;i++)xr_recomp_direct_target_ctx(&c,0x20000u+i*4u);
+    CHECK(c.last_guest_va==0x201f8u&&c.pending_targets==127);
+    xr_recomp_direct_target_ctx(&c,0x201fcu);
+    CHECK(c.last_guest_va==0x201fcu&&!c.pending_targets);
+    xr_recomp_direct_target_ctx(&c,0x20200u);
+    CHECK(c.last_guest_va==0x20200u&&c.pending_targets==1);
     test_page_rights(m);
     test_hooks(&c);
     test_scalar_paths(&c,m);

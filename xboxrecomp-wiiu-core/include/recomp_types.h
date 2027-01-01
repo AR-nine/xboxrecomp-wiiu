@@ -36,6 +36,8 @@ typedef struct {
     unsigned diagnostic_count;char diagnostic[256];
     struct XrWorkerGroup *workers;bool worker_child,in_dpc;void *termination;uint32_t exit_status,entry_return_sp,entry_return_slot;
     void *memory_boundary;uint32_t last_guest_va;bool memory_fault;
+    /* Owner-only. Fits the padding before hot_accounted on Espresso. */
+    uint8_t pending_targets;
     uint32_t hot_accounted;
     /* Allocation bases stay fixed while the guest is attached. The
      * protection bytes themselves remain live across all guest threads. */

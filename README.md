@@ -859,7 +859,10 @@ Compatible indexed draws use a 32-byte guest-order snapshot instead of
 the expanded 80-byte matrix record. The fetch program selects RGBA from
 D3DCOLOR with `GX2_COMP_MAP(2,1,0,3)`. The new `kelvin_stream.vert`
 reconstructs signed 11/11/10 normals, applies the UV offsets and evaluates
-clip position, lighting, reflection and fog. The CPU still prepares the
+clip position, directional lighting and fog. Cube materials (`0x61`)
+use the CPU lighting evaluator for diffuse color and all three reflection
+coordinates before the GX2 matrix transform. This keeps the same six faces
+and sampling resolution. The CPU still prepares the
 four clip rows using the draw target and viewport. The vertex shader
 exports signed W and leaves perspective division to GX2.
 
