@@ -17,6 +17,7 @@
 #include "nv2a_vsh_fields.h"
 #include "xr_vsh_cache.h"
 #include "xr_stream32.h"
+#include "xr_indexed_draw.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -587,10 +588,49 @@ static const uint8_t *stream_element(const VertexAttr *a,unsigned idx,unsigned n
 /* Compute index bounds once, validate every page of each stream once.
  * Sparse indices can legally skip unmapped pages. In that case check
  * exactly the referenced elements without touching the holes. */
-static bool prepare_streams(const VertexAttr *attrs){
+/* The direct path builds bounds and the GX2 remap in one pass over
+ * the guest U16s. Keep the original IDs for sparse/irregular fallback. */
+typedef struct {
+    unsigned low,high,unique;
+    uint16_t ordered[XR_INDEX_LIMIT],dense[XR_INDEX_LIMIT];
+} IndexedMesh;
+static uint32_t mesh_slots[65536],mesh_tag;
+static unsigned indexed_calls,indexed_indices,indexed_unique,indexed_streams;
+static uint32_t next_tag(void){
+    mesh_tag+=0x10000u;
+    if(!mesh_tag){memset(mesh_slots,0,sizeof mesh_slots);mesh_tag=0x10000u;}
+    return mesh_tag;
+}
+static inline void mesh_index(IndexedMesh *mesh,unsigned i,unsigned index,uint32_t tag){
+    g.idx[i]=index;
+    uint32_t entry=mesh_slots[index];
+    if((entry&0xffff0000u)!=tag){
+        if(index<mesh->low)mesh->low=index;
+        if(index>mesh->high)mesh->high=index;
+        entry=mesh_slots[index]=tag|mesh->unique;
+        mesh->ordered[mesh->unique++]=index;
+    }
+    mesh->dense[i]=(uint16_t)entry;
+}
+static void map_indices(const XrIndexedDraw *draw,IndexedMesh *mesh){
+    mesh->low=65535;mesh->high=mesh->unique=0;
+    uint32_t tag=next_tag();
+    unsigned i=0;
+    for(unsigned r=0;r<draw->runs;r++){
+        const uint8_t *p=draw->pairs[r];
+        for(unsigned j=0;j<draw->lengths[r];j++,i+=2){
+            uint32_t pair=stream_word(p+4*j);
+            mesh_index(mesh,i,pair&65535u,tag);
+            mesh_index(mesh,i+1,pair>>16,tag);
+        }
+    }
+    if(draw->indices&1)mesh_index(mesh,i,draw->odd,tag);
+}
+static bool prepare_streams(const VertexAttr *attrs,const IndexedMesh *mesh){
     unsigned low=65535,high=0;
     if(!g.idx_count)return false;
-    for(unsigned i=0;i<g.idx_count;i++){
+    if(mesh){low=mesh->low;high=mesh->high;}
+    else for(unsigned i=0;i<g.idx_count;i++){
         unsigned k=g.idx[i];
         if(k<low)low=k;
         if(k>high)high=k;
@@ -693,6 +733,8 @@ extern uint32_t *hal_xr_stream32_reserve(unsigned,unsigned) __attribute__((weak)
 extern bool hal_xr_stream32_ready(const struct nv2a_pb_backend *) __attribute__((weak));
 extern void hal_xr_stream32_draw(const struct nv2a_pb_draw *,const float [4][4],
                                  const float *,const float *,const float [12][4]) __attribute__((weak));
+extern void hal_xr_indexed_draw(const struct nv2a_pb_draw *,const float [4][4],
+                                 const float *,const float *,const float [12][4]) __attribute__((weak));
 static bool stream32_params(const XrMatrixPlan *m,bool fog,float k[12][4]){
     if(!xr_vsh_stream_allowed(m,v.shader_prog)||!hal_xr_stream32_ready||!hal_xr_stream32_draw||
        !hal_xr_stream32_ready(backend))return false;
@@ -781,13 +823,11 @@ static bool matrix_stream_layout(const struct nv2a_pb_draw *d,unsigned inputs,
  * even a nonzero first element requires no pointer before the span. */
 static __attribute__((noinline)) unsigned matrix_stream_batch(
         const struct nv2a_pb_draw *d,const XrMatrixPlan *m,const float fog[3],
-        uint16_t *restrict remap,bool raw,uint32_t *restrict output){
+        uint16_t *remap,bool raw,uint32_t *restrict output,const IndexedMesh *mesh){
     /* A tagged dense slot is one load on a cache hit. Never follow a
      * previous draw's index through two dependent reads. On generation
      * wrap, clear tags before reusing the first nonzero generation. */
-    static uint32_t slots[65536],tag;
-    tag+=0x10000u;
-    if(!tag){memset(slots,0,sizeof slots);tag=0x10000u;}
+    uint32_t tag=mesh?0:next_tag();
     const VertexAttr *a=d->attr;
     const uint8_t *pos=streams[0],*normal=m->light?streams[2]:NULL;
     const uint8_t *color=m->color?streams[3]:NULL,*uv=m->uv?streams[9]:NULL;
@@ -799,16 +839,19 @@ static __attribute__((noinline)) unsigned matrix_stream_batch(
     float input[16][4];
     /* Quadratic lighting consumes normal.w as well as position.w. */
     input[0][3]=input[2][3]=1.f;
-    for(unsigned i=0;i<d->idx_count;i++){
-        unsigned index=d->idx[i];
-        uint32_t cached=slots[index];
-        if((cached&0xffff0000u)==tag){
-            remap[i]=(uint16_t)cached;
-            continue;
+    const unsigned n=mesh?mesh->unique:d->idx_count;
+    for(unsigned i=0;i<n;i++){
+        unsigned index=mesh?mesh->ordered[i]:d->idx[i];
+        if(!mesh){
+            uint32_t cached=mesh_slots[index];
+            if((cached&0xffff0000u)==tag){
+                remap[i]=(uint16_t)cached;
+                continue;
+            }
+            mesh_slots[index]=tag|unique;
+            remap[i]=unique;
         }
-        slots[index]=tag|unique;
-        uint32_t *dst=output+(raw?8:20)*unique;
-        remap[i]=unique++;
+        uint32_t *dst=output+(raw?8:20)*unique++;
         unsigned j=index-low;
         const uint8_t *p=pos+j*ps;
         if(raw){
@@ -840,7 +883,7 @@ static __attribute__((noinline)) unsigned matrix_stream_batch(
 }
 
 static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,bool first,
-                          XrMatrixPlan *matrix,bool *accelerated,bool *raw,float params[12][4]){
+                          XrMatrixPlan *matrix,bool *accelerated,bool *raw,float params[12][4],IndexedMesh *mesh){
     const XrVshProgram *plan=xr_vsh_prepare(v.prog,v.start);
     bool final=plan!=NULL;
     if(!final||d->idx_count>65536){xr_telemetry_note("telemetry=nv2a_vsh_failure reason=program_bounds final=%u count=%u",final,d->idx_count);return false;}
@@ -852,7 +895,8 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
         (v.shader_prog==0x61&&matrix->light!=XR_LIGHT_CUBE))) *accelerated=false;
     /* Constant writes are disabled. Memoize pure shader invocations only
      * within this draw. Preserve per-corner results for flat shading. */
-    static uint16_t previous[65536],remap[65536];
+    static uint16_t previous[65536],scratch[65536];
+    uint16_t *remap=mesh?mesh->dense:scratch;
     unsigned unique=0,enabled[16],count=0;
     const bool compact=!flat;
     /* A single PROJECT2D stage owns the otherwise unused T1 pair.
@@ -870,16 +914,28 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
     if(packed&&hal_xr_stream32_reserve){
         unsigned n=d->idx_count;
         unsigned ic=d->prim==8?n/4*6:d->prim==7&&n>=3?(n-2)*3:n;
-        direct=hal_xr_stream32_reserve(n,ic);
+        direct=hal_xr_stream32_reserve(mesh?mesh->unique:n,ic);
         if(direct){
-            unique=matrix_stream_batch(d,matrix,fog,remap,true,direct);
+            if(mesh){
+                const VertexAttr *a=d->attr;
+                const XrIndexedPlanes planes={
+                    streams[0],matrix->color?streams[3]:NULL,
+                    matrix->light?streams[2]:NULL,matrix->uv?streams[9]:NULL,
+                    a[0].stride,a[3].stride,a[2].stride,a[9].stride,
+                    fog?v.fog_color:0
+                };
+                if(xr_stream32_gather(direct,&planes,mesh->ordered,mesh->low,mesh->unique)){
+                    unique=mesh->unique;
+                    indexed_streams++;
+                }
+            }else unique=matrix_stream_batch(d,matrix,fog,remap,true,direct,NULL);
             *raw=unique!=0;
         }
     }
     if(!unique&&!reserve_program(&program_vertices,&program_capacity,d->idx_count))return false;
     if(stream&&!unique&&!direct){
         *raw=packed;
-        unique=matrix_stream_batch(d,matrix,fog,remap,*raw,program_vertices);
+        unique=matrix_stream_batch(d,matrix,fog,remap,*raw,program_vertices,mesh);
         if(!unique)*raw=false;
     }
     /* A nonfinite value retries scalar decoding for its exact diagnostic.
@@ -1031,7 +1087,7 @@ static __attribute__((noinline)) void log_draw_rejected(const Subchannel *s,cons
             for(unsigned i=0;i<16;i++)if(g.attr[i].size)xr_telemetry_note("telemetry=nv2a_draw_attr index=%u type=%u size=%u stride=%u offset=%08x",i,g.attr[i].type,g.attr[i].size,g.attr[i].stride,g.attr[i].offset);
 }
 extern void xr_nt_cs_progress(void);
-static bool emit(const Subchannel *s){
+static bool emit(const Subchannel *s,IndexedMesh *mesh){
     bool program=(v.mode&3)==2;
     if(!backend||!backend->on_draw||!g.clip_w||!g.clip_h||g.clip_x+g.clip_w>4096||g.clip_y+g.clip_h>4096||((v.mode&3)&&!program)||v.stencil_enable||(v.fog_enable&&(!program||!nv2a_wiiu_four_variant(&v)))||
        (program&&(v.cxt_write||!v.prog_dwords))||
@@ -1052,7 +1108,7 @@ static bool emit(const Subchannel *s){
         if(!stride)return false;
         for(unsigned i=0;i<16;i++)if(attrs[i].size)attrs[i].stride=stride;
     }
-    if(!inl&&!prepare_streams(g.attr))return false;
+    if(!inl&&!prepare_streams(g.attr,mesh))return false;
     unsigned source_vertices=0;uint32_t *batch_buf=vertex_words();
     if(inl){if((g.inline_count*4)%stride)return false;source_vertices=g.inline_count*4/stride;
         if(!source_vertices||source_vertices>65536)return false;
@@ -1103,7 +1159,7 @@ static bool emit(const Subchannel *s){
     if(texture_enabled&&(!texture_format_supported||!texture_address_supported(g.tex.addr_u)||!texture_address_supported(g.tex.addr_v)||!g.tex.valid||!texture_span((s->value[0x1b04/4]>>16)&15)))return false;
     struct nv2a_pb_draw d={.prim=g.prim,.attr=attrs,.idx=g.idx,.idx_count=g.idx_count,.inline_data=inl,.inline_buf=batch_buf,.inline_bytes=g.inline_count*4};
     XrMatrixPlan matrix;bool accelerated=false,raw=false;float params[12][4];
-    if(program&&!program_batch(&d,attrs,s->value[0x37c/4]==0x1d00,s->value[0x9fc/4]==1,&matrix,&accelerated,&raw,params)){
+    if(program&&!program_batch(&d,attrs,s->value[0x37c/4]==0x1d00,s->value[0x9fc/4]==1,&matrix,&accelerated,&raw,params,mesh)){
         xr_telemetry_note("telemetry=nv2a_program_rejected start=%u dwords=%u vertices=%u",v.start,v.prog_dwords,d.idx_count);return false;
     }
     if(d.prim==8){
@@ -1129,7 +1185,9 @@ static bool emit(const Subchannel *s){
         }
     }
     if(g.tex.valid&&!texture_seen[g.tex.color]){texture_seen[g.tex.color]=true;xr_telemetry_note("telemetry=nv2a_texture_draw format=%02x width=%u height=%u pitch=%u offset=%08x filter=%08x",g.tex.color,g.tex.width,g.tex.height,g.tex.pitch,g.tex.offset,g.tex.filter);}
-    if(raw)hal_xr_stream32_draw(&d,matrix.rows,matrix.scale,matrix.offset,params);
+    if(raw&&mesh&&hal_xr_indexed_draw)
+        hal_xr_indexed_draw(&d,matrix.rows,matrix.scale,matrix.offset,params);
+    else if(raw)hal_xr_stream32_draw(&d,matrix.rows,matrix.scale,matrix.offset,params);
     else if(accelerated)hal_xr_material_draw(&d,matrix.rows,matrix.scale,matrix.offset,
         matrix.light!=XR_LIGHT_NONE,matrix.fog&&v.fog_enable&&(v.rc_fcw0==0x130c0300||v.rc_fcw0==0x13000300));
     else backend->on_draw(&d);
@@ -1186,7 +1244,7 @@ static __attribute__((noinline)) bool finish_primitive(const Subchannel *s){
         memcpy(saved,g.attr,sizeof saved);
         for(unsigned i=0;i<16;i++)g.attr[i]=(VertexAttr){i*16,2,4,256};
     }
-    bool ok=render_state_supported(s)&&emit(s);
+    bool ok=render_state_supported(s)&&emit(s,NULL);
     if(immediate){
         memcpy(g.attr,saved,sizeof saved);
         unsigned vertices=g.inline_count/IMM_WORDS;
@@ -1592,6 +1650,52 @@ static bool stream_payload(uint32_t sub,uint32_t m,const uint8_t *src,
     xr_telemetry_nv_kelvin_stream(sub,m,stream_word(src),count);
     return true;
 }
+/* A complete indexed mesh can bypass BEGIN / NON_INC / END dispatch.
+ * Decode it only under the same producer lock as the scalar executor.
+ * The existing emit path owns all clip, texture, combiner and GX2 fences. */
+static unsigned indexed_draw(const uint8_t *src,unsigned avail,bool *ok){
+    XrIndexedDraw draw;
+    if(g.prim || (v.mode&3)!=2 || !packet_kelvin(0) ||
+       !xr_indexed_view(src,avail,&draw))return 0;
+    Subchannel *s=subs;
+    /* A complete draw has no control transfers or side-effecting writes
+     * before END. Commit the original shadow values, including on errors. */
+    static IndexedMesh mesh;
+    uint64_t begin=OSGetSystemTime();
+    map_indices(&draw,&mesh);
+    uint64_t pack=OSGetSystemTime()-begin;
+    unsigned last=draw.runs-1;
+    uint32_t last_pair=stream_word(draw.pairs[last]+4*(draw.lengths[last]-1));
+    immediate=false;
+    g.prim=draw.primitive;g.idx_count=draw.indices;g.inline_count=0;
+    s->value[0x17fc/4]=device->pgraph.regs[0x17fc/4]=draw.primitive;
+    s->value[0x1800/4]=device->pgraph.regs[0x1800/4]=last_pair;
+    s->valid[0x17fc/4]=s->valid[0x1800/4]=1;
+    if(draw.indices&1){
+        s->value[0x1808/4]=device->pgraph.regs[0x1808/4]=draw.odd;
+        s->valid[0x1808/4]=1;
+    }
+    *ok=render_state_supported(s)&&emit(s,&mesh);
+    xr_profile_batch(pack,0);
+    xr_profile_method(1,OSGetSystemTime()-begin);
+    xr_telemetry_nv_kelvin_stream(0,0x17fc,draw.primitive,1+*ok);
+    xr_telemetry_nv_kelvin_stream(0,0x1800,stream_word(draw.pairs[0]),draw.indices/2);
+    if(draw.indices&1)xr_telemetry_nv_kelvin_stream(0,0x1808,draw.odd,1);
+    if(!*ok){
+        log_draw_rejected(s,"end",g.prim);
+        xr_telemetry_nv_method(0,0x97,0x17fc,0,false,false);
+        return draw.words;
+    }
+    s->value[0x17fc/4]=device->pgraph.regs[0x17fc/4]=0;
+    g.prim=g.idx_count=g.inline_count=0;
+    indexed_calls++;
+    indexed_indices+=draw.indices;
+    indexed_unique+=mesh.unique;
+    if(indexed_calls==1||!(indexed_calls&65535u))
+        xr_telemetry_note("telemetry=gx2_indexed draws=%u indices=%u unique=%u arena=%u",
+                          indexed_calls,indexed_indices,indexed_unique,indexed_streams);
+    return draw.words;
+}
 /* Inspect headers on the immutable copy. Reject implicit class changes,
  * control flow, reads/writes of guest synchronization words, queries and
  * any class that can blit or notify. These keep the synchronous live walk. */
@@ -1619,7 +1723,7 @@ static bool linear_kelvin(const uint8_t *data,unsigned bytes){
 }
 static XrPbResult execute(uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words,bool relative){if(words)*words=0;if(!device||fault)return XR_PB_SINK_REJECTED;uint32_t n=0;
     bool nested=walking;walking=true;xr_pb_writes_reset(&writes);
-    XrPbResult r=xr_nv2a_walk_streams(device,mem,lo,hi,get,put,budget,&n,relative,method,stream_payload,state_packet,nested?NULL:linear_kelvin);
+    XrPbResult r=xr_nv2a_walk_streams(device,mem,lo,hi,get,put,budget,&n,relative,method,stream_payload,state_packet,nested?NULL:linear_kelvin,nested?NULL:indexed_draw);
     walking=nested;
     if(nested)xr_pb_writes_reset(&writes);
     if(words)*words=n;
@@ -1638,7 +1742,7 @@ static XrPbResult dma_execute(void *ctx,uint32_t lo,uint32_t hi,uint32_t get,uin
     if(r==XR_PB_LIMIT)xr_telemetry_note("telemetry=nv2a_walk_limit lo=%08x hi=%08x get=%08x put=%08x budget=%u relative=%u",lo,hi,get,put,(uint32_t)budget,relative);
     return r;
 }
-bool xr_pb_init(XrMemory *m,NV2AState *gpu){if(mem||!m||!m->ram||!gpu)return false;mem=m;device=gpu;immediate=false;imm_high_water=NV_MAX_INLINE/IMM_WORDS;prepare_components();memset(depth_probes,0,sizeof depth_probes);memset(texture_seen,0,sizeof texture_seen);memset(blend_seen,0,sizeof blend_seen);line_smooth_noted=false;memset(&g,0,sizeof g);memset(&v,0,sizeof v);for(unsigned i=0;i<16;i++)v.inl[i][3]=1.f;memset(subs,0,sizeof subs);channel=xr_nv2a_channel(gpu);kelvin_bound=false;kelvin_instance=kelvin_sub=dma_bind_logs=0;memset(matrix,0,sizeof matrix);for(unsigned i=0;i<4;i++)matrix[i][i]=1;matrix_mask=inline_attr_mask=0;fault=texture_enabled=texture_offset_set=texture_format_supported=flip_armed=false;xr_nv2a_set_method_sink(gpu,method,NULL);xr_nv2a_set_dma_sink(gpu,dma_execute,NULL);return true;}
+bool xr_pb_init(XrMemory *m,NV2AState *gpu){if(mem||!m||!m->ram||!gpu)return false;mem=m;device=gpu;indexed_calls=indexed_indices=indexed_unique=indexed_streams=0;immediate=false;imm_high_water=NV_MAX_INLINE/IMM_WORDS;prepare_components();memset(depth_probes,0,sizeof depth_probes);memset(texture_seen,0,sizeof texture_seen);memset(blend_seen,0,sizeof blend_seen);line_smooth_noted=false;memset(&g,0,sizeof g);memset(&v,0,sizeof v);for(unsigned i=0;i<16;i++)v.inl[i][3]=1.f;memset(subs,0,sizeof subs);channel=xr_nv2a_channel(gpu);kelvin_bound=false;kelvin_instance=kelvin_sub=dma_bind_logs=0;memset(matrix,0,sizeof matrix);for(unsigned i=0;i<4;i++)matrix[i][i]=1;matrix_mask=inline_attr_mask=0;fault=texture_enabled=texture_offset_set=texture_format_supported=flip_armed=false;xr_nv2a_set_method_sink(gpu,method,NULL);xr_nv2a_set_dma_sink(gpu,dma_execute,NULL);return true;}
 void xr_pb_shutdown(void){if(device){xr_nv2a_worker_stop(device);xr_nv2a_set_dma_sink(device,NULL,NULL);xr_nv2a_set_method_sink(device,NULL,NULL);}stencil_reset();free(imm_storage);imm_storage=NULL;imm_capacity=0;immediate=false;free(transform_vertices);transform_vertices=NULL;transform_capacity=0;free(program_vertices);free(flat_vertices);program_vertices=flat_vertices=NULL;program_capacity=flat_capacity=0;device=NULL;mem=NULL;backend=NULL;}
 bool xr_pb_faulted(void){return fault;}
 XrPbResult xr_pb_execute(uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words){uint32_t n=0;XrPbResult r=execute(lo,hi,get,put,budget,&n,false);if(words)*words=n;xr_telemetry_nv_walk(r,n);return r;}

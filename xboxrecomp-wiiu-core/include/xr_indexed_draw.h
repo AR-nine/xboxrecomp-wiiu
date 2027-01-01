@@ -1,0 +1,52 @@
+#pragma once
+#include <stdint.h>
+#include <string.h>
+#include <stdbool.h>
+
+/* One ordered, interoperable indexed draw. Its wire representation is
+ * also legal for the scalar executor. No device pointer or untrusted
+ * guest span escapes the checked DMA interval. */
+enum { XR_INDEX_LIMIT=1022 };
+typedef struct {
+    const uint8_t *pairs[3];
+    unsigned lengths[3], runs, indices, primitive, odd, words;
+} XrIndexedDraw;
+
+static inline uint32_t xr_draw_word(const uint8_t *p){
+    uint32_t v;
+    memcpy(&v,p,sizeof v);
+    return __builtin_bswap32(v);
+}
+
+/* Start at the primitive word after a BEGIN header on subchannel 0.
+ * Limit covers available payload, following headers and the END value.
+ * Prefix, cache-aligned middle and final tail may include empty runs. */
+static inline bool xr_indexed_view(const uint8_t *src,unsigned limit,XrIndexedDraw *out){
+    if(limit<5)return false;
+    unsigned prim=xr_draw_word(src),at=1,count=0,runs=0,odd=0;
+    if(prim!=5 && prim!=6)return false;
+    for(unsigned part=0;part<3&&at<limit;part++){
+        unsigned hdr=xr_draw_word(src+4*at);
+        if((hdr&0xe003ffffu)!=0x40001800u)break;
+        unsigned words=(hdr>>18)&2047u;
+        at++;
+        if(words>limit-at || count+2*words>XR_INDEX_LIMIT)return false;
+        if(words){
+            out->pairs[runs]=src+4*at;
+            out->lengths[runs]=words;
+            runs++;
+        }
+        count+=words*2;at+=words;
+    }
+    if(!count||at+2>limit)return false;
+    if(xr_draw_word(src+4*at)==0x41808u){
+        odd=xr_draw_word(src+4*at+4);
+        if(odd>65535 || count==XR_INDEX_LIMIT)return false;
+        at+=2;count++;
+    }
+    if(at+2>limit||xr_draw_word(src+4*at)!=0x417fcu||
+       xr_draw_word(src+4*at+4)!=0||count<3||(prim==5&&count%3))return false;
+    out->indices=count;out->primitive=prim;out->odd=odd;
+    out->words=at+2;out->runs=runs;
+    return true;
+}

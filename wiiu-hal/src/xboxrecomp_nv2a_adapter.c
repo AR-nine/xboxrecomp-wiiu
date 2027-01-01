@@ -1040,7 +1040,7 @@ static bool sprite_vertices(Cmd *c,const struct nv2a_pb_draw *d,float size,float
 }
 static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
                         const float *scale,const float *offset,bool lit,bool fogged,
-                        const float params[12][4]){
+                        const float params[12][4],bool indexed){
     if(a.build.bad)return;
     const struct nv2a_pb_gpu *g=nv2a_pb_gpu_state();const struct nv2a_pb_vsh *v=nv2a_pb_vsh_state();
     HalNvBlend blend={0};
@@ -1082,7 +1082,7 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
         for(unsigned i=0;i<d->idx_count&&!a.build.bad;i+=16384){
             part.idx=d->idx+i;part.idx_count=d->idx_count-i;
             if(part.idx_count>16384)part.idx_count=16384;
-            submit_draw(&part,rows,scale,offset,lit,fogged,params);
+            submit_draw(&part,rows,scale,offset,lit,fogged,params,false);
         }
         return;
     }
@@ -1201,7 +1201,14 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
     if(c->native){
         /* Adjust once during the snapshot. Local windows keep the bias
          * and the largest referenced element representable as U16. */
-        if(dense){
+        if(indexed && dense && c->raw && c->run &&
+           (const void *)c->vertices==(const void *)d->inline_buf &&
+           c->vc<=65536u && c->base_vertex<=65536u-c->vc){
+            /* IDs are in [0,vc) by construction. The final arena slice
+             * matches the preview, so write adjacent U16 pairs directly. */
+            hal_kelvin_rebase(c->indices,d->idx,c->ic,0,c->base_vertex);
+            goto vertices_ready;
+        }else if(dense){
             if(!hal_kelvin_dense_indices(c->indices,d->idx,c->ic,c->vc,c->base_vertex))goto fail;
         }else hal_kelvin_rebase(c->indices,d->idx,c->ic,lo,c->base_vertex);
     }
@@ -1532,14 +1539,21 @@ bool hal_xr_pvideo_submit(void *unused,uint8_t *rgba,unsigned w,unsigned h,unsig
     OSUnlockMutex(&a.lock);return true;
 }
 unsigned hal_xr_pvideo_frames(void){if(!a.registered)return 0;OSLockMutex(&a.lock);unsigned n=a.video_frames;OSUnlockMutex(&a.lock);return n;}
-static void on_draw(const struct nv2a_pb_draw *d){submit_draw(d,NULL,NULL,NULL,false,false,NULL);}
+static void on_draw(const struct nv2a_pb_draw *d){submit_draw(d,NULL,NULL,NULL,false,false,NULL,false);}
 void hal_xr_material_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
                         const float *scale,const float *offset,bool lit,bool fogged){
-    submit_draw(d,rows,scale,offset,lit,fogged,NULL);
+    submit_draw(d,rows,scale,offset,lit,fogged,NULL,false);
 }
 void hal_xr_stream32_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
         const float *scale,const float *offset,const float params[12][4]){
-    submit_draw(d,rows,scale,offset,params[11][0]!=0.f,params[11][3]>=0.f,params);
+    submit_draw(d,rows,scale,offset,params[11][0]!=0.f,params[11][3]>=0.f,params,false);
+}
+/* Private entry for a complete pre-remapped list or strip. The producer
+ * assigned dense IDs while reading the guest index list. State, texture
+ * binding, retirement and presentation still have a single owner. */
+void hal_xr_indexed_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
+        const float *scale,const float *offset,const float params[12][4]){
+    submit_draw(d,rows,scale,offset,params[11][0]!=0.f,params[11][3]>=0.f,params,true);
 }
 static void on_zpass(int enabled){a.zpass=enabled!=0;}
 static void on_zpass_clear(void){a.zpass_pixels=0;}

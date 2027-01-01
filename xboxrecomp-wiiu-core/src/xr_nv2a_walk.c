@@ -15,7 +15,7 @@ static inline XrPbResult fetch(XrMemory *m,const uint8_t *ram,uint32_t *get,uint
 }
 XrPbResult xr_nv2a_walk_streams(NV2AState *d,XrMemory *mem,uint32_t lo,uint32_t hi,
     uint32_t get,uint32_t put,uint32_t budget,uint32_t *words,bool relative,
-    XrNv2aMethodSink owner,XrNv2aPacketSink stream,XrNv2aPacketSink state,XrNv2aLinearCheck check){
+    XrNv2aMethodSink owner,XrNv2aPacketSink stream,XrNv2aPacketSink state,XrNv2aLinearCheck check,XrNv2aDrawSink draw){
     uint32_t n=0,ret=0;bool called=false;XrPbResult r=XR_PB_DONE;
     if(!d||!mem||lo>=hi||hi>XR_RAM_BYTES||((lo|hi|get|put)&3)||get<lo||get>hi||put<lo||put>hi||!xr_memory_access(mem,lo,hi-lo,XR_ACCESS_READ)){r=XR_PB_BAD_ADDRESS;goto end;}
     /* Only the synchronous executor guarantees ownership of the checked,
@@ -32,6 +32,21 @@ XrPbResult xr_nv2a_walk_streams(NV2AState *d,XrMemory *mem,uint32_t lo,uint32_t 
         }
     }
     while(get!=put||called){uint32_t w;r=fetch(mem,ram,&get,lo,hi,budget,&n,&w);if(r)break;
+        /* Try one complete indexed draw without reading through a PUT,
+         * budget, branch boundary or live kernel export. Retain the
+         * scalar fault position for incomplete and irregular packets. */
+        if(w==0x417fcu && ram && draw && !called && get<put && get<XR_KERNEL_DATA_BASE){
+            uint32_t last=put<XR_KERNEL_DATA_BASE?put:XR_KERNEL_DATA_BASE;
+            unsigned avail=(last-get)/4;
+            if(avail>budget-n)avail=budget-n;
+            bool ok=true;
+            unsigned used=draw(ram+get,avail,&ok);
+            if(used){
+                get+=used*4;n+=used;
+                if(!ok){r=XR_PB_SINK_REJECTED;break;}
+                continue;
+            }
+        }
         if((w&3)==1||(w&0xe0000003u)==0x20000000u){uint32_t dest=(w&3)==1?w&~3u:w&0x1ffffffcu;if(relative&&dest>=hi-lo){r=XR_PB_BAD_ADDRESS;break;}get=(relative?lo:0)+dest;}
         else if((w&3)==2){if(called){r=XR_PB_BAD_COMMAND;break;}called=true;ret=get;uint32_t dest=w&~3u;if(relative&&dest>=hi-lo){r=XR_PB_BAD_ADDRESS;break;}get=(relative?lo:0)+dest;}
         else if((w&0xffff0003u)==0x00020000u){if(!called){r=XR_PB_BAD_COMMAND;break;}get=ret;called=false;}
@@ -69,5 +84,5 @@ XrPbResult xr_nv2a_walk_streams(NV2AState *d,XrMemory *mem,uint32_t lo,uint32_t 
 end:if(words)*words=n;return r;
 }
 
-XrPbResult xr_nv2a_walk(NV2AState *d,XrMemory *m,uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words){return xr_nv2a_walk_streams(d,m,lo,hi,get,put,budget,words,false,NULL,NULL,NULL,NULL);}
-XrPbResult xr_nv2a_walk_dma(NV2AState *d,XrMemory *m,uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words){return xr_nv2a_walk_streams(d,m,lo,hi,get,put,budget,words,true,NULL,NULL,NULL,NULL);}
+XrPbResult xr_nv2a_walk(NV2AState *d,XrMemory *m,uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words){return xr_nv2a_walk_streams(d,m,lo,hi,get,put,budget,words,false,NULL,NULL,NULL,NULL,NULL);}
+XrPbResult xr_nv2a_walk_dma(NV2AState *d,XrMemory *m,uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words){return xr_nv2a_walk_streams(d,m,lo,hi,get,put,budget,words,true,NULL,NULL,NULL,NULL,NULL);}

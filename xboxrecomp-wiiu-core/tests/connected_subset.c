@@ -1,5 +1,6 @@
 #include "xr_pb_exec.h"
 #include "xr_stream32.h"
+#include "xr_indexed_draw.h"
 #include <gx2/utils.h>
 #include "hal/nv2a_gx2.h"
 #include "xr_telemetry.h"
@@ -37,7 +38,32 @@ static bool video_test_sink(void *unused,uint8_t *rgba,unsigned w,unsigned h,uns
     CHECK(rgba[8]>245&&rgba[9]<10&&rgba[10]<10&&rgba[11]==255);
     video_samples++;return hal_xr_pvideo_submit(NULL,rgba,w,h,x,y);
 }
+static void indexed_test(void){
+    /* Prefix, body, zero-count tail, odd singleton and END. Extra data
+     * must remain on the wire for the following state packet. */
+    uint32_t w[]={6,0x40041800,0x00070003,0x40081800,0x00030007,0xfffe0001,
+                  0x40001800,0x41808,65535,0x417fc,0,0x40100};
+    for(unsigned i=0;i<12;i++)w[i]=__builtin_bswap32(w[i]);
+    const uint8_t *p=(const uint8_t *)w;
+    XrIndexedDraw draw;
+    for(unsigned n=0;n<11;n++)CHECK(!xr_indexed_view(p,n,&draw));
+    CHECK(xr_indexed_view(p,12,&draw)&&draw.words==11&&draw.runs==2);
+    CHECK(draw.indices==7&&draw.primitive==6&&draw.odd==65535);
+    CHECK(draw.lengths[0]==1&&draw.lengths[1]==2);
+    CHECK(xr_draw_word(draw.pairs[0])==0x00070003);
+    CHECK(xr_draw_word(draw.pairs[1]+4)==0xfffe0001);
+    w[8]=__builtin_bswap32(65536);CHECK(!xr_indexed_view(p,12,&draw));
+    w[8]=0;w[0]=__builtin_bswap32(5);CHECK(!xr_indexed_view(p,12,&draw));
+    w[0]=__builtin_bswap32(6);w[10]=__builtin_bswap32(5);
+    CHECK(!xr_indexed_view(p,12,&draw));
+    w[10]=0;w[1]=__builtin_bswap32(0x40043800);
+    CHECK(!xr_indexed_view(p,12,&draw));
+    w[1]=__builtin_bswap32(0x40001800|(512u<<18));
+    CHECK(!xr_indexed_view(p,12,&draw));
+}
+
 static void packet_test(NV2AState *gpu){
+    indexed_test();
     bool ok=xr_pb_init(&mem,gpu);
     CHECK(ok);if(!ok)return;
     uint32_t retained=0;
@@ -117,6 +143,24 @@ static void stream32_test(void){
         CHECK(ref[0]==(x>=1024?x-2048:x)/1023.f&&ref[1]==(y>=1024?y-2048:y)/1023.f&&
               ref[2]==(z>=512?z-1024:z)/511.f);
     }
+    /* Sparse order and a nonzero base. Compare every fetched byte. */
+    uint8_t positions[3][12],colors[3][4],normals[3][4],uvs[3][8];
+    for(unsigned i=0;i<3;i++){
+        memcpy(positions[i],p,12);positions[i][1]=(uint8_t)(i+1);
+        memcpy(colors[i],bgra,4);colors[i][0]=(uint8_t)(i+10);
+        memset(normals[i],i+11,4);memcpy(uvs[i],uv,8);
+    }
+    XrIndexedPlanes planes={positions[0],colors[0],normals[0],uvs[0],12,4,4,8,0x334455};
+    uint16_t order[3]={65535,65533,65534};
+    uint32_t packed[24];
+    CHECK(xr_stream32_gather(packed,&planes,order,65533,3));
+    for(unsigned i=0;i<3;i++){
+        unsigned j=order[i]-65533;
+        CHECK(xr_stream32_pack(out,positions[j],colors[j],normals[j],uvs[j],planes.fog));
+        CHECK(!memcmp(packed+8*i,out,sizeof out));
+    }
+    positions[1][3]=127;
+    CHECK(!xr_stream32_gather(packed,&planes,order,65533,3));
     uv[3]=127;CHECK(!xr_stream32_pack(out,p,NULL,NULL,uv,0));
     p[7]=255;CHECK(!xr_stream32_pack(out,p,NULL,NULL,NULL,0));
 }
@@ -992,6 +1036,23 @@ static void render_test(void){
         CHECK(run());CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
         s=hal_xr_nv2a_stats();CHECK(s.opaque_rt_binds==pre.opaque_rt_binds+1);
         CHECK(s.offscreen_samples==pre.offscreen_samples+1&&!s.render_errors&&!s.dropped);
+        /* Draw with the same programmable material as the preceding
+         * ordered resolve. Exercise both an odd strip and a shared edge. */
+        pre=s;
+        pos=0x4000;
+        cmd(0x17fc,6);push(0x40041800);push(0x00010000);
+        cmd(0x1808,2);cmd(0x17fc,0);
+        cmd(0x17fc,5);push(0x40041800);push(0x00010000);
+        push(0x40081800);push(0x00000002);push(0x00010002);
+        cmd(0x17fc,0);cmd(0x12c,0);cmd(0x130,0);
+        CHECK(run());
+        CHECK(xr_pb_method_state(0,0x17fc,&retained)&&retained==0);
+        CHECK(xr_pb_method_state(0,0x1800,&retained)&&retained==0x00010002);
+        CHECK(xr_pb_method_state(0,0x1808,&retained)&&retained==2);
+        CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+        s=hal_xr_nv2a_stats();
+        CHECK(s.frames==pre.frames+1&&!s.render_errors&&!s.rejected&&!s.dropped);
+        CHECK(s.draws_presented==pre.draws_presented+2);
         xr_telemetry_end();pos=0x4000;cmd(0x320,0);cmd(0x324,0);cmd(0x1d84,0);cmd(0x1760,0x1042);cmd(0x1768,0);cmd(0x300,0);CHECK(run());
         pos=0x4000;cmd(0x37c,0x1d01);cmd(0x1e94,6);cmd(0x1ea0,135);CHECK(run()&&!xr_pb_faulted());
         long log_start=report?ftell(report):-1;CHECK(report&&xr_telemetry_begin(report));
@@ -999,7 +1060,7 @@ static void render_test(void){
         xr_telemetry_end();bool logged=false;
         if(report&&log_start>=0&&fseek(report,log_start,SEEK_SET)==0){char line[1024];while(fgets(line,sizeof line,report))if(strstr(line,"telemetry=nv2a_draw_rejected phase=end")&&strstr(line,"pos_type=")&&strstr(line,"tex_format="))logged=true;fseek(report,0,SEEK_END);}
         CHECK(logged);
-        CHECK(hal_xr_nv2a_stats().frames==38&&hal_xr_nv2a_stats().draws_presented==87);
+        CHECK(hal_xr_nv2a_stats().frames==39&&hal_xr_nv2a_stats().draws_presented==89);
         s=hal_xr_nv2a_stats();CHECK(s.probe_attempts>0&&s.probe_attempts<=4);if(report)fprintf(report,"probe_readable=%u probe_samples=%u probe_changed=%u probe_nonblack=%u probe_nonuniform=%u probe_hash=%08x\n",s.probe_ok,s.probe.samples,s.probe.changed,s.probe.nonblack,s.probe.nonuniform,s.probe.hash);
         /* Synthetic YUY2: two rows, padded stride; base and offset distinct.
          * 0x8900 is BASE0, 0x8700 is the hardware buffer doorbell. */

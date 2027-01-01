@@ -853,6 +853,42 @@ not validate physical SD persistence or Espresso cache behavior.
 
 ## Verification
 
+### Native indexed draws on CPU1
+
+A producer can submit a triangle list or strip as one contiguous draw
+on subchannel zero. The wire layout keeps the usual BEGIN, up to three
+non-incrementing U16 pair runs, optional final U32 index and END. This
+lets a port replace a guest draw writer while retaining the original
+ring offsets, fences, surface ordering and scalar fallback.
+
+The CPU1 worker recognizes complete draws of 3 to 1,022 indices with
+programmable vertices. It computes bounds, a first-use list and dense
+indices together. The GX2 path gathers each referenced vertex once into
+the frame arena. Interleaved attributes share a single byte offset.
+Fetch selects color order and the vertex shader handles compatible
+projection and lighting. The cube reflection direction stays on CPU.
+The HAL rebases dense U16 pairs directly only when the committed slice
+matches the producer's reservation.
+
+Incomplete packets, branch targets inside calls, larger meshes and
+other methods keep the ordered walker. Unsupported shader inputs keep
+the checked vertex evaluator. An error at END is reported once with
+the correct word count and shadow registers. The guest never calls
+GX2 from its own thread.
+
+`telemetry=gx2_indexed` appears on the first fused draw and every
+65,536 such draws. Counters are cumulative. `indices` counts references,
+`unique` counts distinct vertices within each draw and `arena` counts
+direct packed-stream reservations filled successfully. These counters
+measure work submitted and cannot establish image quality or GPU time.
+
+Cemu run 730 passed 745 connected checks and 670 adapter checks.
+The adapter held 512 MiB of MEM2 and expanded three RGBA8 mip chains.
+Its 450 GX2 frames ended with a healthy context and zero faults.
+The connected tests cover truncated packets, reserved bits, odd tails,
+repeated indices and the equivalent packed vertex stream. The framebuffer
+probe was unreadable in Cemu, so these checks do not verify the final image.
+
 ### CPU1 push-buffer worker
 
 Default-main keeps Xbox threads on CPU2 and audio on CPU0. A joinable
