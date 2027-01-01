@@ -2,6 +2,31 @@
 
 **Experimental, source-level porting toolkit.** xboxrecomp-wiiu is an open infrastructure project for independently authorized original Xbox software. It combines a static-recompiler-compatible CafeOS runtime with a native Wii U graphics, input and audio HAL. It does not contain commercial games, XBE images, generated title source code, game assets, proprietary soundtracks, firmware or SDK binaries.
 
+## Optional prepared BC textures
+
+A port can register a `HalPreparedBC` callback using
+`hal_gx2_set_bc_provider` before the first guest draw. The GX2 owner
+requests a tightly packed RGBA8 view on a linear BC1, BC2 or BC3
+upload miss. The callback must check the source data and return a
+view valid until its next invocation. Leave the provider unset to
+keep the standard upload policy.
+
+A prepared base selects RGBA8 for the whole chain. Missing or
+incorrectly sized lower levels use the existing BC expansion. GX2
+pitches, allocation limits, DC flushes and invalidation remain in
+the HAL. No SD access or source hashing by the provider occurs on
+an ordinary GPU cache hit. Fully prepared entries as small as 128
+bytes can reuse the existing pinned snapshot after two exact checks.
+The producer samples five words, audits the full source every 16
+frames and compares active render targets exactly. A write between
+sampled words may be visible only at the next audit.
+
+Cemu 2.6 run 656 passed 10,501 checks across 12 suites including a
+private port fixture. The 658 adapter checks retained 512 MiB of MEM2,
+tested BC1/2/3 expansion to RGBA8 and combined a prepared base level
+with a short result and missing lower levels. The renderer completed
+353 stress frames in 6,014 ms without a reported fault.
+
 ## Stream recovery and frame submission
 
 The 44.1 kHz SSL producer keeps its primed state across short drains

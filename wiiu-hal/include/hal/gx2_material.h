@@ -6,12 +6,17 @@
 #include "hal/texture_bytes.h"
 #include "hal/scene3d.h"
 #include "hal/gx2_wiiu.h"
-typedef struct { GX2Texture texture; GX2Sampler sampler; bool valid,borrowed; } HalGX2Texture;
+typedef struct { GX2Texture texture; GX2Sampler sampler; bool valid,borrowed; uint8_t prepared_levels; } HalGX2Texture;
 typedef struct { HalTexImage image; bool morton; } HalTexMipLevel;
 /* Owner-thread upload policy, configured before guest texture uploads. */
 uint64_t hal_gx2_flush_ticks(void);
 bool hal_gx2_refresh_linear(HalGX2Texture *t,const void *src,size_t bytes);
 void hal_gx2_expand_bc_uploads(bool enable);
+/* Register before submitting draws. On an upload miss, a provider may
+ * return tightly packed RGBA matching this exact, linear BC mip. The
+ * view remains valid until the next call. Return NULL on any mismatch. */
+typedef const uint8_t *(*HalPreparedBC)(const HalTexImage *source,size_t *bytes);
+void hal_gx2_set_bc_provider(HalPreparedBC provider);
 bool hal_gx2_texture_create_mips(HalGX2Texture *out,const HalTexMipLevel *levels,unsigned count,bool linear_filter);
 bool hal_gx2_texture_create(HalGX2Texture *out,const HalTexImage *src,bool linear_filter);
 /* A borrowed texture view; destroy the offscreen, not this view. */

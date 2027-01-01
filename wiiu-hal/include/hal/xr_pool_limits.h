@@ -61,11 +61,11 @@ static inline int hal_texture_rows_equal(const void *a,const void *b,size_t n,si
  * source. Audit every 16 frames, staggered by address. Interior changes
  * outside the probes may remain visible until the next audit. */
 typedef struct {uint32_t frame;unsigned stable;} HalSourceAge;
-static inline int hal_static_equal(HalSourceAge *age,uint32_t frame,unsigned phase,
+static inline int hal_static_equal_min(size_t minimum,HalSourceAge *age,uint32_t frame,unsigned phase,
                                    int eligible,const uint8_t *ram,const uint8_t *copy,
                                    size_t n,unsigned *fast){
     unsigned gap=frame-age->frame;
-    if(!eligible||n<4096||gap>1)age->stable=0;
+    if(!eligible||n<minimum||n<16||gap>1)age->stable=0;
     if(age->stable>=2&&((frame+phase)&15u)){
         size_t offsets[]={0,4,((n-4)/2)&~3u,n-8,n-4};
         for(unsigned i=0;i<5;i++){
@@ -77,9 +77,15 @@ static inline int hal_static_equal(HalSourceAge *age,uint32_t frame,unsigned pha
         return 1;
     }
     if(!hal_texture_rows_equal(ram,copy,n,128)){age->stable=0;return 0;}
-    if(eligible&&n>=4096&&(gap||!age->stable)&&age->stable<2)age->stable++;
+    if(eligible&&n>=minimum&&n>=16&&(gap||!age->stable)&&age->stable<2)age->stable++;
     age->frame=frame;
     return 1;
+}
+
+static inline int hal_static_equal(HalSourceAge *age,uint32_t frame,unsigned phase,
+                                   int eligible,const uint8_t *ram,const uint8_t *copy,
+                                   size_t n,unsigned *fast){
+    return hal_static_equal_min(4096,age,frame,phase,eligible,ram,copy,n,fast);
 }
 
 /* Budget only optional storage. Keep active target dimensions, the

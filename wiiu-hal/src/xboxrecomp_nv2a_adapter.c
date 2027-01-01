@@ -55,6 +55,7 @@ typedef struct TextureSource {
     struct TextureSource *next;
     unsigned owners;
     HalSourceAge age;
+    bool prepared;
     uint32_t offset;
     size_t length;
     unsigned source_tag;
@@ -479,7 +480,10 @@ static void index_source(unsigned i,TextureSource *s){
 }
 static bool static_match(TextureSource *s,const uint8_t *ram,const uint8_t *copy,size_t bytes,int candidate){
     unsigned first=s->offset>>16;
-    int eligible=candidate&&bytes>=4096&&s->offset<0x08000000u&&bytes<=0x08000000u-s->offset;
+    /* Even small static dictionary entries can share the pinned source.
+     * Keep exact RT checks, two qualifying comparisons and periodic audits. */
+    size_t minimum=s->prepared?128:4096;
+    int eligible=candidate&&bytes>=minimum&&s->offset<0x08000000u&&bytes<=0x08000000u-s->offset;
     if(eligible){
         unsigned last=(s->offset+bytes-1)>>16;
         for(unsigned i=first;i<=last;i++){
@@ -487,7 +491,7 @@ static bool static_match(TextureSource *s,const uint8_t *ram,const uint8_t *copy
             if((a.targets[0][i>>5]|a.targets[1][i>>5])&mask){eligible=0;break;}
         }
     }
-    return hal_static_equal(&s->age,a.frame,hot_index(s->offset),eligible,ram,copy,bytes,&a.build.static_hits);
+    return hal_static_equal_min(minimum,&s->age,a.frame,hot_index(s->offset),eligible,ram,copy,bytes,&a.build.static_hits);
 }
 static bool borrow_raw(Cmd *c,uint32_t offset,size_t bytes,bool chain){
     const uint8_t *ram=guest_span(offset,bytes);
@@ -1975,6 +1979,7 @@ static HalGX2Texture *draw_texture(const Cmd *c,unsigned *hits,unsigned *uploads
         TextureSource *source=malloc(sizeof *source+bytes+packed);
         if(!source)goto reject;
         atomic_init(&source->refs,1);source->owners=0;source->age=(HalSourceAge){0};
+        source->prepared=s->texture.prepared_levels==(c->mip_count?c->mip_count:1);
         source->offset=c->texture_offset;source->length=bytes;
         source->source_tag=packed?(c->p8_length?c->p8_length:256u+c->texture_guest_format):0;
         memcpy(source->data,c->tex,bytes);

@@ -34,6 +34,19 @@ bool hal_gx2_refresh_linear(HalGX2Texture *t,const void *src,size_t bytes){
  * installed wut header. Pitch is in block units for BC formats. */
 extern uint32_t GX2GetSurfaceMipPitch(GX2Surface *surface,uint32_t level);
 static bool expand_bc;
+static HalPreparedBC prepared_bc;
+void hal_gx2_set_bc_provider(HalPreparedBC provider){prepared_bc=provider;}
+static const uint8_t *prepared_level(const HalTexMipLevel *m){
+    const HalTexImage *src=&m->image;
+    HalTexLayout l;
+    if(!prepared_bc||m->morton||src->format<HAL_TEX_BC1||
+       !hal_tex_layout(src->format,src->width,src->height,&l)||
+       (src->row_bytes&&src->row_bytes!=l.row_bytes)||
+       l.rows>src->length/l.row_bytes)return NULL;
+    size_t bytes=0;
+    const uint8_t *raw=prepared_bc(src,&bytes);
+    return raw&&bytes==4ull*src->width*src->height?raw:NULL;
+}
 void hal_gx2_expand_bc_uploads(bool enable){expand_bc=enable;}
 bool hal_gx2_texture_create_mips(HalGX2Texture *out,const HalTexMipLevel *levels,unsigned count,bool filter){
     if(!hal_gx2_owner()||!out||out->valid||!levels||!count||count>13)return false;
@@ -48,8 +61,6 @@ bool hal_gx2_texture_create_mips(HalGX2Texture *out,const HalTexMipLevel *levels
         case HAL_TEX_BC3:fmt=GX2_SURFACE_FORMAT_UNORM_BC3;break;
         default:return false;
     }
-    const bool decode=expand_bc&&src->format>=HAL_TEX_BC1;
-    if(decode)fmt=GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8;
     unsigned w=src->width,h=src->height;
     for(unsigned i=0;i<count;i++){
         const HalTexImage *m=&levels[i].image;
@@ -57,6 +68,9 @@ bool hal_gx2_texture_create_mips(HalGX2Texture *out,const HalTexMipLevel *levels
         if(i+1<count&&w==1&&h==1)return false;
         w=w>1?w/2:1;h=h>1?h/2:1;
     }
+    const uint8_t *base=prepared_level(levels);
+    const bool decode=base||(expand_bc&&src->format>=HAL_TEX_BC1);
+    if(decode)fmt=GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8;
     memset(out,0,sizeof *out);
     GX2Surface *s=&out->texture.surface;
     s->dim=GX2_SURFACE_DIM_TEXTURE_2D;s->width=src->width;s->height=src->height;
@@ -88,6 +102,13 @@ bool hal_gx2_texture_create_mips(HalGX2Texture *out,const HalTexMipLevel *levels
         }
         if(!pitch||pitch>SIZE_MAX/l.bytes_per_unit)goto fail;
         size_t row_bytes=(size_t)pitch*l.bytes_per_unit;
+        const uint8_t *rgba=i?(decode?prepared_level(levels+i):NULL):base;
+        if(rgba){
+            HalTexImage ready={HAL_TEX_RGBA8,m->width,m->height,rgba,l.row_bytes*l.rows,l.row_bytes};
+            if(!hal_tex_copy_linear(&ready,target,available,row_bytes))goto fail;
+            out->prepared_levels++;
+            continue;
+        }
         bool ok=decode?(!levels[i].morton&&hal_tex_expand_bc(m,target,available,row_bytes)):
                 levels[i].morton?hal_tex_copy_morton(m,target,available,row_bytes):
                                 hal_tex_copy_linear(m,target,available,row_bytes);

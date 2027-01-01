@@ -20,6 +20,16 @@
 #include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
+/* Provide a distinct prepared base. Return a short level and then misses
+ * to verify that even a partially cached chain uses the regular decoder. */
+static unsigned prepared_requests;
+static uint8_t prepared_base[16*8*4];
+static const uint8_t *lookup_base(const HalTexImage *m,size_t *n){
+    prepared_requests++;
+    if(m->width==16){*n=sizeof prepared_base;return prepared_base;}
+    if(m->width==8){*n=1;return prepared_base;}
+    return NULL;
+}
 static unsigned init_events,swap_events,boot_allocations,texture_allocations,preparations,state_fences;
 void xr_boot_event(const char *tag,const void *p,size_t bytes){
     if(bytes){
@@ -228,6 +238,16 @@ int main(void){
         CHECK(!hal_static_equal(&age,17,0,0,rows[0],rows[1],4099,&fast));
         age=(HalSourceAge){16,2};
         CHECK(!hal_static_equal(&age,19,0,1,rows[0],rows[1],4099,&fast));
+        /* A prepared small source keeps the same RT and audit policy. */
+        age=(HalSourceAge){0}; fast=0;
+        CHECK(hal_static_equal_min(128,&age,1,0,1,rows[0],rows[1],256,&fast));
+        CHECK(hal_static_equal_min(128,&age,2,0,1,rows[0],rows[1],256,&fast));
+        CHECK(hal_static_equal_min(128,&age,3,0,1,rows[0],rows[1],256,&fast)&&fast==1);
+        rows[1][53]=1;
+        CHECK(!hal_static_equal_min(128,&age,4,0,0,rows[0],rows[1],256,&fast));
+        age=(HalSourceAge){15,2};
+        CHECK(!hal_static_equal_min(128,&age,16,0,1,rows[0],rows[1],256,&fast));
+        rows[1][53]=0;
         uint32_t x[19]={0},y[19]={0};
         CHECK(hal_texture_equal(x,y,sizeof x));
         y[11]=1;
@@ -471,6 +491,22 @@ int main(void){
                 hal_gx2_texture_destroy(&upload);
             }
             hal_gx2_expand_bc_uploads(false);
+            memset(prepared_base,0x5d+k,sizeof prepared_base);
+            prepared_requests=0;
+            hal_gx2_set_bc_provider(lookup_base);
+            CHECK(hal_gx2_texture_create_mips(&upload,levels,5,true));
+            hal_gx2_set_bc_provider(NULL);
+            if(upload.valid){
+                GX2Surface *surface=&upload.texture.surface;
+                CHECK(surface->format==GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8);
+                CHECK(prepared_requests==5&&upload.prepared_levels==1);
+                for(unsigned row=0;row<8;row++)
+                    CHECK(!memcmp((uint8_t *)surface->image+row*4*surface->pitch,prepared_base,64));
+                uint8_t fallback[8*4*4];
+                CHECK(hal_tex_expand_bc(&levels[1].image,fallback,sizeof fallback,32)&&
+                      !memcmp(surface->mipmaps,fallback,32));
+                hal_gx2_texture_destroy(&upload);
+            }
         }
         /* RGB565 red/blue endpoints and all eight alpha selectors. */
         uint8_t bc[16]={255,0,0x88,0xc6,0xfa,0x88,0xc6,0xfa,0,248,31,0,0xe4,0xe4,0xe4,0xe4};
