@@ -1312,6 +1312,13 @@ read/write pages qualify. The cold out-of-line bus helpers check page zero,
 mirrors, WC mappings, kernel data, other permissions, unaligned accesses
 and MMIO, including NV2A and APU registers.
 
+For large generated programs, let the compiler share the scalar load
+and store helpers within each translation unit. Forcing both helpers
+inline at every call site can substantially increase RPX code size
+and relocation work. A port can compile just the generated units with
+`-Os` and keep speed optimizations on native routines. Validate the
+uncompressed code section and launch on hardware as well as in Cemu.
+
 The vector contract checks all 256 protection bytes, permission changes
 after attachment, aliasing, byte order, a page split and separate MMIO
 callbacks. On PowerPC the aligned 32-bit path uses `lwbrx` and `stwbrx`.

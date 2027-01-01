@@ -73,13 +73,16 @@ xr_recomp_plain_ptr(CPUContext *c,uint32_t a,unsigned n){
     unsigned p=__atomic_load_n(c->scalar_rights+(off>>12),__ATOMIC_ACQUIRE);
     return __builtin_expect((p&~4u)==0,1)?c->scalar_ram+off:NULL;
 }
-static inline __attribute__((always_inline)) uint64_t
+/* Let the caller's size policy share these two accessors across a
+ * translation unit. Forcing them into every guest instruction can
+ * double the text footprint of a full RPX. */
+static inline uint64_t
 xr_recomp_fast_load_ctx(CPUContext *c,uint32_t a,unsigned n){
     const uint8_t *p=xr_recomp_plain_ptr(c,a,n);
     if(__builtin_expect(p!=NULL,1))return xr_ram_scalar_read(p,n);
     return xr_recomp_load(a,n);
 }
-static inline __attribute__((always_inline)) void
+static inline void
 xr_recomp_fast_store_ctx(CPUContext *c,uint32_t a,unsigned n,uint64_t v){
     uint8_t *p=xr_recomp_plain_ptr(c,a,n);
     if(__builtin_expect(p!=NULL,1))xr_ram_scalar_write(p,n,v);
