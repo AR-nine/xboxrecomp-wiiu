@@ -317,12 +317,15 @@ compensate for a late guest update. Untagged voices keep guest pitch.
 A continuous producer can opt in with `xr_apu_watch_ssl_pcm`, a live
 generation callback and the native sample rate. At 44,100 Hz, the
 fractional cursor advances exactly 147 frames per 160 AX frames, carrying
-phase across descriptors. On startup, resume or recovery, the first ready
+phase across descriptors. Only at producer startup, the first ready
 bank starts a **250 ms** prefill deadline on the APU monotonic clock.
 If the other bank arrives first, playback starts immediately. Otherwise
 the mixer can consume the ready bank alone, so a producer waiting for
 its completion can queue more audio. EOF and release bypass this wait.
 Two empty banks still use the existing interrupt recovery path.
+A refill or pause within the same track preserves priming and pitch phase.
+The next ready bank can feed the very next 32-frame mix, even after an
+AX retry. A full voice restart or a new producer starts a fresh prefill.
 
 The deadline belongs to the voice and source generation. Waiting and
 rejected AX submissions advance neither the cursor nor the guest notifier.

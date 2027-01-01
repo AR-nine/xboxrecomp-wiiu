@@ -830,11 +830,12 @@ static unsigned stream_locked(XrApuMmio *a,const PeriodMix *slot){
                !(a->release_mask[h/32]&(1u<<(h%32)))){
                 /* Some producers cannot post B until A has completed.
                  * Repeated SET_SSL and AX retries must not extend the wait. */
-                if(rate->prefill_owner!=owner){
+                bool starting=rate->prefill_owner!=owner;
+                if(starting){
                     rate->prefill_owner=owner;
                     rate->prefill_until_ns=a->clock_last+SSL_PREFILL_NS;
                 }
-                if(a->clock_last<rate->prefill_until_ns){
+                if(starting||a->clock_last<rate->prefill_until_ns){
                     watch->due=0;
                     rate->total.prefill_periods++;
                     if(r->outstanding&&r->generation==owner){
@@ -940,10 +941,14 @@ finished_segment:
                 s->bank^=1;s->seg=0;
                 if(last){
                     s->drained=a->clock.vp_frames+1;
-                    s->primed=false;
+                    /* Priming belongs to the producer, not the bank. Keep
+                     * the fractional clock and the tail's fade-in on refill. */
                     if(s->owner){
                         if(a->refill[h].source())p.drain=true;
-                        else s->owner=s->fade_in=s->phase=0;
+                        else {
+                            s->owner=s->fade_in=s->phase=0;
+                            s->primed=false;
+                        }
                     }
                 }
             }
@@ -1115,8 +1120,8 @@ static bool vp_write(XrApuMmio *a,uint32_t m,uint32_t v){
         a->streams[v&NV1BA0_PIO_VOICE_PAUSE_HANDLE].drained=0;
         if(v&NV1BA0_PIO_VOICE_PAUSE_ACTION){
             unsigned h=v&NV1BA0_PIO_VOICE_PAUSE_HANDLE;
-            a->streams[h].primed=false;
-            a->pcm_rate[h].prefill_owner=0;
+            /* Resume the same producer without a new prefill deadline. */
+            if(a->streams[h].owner)a->streams[h].fade_in=SSL_RAMP;
         }
         vs(a,va,NV_PAVS_VOICE_PAR_STATE,NV_PAVS_VOICE_PAR_STATE_PAUSED,
            (v&NV1BA0_PIO_VOICE_PAUSE_ACTION)?NV_PAVS_VOICE_PAR_STATE_PAUSED:0);

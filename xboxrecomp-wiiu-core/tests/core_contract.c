@@ -338,20 +338,25 @@ int main(void){WHBProcInit();unsigned checks=0,fail=0;
                   t.source_q16==((uint64_t)28224<<16));
             CHECK(xr_apu_clock(apu,&c1)&&c1.ssl_packets==c0.ssl_packets+2&&
                   !c1.ssl_paced_periods&&!c1.ssl_guarded_banks&&!c1.ssl_burst_periods);
-            /* Reprime from B first. Pause in A with B already retired.
-             * EOF releases the tail, still at 147/160, with no sentinel. */
-            CHECK(xr_guest_store(&m,bb,4,0x902)&&!xr_apu_stream_step(apu));
-            CHECK(xr_apu_ssl_playback(apu,1,&t)&&t.prefill_periods==9&&t.output_frames==30720);
-            CHECK(xr_guest_store(&m,aa,4,0x102));
+            /* Refill B alone after a drain. AX backpressure must not
+             * reprime this owner or advance its phase on a rejected mix. */
+            CHECK(xr_guest_store(&m,bb,4,0x902));
+            xr_apu_stream_set_sink(apu,pcm_reject);
+            CHECK(!xr_apu_stream_step(apu));
+            CHECK(xr_apu_ssl_playback(apu,1,&t)&&t.prefill_periods==8&&t.output_frames==30720);
+            xr_apu_stream_set_sink(apu,pcm_capture);
             CHECK(xr_apu_stream_step(apu)==32&&pcm_block[0]>0&&pcm_block[0]<128);
+            CHECK(xr_apu_ssl_playback(apu,1,&t)&&t.prefill_periods==8&&
+                  !t.single_bank_starts&&t.output_frames==30752);
+            CHECK(xr_guest_store(&m,aa,4,0x102));
             continuous=true;
             for(unsigned i=1;i<125;i++)if(xr_apu_stream_step(apu)!=32)continuous=false;
             CHECK(continuous&&xr_apu_clock(apu,&c1)&&c1.ssl_packets==c0.ssl_packets+3);
             CHECK(xr_guest_store(&m,XR_APU_BASE+0x20140,4,0x40001)&&!xr_apu_stream_step(apu));
-            CHECK(xr_guest_store(&m,XR_APU_BASE+0x20140,4,1)&&!xr_apu_stream_step(apu));
-            CHECK(xr_apu_ssl_playback(apu,1,&t)&&t.prefill_periods==10&&t.output_frames==34720);
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x20140,4,1)&&xr_apu_stream_step(apu)==32);
+            CHECK(xr_apu_ssl_playback(apu,1,&t)&&t.prefill_periods==8&&t.output_frames==34752);
             source_id=0;
-            for(unsigned i=0;i<115;i++)if(xr_apu_stream_step(apu)!=32)continuous=false;
+            for(unsigned i=1;i<115;i++)if(xr_apu_stream_step(apu)!=32)continuous=false;
             CHECK(continuous&&!xr_apu_stream_step(apu)&&pcm_block[62]==0);
             CHECK(xr_apu_ssl_playback(apu,1,&t)&&t.drains==1&&t.output_frames==38400&&
                   t.source_q16==((uint64_t)35280<<16));
@@ -399,8 +404,8 @@ int main(void){WHBProcInit();unsigned checks=0,fail=0;
             CHECK(xr_apu_watch_ssl_pcm(apu,1,active_source,44100));
             CHECK(xr_guest_store(&m,0x900c,4,0x850000+1763)&&
                   xr_guest_store(&m,0x9014,4,0x850000+1765));
-            source_id=25;
             for(unsigned pass=0;pass<3;pass++){
+                source_id=25+pass; /* Fresh producer on the same handle. */
                 unsigned bank=pass==1?bb:aa,done=pass==1?0x987e:0x986e;
                 unsigned peer=pass==1?0x986e:0x987e;
                 CHECK(xr_guest_store(&m,done,2,0x8000)&&xr_guest_store(&m,peer,2,0x8000));
