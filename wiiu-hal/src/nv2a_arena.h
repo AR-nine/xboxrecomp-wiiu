@@ -7,6 +7,18 @@ bool hal_nv2a_draw_aligned(const HalNvMesh *,const WHBGfxShaderGroup *,
                           const HalNvDrawState *,const float mvp[16],
                           unsigned stride,bool *rebound);
 
+/* Screen-space correction for the original centred 640x448 aperture.
+ * Crop exactly once, at final resolve. The HUD and 3D use the same UVs.
+ * Never change offscreen texture coordinates or the shadow viewport. */
+static inline bool hal_nv2a_safe_area(const HalNvDrawState *s){
+    return s->guest_clip && s->source_w==640 && s->source_h==480 &&
+           s->clip_x==0 && s->clip_y==16 && s->clip_w==640 && s->clip_h==448;
+}
+static inline float hal_nv2a_present_v(float edge,bool safe){
+    const float projection=480.f/448.f;
+    return safe?.5f+(edge-.5f)/projection:edge;
+}
+
 /* Already validated by hal_nv2a_draw_aligned. Preserve outward rounding
  * when fitting a guest clip to a differently sized scan buffer. */
 static inline HalNvRect hal_nv2a_scissor(const HalNvDrawState *s,HalNvRect view){

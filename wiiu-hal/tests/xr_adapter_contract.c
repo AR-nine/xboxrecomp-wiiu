@@ -724,6 +724,15 @@ int main(void){
             CHECK(box.x==221&&box.y==13&&box.w==121&&box.h==38);
             box=hal_nv2a_scissor(&clip,(HalNvRect){0,0,1280,720});
             CHECK(box.x==82&&box.y==13&&box.w==160&&box.h==38);
+            clip=(HalNvDrawState){.guest_clip=true,.source_w=640,.source_h=480,
+                                  .clip_w=640,.clip_y=16,.clip_h=448};
+            CHECK(hal_nv2a_safe_area(&clip));
+            CHECK(fabsf(hal_nv2a_present_v(0,true)*720-24)<.001f);
+            CHECK(fabsf(hal_nv2a_present_v(1,true)*1080-1044)<.001f);
+            CHECK(hal_nv2a_present_v(.5f,true)==.5f);
+            CHECK(hal_nv2a_present_v(0,false)==0 && hal_nv2a_present_v(1,false)==1);
+            clip.clip_y=0; CHECK(!hal_nv2a_safe_area(&clip));
+            clip.clip_h=480; CHECK(!hal_nv2a_safe_area(&clip));
             HalNvVertexKey vert={0};
             float mvp[16]={0},light[48]={0};
             CHECK(hal_nv2a_vertex_update(&vert,false,mvp,NULL));

@@ -2166,11 +2166,11 @@ reject:
     hal_gx2_texture_destroy(&temporary.texture);
     return NULL;
 }
-static bool draw_quad(const HalGX2Texture *tex,unsigned w,unsigned h,const float m[16],bool display,bool indexed,bool coverage){
+static bool draw_quad(const HalGX2Texture *tex,unsigned w,unsigned h,const float m[16],bool display,bool indexed,bool coverage,bool safe){
     HalNvMesh mesh={0};uint8_t vertices[160];const uint8_t indices[]={0,0,1,0,2,0,0,0,2,0,3,0};
     for(unsigned i=0;i<4;i++){
         float x=i==1||i==2?1.f:0.f,y=i>=2?1.f:0.f;
-        float v[10]={2*x-1,1-2*y,0,1,x,y,1,1,1,1};for(unsigned j=0;j<10;j++)putf(vertices+40*i+4*j,v[j]);
+        float v[10]={2*x-1,1-2*y,0,1,x,hal_nv2a_present_v(y,safe),1,1,1,1};for(unsigned j=0;j<10;j++)putf(vertices+40*i+4*j,v[j]);
     }
     bool ok;
     if(indexed)ok=hal_nv2a_mesh_upload(&mesh,vertices,sizeof vertices,4,indices,sizeof indices,6,2);
@@ -2184,7 +2184,7 @@ static bool draw_quad(const HalGX2Texture *tex,unsigned w,unsigned h,const float
     hal_nv2a_mesh_destroy(&mesh);return ok;
 }
 static bool blit_color(const HalGX2Texture *tex,unsigned w,unsigned h,const float m[16],bool display){
-    return draw_quad(tex,w,h,m,display,true,false);
+    return draw_quad(tex,w,h,m,display,true,false,false);
 }
 /* Upload guest-order color through the ordinary texture shader; no host
  * endian assumptions about tiled RGB565 images are needed. */
@@ -2421,7 +2421,7 @@ static void probe_quad(void){
             if(drawn)readable=hal_gx2_probe(&quad);
             if(white&&hal_gx2_healthy()){
                 hal_gx2_clear_active(true,true,black,1.f);
-                plain_ok=draw_quad(white,64,64,identity,false,false,false)&&hal_gx2_probe(&plain);
+                plain_ok=draw_quad(white,64,64,identity,false,false,false,false)&&hal_gx2_probe(&plain);
                 /* Try changing only MatrixBlock byte order when both paths
                  * produced verified black. Never calibrate on stale copies. */
                 if(bright_ok&&cleared&&readable&&plain_ok&&hal_gx2_healthy()&&
@@ -2435,7 +2435,7 @@ static void probe_quad(void){
                         HalGX2Probe reset={0};
                         hal_gx2_clear_active(true,true,black,1.f);
                         if(!hal_gx2_probe(&reset)||reset.samples!=clear.samples||!probe_solid(&reset,0)||
-                           !draw_quad(white,64,64,identity,false,i==0,false)||!hal_gx2_probe(&alt[i])||
+                           !draw_quad(white,64,64,identity,false,i==0,false,false)||!hal_gx2_probe(&alt[i])||
                            alt[i].samples!=clear.samples||!probe_solid(&alt[i],0xffffffu))break;
                         selected=i==1;
                     }
@@ -2453,7 +2453,7 @@ static void probe_quad(void){
                     HalGX2Probe reset={0};
                     hal_gx2_clear_active(true,true,black,1.f);
                     if(!hal_gx2_probe(&reset))break;
-                    complete[i]=draw_quad(i?&ones:white,64,64,identity,false,false,i==0)&&
+                    complete[i]=draw_quad(i?&ones:white,64,64,identity,false,false,i==0,false)&&
                         hal_gx2_probe(&checks[i])&&bright_ok&&reset.samples==bright.samples&&
                         probe_solid(&reset,0)&&checks[i].samples==reset.samples&&
                         checks[i].changed==reset.samples;
@@ -2467,7 +2467,7 @@ static void probe_quad(void){
                         HalGX2Probe reset={0};
                         hal_gx2_clear_active(true,true,black,1.f);
                         if(!hal_gx2_probe(&reset))break;
-                        direct_ok[i]=draw_quad(white,64,64,identity,false,i==0,false)&&
+                        direct_ok[i]=draw_quad(white,64,64,identity,false,i==0,false,false)&&
                             hal_gx2_probe(&direct[i])&&bright_ok&&reset.samples==bright.samples&&
                             probe_solid(&reset,0)&&direct[i].samples==reset.samples&&
                             probe_solid(&direct[i],0xffffffu);
@@ -2503,7 +2503,7 @@ static void probe_quad(void){
                         for(unsigned i=0;i<2&&hal_gx2_healthy();i++){
                             hal_gx2_clear_active(true,true,black,1.f);
                             if(!hal_gx2_probe(&reset))break;
-                            native_ok[i]=draw_quad(white,64,64,identity,false,i==0,false)&&
+                            native_ok[i]=draw_quad(white,64,64,identity,false,i==0,false,false)&&
                                 hal_gx2_probe(&native[i])&&bright_ok&&reset.samples==bright.samples&&
                                 probe_solid(&reset,0)&&native[i].samples==reset.samples&&
                                 probe_solid(&native[i],0xffffffu);
@@ -2560,7 +2560,8 @@ static void render(HalView view,void *ctx){
     }
     phase[5]+=OSGetSystemTime()-start;
     HalGX2Offscreen *active=NULL,*output=NULL;
-    bool scene_frame=false,cube_written=true;
+    bool scene_frame=false,cube_written=true,safe=false;
+    unsigned safe_draws=0,full_draws=0;
     const Cmd *cached_cube=NULL;
     unsigned published_epoch=0;
     bool published=false;
@@ -2608,8 +2609,8 @@ static void render(HalView view,void *ctx){
         static unsigned mesh_samples;
         if(xr_telemetry_note && mesh_samples<48 && c->guest_draw && c->ic>=256 && c->state.depth_test && c->target_w==640){
             ++mesh_samples;
-            xr_telemetry_note("telemetry=gx2_mesh surface=%08x scan=%08x display=%u sampled=%u indices=%u",
-                c->surface,p->frame.surface,(unsigned)display,(unsigned)(c->rt_owner&&c->rt_owner->rt_needed),c->ic);
+            xr_telemetry_note("telemetry=gx2_mesh surface=%08x scan=%08x display=%u sampled=%u indices=%u clip=%u,%u,%u,%u",
+                c->surface,p->frame.surface,(unsigned)display,(unsigned)(c->rt_owner&&c->rt_owner->rt_needed),c->ic,c->state.clip_x,c->state.clip_y,c->state.clip_w,c->state.clip_h);
         }
         if(!display||(c->rt_owner&&c->rt_owner->rt_needed)){
             if(!c->rt_owner||!c->rt_owner->rt_needed)continue;
@@ -2635,6 +2636,10 @@ static void render(HalView view,void *ctx){
             dest=&rt[i].target;preserve=rt[i].preserve;
         }
         if(display)output=dest;
+        if(c->guest_draw&&c->rt_owner&&c->rt_owner->hd){
+            if(hal_nv2a_safe_area(&c->state))safe_draws++;
+            else if(c->state.clip_h==480&&c->state.clip_w==640)full_draws++;
+        }
         if(dest&&c->rt_owner->cube_target){
             cube_written=true;
             cached_cube=NULL;
@@ -2875,8 +2880,15 @@ static void render(HalView view,void *ctx){
         if(active&&!hal_gx2_offscreen_restore())p->errors++;
         if(output&&!p->errors){
             HalGX2Texture resolved={0};
+            safe=safe_draws>0;
+            static unsigned reported,frames;
+            unsigned aperture=safe?448:480;
+            if(xr_telemetry_note&&(reported!=aperture||!(++frames&255))){
+                reported=aperture;
+                xr_telemetry_note("telemetry=gx2_aperture lines=%u centered=%u full=%u",aperture,safe_draws,full_draws);
+            }
             if(!hal_gx2_offscreen_texture(output,&resolved,true)||
-               !blit_color(&resolved,output->color.surface.width,output->color.surface.height,m,true))p->errors++;
+               !draw_quad(&resolved,output->color.surface.width,output->color.surface.height,m,true,true,false,safe))p->errors++;
         }
         /* Final display blit precedes retirement. A subsequent overlapping
          * write in the same frame supersedes the earlier attachment. */
