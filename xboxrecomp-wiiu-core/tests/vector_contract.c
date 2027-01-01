@@ -15,10 +15,14 @@ static __attribute__((noinline)) void test_page_rights(XrMemory *m){
     {
         uint8_t rights[2]={0};
         XrMemory local={.ram=m->ram,.page_protect=rights};
+        CPUContext candidate={.scalar_ram=m->ram,.scalar_rights=rights};
         bool valid=true;
         for(unsigned k=0;k<256;k++){
             rights[1]=(uint8_t)k;
             unsigned mask=xr_ram_protection_rights(k);
+            bool plain=k==0||k==4;
+            valid&=(xr_recomp_plain_ptr(&candidate,0x1000,4)!=NULL)==plain;
+            valid&=(xr_recomp_plain_ptr(&candidate,0x80001000,4)!=NULL)==plain;
             valid&=(xr_ram_scalar_ptr(&local,0x1000,4,XR_ACCESS_READ)!=NULL)==!!(mask&XR_ACCESS_READ);
             valid&=(xr_ram_scalar_ptr(&local,0x80001000,4,XR_ACCESS_WRITE)!=NULL)==!!(mask&XR_ACCESS_WRITE);
             valid&=(xr_ram_scalar_ptr(&local,0xf0001000,4,XR_ACCESS_READ)!=NULL)==!!(mask&XR_ACCESS_READ);
@@ -28,6 +32,55 @@ static __attribute__((noinline)) void test_page_rights(XrMemory *m){
         CHECK(!xr_ram_scalar_ptr(&local,0x1ffe,4,XR_ACCESS_READ));
         CHECK(!xr_ram_scalar_ptr(&local,0xfd100410,4,XR_ACCESS_WRITE));
     }
+}
+static bool probe_read(void *opaque,uint32_t offset,unsigned width,uint64_t *v){
+    if(offset!=0x100||width!=4)return false;
+    *v=*(uint32_t *)opaque;
+    return true;
+}
+static bool probe_write(void *opaque,uint32_t offset,unsigned width,uint64_t v){
+    if(offset!=0x100||width!=4)return false;
+    *(uint32_t *)opaque=(uint32_t)v;
+    return true;
+}
+static void test_scalar_paths(CPUContext *c,XrMemory *m){
+    CHECK(c->scalar_ram==m->ram&&c->scalar_rights==m->page_protect);
+    CHECK(!xr_recomp_plain_ptr(c,0,4)&&!xr_recomp_plain_ptr(c,0x80000000,4));
+    CHECK(!xr_recomp_plain_ptr(c,XR_KERNEL_DATA_BASE,1));
+    CHECK(!xr_recomp_plain_ptr(c,0x3ffe,4)&&!xr_recomp_plain_ptr(c,0x3000,3));
+    CHECK(!xr_recomp_plain_ptr(c,0x04003000,4)&&!xr_recomp_plain_ptr(c,0xf0003000,4));
+    CHECK(xr_recomp_plain_ptr(c,0x80003000,4)==m->ram+0x3000);
+    uint8_t saved[8];
+    memcpy(saved,m->ram+0x3000,4);
+    memcpy(saved+4,m->ram+0x3ffe,4);
+    MEM_WRITE32(0x3000,0x87654321);
+    CHECK(MEM_READ8(0x3000)==0x21&&MEM_READ16(0x80003002)==0x8765);
+    MEM_WRITE16(0x80003000,0x1234);
+    MEM_WRITE8(0x3003,0xfe);
+    CHECK(MEM_READ32(0x3000)==0xfe651234);
+    CHECK(MEM_READ32(0xf0003000)==0xfe651234&&MEM_READ32(0x04003000)==0xfe651234);
+    MEM_WRITE32(0x3ffe,0x56789abc);
+    CHECK(MEM_READ32(0x80003ffe)==0x56789abc&&MEM_READ16(0x4000)==0x5678);
+    uint8_t *page=m->page_protect+3;
+    uint8_t old=*page;
+    __atomic_store_n(page,2,__ATOMIC_RELEASE);
+    CHECK(!xr_recomp_plain_ptr(c,0x3000,4)&&MEM_READ32(0x3000)==0xfe651234);
+    CHECK(!xr_guest_store(m,0x80003000,4,0));
+    __atomic_store_n(page,old,__ATOMIC_RELEASE);
+    CHECK(xr_recomp_plain_ptr(c,0x3000,4)&&MEM_READ32(0x3000)==0xfe651234);
+    memcpy(m->ram+0x3000,saved,4);
+    memcpy(m->ram+0x3ffe,saved+4,4);
+
+    XrMmioDevice nv=m->nv2a,apu=m->apu;
+    uint32_t video=0,sound=0;
+    xr_memory_bind(m,(XrMmioDevice){&video,probe_read,probe_write},
+                     (XrMmioDevice){&sound,probe_read,probe_write});
+    MEM_WRITE32(XR_NV2A_BASE+0x100,0x12345678);
+    MEM_WRITE32(XR_APU_BASE+0x100,0x87654321);
+    CHECK(video==0x12345678&&MEM_READ32(XR_NV2A_BASE+0x100)==video);
+    CHECK(sound==0x87654321&&MEM_READ32(XR_APU_BASE+0x100)==sound);
+    xr_memory_bind(m,nv,apu);
+    CHECK(!c->memory_fault);
 }
 static unsigned hle_result;
 static void replacement(void){hle_result=17;}
@@ -79,6 +132,7 @@ static void test(XrMemory *m,const char *root){
     bool attached=xr_recomp_attach(&c,&t,&imports,NULL);CHECK(attached);if(!attached)goto done;
     test_page_rights(m);
     test_hooks(&c);
+    test_scalar_paths(&c,m);
     {
         static XrHotSite outer={.name="sub_00010001"},inner={.name="sub_00010002"};
         uint32_t time=0;

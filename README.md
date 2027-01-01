@@ -1304,17 +1304,29 @@ profile; the default user profile SD copy was denied by filesystem permissions.
 
 ### Guest RAM and decoder throughput
 
-The CafeOS fast scalar path checks the current page permissions atomically,
-normalizes cached and WC RAM aliases, and uses aligned little-endian loads
-and stores (PowerPC byte-reverse instructions verified in object code).
-Unaligned, cross-page, protected, kernel-data and MMIO accesses retain the
-checked slow path. Generated functions cache their thread's CPUContext locally;
-normal ICALL telemetry stops taking the logging lock after the initial trace
-budget. The optional sampled scope profiler is address-independent; game
-measurement scopes were removed before the final release build.
+Each attached guest CPU context keeps the base addresses of RAM and the
+page-permission array. Rebuild every consumer of `CPUContext` with the same
+header. Aligned 8/16/32/64-bit accesses to ordinary low and physical RAM
+load the current permission byte with acquire ordering. Only default and
+read/write pages qualify. The cold out-of-line bus helpers check page zero,
+mirrors, WC mappings, kernel data, other permissions, unaligned accesses
+and MMIO, including NV2A and APU registers.
 
-Cemu 2.6: 7721/7721 checks across 11 suites, including scalar access/protection
-and P8 paletted texture contracts; cached-context codegen 3/3. P8 texture
+The vector contract checks all 256 protection bytes, permission changes
+after attachment, aliasing, byte order, a page split and separate MMIO
+callbacks. On PowerPC the aligned 32-bit path uses `lwbrx` and `stwbrx`.
+The address and permission checks still precede the memory instruction.
+Generated functions cache their thread's CPU context locally. Normal ICALL
+telemetry stops taking the logging lock after the initial trace budget.
+The optional sampled scope profiler is address-independent.
+
+The scalar-path regression passed 10,308 checks in 12 Cemu suites,
+including 151 in the vector contract. All 37 host codegen tests passed.
+
+#### Earlier decoder baseline
+
+Cemu 2.6 passed 7,721 checks across 11 suites, including scalar access and
+P8 paletted textures. All three cached-context tests passed. P8 texture
 support was required by the subsequent game bring-up (palette expansion,
 no blanket acceptance of unknown methods).
 

@@ -37,6 +37,10 @@ typedef struct {
     struct XrWorkerGroup *workers;bool worker_child,in_dpc;void *termination;uint32_t exit_status,entry_return_sp,entry_return_slot;
     void *memory_boundary;uint32_t last_guest_va;bool memory_fault;
     uint32_t hot_accounted;
+    /* Allocation bases stay fixed while the guest is attached. The
+     * protection bytes themselves remain live across all guest threads. */
+    uint8_t *scalar_ram;
+    const uint8_t *scalar_rights;
 } CPUContext;
 /* Dedicated application thread-specific slot; attach/detach on same thread. */
 bool xr_recomp_attach(CPUContext *context,XrGuestThread *thread,XrImports *imports,XrIcallTable *calls);
@@ -46,22 +50,40 @@ enum {XR_REG_EAX,XR_REG_ECX,XR_REG_EDX,XR_REG_ESP,XR_REG_EBX,XR_REG_ESI,XR_REG_E
 uint32_t *xr_recomp_reg(unsigned reg);
 void *xr_recomp_ram(uint32_t address,size_t size);
 void *xr_recomp_host_span(uintptr_t pointer,size_t size);
-uint64_t xr_recomp_load(uint32_t address,unsigned width);
-void xr_recomp_store(uint32_t address,unsigned width,uint64_t value);
+__attribute__((noinline,cold)) uint64_t xr_recomp_load(uint32_t address,unsigned width);
+__attribute__((noinline,cold)) void xr_recomp_store(uint32_t address,unsigned width,uint64_t value);
 void xr_recomp_direct_target(uint32_t address);
 void xr_recomp_icall_ctx(CPUContext *,uint32_t);
 void xr_recomp_direct_target_ctx(CPUContext *,uint32_t);
 void xr_recomp_rep_move(unsigned width);
 void xr_recomp_rep_store(unsigned width);
-/* The generated ABI keeps the low NULL page forbidden even for the fast path.
- * Faults, unaligned/cross-page accesses, and devices use the original bus. */
-static inline uint64_t xr_recomp_fast_load_ctx(CPUContext *ctx,uint32_t a,unsigned n){
-    const uint8_t *p=a>=4096?xr_ram_scalar_ptr(ctx->thread->memory,a,n,XR_ACCESS_READ):NULL;
-    return __builtin_expect(p!=NULL,1)?xr_ram_scalar_read(p,n):xr_recomp_load(a,n);
+/* Common generated accesses only. Unaligned loads, the low null page,
+ * WC, other mirrors, live kernel exports and devices all take the bus.
+ * The first page of the physical alias is still valid on that path.
+ * A naturally aligned 1/2/4/8-byte access cannot straddle a page. */
+static inline __attribute__((always_inline)) uint8_t *
+xr_recomp_plain_ptr(CPUContext *c,uint32_t a,unsigned n){
+    uint32_t off=a&0x7fffffffu;
+    if(__builtin_expect(off-4096u>=XR_KERNEL_DATA_BASE-4096u ||
+                        (a&(n-1)) || !c->scalar_rights,0))return NULL;
+    if(n!=1 && n!=2 && n!=4 && n!=8)return NULL;
+    /* Only default and PAGE_READWRITE are unconditionally read/write.
+     * Special permissions are checked by xr_guest_load/store, including
+     * read-only, executable and unmapped pages. No cached grants. */
+    unsigned p=__atomic_load_n(c->scalar_rights+(off>>12),__ATOMIC_ACQUIRE);
+    return __builtin_expect((p&~4u)==0,1)?c->scalar_ram+off:NULL;
 }
-static inline void xr_recomp_fast_store_ctx(CPUContext *ctx,uint32_t a,unsigned n,uint64_t v){
-    uint8_t *p=a>=4096?xr_ram_scalar_ptr(ctx->thread->memory,a,n,XR_ACCESS_WRITE):NULL;
-    if(__builtin_expect(p!=NULL,1))xr_ram_scalar_write(p,n,v);else xr_recomp_store(a,n,v);
+static inline __attribute__((always_inline)) uint64_t
+xr_recomp_fast_load_ctx(CPUContext *c,uint32_t a,unsigned n){
+    const uint8_t *p=xr_recomp_plain_ptr(c,a,n);
+    if(__builtin_expect(p!=NULL,1))return xr_ram_scalar_read(p,n);
+    return xr_recomp_load(a,n);
+}
+static inline __attribute__((always_inline)) void
+xr_recomp_fast_store_ctx(CPUContext *c,uint32_t a,unsigned n,uint64_t v){
+    uint8_t *p=xr_recomp_plain_ptr(c,a,n);
+    if(__builtin_expect(p!=NULL,1))xr_ram_scalar_write(p,n,v);
+    else xr_recomp_store(a,n,v);
 }
 static inline uint64_t xr_recomp_fast_load(uint32_t a,unsigned n){return xr_recomp_fast_load_ctx(xr_recomp_current(),a,n);}
 static inline void xr_recomp_fast_store(uint32_t a,unsigned n,uint64_t v){xr_recomp_fast_store_ctx(xr_recomp_current(),a,n,v);}

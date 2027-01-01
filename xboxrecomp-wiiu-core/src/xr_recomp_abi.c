@@ -104,6 +104,10 @@ bool xr_recomp_attach(CPUContext *c,XrGuestThread *t,XrImports *r,XrIcallTable *
     if(!r->nt||!xr_guest_attach(t,GUEST_SLOT))return false;
     if(xr_nt_thread_register(r->nt,t->kthread)!=XR_NT_OK){xr_guest_detach(t,GUEST_SLOT);return false;}
     memset(c,0,sizeof *c);c->thread=t;c->imports=r;c->calls=calls;c->fp_control_word=0x37f;c->mxcsr=0x1f80;
+    if(t->memory&&t->memory->ram){
+        c->scalar_ram=t->memory->ram;
+        c->scalar_rights=t->memory->page_protect;
+    }
     OSSetThreadSpecific(SLOT,c);return true;
 }
 bool xr_recomp_quiesce_workers(void){
