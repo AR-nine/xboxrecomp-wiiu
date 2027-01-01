@@ -10,6 +10,8 @@
 #include <coreinit/cache.h>
 #include <string.h>
 #include <math.h>
+/* Ports with a native anamorphic camera opt in at link time. */
+extern bool hal_xr_widescreen(void) __attribute__((weak));
 static const GX2VertexShader *identity_source,*identity_variant;
 void hal_nv2a_identity_override(const GX2VertexShader *source,const GX2VertexShader *variant){
     identity_source=source;identity_variant=variant;
@@ -272,7 +274,8 @@ bool hal_nv2a_draw_aligned(const HalNvMesh *m,const WHBGfxShaderGroup *shader,
         /* Vertices already use full-target NDC. Clip in physical output
          * pixels instead of applying the guest viewport a second time. */
         HalNvRect rect={0,0,target_w,target_h};
-        if(s->fit_display&&s->source_w==640&&s->source_h==480)
+        if(s->fit_display&&s->source_w==640&&s->source_h==480 &&
+           !(hal_xr_widescreen && hal_xr_widescreen()))
             rect=hal_nv2a_fit_480(target_w,target_h);
         HalNvRect box=hal_nv2a_scissor(s,rect);
         /* Only the previous streamed guest clip guarantees full coverage
