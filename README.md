@@ -2557,12 +2557,32 @@ zero on EOF. No port-specific handle is built into the mixer.
 
 A committed final bank arms a retry after 100 ms of mixer time if both
 banks stay empty. Subsequent retries back off to 500 ms and 2 s. The
-APU reasserts the front-end IRQ and repairs only an outstanding
-completion whose status was overwritten with busy (`8001`). A driver
-retirement returns ownership of that notifier. Paused or locked voices
-cannot retry, and release, stop, rebind or source change cancel the
-watchdog for that drain. Retries consume no PCM and do not increase
-the packet count. Watch for `ssl_refill_irq` and `ssl_refill_resumed`.
+APU reasserts the front-end IRQ. If a driver marks an outstanding
+completion busy (`8001`), a conditional atomic update restores `0101`
+without touching the two preceding bytes.
+
+There is also a persistent-stream notification for an empty FIFO head.
+Some drivers stop at a busy first bank and never examine the completed
+second bank. When both segment counts are zero, the mixer can signal
+the empty head if it still reads `8001` and the peer alone owns a
+completion marked `0101`. This works in either bank order. It leaves
+a fresh `8000` and a fully retired pair alone. A paused or locked voice
+cannot retry. Release, stop, rebind, EOF and source changes cancel the
+watch for that drain. Retries consume no PCM and never increment the
+packet counter.
+
+`ssl_refill_irq` logs the two status words before repair. `outstanding`
+and `repaired` are bit masks (A = 1, B = 2). For example,
+`bank=0 outstanding=2 status_a=8001 status_b=0101 repaired=1 empty_head=1`
+signals the empty A head in front of completed B. `ssl_refill_resumed`
+requires newly accepted PCM on the same source. The Cemu core contract
+covers both orders, fresh status words, packet accounting and distinct
+stereo samples after refill.
+
+The expanded Cemu 2.6 regression passed 10,344 checks across 12 suites,
+including 701 core checks. A separate end-to-end test lost the A status
+with B completed. Before the fix 16 IRQ retries left the producer blocked.
+With the fix the first retry restored A and 32 new PCM frames advanced.
 
 The Cemu core contract (run 575, 583 checks) drops a completion,
 overwrites its status, services a new bank on the retry, and verifies

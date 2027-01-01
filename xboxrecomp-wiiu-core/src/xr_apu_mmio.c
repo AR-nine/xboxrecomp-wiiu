@@ -712,10 +712,23 @@ static unsigned ssl_burst_lag(const SslCadence *c,const uint8_t *pcm,unsigned ch
        (c->played-BURST_ATTACK)*budget)return 0;
     return ssl_overlap(pcm,ch,cur,step,budget-c->held);
 }
-/* Only committed DMA completions can arm this path. SET_SSL, including
- * a zero-count retirement, transfers ownership of that notifier back
- * to the driver. A drained persistent voice can still need a DPC wakeup
- * after the driver has retired both banks. Never replay a PCM slice. */
+/* A driver can write IN_PROGRESS after a short bank has completed.
+ * Update the status only if the completion marker is still there. The
+ * guest writes RAM outside the APU mutex, so compare the aligned tail
+ * atomically and preserve both bytes preceding the notifier pair. */
+static bool ssl_restore_done(XrApuMmio *a,uint32_t addr){
+    uint8_t *tail=xr_ram_scalar_ptr(a->m,addr-2,4,XR_ACCESS_WRITE);
+    if(!tail)return false;
+    uint32_t *word=(uint32_t *)tail;
+    uint32_t raw=__atomic_load_n(word,__ATOMIC_ACQUIRE);
+    uint32_t le=__builtin_bswap32(raw);
+    if((le>>16)!=0x8001)return false;
+    uint32_t next=__builtin_bswap32((le&0xffffu)|0x01010000u);
+    return __atomic_compare_exchange_n(word,&raw,next,false,__ATOMIC_RELEASE,__ATOMIC_RELAXED);
+}
+/* Only committed DMA completions arm a retry. SET_SSL clears packet
+ * ownership. An empty persistent FIFO head has its own VP notification,
+ * distinct from retiring another packet (apu_vp.c, count == 0). */
 static void refill_locked(XrApuMmio *a,unsigned h){
     SslRefill *r=&a->refill[h];
     uint32_t va,base=a->reg[NV_PAPU_FENADDR/4];
@@ -731,16 +744,24 @@ static void refill_locked(XrApuMmio *a,unsigned h){
     }
     if(a->voice_lock[h]||(state&NV_PAVS_VOICE_PAR_STATE_PAUSED))return;
     uint32_t bits=NV_PAPU_ISTS_FEVINTSTS|NV_PAPU_ISTS_FENINTSTS;
-    uint32_t repaired=0,status[2]={0};
+    uint32_t repaired=0,status[2],notify[2];
     for(unsigned b=0;b<2;b++){
         uint64_t addr=(uint64_t)base+16ull*(MCPX_HW_NOTIFIER_BASE_OFFSET+h*MCPX_HW_NOTIFIER_COUNT+b)+14;
         uint64_t word;
         if(addr>XR_RAM_BYTES-2||!xr_guest_load(a->m,(uint32_t)addr,2,&word))return;
+        notify[b]=(uint32_t)addr;
         status[b]=(uint32_t)word;
-        /* The guest can mark the status busy after submitting a short
-         * bank. Repair only our completed byte pair, never a fresh 8000. */
-        if((r->outstanding&(1u<<b))&&word==0x8001&&
-           xr_guest_store(a->m,(uint32_t)addr+1,1,1))repaired|=1u<<b;
+    }
+    /* pending_streams only calls us with both counts zero. Some drivers
+     * stop scanning at the first busy byte, hiding the completed peer.
+     * Limit the empty-head signal to this exact same-source pair. A new
+     * 8000, an unrelated retired slot or two retired banks stay untouched. */
+    unsigned head=a->streams[h].bank,peer=head^1u;
+    bool empty_head=r->outstanding==(1u<<peer)&&status[peer]==0x0101&&status[head]==0x8001;
+    uint32_t eligible=r->outstanding|(empty_head?1u<<head:0u);
+    for(unsigned b=0;b<2;b++){
+        if((eligible&(1u<<b))&&status[b]==0x8001&&ssl_restore_done(a,notify[b]))
+            repaired|=1u<<b;
     }
     /* First retry after 100 ms, then back off to 500 ms and 2 seconds. */
     r->due=a->clock.vp_frames+(r->retries?3000:750);
@@ -748,9 +769,9 @@ static void refill_locked(XrApuMmio *a,unsigned h){
     a->reg[NV_PAPU_ISTS/4]|=bits;
     apu_irq_update(a);
     r->retries++;
-    if((r->retries&(r->retries-1))==0)
-        xr_telemetry_note("telemetry=ssl_refill_irq voice=%04x generation=%u attempt=%u bank=%u outstanding=%u status_a=%04x status_b=%04x repaired=%u",
-                          h,r->generation,r->retries,a->streams[h].bank,r->outstanding,status[0],status[1],repaired);
+    if(repaired||(r->retries&(r->retries-1))==0)
+        xr_telemetry_note("telemetry=ssl_refill_irq voice=%04x generation=%u attempt=%u bank=%u outstanding=%u status_a=%04x status_b=%04x repaired=%u empty_head=%u",
+                          h,r->generation,r->retries,a->streams[h].bank,r->outstanding,status[0],status[1],repaired,(unsigned)empty_head);
 }
 enum { SSL_STALL_PERIODS=150 }; /* 100 ms at 1500 VP periods/s */
 static void ssl_report(XrApuMmio *a,unsigned h,const PcmStream *s,const char *reason,

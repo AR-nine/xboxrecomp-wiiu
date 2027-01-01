@@ -458,6 +458,37 @@ int main(void){WHBProcInit();unsigned checks=0,fail=0;
             }
             CHECK(xr_apu_stream_step(apu)==32&&pcm_pair[0]==0x3344&&pcm_pair[1]==0x5566);
             CHECK(xr_apu_clock(apu,&c1)&&c1.ssl_packets==c0.ssl_packets+1);
+            /* Empty FIFO head with a completed peer. A was retired by the
+             * driver above. Only B is still outstanding. A busy head must
+             * no longer hide B from a driver which polls A first. Exercise
+             * both orders, then repeat with a fresh in-progress word that
+             * must remain unchanged even beside a completed peer. */
+            for(unsigned pass=0;pass<4;pass++){
+                unsigned head=pass&1u;
+                bool fresh=pass>=2;
+                uint32_t notify=0x986e + 16*head, peer=0x987e - 16*head;
+                uint32_t set=XR_APU_BASE+0x20320, alt=XR_APU_BASE+0x2035c;
+                unsigned packets=c1.ssl_packets;
+                before_wake=pcm_frames;
+                CHECK(xr_guest_store(&m,notify-2,2,0x2ac7)&&
+                      xr_guest_store(&m,notify,2,fresh?0x8000:0x8001)&&
+                      xr_guest_load(&m,peer,2,&v)&&v==0x0101&&
+                      xr_guest_store(&m,XR_APU_BASE+0x1000,4,0x71));
+                xr_sleep_ns(120000000);
+                CHECK(!xr_apu_stream_step(apu)&&xr_apu_irq_pending(&m));
+                CHECK(xr_guest_load(&m,notify-2,4,&v)&&v==(fresh?0x80002ac7u:0x01012ac7u));
+                CHECK(xr_guest_load(&m,peer,2,&v)&&v==0x0101);
+                CHECK(xr_apu_clock(apu,&c1)&&c1.ssl_packets==packets&&pcm_frames==before_wake);
+                CHECK(xr_guest_store(&m,XR_APU_BASE+0x1000,4,0x71)&&
+                      !xr_apu_stream_step(apu)&&!xr_apu_irq_pending(&m));
+                /* Only real new data may move the cursor and packet count. */
+                CHECK(xr_guest_store(&m,head?set:alt,4,0)&&
+                      xr_guest_store(&m,notify,2,0x8000)&&
+                      xr_guest_store(&m,0xf000,4,0x0abb1c00+head)&&
+                      xr_guest_store(&m,head?alt:set,4,0x4001));
+                CHECK(xr_apu_stream_step(apu)==32&&pcm_pair[0]==0x1c00+(int)head&&pcm_pair[1]==0x0abb);
+                CHECK(xr_apu_clock(apu,&c1)&&c1.ssl_packets==packets+1);
+            }
             /* Driver already retired B. An IRQ may wake the refill DPC,
              * but must not write the notifier of a released descriptor. */
             CHECK(xr_guest_store(&m,XR_APU_BASE+0x2035c,4,0)&&
