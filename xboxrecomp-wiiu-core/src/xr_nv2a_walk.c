@@ -38,7 +38,7 @@ XrPbResult xr_nv2a_walk_streams(NV2AState *d,XrMemory *mem,uint32_t lo,uint32_t 
              * and the tail to commit the final register and PGRAPH values.
              * A short budget or full destination falls back without skipping
              * a word, preserving the precise fault position. */
-            if(ram&&stream&&mode&&count>=3&&(method==0x1800||method==0x1818)&&
+            if(ram&&stream&&mode&&count>=3&&method>=0x1800&&method<=0x1818&&!(method&7)&&
                count<=budget-n&&get+4*count<=XR_KERNEL_DATA_BASE){
                 uint32_t head=(uint32_t)xr_ram_scalar_read(ram+get,4);
                 get+=4;n++;count--;

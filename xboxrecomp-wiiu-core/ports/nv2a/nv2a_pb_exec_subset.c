@@ -1071,6 +1071,15 @@ static bool emit(const Subchannel *s){
     else backend->on_draw(&d);
     g.draws++;return true;
 }
+static inline bool append_range(uint32_t p,uint32_t *used){
+    unsigned n=(p>>24)+1,start=p&0xffffff;
+    if(start>65536-n||n>NV_MAX_INDICES-*used)return false;
+    uint16_t *dst=g.idx+*used;
+#pragma GCC unroll 4
+    for(unsigned i=0;i<n;i++)dst[i]=(uint16_t)(start+i);
+    *used+=n;
+    return true;
+}
 static bool add_index(uint32_t i){if(!g.prim||i>65535||g.idx_count>=NV_MAX_INDICES)return false;g.idx[g.idx_count++]=(uint16_t)i;return true;}
 /* SET_VERTEX_DATA* current values; byte order and signed short conversion
  * follow the upstream vsh_inline_attr implementation. */
@@ -1253,7 +1262,7 @@ static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
             return false;
         }
         g.prim=g.idx_count=g.inline_count=0;return true;
-    case 0x1810:{uint32_t count=(p>>24)+1,start=p&0xffffff;if(start>65535||count>65536-start||count>NV_MAX_INDICES-g.idx_count)return false;for(unsigned i=0;i<count;i++)if(!add_index(start+i))return false;return true;}
+    case 0x1810:return g.prim&&append_range(p,&g.idx_count);
     case 0x1800:if(g.idx_count>NV_MAX_INDICES-2)return false;return add_index(p&65535)&&add_index(p>>16);case 0x1808:return add_index(p);
     case 0x1818:if(!g.prim||g.inline_count==NV_MAX_INLINE)return false;g.inline_buf[g.inline_count++]=p;return true;
     /* Eye vector XYZ is retained in per-object method words. It is inert for
@@ -1377,15 +1386,23 @@ static bool state_packet(uint32_t sub,uint32_t m,const uint8_t *src,
     }else if(sub||kelvin_bound)return false;
     const uint32_t end=m+n*4;
     bool rows=!(m&15)&&!(n&3);
+    bool transform=rows&&m>=0x680&&end<=0x6c0;
     bool code=rows&&m>=0xb00&&end<=0xb80;
     bool constants=rows&&m>=0xb80&&end<=0xc00;
     bool xyzw=m==0x1a00&&n==4;
     bool offsets=m>=0x1720&&end<=0x1760;
     bool formats=m>=0x1760&&end<=0x17a0;
-    if(!(code||constants||xyzw||offsets||formats)||(g.prim&&!xyzw)||
+    if(!(transform||code||constants||xyzw||offsets||formats)||(g.prim&&!xyzw)||
        xr_nv2a_channel(device)!=channel)return false;
     if((code&&v.load+n/4>NV2A_VSH_SLOTS)||
-       (constants&&(v.cload<4||v.cload+n/4>NV2A_VSH_CONSTANTS)))return false;
+       (constants&&v.cload+n/4>NV2A_VSH_CONSTANTS))return false;
+    unsigned row=transform?(m-0x680)/16:v.cload;
+    unsigned mirrored=(transform||constants)&&row<4?(4-row)*4:0;
+    if(mirrored>n)mirrored=n;
+    /* Constants 0..3 alias the fixed transform. Let the scalar path
+     * report a non-finite component before committing any packet state. */
+    for(unsigned i=0;i<mirrored;i++)
+        if(!isfinite(as_float(stream_word(src+4*i))))return false;
     uint64_t start=OSGetSystemTime();
     if(xyzw&&g.prim&&!reserve_immediate())return false;
     if(offsets||formats){
@@ -1401,12 +1418,16 @@ static bool state_packet(uint32_t sub,uint32_t m,const uint8_t *src,
     uint32_t *data=s->value+m/4;
     for(unsigned i=0;i<n;i++)shadow[i]=data[i]=stream_word(src+4*i);
     memset(s->valid+m/4,1,n);
+    if(mirrored){
+        memcpy(matrix+row,data,mirrored*4);
+        matrix_mask|=((1u<<mirrored)-1)<<(row*4);
+    }
     if(code){
         memcpy(v.prog+v.load,data,n*4);
         v.load+=n/4;v.prog_dwords+=n;
-    }else if(constants){
-        memcpy(v.c+v.cload,data,n*4);
-        v.cload+=n/4;v.const_dwords+=n;
+    }else if(constants||transform){
+        memcpy(v.c+row,data,n*4);
+        if(constants){v.cload+=n/4;v.const_dwords+=n;}
     }else if(xyzw){
         memcpy(v.inl[0],data,16);
         inline_attr_mask|=1;
@@ -1431,7 +1452,9 @@ static bool state_packet(uint32_t sub,uint32_t m,const uint8_t *src,
     return true;
 }
 /* The scalar packet head has accepted this exact method. Reserve room for
- * the scalar tail as well. These two methods accept every 32-bit payload. */
+ * the scalar tail where its size is fixed. Only publish the index cursor
+ * after validation. Scalar replay overwrites scratch beyond the cursor
+ * and faults at the original word if an interior index is malformed. */
 static bool stream_payload(uint32_t m,const uint8_t *src,uint32_t count){
     if(!g.prim||immediate)return false;
     if(m==0x1800){
@@ -1455,6 +1478,20 @@ static bool stream_payload(uint32_t m,const uint8_t *src,uint32_t count){
             dst[2*i+1]=(uint16_t)(pair>>16);
         }
         g.idx_count+=2*count;
+    }else if(m==0x1808){
+        if(count+1>NV_MAX_INDICES-g.idx_count)return false;
+        uint16_t *dst=g.idx+g.idx_count;
+        for(unsigned i=0;i<count;i++){
+            uint32_t index=stream_word(src+4*i);
+            if(index>65535)return false;
+            dst[i]=(uint16_t)index;
+        }
+        g.idx_count+=count;
+    }else if(m==0x1810){
+        uint32_t used=g.idx_count;
+        for(unsigned i=0;i<count;i++)
+            if(!append_range(stream_word(src+4*i),&used))return false;
+        g.idx_count=used;
     }else if(m==0x1818){
         if(count+1>NV_MAX_INLINE-g.inline_count)return false;
         uint32_t *dst=g.inline_buf+g.inline_count;
