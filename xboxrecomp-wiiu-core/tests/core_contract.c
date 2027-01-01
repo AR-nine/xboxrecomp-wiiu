@@ -396,12 +396,36 @@ int main(void){WHBProcInit();unsigned checks=0,fail=0,first_fail=0;
             CHECK(!xr_guest_store(&m,XR_APU_BASE+0x20128,4,0xffff));
             CHECK(xr_guest_store(&m,XR_APU_BASE+0x1504,4,0x8000)&&xr_guest_store(&m,XR_APU_BASE+0x1100,4,0));
             CHECK(xr_guest_store(&m,XR_APU_BASE+0x1004,4,0x71));xr_apu_tick(apu);
+            /* An unrelated PIO method races the ISR before it can read
+             * the latched idle handle. Acknowledge first, then read. */
+            CHECK(xr_guest_load(&m,XR_APU_BASE+0x1000,4,&v)&&(v&0x10));
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x202f8,4,2));
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x1000,4,0x71));
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x202fc,4,0));
             CHECK(xr_guest_load(&m,XR_APU_BASE+0x1300,4,&v)&&v==0x8000);
             CHECK(xr_guest_load(&m,XR_APU_BASE+0x1304,4,&v)&&v==1);
             CHECK(xr_guest_load(&m,XR_APU_BASE+0x1100,4,&v)&&(v&0xfe0)==0xfe0);
-            CHECK(xr_guest_load(&m,XR_APU_BASE+0x1000,4,&v)&&(v&0x10));
-            CHECK(xr_guest_store(&m,XR_APU_BASE+0x1000,4,0x71)&&xr_guest_store(&m,XR_APU_BASE+0x1100,4,0));
+            /* Model the guest track-completion callback: unlink exactly
+             * the reported voice, submit new B-only PCM, then restart. */
+            CHECK(xr_guest_load(&m,XR_APU_BASE+0x1304,4,&v)&&v==1);
+            uint32_t next_voice=(uint32_t)v;
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x2054,4,0xffff)&&
+                  xr_guest_store(&m,XR_APU_BASE+0x1100,4,0));
             xr_apu_tick(apu);CHECK(!xr_apu_irq_pending(&m));
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x202f8,4,next_voice)&&
+                  xr_guest_store(&m,0x987e,2,0x8000)&&xr_guest_store(&m,0x986e,2,0x8000));
+            CHECK(xr_guest_store(&m,0x9200,4,0xf000)&&xr_guest_store(&m,0x9204,4,0x850020)&&
+                  xr_guest_store(&m,0xf000,4,0x3abc1234)&&xr_guest_store(&m,XR_APU_BASE+0x2035c,4,0x4001));
+            CHECK(xr_apu_clock(apu,&c0)&&!xr_apu_stream_step(apu));
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x20124,4,0x22000000|next_voice));
+            CHECK(xr_apu_stream_step(apu)==32&&pcm_pair[0]==0x1234&&pcm_pair[1]==0x3abc);
+            CHECK(xr_guest_load(&m,0x987e,2,&v)&&v==0x101&&xr_guest_load(&m,0x986e,2,&v)&&v==0x8000);
+            CHECK(xr_apu_clock(apu,&c1)&&c1.ssl_packets==c0.ssl_packets+1&&!xr_apu_stream_step(apu));
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x20128,4,next_voice));
+            xr_apu_tick(apu);
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x1100,4,0)&&xr_guest_store(&m,XR_APU_BASE+0x202f8,4,2));
+            CHECK(xr_guest_load(&m,XR_APU_BASE+0x1304,4,&v)&&v==next_voice);
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x1000,4,0x71)&&!xr_apu_irq_pending(&m));
             /* A persistent stream restarted by the guest at a slow cadence.
              * Four 40 ms banks per burst, each split over two SG entries.
              * Train with two complete cycles, interrupt after two banks
@@ -483,7 +507,13 @@ int main(void){WHBProcInit();unsigned checks=0,fail=0,first_fail=0;
                 CHECK(xr_guest_load(&m,va+0x58,4,&v)&&(v&0xffffff)==9599);
                 CHECK(xr_guest_load(&m,va+0x54,4,&v)&&!(v&0x200000));
                 CHECK(xr_guest_load(&m,notify,2,&v)&&v==0x0101&&xr_apu_irq_pending(&m));
-                CHECK(xr_guest_load(&m,XR_APU_BASE+0x1300,4,&v)&&v==0x8000);
+                /* An unrelated PIO method races the ISR before it can read
+             * the latched idle handle. Acknowledge first, then read. */
+            CHECK(xr_guest_load(&m,XR_APU_BASE+0x1000,4,&v)&&(v&0x10));
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x202f8,4,2));
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x1000,4,0x71));
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x202fc,4,0));
+            CHECK(xr_guest_load(&m,XR_APU_BASE+0x1300,4,&v)&&v==0x8000);
                 CHECK(xr_guest_load(&m,XR_APU_BASE+0x1304,4,&v)&&v==h);
             }
             /* A static VP voice crosses two non-contiguous scatter pages.

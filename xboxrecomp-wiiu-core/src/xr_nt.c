@@ -33,7 +33,7 @@ typedef struct Object {
     union { struct { bool manual,signaled; } event;
             struct { uint32_t count,max; } sem;
             struct { bool manual,signaled,active;uint64_t due,period;uint32_t dpc; } timer;
-            struct { int fd; unsigned access; RawDisk *disk; off_t cursor; char path[PATH_CAP]; } file;struct {DIR *dir;char path[PATH_CAP],pattern[256],pending[256];bool started,eof;uint32_t index;} directory;char target[PATH_CAP];struct {OSThread *host;uint32_t key;int32_t base,increment;bool done,alerted[2];OSEvent *start_gate;bool *start_cancel;} thread;struct {OSThread *owner;uint32_t owner_key,depth;bool abandoned;struct Object *next;} mutant; } u;
+            struct { int fd; unsigned access; RawDisk *disk; off_t cursor; bool wavebank; uint32_t reads; char path[PATH_CAP]; } file;struct {DIR *dir;char path[PATH_CAP],pattern[256],pending[256];bool started,eof;uint32_t index;} directory;char target[PATH_CAP];struct {OSThread *host;uint32_t key;int32_t base,increment;bool done,alerted[2];OSEvent *start_gate;bool *start_cancel;} thread;struct {OSThread *owner;uint32_t owner_key,depth;bool abandoned;struct Object *next;} mutant; } u;
 } Object;
 typedef struct Waiter { struct Waiter *next; OSEvent wake; bool granted,all,alertable; unsigned count,mode;OSThread *host; Object *objects[XR_NT_MAX_WAIT]; XrNtStatus result; } Waiter;
 typedef struct { Object *obj; uint32_t generation,key; } Slot;
@@ -626,6 +626,8 @@ XrNtStatus xr_nt_create_file_shared_ex(XrNt *nt,const char *guest,unsigned acces
     if(!S_ISREG(st.st_mode)){r=S_ISDIR(st.st_mode)?XR_NT_FILE_IS_A_DIRECTORY:XR_NT_NOT_SUPPORTED;goto failed;}
     /* Truncate a validated open file, not an unverified path or directory. */
     if(truncate&&exists&&ftruncate(fd,0)){r=from_errno(errno);goto failed;}
+    const char *ext=strrchr(path,'.');
+    o->u.file.wavebank=ext && !strcasecmp(ext,".xwb");
     o->u.file.fd=fd;o->u.file.access=access;o->granted_access=access;o->share=share;memcpy(o->u.file.path,path,strlen(path)+1);
     r=insert(nt,o,0,out);if(r)goto failed;
     if(mount.partition0){
@@ -678,6 +680,12 @@ static XrNtStatus transfer(XrNt *nt,XrHandle h,void *buf,size_t n,const int64_t 
                 total+=(size_t)got;
             }
             if(done)*done=total;
+            if(!writing && o->u.file.wavebank){
+                unsigned seq=++o->u.file.reads;
+                if(seq==1 || !(seq&63u) || r || total!=n)
+                    xr_telemetry_note("telemetry=wavebank_read handle=%08x seq=%u offset=%lld requested=%u done=%u status=%08x",
+                        h,seq,off?(long long)*off:-1LL,(unsigned)n,(unsigned)total,r);
+            }
             if(disk)o->u.file.cursor=start+(off_t)total;
         }
         if(disk)OSUnlockMutex(&disk->lock);

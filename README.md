@@ -2516,3 +2516,9 @@ collisions and linear texture refresh guards.
 ### Single-bank SSL recovery
 
 A streaming voice can consume a refilled alternate bank even when the selected descriptor is empty. Bank selection, sample position and completion are committed together after sink acceptance. The Cafe contract covers eight B segments with A empty, a rejected mix and a single completion. Repeated polling of the same released critical section backs off every 128 polls after four sustained bursts, only outside other owned sections.
+
+### Idle traps and stream restarts
+
+The MCPX front end keeps FEDECMETH and FEDECPARAM stable until the ISR has both acknowledged ISTS and released the trap in FECTL. Interleaved PIO still executes. The Cafe test models a guest handler reading the idle handle after an unrelated write, unlinking the old voice and starting fresh B-only PCM. It also checks the opposite acknowledgment order. Cemu run 554 passed 10,154 checks in 11 suites.
+
+For streaming diagnostics, compare ssl_stop, apu_voice_idle, ssl_idle_ack (reads mask 1 for method, 2 for argument), wavebank_read and the next apu_voice_on. Wave bank reads are sampled at the first request, every 64th request and on short/error returns. Track selection remains guest-owned. An idle voice alone cannot establish end of track or authorize replay.

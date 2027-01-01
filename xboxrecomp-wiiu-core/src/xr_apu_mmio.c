@@ -28,6 +28,8 @@ enum { MIX_PERIODS=64, VOICE_WORDS=(MCPX_HW_MAX_VOICES+31)/32 };
 typedef struct {uint64_t period;int32_t pcm[64];} PeriodMix;
 struct XrApuMmio {
     PeriodMix mix[MIX_PERIODS];
+    uint32_t idle_deferred, idle_reads;
+    bool idle_stream;
     SslCadence cadence[MCPX_HW_MAX_VOICES];
     /* Only scalar conversion results survive across ticks. Do not cache
      * DMA mappings, output samples or guest-owned voice descriptors. */
@@ -132,6 +134,8 @@ static bool rd(void *ctx,uint32_t off,unsigned n,uint64_t *v){
     if(base==NV_PAPU_XGSCNT){clock_locked(a);w=(uint32_t)(a->clock_last/100);}
     /* FIFO space, not an elapsed-frame register. Commands execute synchronously. */
     if(base==0x20000+NV1BA0_PIO_FREE){clock_locked(a);w=0x80;}
+    if(a->idle_stream && (base==NV_PAPU_FEDECMETH||base==NV_PAPU_FEDECPARAM))
+        a->idle_reads|=base==NV_PAPU_FEDECMETH?1u:2u;
     *v=(w>>(8*(off&3)))&(UINT32_MAX>>(32-8*n));
     /* Diagnostic-only, logarithmic volume even for a tight DSP poll. */
     unsigned slot=((off>>2)^(off>>9))&127;
@@ -180,6 +184,9 @@ static bool voice_off(XrApuMmio *a,unsigned h){
     a->live_mask[h/32]&=~(1u<<(h%32));
     a->release_mask[h/32]&=~(1u<<(h%32));
     a->idle_pending[h]=true;a->idle_dirty=true;
+    if(fmt&NV_PAVS_VOICE_CFG_FMT_DATA_TYPE)
+        xr_telemetry_note("telemetry=ssl_stop voice=%04x fmt=%08x bank=%u a=%u b=%u packets=%u",
+            h,fmt,bank,a->ssl[h][0]&255,a->ssl[h][1]&255,a->clock.ssl_packets);
     if(base){
         if(!xr_guest_store(a->m,(uint32_t)notify,2,0x0101))return false;
         a->reg[NV_PAPU_ISTS/4]|=NV_PAPU_ISTS_FEVINTSTS|NV_PAPU_ISTS_FENINTSTS;
@@ -408,6 +415,13 @@ static void buffer_clock_locked(XrApuMmio *a){
     for(unsigned w=0;w<VOICE_WORDS;w++)for(uint32_t mask=a->live_mask[w];mask;mask&=mask-1)
         buffer_voice_clock_locked(a,w*32+__builtin_ctz(mask));
 }
+/* FE method and argument form one trap record. The driver may acknowledge
+ * ISTS before reading the pair, or release FECTL first. Do not reuse the
+ * record until both halves of interrupt service are complete. */
+static bool fe_busy(const uint32_t *r){
+    return (r[NV_PAPU_FECTL/4]&NV_PAPU_FECTL_FEMETHMODE)==NV_PAPU_FECTL_FEMETHMODE_TRAPPED ||
+           (r[NV_PAPU_ISTS/4]&NV_PAPU_ISTS_FETINTSTS);
+}
 static void voice_service_locked(XrApuMmio *a){
     uint32_t *r=a->reg;
     buffer_clock_locked(a);
@@ -422,7 +436,7 @@ static void voice_service_locked(XrApuMmio *a){
         vs(a,va,NV_PAVS_VOICE_CUR_ECNT,UINT32_MAX,ea|(ef<<16));
         if(!ea)voice_off(a,h);else if(!ef)vs(a,va,NV_PAVS_VOICE_PAR_STATE,NV_PAVS_VOICE_PAR_STATE_EFCUR,0x07000000u);
     }
-    if(!a->idle_dirty||!(r[NV_PAPU_FETFORCE1/4]&NV_PAPU_FETFORCE1_SE2FE_IDLE_VOICE)||
+    if(!a->idle_dirty||fe_busy(r)||!(r[NV_PAPU_FETFORCE1/4]&NV_PAPU_FETFORCE1_SE2FE_IDLE_VOICE)||
        (r[NV_PAPU_FECTL/4]&NV_PAPU_FECTL_FEMETHMODE)!=NV_PAPU_FECTL_FEMETHMODE_FREE_RUNNING)return;
     bool locked_pending=false;
     const unsigned tops[]={NV_PAPU_TVL2D,NV_PAPU_TVL3D,NV_PAPU_TVLMP};
@@ -433,6 +447,8 @@ static void voice_service_locked(XrApuMmio *a){
             if(a->idle_pending[h]&&a->voice_lock[h])locked_pending=true;
             if(a->idle_pending[h]&&!a->voice_lock[h]&&!(vg(a,va,NV_PAVS_VOICE_PAR_STATE)&NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE)){
                 a->idle_pending[h]=false;
+                a->idle_stream=(vg(a,va,NV_PAVS_VOICE_CFG_FMT)&NV_PAVS_VOICE_CFG_FMT_DATA_TYPE)!=0;
+                a->idle_deferred=a->idle_reads=0;
                 r[NV_PAPU_FEDECMETH/4]=SE2FE_IDLE_VOICE;r[NV_PAPU_FEDECPARAM/4]=h;
                 r[NV_PAPU_FECTL/4]=(r[NV_PAPU_FECTL/4]&~(NV_PAPU_FECTL_FEMETHMODE|NV_PAPU_FECTL_FETRAPREASON))|NV_PAPU_FECTL_FEMETHMODE_TRAPPED|NV_PAPU_FECTL_FETRAPREASON_REQUESTED;
                 r[NV_PAPU_ISTS/4]|=NV_PAPU_ISTS_FETINTSTS;apu_irq_update(a);
@@ -949,8 +965,11 @@ static bool wr(void *ctx,uint32_t off,unsigned n,uint64_t value){
         ok=dest<XR_RAM_BYTES&&xr_guest_store(a->m,dest,4,word);
         if(ok)a->reg[base/4]=word;
     }else if(base>=0x20000&&base<0x30000){
-        a->reg[NV_PAPU_FEDECMETH/4]=base-0x20000;
-        a->reg[NV_PAPU_FEDECPARAM/4]=word;
+        /* Execute PIO normally, without overwriting a pending idle trap. */
+        if(!fe_busy(a->reg)){
+            a->reg[NV_PAPU_FEDECMETH/4]=base-0x20000;
+            a->reg[NV_PAPU_FEDECPARAM/4]=word;
+        }else if(a->idle_stream)a->idle_deferred++;
         ok=n==4&&vp_write(a,base-0x20000,word);
         if(!ok)xr_telemetry_note("telemetry=apu_vp_unsupported off=%05x data=%08x",off,word);
     }else{
@@ -958,6 +977,13 @@ static bool wr(void *ctx,uint32_t off,unsigned n,uint64_t value){
         if((base==0x30000+NV_PAPU_GPRST||base==0x50000+NV_PAPU_EPRST)&&old!=word)
             xr_telemetry_note("telemetry=apu_dsp_control off=%05x old=%08x value=%08x execution=unmodeled",base,old,word);
     } /* configuration and GP/EP upload storage only */
+    if(a->idle_stream && !fe_busy(a->reg)){
+        unsigned h=a->reg[NV_PAPU_FEDECPARAM/4]&0xffffu;
+        if(h<MCPX_HW_MAX_VOICES)
+            xr_telemetry_note("telemetry=ssl_idle_ack voice=%04x reads=%u protected_writes=%u a=%u b=%u packets=%u",
+                h,a->idle_reads,a->idle_deferred,a->ssl[h][0]&255,a->ssl[h][1]&255,a->clock.ssl_packets);
+        a->idle_stream=false;
+    }
     OSUnlockMutex(&a->lock);return ok;
 }
 XrApuMmio *xr_apu_mmio_create(XrMemory *m){
