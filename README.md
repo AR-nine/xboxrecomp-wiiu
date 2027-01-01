@@ -2,6 +2,43 @@
 
 **Experimental, source-level porting toolkit.** xboxrecomp-wiiu is an open infrastructure project for independently authorized original Xbox software. It combines a static-recompiler-compatible CafeOS runtime with a native Wii U graphics, input and audio HAL. It does not contain commercial games, XBE images, generated title source code, game assets, proprietary soundtracks, firmware or SDK binaries.
 
+## Wide display and the CPU1 geometry path
+
+A title that supplies a wide camera can implement the optional
+`hal_xr_widescreen()` callback and return true. The HAL then draws the
+640x480 guest display and its primary scene at 1280x720. Color, depth,
+viewport and scissor use the same 2x horizontal and 1.5x vertical scale.
+The title owns its projection. The guest addresses, pitch, clip units,
+history images and Z-pass accounting retain guest dimensions. Reflection
+faces and smaller post-processing targets keep their own extents. Look
+for both `gx2_hd display=1` and `display=0` to verify both allocations.
+
+The extended Latte vertex shader handles matched three-weight deformation,
+normal and light calculations, reflection, fog and particle variants. The
+producer blends the matrix rows in guest order. Unrecognized programs, unsupported
+state and failed conversions keep the checked CPU path. Rigid reflection
+programs retain the existing direction calculation. The shader loader
+keeps the aligned and padded program storage required by the console.
+
+The FIFO worker acknowledges a validated immutable snapshot once it is
+safe for the guest to reuse command memory. The producer lock orders PUTs,
+so a drain waits only for the last acknowledged job. GET and reference
+reads still observe completion. Both compact and extended meshes can use
+a provisional arena reservation. A failed preview leaves the cursor
+unchanged and uses the staging path. The extended path reports
+`gx2_stream80`. The frame owner still publishes completed vertex and index
+ranges to GX2 and retires their memory at the frame fence.
+
+### Validation in Cemu
+
+The combined runtime, HAL and downstream contract suite passed 20,284
+checks in 16 executables. The adapter test held 512 MiB of MEM2, checked
+three expanded RGBA8 mip chains and loaded all shader groups. The GX2
+stress loop completed 362 frames in 6,016 ms. Its two deliberate owner
+violations were rejected. The context finished healthy with no GPU fault.
+This is an emulated resource-pressure check. Retest on Espresso and Latte
+before using these timings to predict console performance.
+
 ## Optional prepared BC textures
 
 A port can register a `HalPreparedBC` callback using
@@ -855,6 +892,17 @@ not validate physical SD persistence or Espresso cache behavior.
 
 ### Native indexed draws on CPU1
 
+Ports may define `xr_port_native_draws()` and return true to opt into
+`XR_NATIVE_MESH_TAG` records. This format carries a primitive, count,
+inline U16 indices and a checked trailer within the original reservation.
+It bypasses creation and decoding of the individual Kelvin draw methods.
+The worker validates the full record before reading the indices. It uses
+the same surface and material state and the same GX2 submitter as other
+commands. A valid mesh in fixed-function state uses ordered method replay.
+The counter `gx2_direct submitted` counts native submissions, including
+when the source mesh comes from the second FIFO slot. Unmodified ports
+do not recognize this private tag.
+
 A producer can submit a triangle list or strip as one contiguous draw
 on subchannel zero. The wire layout keeps the usual BEGIN, up to three
 non-incrementing U16 pair runs, optional final U32 index and END. This
@@ -866,7 +914,7 @@ programmable vertices. It computes bounds, a first-use list and dense
 indices together. The GX2 path gathers each referenced vertex once into
 the frame arena. Interleaved attributes share a single byte offset.
 Fetch selects color order and the vertex shader handles compatible
-projection and lighting. The cube reflection direction stays on CPU.
+projection and lighting. Rigid cube reflection directions stay on CPU.
 The HAL rebases dense U16 pairs directly only when the committed slice
 matches the producer's reservation.
 
