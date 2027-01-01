@@ -1190,7 +1190,15 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
             unsigned n=c->vc-first;
             if(n>PACK_TILE)n=PACK_TILE;
             uint8_t *out=c->vertices+(size_t)first*stride;
+            const uint32_t *in=d->inline_buf+20*first;
 #ifdef ESPRESSO
+            /* Prime the first four 80-byte records while allocating the
+             * output lines. Keep all cache hints outside the DP4 loop.
+             * Every referenced line lies inside the checked input tile. */
+            if(n>=4){
+                for(unsigned lane=0;lane<80;lane+=8)
+                    __asm__ volatile("dcbt 0,%0" :: "r"(in+lane));
+            }
             if(c->run){
                 uintptr_t line=((uintptr_t)out+31u)&~(uintptr_t)31;
                 uintptr_t end=(uintptr_t)out+n*stride;
@@ -1198,7 +1206,7 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
                     __asm__ volatile("dcbz 0,%0" :: "r"(line) : "memory");
             }
 #endif
-            if(!hal_kelvin_pack_matrix((uint32_t *)out,d->inline_buf+20*first,n,c->mvp,
+            if(!hal_kelvin_pack_matrix((uint32_t *)out,in,n,c->mvp,
                                        four!=0,cube?3:units==2?2:0,force_fog,color))goto fail;
         }
         goto vertices_ready;

@@ -2,6 +2,32 @@
 
 **Experimental, source-level porting toolkit.** xboxrecomp-wiiu is an open infrastructure project for independently authorized original Xbox software. It combines a static-recompiler-compatible CafeOS runtime with a native Wii U graphics, input and audio HAL. It does not contain commercial games, XBE images, generated title source code, game assets, proprietary soundtracks, firmware or SDK binaries.
 
+## Stream recovery and frame submission
+
+The 44.1 kHz SSL producer keeps its primed state across short drains
+and pause/resume. The 250 ms deadline applies at startup and producer
+changes. The mixer can restart on a single bank without changing pitch.
+Tests check the next 32 output frames, rejected AX submissions, notification
+order and the exact 147/160 ratio.
+
+The Kelvin walker batches complete transform rows, constants that alias
+the matrix, U32 indices and DRAW_ARRAYS runs. Invalid interiors return to
+the scalar walker for precise fault reporting. The arena prefetches only
+within a checked vertex batch. Cache writebacks still complete before
+publishing the frame. Streamed draws reuse matching shader stages,
+lighting and blend registers until the context changes.
+
+Within one serialized DMA walk the last 16 NV2A writes bound the region
+of a raw texture or surface snapshot that needs comparison. A new walk,
+nesting or lost history requires revalidation. The journal does not claim
+to track CPU writes across submissions.
+
+The final packer primes the first four input records once per 64-vertex
+tile. Per-vertex prefetch cost too much in Cemu. Run 650 passed 10,460
+checks in 12 suites, including the port stop fixture. With 512 MiB of
+MEM2 held, the adapter verified five mip levels each for BC1, BC2 and
+BC3 expanded to RGBA8.
+
 ## NV097 visibility reports
 
 Kelvin binds its report DMA object at `0x01a8`. The separate color DMA
@@ -777,7 +803,7 @@ not validate physical SD persistence or Espresso cache behavior.
 
 ### GX2 vertex submission on Espresso
 
-The producer packs CPU-transformed positions, colors and UVs into immutable MEM2 runs. The matrix path selects the stride and common color mode per draw. It checks the exported words while writing them, so it never scans the destination again for NaNs. It preserves validation of doubled colors, signed W, cube direction and exported fog. A 512 KiB fetch window reuses the attribute binding across compatible draws. Overflow runs grow to 2 MiB subject to the existing frame budget and fragmentation retries.
+The producer packs CPU-transformed positions, colors and UVs into immutable MEM2 runs. The matrix path selects the stride and common color mode per draw. It checks the exported words while writing them, so it never scans the destination again for NaNs. It preserves validation of doubled colors, signed W, cube direction and exported fog. A 512 KiB fetch window reuses the attribute binding across compatible draws. Overflow runs grow to 4 MiB subject to the existing frame budget and fragmentation retries.
 
 Each used run still gets a producer DCFlushRange before publication and an attribute invalidation on the GX2 owner before use. These operations were already grouped by run. The change can reduce their count on overflow frames. The vtx_submit_us counter measures END work after vertex decoding and texture snapshots, excluding later cache publication and presenter work. Compare it on the same hardware and scene. The adapter suite adds 16 matrix checks, including mixed W and nonfinite values in exported and ignored lanes. The Cemu regression passed 9,728 checks across 11 suites (551 adapter checks).
 

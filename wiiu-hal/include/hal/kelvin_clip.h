@@ -121,17 +121,6 @@ static inline __attribute__((always_inline)) bool hal_kelvin_pack_loop(
     uint32_t flags=0;
     typedef float NativeLane __attribute__((may_alias));
     for(unsigned i=0;i<count;i++,src+=20,dst+=extended?20:10){
-#ifdef ESPRESSO
-        /* Input records are already native u32 lanes. Touch two records
-         * ahead, but never form an address beyond the validated batch.
-         * Compact fetches stop at UV0, extended fetches also read D1. */
-        if(i+2<count){
-            const uint32_t *next=src+40;
-            __asm__ volatile("dcbt 0,%0" :: "r"(next));
-            __asm__ volatile("dcbt 0,%0" :: "r"(next+8));
-            if(extended)__asm__ volatile("dcbt 0,%0" :: "r"(next+16));
-        }
-#endif
         const NativeLane *p=(const NativeLane *)src;
         const float x=p[0],y=p[1],z=p[2],w=p[3];
         const bool unit=src[3]==0x3f800000u;

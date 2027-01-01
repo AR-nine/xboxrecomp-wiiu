@@ -80,6 +80,15 @@ static const uint8_t *guest_span(void *unused,uint32_t p,size_t n){
     return guest+p;
 }
 uint64_t nv2a_pb_ram_epoch(void){return test_epoch;}
+/* Only the BC3 fixture models a known write history. All other clients
+ * exercise the unknown-history fallback. */
+static unsigned bc_window,bc_queries;
+bool nv2a_pb_ram_dirty(uint64_t since,uint32_t base,uint32_t size,uint32_t *off,uint32_t *n){
+    if(!bc_window||base!=BC_BASE||size!=320||since+1!=test_epoch)return false;
+    *off=267;*n=bc_window==2;
+    bc_queries++;
+    return true;
+}
 static bool read_guest(void *unused,uint32_t p,void *dst,size_t n){(void)unused;if(p>sizeof guest||n>sizeof guest-p)return false;if(p==BC_BASE)bc_reads++;if(p==0x90000)p8_reads++;memcpy(dst,guest+p,n);return true;}
 static void putf(unsigned off,float f){uint32_t u;memcpy(&u,&f,4);for(unsigned j=0;j<4;j++)guest[off+j]=(uint8_t)(u>>(8*j));}
 static int called;
@@ -245,6 +254,12 @@ int main(void){
     }else{
         CHECK(measured.largest<=measured.free_bytes&&budget<=measured.free_bytes);
     }
+    XrMem2Pressure pressure={0};
+    unsigned held_mib=xr_mem2_press(&pressure);
+    unsigned constrained=hal_gx2_heap_budget();
+    CHECK(held_mib>0&&held_mib<=XR_PRESSURE_BLOCKS*XR_PRESSURE_BLOCK_MIB);
+    CHECK(!constrained||!budget||constrained<=budget);
+    unsigned expanded_chains=0;
     if(loaded){
         /* Both native layouts preserve all finite words and stop at the
          * last active lane. A NaN or infinity in any used lane rejects it. */
@@ -444,7 +459,9 @@ int main(void){
             CHECK(hal_gx2_texture_create_mips(&upload,levels,5,true));
             if(upload.valid){
                 GX2Surface *surface=&upload.texture.surface;
-                CHECK(surface->format==GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8&&surface->mipLevels==5);
+                bool expanded=surface->format==GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8&&surface->mipLevels==5;
+                CHECK(expanded);
+                if(expanded)expanded_chains++;
                 for(unsigned i=0;i<5;i++){
                     const uint8_t *dst=i?(const uint8_t *)surface->mipmaps+(i==1?0:surface->mipLevelOffset[i-1]):surface->image;
                     uint8_t expected[16*8*4];
@@ -486,11 +503,6 @@ int main(void){
         GX2InitSamplerXYFilter(&ref,GX2_TEX_XY_FILTER_MODE_POINT,GX2_TEX_XY_FILTER_MODE_LINEAR,GX2_TEX_ANISO_RATIO_NONE);
         CHECK(!memcmp(&hud,&ref,sizeof hud));
     }
-    XrMem2Pressure pressure={0};
-    unsigned held_mib=xr_mem2_press(&pressure);
-    unsigned constrained=hal_gx2_heap_budget();
-    CHECK(held_mib>0&&held_mib<=XR_PRESSURE_BLOCKS*XR_PRESSURE_BLOCK_MIB);
-    CHECK(!constrained||!budget||constrained<=budget);
     if(loaded){
         /* Load every linked pair under MEM2 pressure, including the larger
          * seven-stream fetch shaders. Verify the actual mappings and tails. */
@@ -790,12 +802,15 @@ int main(void){
                             .valid=1,.addr_u=3,.addr_v=2,.filter=0x02042000};
             tex_regs[1]=0x04420f29;tex_regs[3]=0x4003ffc0;
             test_epoch=1;
-            hooks->on_draw(&d);hooks->on_draw(&d);
-            CHECK(bc_reads==1);
+            hooks->on_draw(&d);
+            bc_window=1;test_epoch++; /* unrelated notifier */
+            hooks->on_draw(&d);
+            CHECK(bc_reads==1&&bc_queries==1);
             guest[BC_BASE+267]^=1;
-            test_epoch++;
+            bc_window=2;test_epoch++;
             hooks->on_draw(&d);hooks->on_draw(&d);
-            CHECK(bc_reads==3);
+            CHECK(bc_reads==3&&bc_queries==2);
+            bc_window=0;
             hooks->on_flip(16,2560);
             CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
             s=hal_xr_nv2a_stats();
@@ -1270,8 +1285,9 @@ int main(void){
     CHECK(!xa2_is_active());HalMediaCallbacks cb={.next=next};hal_xr_audio_set_transport(&cb);HalMediaCallbacks media=hal_xr_audio_media_callbacks();
     HalDisplayState state=hal_display_init();HalTouchEvent t={.active=true,.pressed=true,.x=260,.y=430};hal_media_touch(hal_display_plan(&state),t,&media);CHECK(called==1);hal_display_mode(&state,HAL_TWO_PLAYER);hal_media_touch(hal_display_plan(&state),t,&media);CHECK(called==1);
     CHECK(swap_events==3);
+    CHECK(expanded_chains==3);
     xr_mem2_release(&pressure);
     CHECK(!pressure.count);
-    if(WHBMountSdCard()){char path[256];snprintf(path,sizeof path,"%s/xr_adapter_contract.txt",WHBGetSdCardMountPath());FILE *f=fopen(path,"w");if(f){fprintf(f,"mem2_held_mib=%u budget=%u constrained=%u\n",held_mib,budget,constrained);for(unsigned j=0;j<probe_count;j++)fprintf(f,"%s\n",probes[j]);fprintf(f,"checks=%u\nfail=%u\nshader_loaded=%d\nstress_frames=%u\nstress_ms=%llu\nowner_rejections=%u\n",checks,fail,loaded,stress_frames,(unsigned long long)stress_ms,hal_gx2_rejected_calls());fprintf(f,"gx2_frames=%u healthy=%d fault=%u\n%s",hal_gx2_frames(),hal_gx2_healthy(),hal_gx2_fault_code(),failures);if(gx){GX2ContextState *c=WHBGfxGetTVContextState();fprintf(f,"tv_ctx=%p size=%u first=%08x depth=%x\n",c,c->shadowDisplayListSize,c->shadowDisplayList[0],WHBGfxGetTVDepthBuffer()->surface.format);}fclose(f);}WHBUnmountSdCard();}
+    if(WHBMountSdCard()){char path[256];snprintf(path,sizeof path,"%s/xr_adapter_contract.txt",WHBGetSdCardMountPath());FILE *f=fopen(path,"w");if(f){fprintf(f,"mem2_held_mib=%u budget=%u constrained=%u\nrgba8_mip_chains=%u\n",held_mib,budget,constrained,expanded_chains);for(unsigned j=0;j<probe_count;j++)fprintf(f,"%s\n",probes[j]);fprintf(f,"checks=%u\nfail=%u\nshader_loaded=%d\nstress_frames=%u\nstress_ms=%llu\nowner_rejections=%u\n",checks,fail,loaded,stress_frames,(unsigned long long)stress_ms,hal_gx2_rejected_calls());fprintf(f,"gx2_frames=%u healthy=%d fault=%u\n%s",hal_gx2_frames(),hal_gx2_healthy(),hal_gx2_fault_code(),failures);if(gx){GX2ContextState *c=WHBGfxGetTVContextState();fprintf(f,"tv_ctx=%p size=%u first=%08x depth=%x\n",c,c->shadowDisplayListSize,c->shadowDisplayList[0],WHBGfxGetTVDepthBuffer()->surface.format);}fclose(f);}WHBUnmountSdCard();}
     if(gx)hal_gx2_shutdown();WHBProcShutdown();return fail?1:0;
 }
