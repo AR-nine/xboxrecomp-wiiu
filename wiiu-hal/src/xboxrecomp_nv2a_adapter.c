@@ -2627,8 +2627,9 @@ static void render(HalView view,void *ctx){
                         unsigned hits=display?++a.stats.hd_display:++a.stats.hd_scene;
                         OSUnlockMutex(&a.lock);
                         if(hits==1 && xr_telemetry_note)
-                            xr_telemetry_note("telemetry=gx2_hd display=%u addr=%08x color=%ux%u depth=%ux%u",
-                                display,c->surface,color->width,color->height,depth->width,depth->height);
+                            xr_telemetry_note("telemetry=gx2_hd display=%u addr=%08x color=%ux%u depth=%ux%u tiles=%u,%u",
+                                display,c->surface,color->width,color->height,depth->width,depth->height,
+                                color->tileMode,depth->tileMode);
                     }
                 }
                 rt[i].owner=c->rt_owner;
@@ -2645,6 +2646,7 @@ static void render(HalView view,void *ctx){
             cached_cube=NULL;
         }
         OSTime target_start=OSGetSystemTime();
+        if(dest!=active||c->kind!=DRAW||c==c->rt_owner)hal_nv2a_end_scissor();
         if(dest!=active){
             if(!(dest?hal_gx2_offscreen_bind(dest):hal_gx2_offscreen_restore())){p->errors++;continue;}
             active=dest;
@@ -2833,7 +2835,7 @@ static void render(HalView view,void *ctx){
             }
             if(packed){
                 bool rebound=false;
-                ok=hal_nv2a_draw_aligned(&mesh,shader,&c->state,c->raw?c->mvp:m,stream_stride(c),&rebound);
+                ok=hal_nv2a_draw_aligned(&mesh,shader,&c->state,c->raw?c->mvp:m,stream_stride(c),&rebound,true);
                 if(ok){streamed++;binds+=rebound;}
             }else ok=hal_nv2a_draw(&mesh,shader,&c->state,m);
             if(probe&&ok){
@@ -2876,6 +2878,7 @@ static void render(HalView view,void *ctx){
         }
     }
     if(hal_gx2_fault_code()!=3){
+        hal_nv2a_end_scissor();
         if(!retire_meshes(&batch))p->errors++;
         if(active&&!hal_gx2_offscreen_restore())p->errors++;
         if(output&&!p->errors){

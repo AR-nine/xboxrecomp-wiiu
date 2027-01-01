@@ -5,7 +5,8 @@
  * External meshes must enter via hal_nv2a_draw_stream. */
 bool hal_nv2a_draw_aligned(const HalNvMesh *,const WHBGfxShaderGroup *,
                           const HalNvDrawState *,const float mvp[16],
-                          unsigned stride,bool *rebound);
+                          unsigned stride,bool *rebound,bool pass);
+void hal_nv2a_end_scissor(void);
 
 /* Screen-space correction for the original centred 640x448 aperture.
  * Crop exactly once, at final resolve. The HUD and 3D use the same UVs.

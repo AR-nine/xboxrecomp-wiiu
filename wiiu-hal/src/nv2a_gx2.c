@@ -164,11 +164,20 @@ bool hal_nv2a_draw_stream(const HalNvMesh *m,const WHBGfxShaderGroup *shader,
                           unsigned stride,bool *rebound){
     if(!m||((uintptr_t)m->vertices.buffer&(GX2_VERTEX_BUFFER_ALIGNMENT-1u))||
        (m->index_count&&((uintptr_t)m->indices.buffer&(GX2_INDEX_BUFFER_ALIGNMENT-1u))))return false;
-    return hal_nv2a_draw_aligned(m,shader,s,mvp,stride,rebound);
+    return hal_nv2a_draw_aligned(m,shader,s,mvp,stride,rebound,false);
+}
+/* Keep a restricted box only within a private stream pass. Clipped HUD
+ * strips often share one box across several shader and texture changes. */
+static struct { bool active; HalNvRect box; unsigned w,h,epoch; } pass_box;
+void hal_nv2a_end_scissor(void){
+    if(!pass_box.active)return;
+    if(pass_box.epoch==hal_gx2_binding_epoch())
+        GX2SetScissor(0,0,pass_box.w,pass_box.h);
+    pass_box.active=false;
 }
 bool hal_nv2a_draw_aligned(const HalNvMesh *m,const WHBGfxShaderGroup *shader,
                           const HalNvDrawState *s,const float mvp[16],
-                          unsigned stride,bool *rebound){
+                          unsigned stride,bool *rebound,bool pass){
     if(!hal_gx2_owner()||!m||!m->vertices.buffer||!shader||!shader->vertexShader||!shader->pixelShader||!s||!mvp||
        (unsigned)s->primitive>HAL_NV_POINTS||(unsigned)s->depth_compare>7||(unsigned)s->alpha_compare>7||
        (m->index_count&&!m->indices.buffer)||
@@ -204,6 +213,8 @@ bool hal_nv2a_draw_aligned(const HalNvMesh *m,const WHBGfxShaderGroup *shader,
     } cache;
     unsigned epoch=hal_gx2_binding_epoch();
     bool stream=stride&&s->guest_blend&&!s->probe_coverage&&!s->probe_state;
+    bool retain=pass&&stream&&s->guest_clip;
+    if(!retain)hal_nv2a_end_scissor();
     bool reuse=stream&&cache.valid&&cache.epoch==epoch;
     cache.valid=false;
     GX2RBuffer transformed={0};bool clip=hal_gx2_clip_shader(shader->vertexShader);
@@ -289,7 +300,15 @@ bool hal_nv2a_draw_aligned(const HalNvMesh *m,const WHBGfxShaderGroup *shader,
             point_h=point_h*rect.h/s->source_h;
         }
         if(viewport)GX2SetViewport(rect.x,rect.y,rect.w,rect.h,0,1);
-        if(scissor)GX2SetScissor(box.x,box.y,box.w,box.h);
+        if(retain){
+            bool known=pass_box.active&&pass_box.epoch==epoch;
+            bool restricted=box.x||box.y||box.w!=target_w||box.h!=target_h;
+            if(known?memcmp(&pass_box.box,&box,sizeof box)!=0:scissor)
+                GX2SetScissor(box.x,box.y,box.w,box.h);
+            pass_box.active=restricted;
+            pass_box.box=box;pass_box.w=target_w;pass_box.h=target_h;pass_box.epoch=epoch;
+            scissor=false;
+        }else if(scissor)GX2SetScissor(box.x,box.y,box.w,box.h);
     }
     if(channels){
         unsigned mask=0;
