@@ -15,7 +15,7 @@ static inline XrPbResult fetch(XrMemory *m,const uint8_t *ram,uint32_t *get,uint
 }
 XrPbResult xr_nv2a_walk_streams(NV2AState *d,XrMemory *mem,uint32_t lo,uint32_t hi,
     uint32_t get,uint32_t put,uint32_t budget,uint32_t *words,bool relative,
-    XrNv2aMethodSink owner,XrNv2aStreamSink stream,XrNv2aStateSink state){
+    XrNv2aMethodSink owner,XrNv2aPacketSink stream,XrNv2aPacketSink state){
     uint32_t n=0,ret=0;bool called=false;XrPbResult r=XR_PB_DONE;
     if(!d||!mem||lo>=hi||hi>XR_RAM_BYTES||((lo|hi|get|put)&3)||get<lo||get>hi||put<lo||put>hi||!xr_memory_access(mem,lo,hi-lo,XR_ACCESS_READ)){r=XR_PB_BAD_ADDRESS;goto end;}
     /* Only the synchronous executor guarantees ownership of the checked,
@@ -29,36 +29,24 @@ XrPbResult xr_nv2a_walk_streams(NV2AState *d,XrMemory *mem,uint32_t lo,uint32_t 
             uint32_t count=(w>>18)&0x7ff,sub=(w>>13)&7,method=w&0x1ffc;
             if(count&&(mode==0&&method+4*(count-1)>=0x2000)){r=XR_PB_BAD_COMMAND;break;}
             if(count>(hi-get)/4||(!called&&get<=put&&count>(put-get)/4)){r=XR_PB_BAD_ADDRESS;break;}
-            if(ram&&state&&!mode&&count>=4&&count<=budget-n&&
-               get+4*count<=XR_KERNEL_DATA_BASE&&
-               state(sub,method,ram+get,count,d->pgraph.regs+method/4)){
-                n+=count;get+=4*count;count=0;
-            }
-            /* Dispatch the head to validate the channel, class and primitive
-             * and the tail to commit the final register and PGRAPH values.
-             * A short budget or full destination falls back without skipping
-             * a word, preserving the precise fault position. */
-            if(ram&&stream&&mode&&count>=3&&method>=0x1800&&method<=0x1818&&!(method&7)&&
-               count<=budget-n&&get+4*count<=XR_KERNEL_DATA_BASE){
-                uint32_t head=(uint32_t)xr_ram_scalar_read(ram+get,4);
-                get+=4;n++;count--;
-                if(!xr_nv2a_method(d,sub,method,head)){r=XR_PB_SINK_REJECTED;goto end;}
-                if(stream(method,ram+get,count-1)){
-                    get+=4*(count-1);n+=count-1;count=1;
-                }
-            }
             /* The entire payload is within the checked DMA span. Keep
              * reads interleaved with dispatch: a method can write a later
              * word. Preserve precise fault position and the scalar path
              * for short budgets, live exports and arbitrary callbacks. */
             if(ram&&count&&count<=budget-n&&get+4*count<=XR_KERNEL_DATA_BASE){
                 uint32_t end=get+4*count,increment=mode?0:4;
-                do{
-                    uint32_t value=(uint32_t)xr_ram_scalar_read(ram+get,4);
-                    get+=4;n++;
-                    if(!xr_nv2a_method(d,sub,method,value)){r=XR_PB_SINK_REJECTED;goto end;}
-                    method+=increment;
-                }while(get<end);
+                XrNv2aPacketSink packet=mode?stream:state;
+                if(packet&&count>=(mode?2u:4u)&&
+                   packet(sub,method,ram+get,count,d->pgraph.regs+method/4)){
+                    n+=count;get=end;
+                }else{
+                    do{
+                        uint32_t value=(uint32_t)xr_ram_scalar_read(ram+get,4);
+                        get+=4;n++;
+                        if(!xr_nv2a_method(d,sub,method,value)){r=XR_PB_SINK_REJECTED;goto end;}
+                        method+=increment;
+                    }while(get<end);
+                }
                 count=0;
             }
             for(uint32_t i=0;i<count;i++){uint32_t v;r=fetch(mem,ram,&get,lo,hi,budget,&n,&v);if(r)goto end;

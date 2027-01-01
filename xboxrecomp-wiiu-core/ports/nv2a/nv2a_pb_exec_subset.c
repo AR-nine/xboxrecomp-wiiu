@@ -1139,6 +1139,17 @@ static __attribute__((noinline)) bool finish_primitive(const Subchannel *s){
     }
     return ok;
 }
+static inline uint32_t *combiner_row(uint32_t m){
+    switch(m&~31u){
+    case 0x260:return v.rc_aicw;
+    case 0xa60:return v.rc_f0;
+    case 0xa80:return v.rc_f1;
+    case 0xaa0:return v.rc_aocw;
+    case 0xac0:return v.rc_cicw;
+    case 0x1e40:return v.rc_cocw;
+    default:return NULL;
+    }
+}
 static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
     if(m>=0x1720&&m<0x1760){if(g.prim||!addr(p))return false;g.attr[(m-0x1720)/4].offset=p;return true;}
     if(m>=0x1760&&m<0x17a0){if(g.prim)return false;VertexAttr *a=&g.attr[(m-0x1760)/4];a->type=p&15;a->size=(p>>4)&15;a->stride=(p>>8)&255;return !a->size||attr_bytes(*a);}
@@ -1158,12 +1169,8 @@ static bool kelvin_method(Subchannel *s,uint32_t m,uint32_t p,bool *unknown){
     if(m>=0xb80&&m<0xc00){unsigned k=((m-0xb80)/4)&3;if(v.cload>=NV2A_VSH_CONSTANTS)return false;
         float f=as_float(p);if(v.cload<4){if(!isfinite(f))return false;matrix[v.cload][k]=f;matrix_mask|=1u<<(v.cload*4+k);}
         v.c[v.cload][k]=f;v.const_dwords++;if(k==3)v.cload++;return true;}
-    if(m>=0x260&&m<0x280){v.rc_aicw[(m-0x260)/4]=p;return true;}
-    if(m>=0xa60&&m<0xa80){v.rc_f0[(m-0xa60)/4]=p;return true;}
-    if(m>=0xa80&&m<0xaa0){v.rc_f1[(m-0xa80)/4]=p;return true;}
-    if(m>=0xaa0&&m<0xac0){v.rc_aocw[(m-0xaa0)/4]=p;return true;}
-    if(m>=0xac0&&m<0xae0){v.rc_cicw[(m-0xac0)/4]=p;return true;}
-    if(m>=0x1e40&&m<0x1e60){v.rc_cocw[(m-0x1e40)/4]=p;return true;}
+    uint32_t *rc=combiner_row(m);
+    if(rc){rc[(m&31)/4]=p;return true;}
     if(m>=0x440&&m<0xb00&&xf_context(m,p)){defer_state(s,m,p!=0);return true;}
     switch(m){
     /* NV20 VTXBUF_VALIDATE (0x1710): vertex fetch reads guest RAM
@@ -1379,26 +1386,34 @@ static bool method(void *ctx,uint32_t sub,uint32_t m,uint32_t p){
     if(!ok&&m==0x17fc&&sub<8)log_draw_rejected(&subs[sub],p?"begin":"end",p?p:g.prim);
     xr_telemetry_nv_method(sub,klass,m,p,ok,unknown);return ok;
 }
+/* Both packet sinks bypass method_impl only for the currently bound
+ * Kelvin object or the default unbound synthetic subchannel. */
+static inline bool packet_kelvin(uint32_t sub){
+    if(fault||sub>=8||xr_nv2a_channel(device)!=channel)return false;
+    Subchannel *s=subs+sub;
+    if(!s->bound)return !sub&&!kelvin_bound;
+    return s->object.klass==0x97&&sub==kelvin_sub&&s->object.instance==kelvin_instance;
+}
 /* Collapse complete, incrementing Kelvin uploads. No action registers,
  * flip, DMA writes or END in these ranges. Validate the entire destination
  * before modifying anything so a bad packet can fault on its exact word. */
 static bool state_packet(uint32_t sub,uint32_t m,const uint8_t *src,
                          uint32_t n,uint32_t *shadow){
-    if(n>32||fault||sub>=8)return false;
-    Subchannel *s=subs+sub;
-    if(s->bound){
-        if(s->object.klass!=0x97||sub!=kelvin_sub||s->object.instance!=kelvin_instance)return false;
-    }else if(sub||kelvin_bound)return false;
     const uint32_t end=m+n*4;
     bool rows=!(m&15)&&!(n&3);
     bool transform=rows&&m>=0x680&&end<=0x6c0;
     bool code=rows&&m>=0xb00&&end<=0xb80;
     bool constants=rows&&m>=0xb80&&end<=0xc00;
-    bool xyzw=m==0x1a00&&n==4;
+    /* Position W commits a vertex before subsequent attribute writes.
+     * Retain scalar ordering when one packet crosses that boundary. */
+    bool xyzw=rows&&((m==0x1a00&&n==4)||(m>=0x1a10&&end<=0x1b00));
+    bool combiner=(m>=0x260&&end<=0x280)||(m>=0xa60&&end<=0xae0)||
+                  (m>=0x1e40&&end<=0x1e60);
     bool offsets=m>=0x1720&&end<=0x1760;
     bool formats=m>=0x1760&&end<=0x17a0;
-    if(!(transform||code||constants||xyzw||offsets||formats)||(g.prim&&!xyzw)||
-       xr_nv2a_channel(device)!=channel)return false;
+    if(!(transform||code||constants||xyzw||offsets||formats||combiner)||
+       (g.prim&&!xyzw)||!packet_kelvin(sub))return false;
+    Subchannel *s=subs+sub;
     if((code&&v.load+n/4>NV2A_VSH_SLOTS)||
        (constants&&v.cload+n/4>NV2A_VSH_CONSTANTS))return false;
     unsigned row=transform?(m-0x680)/16:v.cload;
@@ -1409,7 +1424,7 @@ static bool state_packet(uint32_t sub,uint32_t m,const uint8_t *src,
     for(unsigned i=0;i<mirrored;i++)
         if(!isfinite(as_float(stream_word(src+4*i))))return false;
     uint64_t start=OSGetSystemTime();
-    if(xyzw&&g.prim&&!reserve_immediate())return false;
+    if(xyzw&&m==0x1a00&&g.prim&&!reserve_immediate())return false;
     if(offsets||formats){
         for(unsigned i=0;i<n;i++){
             uint32_t p=stream_word(src+4*i);
@@ -1427,16 +1442,25 @@ static bool state_packet(uint32_t sub,uint32_t m,const uint8_t *src,
         memcpy(matrix+row,data,mirrored*4);
         matrix_mask|=((1u<<mirrored)-1)<<(row*4);
     }
-    if(code){
+    if(combiner){
+        /* Contiguous registers need not be adjacent in the host struct. */
+        for(unsigned i=0;i<n;){
+            unsigned reg=m+4*i,slot=(reg&31)/4,len=8-slot;
+            if(len>n-i)len=n-i;
+            memcpy(combiner_row(reg)+slot,data+i,len*4);
+            i+=len;
+        }
+    }else if(code){
         memcpy(v.prog+v.load,data,n*4);
         v.load+=n/4;v.prog_dwords+=n;
     }else if(constants||transform){
         memcpy(v.c+row,data,n*4);
         if(constants){v.cload+=n/4;v.const_dwords+=n;}
     }else if(xyzw){
-        memcpy(v.inl[0],data,16);
-        inline_attr_mask|=1;
-        if(g.prim){
+        unsigned attr=(m-0x1a00)/16;
+        memcpy(v.inl+attr,data,n*4);
+        inline_attr_mask|=((1u<<(n/4))-1)<<attr;
+        if(!attr&&g.prim){
             memcpy(vertex_words()+g.inline_count,v.inl,sizeof v.inl);
             g.inline_count+=IMM_WORDS;
         }
@@ -1456,14 +1480,14 @@ static bool state_packet(uint32_t sub,uint32_t m,const uint8_t *src,
     xr_telemetry_nv_kelvin_range(sub,m,data,n);
     return true;
 }
-/* The scalar packet head has accepted this exact method. Reserve room for
- * the scalar tail where its size is fixed. Only publish the index cursor
- * after validation. Scalar replay overwrites scratch beyond the cursor
- * and faults at the original word if an interior index is malformed. */
-static bool stream_payload(uint32_t m,const uint8_t *src,uint32_t count){
-    if(!g.prim||immediate)return false;
+/* Commit both the cursor and last method word only on complete success.
+ * Scalar replay overwrites scratch beyond the cursor and faults at the
+ * original word if an interior index is malformed. */
+static bool stream_payload(uint32_t sub,uint32_t m,const uint8_t *src,
+                           uint32_t count,uint32_t *shadow){
+    if(m<0x1800||m>0x1818||(m&7)||!g.prim||immediate||!packet_kelvin(sub))return false;
     if(m==0x1800){
-        if(count+1>(NV_MAX_INDICES-g.idx_count)/2)return false;
+        if(count>(NV_MAX_INDICES-g.idx_count)/2)return false;
         uint16_t *dst=g.idx+g.idx_count;
         /* On Espresso one byte-reversed word load and a halfword
          * rotation supply both U16 indices. Odd destinations keep the
@@ -1484,7 +1508,7 @@ static bool stream_payload(uint32_t m,const uint8_t *src,uint32_t count){
         }
         g.idx_count+=2*count;
     }else if(m==0x1808){
-        if(count+1>NV_MAX_INDICES-g.idx_count)return false;
+        if(count>NV_MAX_INDICES-g.idx_count)return false;
         uint16_t *dst=g.idx+g.idx_count;
         for(unsigned i=0;i<count;i++){
             uint32_t index=stream_word(src+4*i);
@@ -1498,13 +1522,15 @@ static bool stream_payload(uint32_t m,const uint8_t *src,uint32_t count){
             if(!append_range(stream_word(src+4*i),&used))return false;
         g.idx_count=used;
     }else if(m==0x1818){
-        if(count+1>NV_MAX_INLINE-g.inline_count)return false;
+        if(count>NV_MAX_INLINE-g.inline_count)return false;
         uint32_t *dst=g.inline_buf+g.inline_count;
 #pragma GCC unroll 4
         for(uint32_t i=0;i<count;i++)dst[i]=stream_word(src+4*i);
         g.inline_count+=count;
     }else return false;
-    xr_telemetry_nv_repeated(count);
+    *shadow=subs[sub].value[m/4]=stream_word(src+4*(count-1));
+    subs[sub].valid[m/4]=1;
+    xr_telemetry_nv_kelvin_stream(sub,m,stream_word(src),count);
     return true;
 }
 static XrPbResult execute(uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words,bool relative){if(words)*words=0;if(!device||fault)return XR_PB_SINK_REJECTED;uint32_t n=0;

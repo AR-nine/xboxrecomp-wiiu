@@ -30,6 +30,7 @@ void xr_telemetry_vfs(bool returned,unsigned ordinal,const char *path,uint32_t s
 void xr_telemetry_unimpl(uint32_t va,const char *text);
 void xr_telemetry_nv_method(uint32_t sub,uint32_t klass,uint32_t method,uint32_t data,bool accepted,bool unknown);
 void xr_telemetry_nv_repeated(uint32_t accepted);
+void xr_telemetry_nv_kelvin_stream(uint32_t sub,uint32_t method,uint32_t first_word,uint32_t count);
 void xr_telemetry_nv_kelvin_range(uint32_t sub,uint32_t method,const uint32_t *values,uint32_t count);
 void xr_telemetry_nv_walk(unsigned result,uint32_t words);
 void xr_telemetry_nv_walk_object(unsigned result,uint32_t words,uint32_t instance,const uint32_t inst[4],bool valid);

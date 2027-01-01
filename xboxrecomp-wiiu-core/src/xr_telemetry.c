@@ -559,10 +559,19 @@ void xr_telemetry_nv_method(uint32_t sub,uint32_t klass,uint32_t method,uint32_t
     if(s.seen[NV_OK].count==LIMIT)atomic_store_explicit(&nv_quiet,true,memory_order_relaxed);
     OSUnlockMutex(&lock);
 }
-/* The first accepted word of the same subchannel, class and method has
- * already gone through the regular first-seen logging path. */
+/* For callers that already logged the first method of a repeated run. */
 void xr_telemetry_nv_repeated(uint32_t accepted){
     if(xr_telemetry_active())atomic_fetch_add_explicit(&nv_pending,accepted,memory_order_relaxed);
+}
+/* All words share a first-seen key. Log the original first value until
+ * the budget is exhausted, then account for a whole stream in one add. */
+void xr_telemetry_nv_kelvin_stream(uint32_t sub,uint32_t method,uint32_t first_word,uint32_t count){
+    if(!count||!xr_telemetry_active())return;
+    if(!atomic_load_explicit(&nv_quiet,memory_order_relaxed)){
+        xr_telemetry_nv_method(sub,0x97,method,first_word,true,false);
+        count--;
+    }
+    if(count)atomic_fetch_add_explicit(&nv_pending,count,memory_order_relaxed);
 }
 /* Preserve first-seen method diagnostics until the per-run budget is
  * exhausted. Then charge all words with one atomic counter operation. */

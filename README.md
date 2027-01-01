@@ -35,10 +35,22 @@ changes. The mixer can restart on a single bank without changing pitch.
 Tests check the next 32 output frames, rejected AX submissions, notification
 order and the exact 147/160 ratio.
 
-The Kelvin walker batches complete transform rows, constants that alias
-the matrix, U32 indices and DRAW_ARRAYS runs. Invalid interiors return to
-the scalar walker for precise fault reporting. The arena prefetches only
-within a checked vertex batch. Cache writebacks still complete before
+The Kelvin walker batches incrementing uploads of transform rows,
+constants, combiner registers and complete four-component attributes.
+A position W still emits its vertex before later attribute writes.
+Repeated U16 pairs, U32 indices, DRAW_ARRAYS and inline vertex words can
+use one check of the bound Kelvin object per packet. Successful packets
+commit the final register value and count all accepted words. Short DMA
+budgets, malformed indices and unsupported sequences use the scalar
+path, preserving the exact fault position.
+
+Cemu 2.6 run 676 passed 10,904 checks in 14 suites including three port
+fixtures. The 625 connected checks cover packet dispatch and fault
+positions. The adapter passed 670 checks while holding 512 MiB of MEM2
+and exercising BC1/2/3 expansion to RGBA8.
+
+The arena prefetches only within a checked vertex batch.
+Cache writebacks still complete before
 publishing the frame. Streamed draws reuse matching shader stages,
 lighting and blend registers until the context changes.
 

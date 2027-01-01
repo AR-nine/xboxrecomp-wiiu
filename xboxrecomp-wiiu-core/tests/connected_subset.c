@@ -35,11 +35,51 @@ static bool video_test_sink(void *unused,uint8_t *rgba,unsigned w,unsigned h,uns
     CHECK(rgba[8]>245&&rgba[9]<10&&rgba[10]<10&&rgba[11]==255);
     video_samples++;return hal_xr_pvideo_submit(NULL,rgba,w,h,x,y);
 }
+static void packet_test(NV2AState *gpu){
+    bool ok=xr_pb_init(&mem,gpu);
+    CHECK(ok);if(!ok)return;
+    uint32_t retained=0;
+    /* Start and end partway through combiner rows. The four arrays
+     * have a different physical order in the host shader struct. */
+    pos=0x4000;push((26u<<18)|0xa6c);
+    for(unsigned i=0;i<26;i++)push(100+i);
+    push((8u<<18)|0x1a30);
+    for(unsigned i=0;i<8;i++)push(word((float)i+1));
+    CHECK(run());
+    const struct nv2a_pb_vsh *xf=nv2a_pb_vsh_state();
+    CHECK(!xf->rc_f0[2]&&xf->rc_f0[3]==100&&xf->rc_f0[7]==104);
+    CHECK(xf->rc_f1[0]==105&&xf->rc_f1[7]==112&&xf->rc_aocw[0]==113);
+    CHECK(xf->rc_aocw[7]==120&&xf->rc_cicw[0]==121&&xf->rc_cicw[4]==125&&!xf->rc_cicw[5]);
+    CHECK(xr_pb_method_state(0,0xad0,&retained)&&retained==125);
+    CHECK(xf->inl[3][0]==1.f&&xf->inl[3][3]==4.f&&xf->inl[4][3]==8.f);
+    pos=0x4000;cmd(0x17fc,6);cmd(0x1808,9);
+    push(0x40000000u|(2u<<18)|0x1800);push(0x00020001);push(0x00040003);
+    CHECK(run());
+    const struct nv2a_pb_gpu *draw=nv2a_pb_gpu_state();
+    CHECK(draw->idx_count==5&&draw->idx[0]==9&&draw->idx[1]==1&&draw->idx[2]==2&&
+          draw->idx[3]==3&&draw->idx[4]==4);
+    CHECK(xr_pb_method_state(0,0x1800,&retained)&&retained==0x00040003);
+    xr_pb_shutdown();
+    /* A bad third index must replay the first two exactly once. A short
+     * budget stops just before that index and never consumes it. */
+    for(unsigned limited=0;limited<2;limited++){
+        ok=xr_pb_init(&mem,gpu);CHECK(ok);if(!ok)return;
+        pos=0x4000;cmd(0x17fc,6);push(0x40000000u|(4u<<18)|0x1808);
+        push(7);push(12);push(65536);push(22);
+        uint32_t words=0;
+        XrPbResult result=xr_pb_execute(0x4000,0x6000,0x4000,pos,limited?5:7,&words);
+        CHECK(result==(limited?XR_PB_LIMIT:XR_PB_SINK_REJECTED)&&words==(limited?5u:6u));
+        CHECK(draw->idx_count==2&&draw->idx[0]==7&&draw->idx[1]==12);
+        CHECK(xr_pb_method_state(0,0x1808,&retained)&&retained==12);
+        xr_pb_shutdown();
+    }
+}
 static void render_test(void){
     HalNvRect tv=hal_nv2a_fit_480(1280,720),drc=hal_nv2a_fit_480(854,480);
     CHECK(tv.x==160&&!tv.y&&tv.w==960&&tv.h==720);
     CHECK(drc.x==107&&!drc.y&&drc.w==640&&drc.h==480);
     NV2AState *gpu=xr_nv2a_create(&mem);CHECK(gpu!=NULL);if(!gpu)return;
+    packet_test(gpu);
     bool gx=hal_gx2_init();CHECK(gx);WHBGfxShaderGroup shader={0};bool loaded=gx&&hal_xr_shader_load(&shader);CHECK(loaded);
     bool exec=xr_pb_init(&mem,gpu);CHECK(exec);bool reg=false;
     if(loaded){
