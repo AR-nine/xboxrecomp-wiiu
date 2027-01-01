@@ -1786,13 +1786,41 @@ static unsigned replay_mesh(const XrIndexedDraw *d,bool *ok){
     return d->words;
 }
 
-static unsigned nested_mesh(const uint8_t *src,unsigned avail,bool native,bool *ok){
+/* The command envelope has already validated the full DMA interval.
+ * Keep device state transitions, bypass per-word packet dispatch. */
+static unsigned port_batch(const uint8_t *src,unsigned avail,uint32_t tag,bool *ok){
+    XrNativeBatch b;
+    if(!native_draws||!xr_native_batch(tag,src,avail,&b))return 0;
+    *ok=xr_nv2a_method(device,0,0x17fc,b.prim);
+    if(*ok&&tag==XR_NATIVE_INLINE_TAG){
+        unsigned n=b.arg*b.count;
+        if(!stream_payload(0,0x1818,src+8,n,&device->pgraph.regs[0x1818/4]))
+            for(unsigned i=0;*ok&&i<n;i++)
+                *ok=xr_nv2a_method(device,0,0x1818,stream_word(src+8+i*4));
+    }else if(*ok){
+        for(unsigned i=0;*ok&&i<b.count;i+=256){
+            unsigned span=b.count-i<256?b.count-i:256;
+            *ok=xr_nv2a_method(device,0,0x1810,(b.arg+i)|((span-1)<<24));
+        }
+    }
+    if(*ok)*ok=xr_nv2a_method(device,0,0x17fc,0);
+    if(*ok){
+        static unsigned issued[2];
+        unsigned count=++issued[tag==XR_NATIVE_INLINE_TAG];
+        if(count==1||!(count&16383u))
+            xr_telemetry_note("telemetry=gx2_batch inline=%u draws=%u prim=%u",tag==XR_NATIVE_INLINE_TAG,count,b.prim);
+    }
+    return b.words;
+}
+static unsigned nested_mesh(const uint8_t *src,unsigned avail,uint32_t native,bool *ok){
+    if(xr_batch_tag(native))return port_batch(src,avail,native,ok);
     XrIndexedDraw draw;
     if(!native||!native_draws||!xr_native_view(src,avail,&draw))return 0;
     return replay_mesh(&draw,ok);
 }
 
-static unsigned indexed_draw(const uint8_t *src,unsigned avail,bool native,bool *ok){
+static unsigned indexed_draw(const uint8_t *src,unsigned avail,uint32_t native,bool *ok){
+    if(xr_batch_tag(native))return port_batch(src,avail,native,ok);
     XrIndexedDraw draw;
     if(native){
         if(!native_draws || !xr_native_view(src,avail,&draw))return 0;
@@ -1847,6 +1875,12 @@ static bool linear_kelvin(const uint8_t *data,unsigned bytes){
     for(unsigned i=0;i<bytes;){
         uint32_t w=stream_word(data+i),mode=w&0xe0030003u;
         unsigned n=(w>>18)&0x7ff,sub=(w>>13)&7,first=w&0x1ffc;
+        if(native_draws&&xr_batch_tag(w)){
+            XrNativeBatch b;
+            if(!xr_native_batch(w,data+i+4,(bytes-i)/4-1,&b))return false;
+            i+=4*(1+b.words);
+            continue;
+        }
         if(w==XR_NATIVE_MESH_TAG&&native_draws){
             XrIndexedDraw draw;
             if(!xr_native_view(data+i+4,(bytes-i)/4-1,&draw))return false;

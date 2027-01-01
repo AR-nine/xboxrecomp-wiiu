@@ -55,6 +55,31 @@ static inline bool xr_indexed_view(const uint8_t *src,unsigned limit,XrIndexedDr
  * FIFO as binding changes. No guest pointers survive submission and its
  * span never changes a subsequent PUT, branch, or fence address. */
 #define XR_NATIVE_MESH_TAG UINT32_C(0xc67a1e00)
+#define XR_NATIVE_ARRAY_TAG UINT32_C(0xc67a1e04)
+#define XR_NATIVE_INLINE_TAG UINT32_C(0xc67a1e08)
+
+typedef struct { unsigned words,prim,count,arg; } XrNativeBatch;
+static inline bool xr_batch_tag(uint32_t tag){
+    return tag==XR_NATIVE_ARRAY_TAG||tag==XR_NATIVE_INLINE_TAG;
+}
+/* Array references retain the current device streams. Inline data is
+ * copied into the command itself before the guest can reuse it. */
+static inline bool xr_native_batch(uint32_t tag,const uint8_t *src,
+                                   unsigned avail,XrNativeBatch *out){
+    if(avail<5 || !xr_batch_tag(tag))return false;
+    unsigned meta=xr_draw_word(src),words=meta>>16,n=meta&4095,p=meta>>12&15;
+    unsigned arg=xr_draw_word(src+4);
+    if(!n||words<5||words>avail||xr_draw_word(src+4*(words-1))!=~meta||
+       !(p==1||p==2||p==5||p==6||p==7||p==8))return false;
+    if(tag==XR_NATIVE_ARRAY_TAG){
+        if(arg>65536-n||words!=4+(n+255)/256)return false;
+    }else{
+        if(!arg||arg>64||words<4+n*arg||
+           words>4+n*arg+(p==1?3u:0u))return false;
+    }
+    *out=(XrNativeBatch){words,p,n,arg};
+    return true;
+}
 static inline unsigned xr_mesh_meta(unsigned words,unsigned prim,unsigned count) {
     return (words<<16)|(prim<<12)|count;
 }

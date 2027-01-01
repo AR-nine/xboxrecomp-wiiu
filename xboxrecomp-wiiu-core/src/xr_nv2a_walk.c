@@ -36,14 +36,14 @@ XrPbResult xr_nv2a_walk_streams(NV2AState *d,XrMemory *mem,uint32_t lo,uint32_t 
         /* Try one complete indexed draw without reading through a PUT,
          * budget, branch boundary or live kernel export. Retain the
          * scalar fault position for incomplete and irregular packets. */
-        bool native=w==XR_NATIVE_MESH_TAG;
+        bool native=w==XR_NATIVE_MESH_TAG||xr_batch_tag(w);
         if((native || (w==0x417fcu && !called && get<put)) && ram && draw && get<XR_KERNEL_DATA_BASE){
             uint32_t last=!called&&get<=put?put:hi;
             if(last>XR_KERNEL_DATA_BASE)last=XR_KERNEL_DATA_BASE;
             unsigned avail=(last-get)/4;
             if(avail>budget-n)avail=budget-n;
             bool ok=true;
-            unsigned used=draw(ram+get,avail,native,&ok);
+            unsigned used=draw(ram+get,avail,native?w:0,&ok);
             if(used){
                 get+=used*4;n+=used;
                 if(!ok){r=XR_PB_SINK_REJECTED;break;}
