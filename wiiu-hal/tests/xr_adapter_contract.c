@@ -645,6 +645,19 @@ int main(void){
             CHECK(box.x==41&&box.y==9&&box.w==80&&box.h==25);
             box=hal_nv2a_scissor(&clip,view);
             CHECK(box.x==221&&box.y==13&&box.w==121&&box.h==38);
+            HalNvVertexKey vert={0};
+            float mvp[16]={0},light[48]={0};
+            CHECK(hal_nv2a_vertex_update(&vert,false,mvp,NULL));
+            CHECK(!hal_nv2a_vertex_update(&vert,true,mvp,NULL));
+            CHECK(hal_nv2a_vertex_update(&vert,true,mvp,light));
+            CHECK(!hal_nv2a_vertex_update(&vert,true,mvp,light));
+            light[47]=1.f;
+            CHECK(hal_nv2a_vertex_update(&vert,true,mvp,light));
+            mvp[15]=-0.f; /* Bitwise key, including signed zero. */
+            CHECK(hal_nv2a_vertex_update(&vert,true,mvp,light));
+            CHECK(hal_nv2a_vertex_update(&vert,false,mvp,light));
+            CHECK(!hal_nv2a_vertex_update(&vert,true,NULL,NULL));
+            CHECK(hal_nv2a_vertex_update(&vert,true,mvp,light));
             HalNvPixelKey key={0};
             float values[19*4]={0};
             CHECK(hal_nv2a_pixel_update(&key,false,values));

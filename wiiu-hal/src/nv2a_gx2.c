@@ -116,11 +116,16 @@ bool hal_nv2a_blend_decode(uint32_t src,uint32_t dst,uint32_t equation,uint32_t 
     if(equation==0x8007||equation==0x8008)b.src=b.dst=b.src_alpha=b.dst_alpha=GX2_BLEND_MODE_ONE;
     *out=b;return true;
 }
-static void guest_blend(const HalNvDrawState *s){
-    GX2SetColorControl(GX2_LOGIC_OP_COPY,s->blend?1:0,FALSE,TRUE);
+static void guest_blend(const HalNvDrawState *s,const HalNvDrawState *previous){
+    if(!previous||s->blend!=previous->blend)
+        GX2SetColorControl(GX2_LOGIC_OP_COPY,s->blend?1:0,FALSE,TRUE);
     if(!s->blend)return;
     const HalNvBlend *b=&s->blend_state;uint32_t c=b->constant_argb;
-    GX2SetBlendConstantColor(((c>>16)&255)/255.f,((c>>8)&255)/255.f,(c&255)/255.f,(c>>24)/255.f);
+    const HalNvBlend *old=previous&&previous->blend?&previous->blend_state:NULL;
+    if(!old||old->constant_argb!=c)
+        GX2SetBlendConstantColor(((c>>16)&255)/255.f,((c>>8)&255)/255.f,(c&255)/255.f,(c>>24)/255.f);
+    if(old&&old->src==b->src&&old->dst==b->dst&&old->equation==b->equation&&
+       old->src_alpha==b->src_alpha&&old->dst_alpha==b->dst_alpha)return;
     GX2SetBlendControl(GX2_RENDER_TARGET_0,b->src,b->dst,b->equation,TRUE,b->src_alpha,b->dst_alpha,b->equation);
 }
 static bool pixel_factors(const GX2PixelShader *ps,const float *f){
@@ -185,6 +190,8 @@ bool hal_nv2a_draw_aligned(const HalNvMesh *m,const WHBGfxShaderGroup *shader,
         bool valid;
         unsigned epoch,target_w,target_h;
         HalNvPixelKey pixel;
+        HalNvVertexKey vertex;
+        GX2ShaderMode mode;
         const WHBGfxShaderGroup *shader;
         const GX2VertexShader *vs;
         const GX2PixelShader *ps;
@@ -206,13 +213,15 @@ bool hal_nv2a_draw_aligned(const HalNvMesh *m,const WHBGfxShaderGroup *shader,
      * identity case rather than allocating and fencing a second copy. */
     const GX2VertexShader *vs=shader->vertexShader;
     if(identity&&vs==identity_source&&identity_variant)vs=identity_variant;
-    bool same_shader=reuse&&cache.shader==shader&&cache.vs==vs&&cache.ps==shader->pixelShader;
-    if(!same_shader){
-        GX2SetShaderMode(shader->vertexShader->mode);
-        GX2SetFetchShader(&shader->fetchShader);
-        GX2SetVertexShader(vs);
-        GX2SetPixelShader(shader->pixelShader);
-    }
+    /* A new mode may change register allocation, so republish both
+     * stages. Within a mode compare each immutable binding separately. */
+    bool same_mode=reuse&&cache.mode==shader->vertexShader->mode;
+    bool same_vs=same_mode&&cache.vs==vs;
+    bool same_ps=same_mode&&cache.ps==shader->pixelShader;
+    if(!same_mode)GX2SetShaderMode(shader->vertexShader->mode);
+    if(!same_mode||cache.shader!=shader)GX2SetFetchShader(&shader->fetchShader);
+    if(!same_vs)GX2SetVertexShader(vs);
+    if(!same_ps)GX2SetPixelShader(shader->pixelShader);
     bool transform=clip&&!identity;
     if(kelvin&&!identity)return false;
     if(stride){
@@ -228,9 +237,15 @@ bool hal_nv2a_draw_aligned(const HalNvMesh *m,const WHBGfxShaderGroup *shader,
         const HalNvVertex *src=m->vertices.buffer;
         for(unsigned i=0;i<m->vertex_count;i++){dest[i]=src[i];hal_mvp_transform(dest[i].pos,mvp,src[i].pos);}
         publish_buffer(&transformed,dest);
-    }else if(s->lighting){
-        if(!lighting_block(shader->vertexShader,mvp,s->lighting))return false;
-    }else if(!kelvin&&!clip&&!hal_gx2_mvp_bind(shader->vertexShader,"uModelViewProj",mvp))return false;
+    }else{
+        const float *matrix=s->lighting||(!kelvin&&!clip)?mvp:NULL;
+        bool upload=stream?hal_nv2a_vertex_update(&cache.vertex,same_vs,matrix,s->lighting):matrix!=NULL;
+        if(upload){
+            if(s->lighting){
+                if(!lighting_block(shader->vertexShader,mvp,s->lighting))return false;
+            }else if(!hal_gx2_mvp_bind(shader->vertexShader,"uModelViewProj",mvp))return false;
+        }
+    }
     /* Match the restored boot draw. Default clip and polygon state come
      * from restore_view. Only change the guest culling and depth controls. */
     const HalNvDrawState *prev=&cache.draw;
@@ -246,7 +261,7 @@ bool hal_nv2a_draw_aligned(const HalNvMesh *m,const WHBGfxShaderGroup *shader,
             s->alpha_test?s->alpha_ref:0.f);
     if(!reuse||prev->blend!=s->blend||
        (s->blend&&memcmp(&prev->blend_state,&s->blend_state,sizeof(HalNvBlend)))){
-        if(s->guest_blend)guest_blend(s);else hal_gx2_blend(s->blend);
+        if(s->guest_blend)guest_blend(s,reuse?prev:NULL);else hal_gx2_blend(s->blend);
     }
     float point_w=s->point_size>0?s->point_size:1.f,point_h=point_w;
     bool viewport=false,scissor=false,channels=false;
@@ -281,7 +296,7 @@ bool hal_nv2a_draw_aligned(const HalNvMesh *m,const WHBGfxShaderGroup *shader,
     if(s->texture)hal_gx2_texture_bind(s->texture,s->sampler_slot);
     /* An unchanged CombinerBlock is still bound. A hit neither advances
      * the uniform ring nor modifies a slot that Latte might be reading. */
-    bool publish=stream?hal_nv2a_pixel_update(&cache.pixel,same_shader,s->combiner_factors)
+    bool publish=stream?hal_nv2a_pixel_update(&cache.pixel,same_ps,s->combiner_factors)
                        :s->combiner_factors!=NULL;
     if(publish&&!pixel_factors(shader->pixelShader,s->combiner_factors))return false;
     if(s->extra_count){
@@ -312,7 +327,7 @@ bool hal_nv2a_draw_aligned(const HalNvMesh *m,const WHBGfxShaderGroup *shader,
     if(channels)GX2SetTargetChannelMasks(GX2_CHANNEL_MASK_RGBA,0,0,0,0,0,0,0);
     if(stream){
         cache.target_w=target_w;cache.target_h=target_h;
-        cache.epoch=epoch;cache.shader=shader;cache.vs=vs;cache.ps=shader->pixelShader;
+        cache.epoch=epoch;cache.mode=shader->vertexShader->mode;cache.shader=shader;cache.vs=vs;cache.ps=shader->pixelShader;
         memcpy(&cache.draw,s,offsetof(HalNvDrawState,texture));
         cache.valid=true;
     }

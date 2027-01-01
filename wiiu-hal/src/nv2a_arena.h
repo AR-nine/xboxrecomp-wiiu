@@ -22,6 +22,18 @@ static inline HalNvRect hal_nv2a_scissor(const HalNvDrawState *s,HalNvRect view)
 
 /* Own the native bits. Draw records are recycled after presentation.
  * A failed submission disarms the entire stream cache, including this key. */
+typedef struct { unsigned words; float matrix[16],light[48]; } HalNvVertexKey;
+static inline bool hal_nv2a_vertex_update(HalNvVertexKey *key,bool same_vs,
+                                         const float *matrix,const float *light){
+    if(!matrix){key->words=0;return false;}
+    unsigned words=light?64:16;
+    if(same_vs&&key->words==words&&!memcmp(key->matrix,matrix,sizeof key->matrix)&&
+       (!light||!memcmp(key->light,light,sizeof key->light)))return false;
+    memcpy(key->matrix,matrix,sizeof key->matrix);
+    if(light)memcpy(key->light,light,sizeof key->light);
+    key->words=words;
+    return true;
+}
 typedef struct { bool valid; float values[19*4]; } HalNvPixelKey;
 static inline bool hal_nv2a_pixel_update(HalNvPixelKey *key,bool same_shader,const float *f){
     if(!f){key->valid=false;return false;}
