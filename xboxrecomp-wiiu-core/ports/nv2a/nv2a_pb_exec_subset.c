@@ -951,6 +951,11 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
             }
         }
     }
+    if(immediate&&d->prim==8&&d->idx_count>imm_high_water){
+        xr_telemetry_note("telemetry=gx2_particle_layout inputs=%04x flat=%u matrix=%u light=%u color=%u uv=%u packed=%u",
+                          inputs,flat,*accelerated,*accelerated?matrix->light:0,
+                          *accelerated&&matrix->color,*accelerated&&matrix->uv,*raw);
+    }
     if(packed&&hal_xr_stream32_reserve){
         unsigned n=d->idx_count;
         unsigned ic=d->prim==8?n/4*6:d->prim==7&&n>=3?(n-2)*3:n;
@@ -1368,8 +1373,9 @@ static __attribute__((noinline)) bool finish_primitive(const Subchannel *s){
         unsigned vertices=g.inline_count/IMM_WORDS;
         if(ok&&vertices>imm_high_water){
             imm_high_water=vertices;
-            xr_telemetry_note("telemetry=nv2a_immediate prim=%u vertices=%u capacity=%u",
-                              g.prim,vertices,imm_capacity/IMM_WORDS);
+            xr_telemetry_note("telemetry=nv2a_immediate prim=%u vertices=%u capacity=%u mode=%x shader=%x rgba=%u batch=%u w=%08x",
+                              g.prim,vertices,imm_capacity/IMM_WORDS,v.mode,v.shader_prog,
+                              rgba_bound,particle_batch,as_word(v.inl[0][3]));
         }
     }
     return ok;

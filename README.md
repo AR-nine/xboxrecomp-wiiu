@@ -2,6 +2,46 @@
 
 **Experimental, source-level porting toolkit.** xboxrecomp-wiiu is an open infrastructure project for independently authorized original Xbox software. It combines a static-recompiler-compatible CafeOS runtime with a native Wii U graphics, input and audio HAL. It does not contain commercial games, XBE images, generated title source code, game assets, proprietary soundtracks, firmware or SDK binaries.
 
+## Display aperture and auxiliary view
+
+When a wide title submits a centered 640 by 448 region in a 640 by 480
+frame, the final pass samples rows 24 through 695 of the 1280 by 720
+target and fills the output height. This applies the vertical correction
+480/448 once. The camera, depth image, textures and guest clip coordinates
+stay in the same coordinate system. Full-height frames keep all 720 rows.
+Check `gx2_aperture` and `gx2_hd` alongside a picture on the TV. These
+records establish the chosen rectangle and attachment sizes only.
+
+A port may supply `hal_xr_rear_heading()` once per frame as two signed
+16-bit horizontal direction components. A zero heading disables the view.
+On the auxiliary display the HAL projects the retained 128 by 128 faces
+of a complete dynamic environment map into a horizontal 90 degree view.
+`gx2_rear` reports the source and face count. This preview shares the
+reflection pass, including its visibility limits. It cannot show objects
+omitted from that pass. TV submission stays independent.
+
+## Submission and audio checks
+
+The scissor cache lives only within a surface pass. The existing shader,
+blend, depth and sampler caches keep their context-change invalidations.
+The hardware default selected tile mode 4 for both HD surfaces in Cemu.
+Local fetch windows and dense skinned indices reduce repeat setup.
+Compatible immediate quads preserve packed color for Latte vertex fetch.
+`gx2_particle_layout` reports the input mask and selected path at a new
+vertex high water mark. Only `packed=1` confirms this fast path.
+The interpreter remains available for unsupported programs and attributes.
+
+Port-specific mesh, array and inline records keep ordering with state and
+DMA methods. CPU1 can resume a validated linear tail after a barrier.
+Jumps, mutable control flow and readbacks retain explicit synchronization.
+The native static voice mixer supports Xbox ADPCM across page boundaries
+and a port decoder callback. It uses the existing AX output worker.
+
+Cemu run 816 passed 21,117 checks in 16 runtime and port suites.
+It included 512 MiB of reserved MEM2, expanded RGBA8 mip
+chains, viewport and rear projection checks, packed particle lanes and
+queue barrier cases. Console frame times still require hardware telemetry.
+
 ## Wide display and the CPU1 geometry path
 
 A title that supplies a wide camera can implement the optional
