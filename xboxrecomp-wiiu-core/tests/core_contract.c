@@ -393,6 +393,45 @@ int main(void){WHBProcInit();unsigned checks=0,fail=0;
             CHECK(continuous&&!xr_apu_stream_step(apu)&&xr_guest_load(&m,0x986e,2,&v)&&v==0x101);
             CHECK(xr_apu_ssl_playback(apu,1,&t)&&t.reserves==1&&t.output_frames==38400+17938);
             CHECK(xr_apu_clock(apu,&c1)&&c1.ssl_packets==c0.ssl_packets+2);
+            /* One bank can be the producer's entire outstanding batch.
+             * Replay A=2 B=0 and B=2 A=0 at 44.1 kHz. Reject the first
+             * eligible period. The retry cannot wait another 250 ms. */
+            CHECK(xr_apu_watch_ssl_pcm(apu,1,active_source,44100));
+            CHECK(xr_guest_store(&m,0x900c,4,0x850000+1763)&&
+                  xr_guest_store(&m,0x9014,4,0x850000+1765));
+            source_id=25;
+            for(unsigned pass=0;pass<3;pass++){
+                unsigned bank=pass==1?bb:aa,done=pass==1?0x987e:0x986e;
+                unsigned peer=pass==1?0x986e:0x987e;
+                CHECK(xr_guest_store(&m,done,2,0x8000)&&xr_guest_store(&m,peer,2,0x8000));
+                CHECK(xr_guest_store(&m,bank,4,0x102)&&xr_apu_clock(apu,&c0));
+                CHECK(!xr_apu_stream_step(apu));
+                if(pass<2){
+                    xr_sleep_ns(120000000);
+                    CHECK(!xr_apu_stream_step(apu));
+                    CHECK(xr_guest_store(&m,bank,4,0x102));
+                    xr_sleep_ns(150000000);
+                    xr_apu_stream_set_sink(apu,pcm_reject);
+                    CHECK(!xr_apu_stream_step(apu));
+                    CHECK(xr_apu_ssl_playback(apu,1,&t)&&t.single_bank_starts==pass&&
+                          t.output_frames==pass*3840);
+                    xr_apu_stream_set_sink(apu,pcm_capture);
+                }else{
+                    /* EOF during prefill must release the queued PCM at
+                     * native rate even before the first accepted period. */
+                    source_id=0;
+                }
+                CHECK(xr_guest_load(&m,done,2,&v)&&v==0x8000);
+                CHECK(xr_apu_stream_step(apu)==32&&pcm_block[0]>0&&pcm_block[0]<128);
+                continuous=true;
+                for(unsigned i=1;i<120;i++)if(xr_apu_stream_step(apu)!=32)continuous=false;
+                CHECK(continuous&&!xr_apu_stream_step(apu));
+                CHECK(xr_guest_load(&m,done,2,&v)&&v==0x101);
+                CHECK(xr_guest_load(&m,peer,2,&v)&&v==0x8000);
+                CHECK(xr_apu_clock(apu,&c1)&&c1.ssl_packets==c0.ssl_packets+1);
+                CHECK(xr_apu_ssl_playback(apu,1,&t)&&t.single_bank_starts==(pass==0?1:2)&&
+                      t.output_frames==(pass+1)*3840&&t.source_q16==((uint64_t)(pass+1)*3528<<16));
+            }
             source_id=0;
             for(unsigned i=0;i<960;i++)if(!xr_guest_store(&m,0xe000+4*i,4,0xe0002000))loaded=false;
             CHECK(loaded);

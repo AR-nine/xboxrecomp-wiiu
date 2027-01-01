@@ -317,8 +317,21 @@ compensate for a late guest update. Untagged voices keep guest pitch.
 A continuous producer can opt in with `xr_apu_watch_ssl_pcm`, a live
 generation callback and the native sample rate. At 44,100 Hz, the
 fractional cursor advances exactly 147 frames per 160 AX frames, carrying
-phase across descriptors. New, resumed and starved streams wait for both
-banks. A single remaining bank plays through at EOF or release.
+phase across descriptors. On startup, resume or recovery, the first ready
+bank starts a **250 ms** prefill deadline on the APU monotonic clock.
+If the other bank arrives first, playback starts immediately. Otherwise
+the mixer can consume the ready bank alone, so a producer waiting for
+its completion can queue more audio. EOF and release bypass this wait.
+Two empty banks still use the existing interrupt recovery path.
+
+The deadline belongs to the voice and source generation. Waiting and
+rejected AX submissions advance neither the cursor nor the guest notifier.
+`XrSslPlayback.single_bank_starts` counts accepted fallbacks. The first
+eight per registration log `telemetry=ssl_single_bank` with the configured
+wait threshold. Rebuild callers together with the updated playback struct.
+The Cemu contract covers both two-segment single-bank orders, descriptor
+rewrites, an AX retry and EOF during prefill. In each case 3,528 source
+frames produce 3,840 AX frames with exactly one completion.
 
 For asymmetric banks, a long stereo bank followed by just one or two
 packets leaves little time for the guest to schedule a refill. After AX

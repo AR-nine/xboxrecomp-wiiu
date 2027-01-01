@@ -15,12 +15,12 @@ void xr_apu_stream_set_sink(XrApuMmio *,XrApuStreamSubmit);
  * Called under the APU lock. Use a nonblocking atomic read only. */
 typedef uint32_t (*XrSslGeneration)(void);
 bool xr_apu_watch_ssl(XrApuMmio *,unsigned voice,XrSslGeneration);
-/* Rate-tagged continuous streams wait for both banks on (re)start.
+/* Rate-tagged streams allow 250 ms for a second bank on (re)start.
  * A zero generation releases the final tail. Other SSL retains guest pitch. */
 bool xr_apu_watch_ssl_pcm(XrApuMmio *,unsigned voice,XrSslGeneration,unsigned hz);
 typedef struct {
     uint64_t source_q16, output_frames;
-    uint32_t prefill_periods, drains, reserves;
+    uint32_t prefill_periods, drains, reserves, single_bank_starts;
 } XrSslPlayback;
 bool xr_apu_ssl_playback(XrApuMmio *,unsigned voice,XrSslPlayback *);
 /* Deterministic one-period PCM stream service; returns accepted output frames. */
