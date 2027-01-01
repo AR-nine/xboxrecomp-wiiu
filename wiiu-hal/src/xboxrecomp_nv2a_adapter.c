@@ -83,7 +83,7 @@ typedef struct Cmd {
     TextureSource *pin;
     struct Cmd *next,*tex_next,*surface_next,*checked_tail;
     uint64_t validated_epoch,tex_epoch;
-    bool matrix,lighting,fogged,projected,native,cube_face,cube_target,pooled,raw;
+    bool matrix,lighting,fogged,projected,native,cube_face,cube_target,pooled,raw,raw_rgba;
     Kind kind;
     uint32_t surface,target_w,target_h,target_pitch,target_format,target_zeta;
     struct Cmd *rt_owner,*rt_source,*extra[6];
@@ -160,7 +160,7 @@ static void release_runs(MeshRun *run){
  * Preserve the U16 base constraint even on a mixed-index frame. */
 enum { FETCH_WINDOW=512*1024 };
 _Static_assert(FETCH_WINDOW/32<65536,"vertex bias fits U16");
-static bool alloc_stream(Cmd *c){
+static bool plan_stream(Cmd *c,bool preview){
     Frame *f=&a.build;
     const unsigned stride=stream_stride(c);
     const unsigned vb=c->vc*stride,ib=c->ic*2;
@@ -189,23 +189,36 @@ static bool alloc_stream(Cmd *c){
         cap=(cap+65535)&~65535u;
         unsigned available=a.limits.arena_bytes-f->reserved;
         if(cap>available)cap=available;
-        if(cap<end)return alloc_mesh(c);
+        if(cap<end)return !preview&&alloc_mesh(c);
         for(;;){
             run=MEMAllocFromDefaultHeapEx(sizeof *run+cap,GX2_VERTEX_BUFFER_ALIGNMENT);
             hal_gx2_alloc_note("vertex_run",run,sizeof *run+cap);
             if(run&&!((uintptr_t)run&vmask)&&(uintptr_t)run>=0x10000000u&&(uintptr_t)run<=0x50000000u-cap-sizeof *run)break;
             if(run)MEMFreeToDefaultHeap(run);
             cap=hal_xr_retry_capacity(cap,end);
-            if(!cap)return alloc_mesh(c);
+            if(!cap)return !preview&&alloc_mesh(c);
         }
-        run->capacity=cap;run->used=0;run->next=f->runs;
+        run->capacity=cap;run->used=run->view=run->stride=0;run->next=f->runs;
         f->runs=run;f->reserved+=cap;
     }
     c->run=run;c->vertices=run->data+start;c->indices=run->data+index;
+    if(preview)return true;
     run->view=c->view=view;run->stride=stride;
     c->base_vertex=(start-view)/stride;
     f->payload+=vb+ib;f->used+=end-run->used;run->used=end;
     return true;
+}
+static bool alloc_stream(Cmd *c){return plan_stream(c,false);}
+/* The PFIFO producer has exclusive access to the uncommitted tail.
+ * Size for the worst case before deduplication. The actual allocation
+ * commits only referenced vertices and the final triangulated indices.
+ * A rejected batch leaves no cursor, payload or ownership to unwind. */
+uint32_t *hal_xr_stream32_reserve(unsigned vertices,unsigned indices){
+    if(!a.registered||a.build.bad||!vertices||vertices>65536||
+       !indices||indices>NV_MAX_INDICES)return NULL;
+    Cmd preview;
+    preview.raw=true;preview.vc=vertices;preview.ic=indices;
+    return plan_stream(&preview,true)?(uint32_t *)preview.vertices:NULL;
 }
 static void release_sampler(Cmd *c){
     if(!c->pin)free(c->packed_source);
@@ -1000,7 +1013,7 @@ enum { KELVIN_RESOLVE=10, KELVIN_DIFFUSE=12, KELVIN_OPAQUE_RGB=19 };
 static WHBGfxShaderGroup matrix_groups[2];
 static bool matrix_ready;
 static bool stream_ready;
-static WHBGfxShaderGroup stream_owner,stream_views[NV2A_GSH_COUNT];
+static WHBGfxShaderGroup stream_owner,rgba_owner,stream_views[2][NV2A_GSH_COUNT];
 static WHBGfxShaderGroup projected_group;
 static bool projected_ready;
 /* Fixed-function point sprites carry a center and a color. The clip
@@ -1127,6 +1140,7 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
     if(c->projected&&!projected_ready){free_cmd(c);reject(REJECT_SHADER,v->shader_prog);return;}
     if(sprite){c->vc=d->idx_count*4;c->ic=d->idx_count*6;}
     c->raw=params!=NULL;
+    c->raw_rgba=c->raw&&d->attr[3].type==4;
     if(params){
         if(hi>=count||lo>hi)goto fail;
         memcpy(c->stream_params,params,sizeof c->stream_params);
@@ -1196,7 +1210,11 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
         c->indices[2*i]=(uint8_t)j;c->indices[2*i+1]=(uint8_t)(j>>8);
     }
     if(params){
-        memcpy(c->vertices,d->inline_buf+lo*8u,(size_t)c->vc*32u);
+        /* External producers and a failed preview can still supply a
+         * detached buffer. Only the exact committed slice is zero-copy. */
+        const uint32_t *src=d->inline_buf+lo*8u;
+        if((const void *)c->vertices!=(const void *)src)
+            memmove(c->vertices,src,(size_t)c->vc*32u);
         goto vertices_ready;
     }
     const bool texels=rc!=RC_COLOR&&(g->tex.color==0x24||g->tex.color==0x25||
@@ -1562,14 +1580,16 @@ static void init_matrix_groups(void){
     }
     matrix_ready=true;
     if(!hal_xr_stream32_load(&stream_owner))return;
-    /* The cache compares group addresses. Only stream_owner and
+    if(!hal_xr_stream32_rgba_load(&rgba_owner)){hal_xr_shader_free(&stream_owner);return;}
+    /* The cache compares group addresses. Only the two stream owners and
      * four_shader own the code referenced by these immutable views. */
     for(unsigned i=0;i<NV2A_GSH_COUNT;i++)if(a.four_loaded[i]){
         if(stream_owner.vertexShader->mode!=a.four_shader[i].pixelShader->mode){
-            hal_xr_shader_free(&stream_owner);return;
+            hal_xr_shader_free(&rgba_owner);hal_xr_shader_free(&stream_owner);return;
         }
-        stream_views[i]=stream_owner;
-        stream_views[i].pixelShader=a.four_shader[i].pixelShader;
+        stream_views[0][i]=stream_owner;
+        stream_views[1][i]=rgba_owner;
+        for(unsigned j=0;j<2;j++)stream_views[j][i].pixelShader=a.four_shader[i].pixelShader;
     }
     stream_ready=true;
 }
@@ -1623,7 +1643,7 @@ static MeshRun *unfenced;
 void hal_xr_nv2a_unregister(void){if(!a.registered)return;hal_nv2a_identity_override(NULL,NULL);hal_gx2_matrix_swap_shader(NULL);
     hal_gx2_expand_bc_uploads(false);
     if(a.native_loaded&&hal_gx2_sync())WHBGfxFreeShaderGroup(&a.native_owner);
-    if(stream_ready){stream_ready=false;hal_xr_shader_free(&stream_owner);}
+    if(stream_ready){stream_ready=false;hal_xr_shader_free(&rgba_owner);hal_xr_shader_free(&stream_owner);}
     release_textures();if(projected_ready){hal_xr_shader_free(&projected_group);projected_ready=false;}if(matrix_ready){matrix_ready=false;hal_xr_shader_free(&matrix_groups[0]);hal_xr_shader_free(&matrix_groups[1]);}nv2a_pb_set_backend(a.previous);for(unsigned i=0;i<MAX_PENDING;i++)free_frame(&a.pending[i]);free_frame(&a.build);for(unsigned i=0;i<NV2A_GSH_COUNT;i++)if(a.four_loaded[i])hal_xr_shader_free(&a.four_shader[i]);a.registered=false;
     if(movie_ready&&hal_gx2_sync()){
         for(unsigned i=0;i<MOVIE_SLOTS;i++)movie_free(movies+i);
@@ -2666,7 +2686,7 @@ static void render(HalView view,void *ctx){
         bool uploaded=packed||(c->four?hal_nv2a_mesh_upload_extended(&mesh,c->vertices,(size_t)c->vc*80,c->vc,c->indices,(size_t)c->ic*2,c->ic,2):hal_nv2a_mesh_upload(&mesh,c->vertices,(size_t)c->vc*40,c->vc,c->indices,(size_t)c->ic*2,c->ic,2));
         bool ok=uploaded&&t==count;
         if(ok){
-            const WHBGfxShaderGroup *shader=c->raw?&stream_views[c->four-1]:c->movie?&movie_shader:c->projected?&projected_group:
+            const WHBGfxShaderGroup *shader=c->raw?&stream_views[c->raw_rgba][c->four-1]:c->movie?&movie_shader:c->projected?&projected_group:
                 c->four?&a.four_shader[c->four-1]:a.cfg.shader;
             /* Clear-only frames do not exercise the fetch/texture path.
              * Separate the first few submissions once, never in steady state. */

@@ -77,22 +77,25 @@ static void packet_test(NV2AState *gpu){
     }
 }
 static void stream32_test(void){
-    WHBGfxShaderGroup s={0};
-    bool loaded=hal_xr_stream32_load(&s);
-    CHECK(loaded);
-    if(!loaded)return;
-    CHECK(s.numAttributes==5&&s.vertexShader->attribVarCount==5);
-    CHECK(s.vertexShader->uniformBlockCount==1&&s.vertexShader->uniformBlocks[0].size==256);
-    CHECK(!((uintptr_t)s.vertexShader->program&255u)&&!((uintptr_t)s.fetchShader.program&255u));
     const unsigned offsets[]={0,16,20,24,12};
-    for(unsigned i=0;i<5;i++)
-        CHECK(s.attributes[i].location==i&&s.attributes[i].offset==offsets[i]&&
-              s.attributes[i].endianSwap==GX2_ENDIAN_SWAP_NONE);
-    CHECK(s.attributes[1].format==GX2_ATTRIB_FORMAT_UNORM_8_8_8_8&&
-          s.attributes[1].mask==GX2_COMP_MAP(2,1,0,3));
-    CHECK(s.attributes[2].format==GX2_ATTRIB_FORMAT_UNORM_8_8_8_8&&
-          s.attributes[3].format==GX2_ATTRIB_FORMAT_FLOAT_32_32);
-    hal_xr_shader_free(&s);
+    for(unsigned is_rgba=0;is_rgba<2;is_rgba++){
+        WHBGfxShaderGroup s={0};
+        bool loaded=is_rgba?hal_xr_stream32_rgba_load(&s):hal_xr_stream32_load(&s);
+        CHECK(loaded);
+        if(!loaded)continue;
+        CHECK(s.numAttributes==5&&s.vertexShader->attribVarCount==5);
+        CHECK(s.vertexShader->uniformBlockCount==1&&s.vertexShader->uniformBlocks[0].size==256);
+        CHECK(!((uintptr_t)s.vertexShader->program&255u)&&!((uintptr_t)s.fetchShader.program&255u));
+        for(unsigned i=0;i<5;i++)
+            CHECK(s.attributes[i].location==i&&s.attributes[i].offset==offsets[i]&&
+                  s.attributes[i].endianSwap==GX2_ENDIAN_SWAP_NONE);
+        CHECK(s.attributes[1].format==GX2_ATTRIB_FORMAT_UNORM_8_8_8_8&&
+              s.attributes[1].mask==(is_rgba?GX2_COMP_MAP(0,1,2,3):GX2_COMP_MAP(2,1,0,3)));
+        CHECK(s.attributes[2].format==GX2_ATTRIB_FORMAT_UNORM_8_8_8_8&&
+              s.attributes[2].mask==GX2_COMP_MAP(0,1,2,3)&&
+              s.attributes[3].format==GX2_ATTRIB_FORMAT_FLOAT_32_32);
+        hal_xr_shader_free(&s);
+    }
     uint8_t p[12]={0,0,128,63,0,0,0,192,0,0,64,64};
     uint8_t uv[8]={0,0,0,63,0,0,0,191};
     const uint8_t bgra[]={17,34,51,68},rgba[]={51,34,17,68};
@@ -103,17 +106,19 @@ static void stream32_test(void){
          * sign bits and both byte boundaries in 11:11:10. */
         uint32_t w=(i&1?1024u:1023u)|((i&2?1024u:1023u)<<11)|((i&4?512u:511u)<<22);
         const uint8_t cmp[]={(uint8_t)w,(uint8_t)(w>>8),(uint8_t)(w>>16),(uint8_t)(w>>24)};
-        CHECK(xr_stream32_pack(out,p,bgra,false,cmp,uv,0x00332211));
-        CHECK(xr_stream32_pack(other,p,rgba,true,cmp,uv,0x00332211));
-        CHECK(!memcmp(out,other,32)&&!memcmp(v,p,12)&&!memcmp(v+24,uv,8));
-        CHECK(v[12]==17&&v[13]==34&&v[14]==51&&v[15]==255&&!memcmp(v+16,bgra,4));
+        CHECK(xr_stream32_pack(out,p,bgra,cmp,uv,0x00332211));
+        CHECK(xr_stream32_pack(other,p,rgba,cmp,uv,0x00332211));
+        CHECK(!memcmp(out,other,16)&&!memcmp(out+5,other+5,12));
+        CHECK(!memcmp(v,p,12)&&!memcmp(v+20,cmp,4)&&!memcmp(v+24,uv,8));
+        CHECK(v[12]==17&&v[13]==34&&v[14]==51&&v[15]==255);
+        CHECK(!memcmp(out+4,bgra,4)&&!memcmp(other+4,rgba,4));
         float ref[4];nv2a_cmp_decode(w,ref);
         int x=v[20]+(v[21]%8)*256,y=v[21]/8+(v[22]%64)*32,z=v[22]/64+v[23]*4;
         CHECK(ref[0]==(x>=1024?x-2048:x)/1023.f&&ref[1]==(y>=1024?y-2048:y)/1023.f&&
               ref[2]==(z>=512?z-1024:z)/511.f);
     }
-    uv[3]=127;CHECK(!xr_stream32_pack(out,p,NULL,false,NULL,uv,0));
-    p[7]=255;CHECK(!xr_stream32_pack(out,p,NULL,false,NULL,NULL,0));
+    uv[3]=127;CHECK(!xr_stream32_pack(out,p,NULL,NULL,uv,0));
+    p[7]=255;CHECK(!xr_stream32_pack(out,p,NULL,NULL,NULL,0));
 }
 static void render_test(void){
     HalNvRect tv=hal_nv2a_fit_480(1280,720),drc=hal_nv2a_fit_480(854,480);
@@ -138,6 +143,12 @@ static void render_test(void){
     }
     if(loaded&&exec){HalXrNvConfig cfg={.context=&mem,.read=xr_memory_read,.width=1280,.height=720,.probe_frames=true,.shader=&shader};reg=hal_xr_nv2a_register(&cfg);CHECK(reg);}
     if(reg){
+        extern uint32_t *hal_xr_stream32_reserve(unsigned vertices,unsigned indices);
+        uint32_t *first=hal_xr_stream32_reserve(4,6);
+        CHECK(first&&!((uintptr_t)first&(GX2_VERTEX_BUFFER_ALIGNMENT-1u)));
+        CHECK(first&&hal_xr_stream32_reserve(3,6)==first);
+        CHECK(!hal_xr_stream32_reserve(0,6)&&!hal_xr_stream32_reserve(65537,6));
+        CHECK(!hal_xr_stream32_reserve(4,0));
         const float verts[3][4]={{60,60,0,1},{540,80,0,1},{160,400,0,1}};
         for(unsigned i=0;i<3;i++)for(unsigned j=0;j<4;j++)CHECK(xr_guest_store(&mem,0x8000+16*i+4*j,4,word(verts[i][j])));
         const uint32_t colors[]={0xffff8080,0xff80ff80,0xff8080ff};

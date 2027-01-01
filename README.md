@@ -857,7 +857,12 @@ not validate physical SD persistence or Espresso cache behavior.
 
 Compatible indexed draws use a 32-byte guest-order snapshot instead of
 the expanded 80-byte matrix record. The fetch program selects RGBA from
-D3DCOLOR with `GX2_COMP_MAP(2,1,0,3)`. The new `kelvin_stream.vert`
+D3DCOLOR with `GX2_COMP_MAP(2,1,0,3)` and uses identity selection for
+RGBA and the four CMP bytes. The producer writes unique records directly
+to the uncommitted tail of the GX2 arena. Validation failure leaves the
+cursor unchanged. The draw commits the compacted size and final indices
+before the existing frame flush. A detached staging allocation remains
+available when there is insufficient contiguous space. The `kelvin_stream.vert`
 reconstructs signed 11/11/10 normals, applies the UV offsets and evaluates
 clip position, directional lighting and fog. Cube materials (`0x61`)
 use the CPU lighting evaluator for diffuse color and all three reflection

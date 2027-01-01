@@ -18,6 +18,7 @@ typedef struct {uint32_t accepted,rejected,frames,dropped,render_errors,draws_pr
 /* Start/stop only with executor stopped. Pump on GX2 owner thread. */
 bool hal_xr_projected_load(WHBGfxShaderGroup *);
 bool hal_xr_stream32_load(WHBGfxShaderGroup *);
+bool hal_xr_stream32_rgba_load(WHBGfxShaderGroup *);
 bool hal_xr_lighting_load(WHBGfxShaderGroup *);
 bool hal_xr_matrix_load(WHBGfxShaderGroup *,bool extended);
 /* Borrowed scene descriptor. Its program is static and its metadata

@@ -150,9 +150,9 @@ static bool init_fetch_order(WHBGfxShaderGroup *s,GX2EndianSwapMode order){
 static bool init_fetch(WHBGfxShaderGroup *s){
     return init_fetch_order(s,GX2_ENDIAN_SWAP_8_IN_32);
 }
-/* The whole record remains in little-endian guest order. The CMP bytes
- * must arrive intact, with only D3DCOLOR selecting B,G,R,A. */
-bool hal_xr_stream32_load(WHBGfxShaderGroup *s){
+/* Keep the packed CMP bytes in guest order. The fetch stage handles the
+ * source colour order once per draw without rewriting each vertex. */
+static bool load_stream32(WHBGfxShaderGroup *s,bool rgba){
     if(!hal_gx2_owner()||!s)return false;
     memset(s,0,sizeof *s);
     if(!load_programs(s,kelvin_stream_matrix_data))return false;
@@ -163,11 +163,18 @@ bool hal_xr_stream32_load(WHBGfxShaderGroup *s){
        !WHBGfxInitShaderAttribute(s,"aCMP",0,20,GX2_ATTRIB_FORMAT_UNORM_8_8_8_8)||
        !WHBGfxInitShaderAttribute(s,"aUV",0,24,GX2_ATTRIB_FORMAT_FLOAT_32_32)||
        !WHBGfxInitShaderAttribute(s,"aFog",0,12,GX2_ATTRIB_FORMAT_UNORM_8_8_8_8))goto fail;
-    s->attributes[1].mask=GX2_COMP_MAP(2,1,0,3);
+    s->attributes[1].mask=rgba?GX2_COMP_MAP(0,1,2,3):GX2_COMP_MAP(2,1,0,3);
+    s->attributes[2].mask=GX2_COMP_MAP(0,1,2,3);
     if(init_fetch_order(s,GX2_ENDIAN_SWAP_NONE))return true;
 fail:
     release_group(s);
     return false;
+}
+bool hal_xr_stream32_load(WHBGfxShaderGroup *s){
+    return load_stream32(s,false);
+}
+bool hal_xr_stream32_rgba_load(WHBGfxShaderGroup *s){
+    return load_stream32(s,true);
 }
 static bool load_basic(WHBGfxShaderGroup *s,const uint8_t *data){
     if(!hal_gx2_owner()||!s)return false;
