@@ -10,6 +10,11 @@ typedef struct {uint64_t vp_frames,gp_periods,ep_periods,gp_commands;uint32_t gp
     uint32_t ssl_packets,ssl_starvations,ssl_paced_periods,ssl_guarded_banks,ssl_burst_periods;} XrApuClock;
 typedef int (*XrApuStreamSubmit)(const int16_t *,int);
 void xr_apu_stream_set_sink(XrApuMmio *,XrApuStreamSubmit);
+/* Optional live producer for a persistent SSL voice. Return a stable,
+ * nonzero generation while more input is expected, zero on EOF/close.
+ * Called under the APU lock. Use a nonblocking atomic read only. */
+typedef uint32_t (*XrSslGeneration)(void);
+bool xr_apu_watch_ssl(XrApuMmio *,unsigned voice,XrSslGeneration);
 /* Deterministic one-period PCM stream service; returns accepted output frames. */
 unsigned xr_apu_stream_step(XrApuMmio *);
 bool xr_apu_irq_pending(XrMemory *);

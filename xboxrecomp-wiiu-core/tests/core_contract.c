@@ -13,6 +13,8 @@ static bool rd(void *ctx,uint32_t off,unsigned n,uint64_t *v){if(ctx!=&reg||off!
 static bool wr(void *ctx,uint32_t off,unsigned n,uint64_t v){if(ctx!=&reg)return false;reg.off=off;reg.width=n;reg.value=v;reg.writes++;return true;}
 static OSMutex mutex;static int counter;
 static int worker(void *p){xr_mutex_lock(&mutex);counter+=*(int *)p;xr_mutex_unlock(&mutex);return 17;}
+static uint32_t source_id;
+static uint32_t active_source(void){return source_id;}
 static int pcm_reject(const int16_t *s,int n){(void)s;(void)n;return 0;}
 static int16_t pcm_pair[4];static int pcm_frames;static int16_t pcm_first;static int pcm_submit(const int16_t *s,int n){if(n>=2)memcpy(pcm_pair,s,sizeof pcm_pair);pcm_first=s[0];pcm_frames+=n;return 1;}
 static int16_t pcm_block[64];
@@ -421,6 +423,56 @@ int main(void){WHBProcInit();unsigned checks=0,fail=0,first_fail=0;
             CHECK(xr_apu_stream_step(apu)==32&&pcm_pair[0]==0x1234&&pcm_pair[1]==0x3abc);
             CHECK(xr_guest_load(&m,0x987e,2,&v)&&v==0x101&&xr_guest_load(&m,0x986e,2,&v)&&v==0x8000);
             CHECK(xr_apu_clock(apu,&c1)&&c1.ssl_packets==c0.ssl_packets+1&&!xr_apu_stream_step(apu));
+            /* Lose the interrupt for a short A packet, then race its
+             * completion with the guest's late NOTIFICATION_IN_PROGRESS.
+             * B is already empty. Model the driver refilling B only on IRQ. */
+            source_id=7;
+            CHECK(!xr_apu_watch_ssl(apu,0xffff,active_source)&&xr_apu_watch_ssl(apu,1,active_source));
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x1000,4,0x71)&&
+                  xr_guest_store(&m,XR_APU_BASE+0x20320,4,0x4001));
+            CHECK(xr_apu_stream_step(apu)==32&&xr_apu_irq_pending(&m));
+            CHECK(xr_guest_load(&m,0x986e,2,&v)&&v==0x0101&&xr_apu_clock(apu,&c0));
+            CHECK(xr_guest_store(&m,0x986f,1,0x80)&&xr_guest_store(&m,0x987e,2,0x8000)&&
+                  xr_guest_store(&m,XR_APU_BASE+0x1000,4,0x71)&&!xr_apu_irq_pending(&m));
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x20140,4,0x40001));
+            xr_sleep_ns(120000000);
+            CHECK(!xr_apu_stream_step(apu)&&!xr_apu_irq_pending(&m));
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x20140,4,1)&&xr_guest_store(&m,XR_APU_BASE+0x202fc,4,1));
+            CHECK(!xr_apu_stream_step(apu)&&!xr_apu_irq_pending(&m));
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x202fc,4,0));
+            int before_wake=pcm_frames;
+            CHECK(!xr_apu_stream_step(apu)&&xr_apu_irq_pending(&m)&&pcm_frames==before_wake);
+            CHECK(xr_guest_load(&m,0x986e,2,&v)&&v==0x0101&&xr_guest_load(&m,0x987e,2,&v)&&v==0x8000);
+            CHECK(xr_apu_clock(apu,&c1)&&c0.ssl_packets==c1.ssl_packets);
+            if(xr_apu_irq_pending(&m)){
+                CHECK(xr_guest_store(&m,XR_APU_BASE+0x1000,4,0x71)&&
+                      xr_guest_store(&m,XR_APU_BASE+0x20320,4,0)&&
+                      xr_guest_store(&m,0xf000,4,0x55663344)&&
+                      xr_guest_store(&m,XR_APU_BASE+0x2035c,4,0x4001));
+            }
+            CHECK(xr_apu_stream_step(apu)==32&&pcm_pair[0]==0x3344&&pcm_pair[1]==0x5566);
+            CHECK(xr_apu_clock(apu,&c1)&&c1.ssl_packets==c0.ssl_packets+1);
+            /* Driver already retired B. An IRQ may wake the refill DPC,
+             * but must not write the notifier of a released descriptor. */
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x2035c,4,0)&&
+                  xr_guest_store(&m,0x987e,2,0x8001)&&
+                  xr_guest_store(&m,XR_APU_BASE+0x1000,4,0x71));
+            xr_sleep_ns(120000000);
+            CHECK(!xr_apu_stream_step(apu)&&xr_apu_irq_pending(&m)&&
+                  xr_guest_load(&m,0x987e,2,&v)&&v==0x8001);
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x1000,4,0x71)&&
+                  !xr_apu_stream_step(apu)&&!xr_apu_irq_pending(&m));
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x20320,4,0x4001)&&
+                  xr_apu_stream_step(apu)==32&&xr_apu_irq_pending(&m));
+            /* The producer reached EOF. No interrupt, even if the same
+             * handle is reused by another decoder during this silence. */
+            CHECK(xr_guest_store(&m,XR_APU_BASE+0x1000,4,0x71));
+            source_id=0;
+            xr_sleep_ns(120000000);
+            CHECK(!xr_apu_stream_step(apu)&&!xr_apu_irq_pending(&m));
+            source_id=8;
+            CHECK(!xr_apu_stream_step(apu)&&!xr_apu_irq_pending(&m));
+            CHECK(xr_apu_watch_ssl(apu,1,NULL));
             CHECK(xr_guest_store(&m,XR_APU_BASE+0x20128,4,next_voice));
             xr_apu_tick(apu);
             CHECK(xr_guest_store(&m,XR_APU_BASE+0x1100,4,0)&&xr_guest_store(&m,XR_APU_BASE+0x202f8,4,2));

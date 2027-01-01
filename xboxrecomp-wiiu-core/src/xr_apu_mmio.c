@@ -31,7 +31,13 @@ typedef struct {
     unsigned traps;
     bool warned;
 } IdleStop;
+typedef struct {
+    XrSslGeneration source;
+    uint32_t generation, outstanding, retries;
+    uint64_t due;
+} SslRefill;
 struct XrApuMmio {
+    SslRefill refill[MCPX_HW_MAX_VOICES];
     uint32_t idle_mask[VOICE_WORDS];
     IdleStop stops[MCPX_HW_MAX_VOICES];
     PeriodMix mix[MIX_PERIODS];
@@ -103,6 +109,7 @@ static void gp_service_locked(XrApuMmio *a){
     }
 }
 static unsigned stream_locked(XrApuMmio *a,const PeriodMix *slot);
+static void refill_locked(XrApuMmio *a,unsigned h);
 /* The bank can change on packet completion. Include both banks in this
  * per-tick list so the next segment is eligible during the same tick. */
 static void pending_streams(XrApuMmio *a){
@@ -111,6 +118,8 @@ static void pending_streams(XrApuMmio *a){
         unsigned h=w*32+__builtin_ctz(mask);
         if(xr_ssl_ready(a->ssl[h][0]&255,a->ssl[h][1]&255))
             a->pending[a->pending_count++]=(uint16_t)h;
+        else if(a->refill[h].due && a->clock.vp_frames>=a->refill[h].due)
+            refill_locked(a,h);
     }
 }
 static void voice_service_locked(XrApuMmio *a);
@@ -178,6 +187,16 @@ static void vs(XrApuMmio *a,uint32_t va,unsigned off,uint32_t mask,uint32_t v){x
 static void apu_irq_update(XrApuMmio *a){uint32_t *r=a->reg;uint32_t en=r[NV_PAPU_IEN/4];
     if((en&1)&&(r[NV_PAPU_ISTS/4]&en&~1u))r[NV_PAPU_ISTS/4]|=1;else r[NV_PAPU_ISTS/4]&=~1u;
 }
+static void forget_refill(SslRefill *r){
+    *r=(SslRefill){.source=r->source};
+}
+bool xr_apu_watch_ssl(XrApuMmio *a,unsigned h,XrSslGeneration source){
+    if(!a||h>=MCPX_HW_MAX_VOICES)return false;
+    OSLockMutex(&a->lock);
+    a->refill[h]=(SslRefill){.source=source};
+    OSUnlockMutex(&a->lock);
+    return true;
+}
 /* VOICE_OFF changes the guest descriptor and signals the same notifier as
  * the upstream front end. Idle traps are delivered one at a time. */
 static bool voice_off(XrApuMmio *a,unsigned h){
@@ -190,6 +209,7 @@ static bool voice_off(XrApuMmio *a,unsigned h){
     if(!xr_guest_store(a->m,va+NV_PAVS_VOICE_PAR_STATE,4,state&~NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE))return false;
     a->live_mask[h/32]&=~(1u<<(h%32));
     a->release_mask[h/32]&=~(1u<<(h%32));
+    forget_refill(&a->refill[h]);
     a->stops[h]=(IdleStop){.since=a->clock.vp_frames};
     a->idle_mask[h/32]|=1u<<(h%32);
     a->idle_dirty=true;
@@ -684,6 +704,46 @@ static unsigned ssl_burst_lag(const SslCadence *c,const uint8_t *pcm,unsigned ch
        (c->played-BURST_ATTACK)*budget)return 0;
     return ssl_overlap(pcm,ch,cur,step,budget-c->held);
 }
+/* Only committed DMA completions can arm this path. SET_SSL, including
+ * a zero-count retirement, transfers ownership of that notifier back
+ * to the driver. A drained persistent voice can still need a DPC wakeup
+ * after the driver has retired both banks. Never replay a PCM slice. */
+static void refill_locked(XrApuMmio *a,unsigned h){
+    SslRefill *r=&a->refill[h];
+    uint32_t va,base=a->reg[NV_PAPU_FENADDR/4];
+    if(!base||!voice_addr(a,h,&va)||r->source()!=r->generation){
+        forget_refill(r);
+        return;
+    }
+    uint32_t state=vg(a,va,NV_PAVS_VOICE_PAR_STATE),fmt=vg(a,va,NV_PAVS_VOICE_CFG_FMT);
+    if(!(state&NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE)||!stream_format(fmt)||
+       (a->release_mask[h/32]&(1u<<(h%32)))){
+        forget_refill(r);
+        return;
+    }
+    if(a->voice_lock[h]||(state&NV_PAVS_VOICE_PAR_STATE_PAUSED))return;
+    uint32_t bits=NV_PAPU_ISTS_FEVINTSTS|NV_PAPU_ISTS_FENINTSTS;
+    uint32_t repaired=0,status[2]={0};
+    for(unsigned b=0;b<2;b++){
+        uint64_t addr=(uint64_t)base+16ull*(MCPX_HW_NOTIFIER_BASE_OFFSET+h*MCPX_HW_NOTIFIER_COUNT+b)+14;
+        uint64_t word;
+        if(addr>XR_RAM_BYTES-2||!xr_guest_load(a->m,(uint32_t)addr,2,&word))return;
+        status[b]=(uint32_t)word;
+        /* The guest can mark the status busy after submitting a short
+         * bank. Repair only our completed byte pair, never a fresh 8000. */
+        if((r->outstanding&(1u<<b))&&word==0x8001&&
+           xr_guest_store(a->m,(uint32_t)addr+1,1,1))repaired|=1u<<b;
+    }
+    /* First retry after 100 ms, then back off to 500 ms and 2 seconds. */
+    r->due=a->clock.vp_frames+(r->retries?3000:750);
+    if((a->reg[NV_PAPU_ISTS/4]&bits)==bits&&!repaired)return;
+    a->reg[NV_PAPU_ISTS/4]|=bits;
+    apu_irq_update(a);
+    r->retries++;
+    if((r->retries&(r->retries-1))==0)
+        xr_telemetry_note("telemetry=ssl_refill_irq voice=%04x generation=%u attempt=%u bank=%u outstanding=%u status_a=%04x status_b=%04x repaired=%u",
+                          h,r->generation,r->retries,a->streams[h].bank,r->outstanding,status[0],status[1],repaired);
+}
 static unsigned stream_locked(XrApuMmio *a,const PeriodMix *slot){
     if(!a->submit)return 0;
     StreamAdvance changes[MCPX_HW_MAX_VOICES];unsigned count=0;int32_t mix[64];
@@ -836,6 +896,13 @@ static unsigned stream_locked(XrApuMmio *a,const PeriodMix *slot){
     for(unsigned i=0;i<count;i++){
         StreamAdvance *p=&changes[i];PcmStream *s=&a->streams[p->h];
         unsigned first=s->bank;
+        SslRefill *r=&a->refill[p->h];
+        if(p->played&&r->retries){
+            if(r->source()==r->generation)
+                xr_telemetry_note("telemetry=ssl_refill_resumed voice=%04x generation=%u attempts=%u frames=%u",
+                                  p->h,r->generation,r->retries,(unsigned)p->played);
+            r->retries=0;
+        }
         *s=p->next;
         if(p->resumed&&++a->clock.ssl_starvations<=8)
             xr_telemetry_note("telemetry=ssl_late voice=%04x periods=%u segments=%u alternate=%u margin=%u",
@@ -853,6 +920,17 @@ static unsigned stream_locked(XrApuMmio *a,const PeriodMix *slot){
             unsigned bank=first^b;
             if(!p->notify[bank])continue;
             a->ssl[p->h][bank]=0;
+            if(r->source){
+                uint32_t owner=r->source();
+                if(owner!=r->generation)forget_refill(r);
+                if(owner){
+                    r->generation=owner;
+                    r->outstanding|=1u<<bank;
+                    if(!xr_ssl_ready(a->ssl[p->h][0]&255,a->ssl[p->h][1]&255))
+                        r->due=a->clock.vp_frames+150;
+                    r->retries=0;
+                }
+            }
             xr_guest_store(a->m,p->notify[bank],2,0x0101);
             a->reg[NV_PAPU_ISTS/4]|=NV_PAPU_ISTS_FEVINTSTS|NV_PAPU_ISTS_FENINTSTS;apu_irq_update(a);
             if(a->clock.ssl_packets++<20)xr_telemetry_note("telemetry=apu_ssl_done voice=%04x bank=%u notify=%08x",p->h,bank,p->notify[bank]);
@@ -898,6 +976,7 @@ static bool voice_on(XrApuMmio *a,uint32_t arg){
     /* Some drivers restart the persistent voice after a late refill.
      * Keep the drain time separate from the restart cadence. */
     uint64_t drained=a->streams[h].drained;
+    forget_refill(&a->refill[h]);
     a->streams[h]=(PcmStream){0};a->idle_mask[h/32]&=~(1u<<(h%32));
     a->live_mask[h/32]|=1u<<(h%32);a->release_mask[h/32]&=~(1u<<(h%32));
     clock_locked(a);a->sample_frame[h]=a->clock.vp_frames;a->sample_fraction[h]=0;
@@ -964,9 +1043,15 @@ static bool vp_write(XrApuMmio *a,uint32_t m,uint32_t v){
         clock_locked(a);buffer_voice_clock_locked(a,r[NV_PAPU_FECV/4]);
         if(r[NV_PAPU_FECV/4]>=MCPX_HW_MAX_VOICES)return false;
         a->voice_lock[r[NV_PAPU_FECV/4]]=(v&1)!=0;return true;
-    case NV1BA0_PIO_SET_VOICE_SSL_A:case NV1BA0_PIO_SET_VOICE_SSL_B:
-        if(r[NV_PAPU_FECV/4]>=MCPX_HW_MAX_VOICES)return false;
-        a->ssl[r[NV_PAPU_FECV/4]][m==NV1BA0_PIO_SET_VOICE_SSL_B]=v;if(a->stream_trace++<24)xr_telemetry_note("telemetry=apu_ssl_config voice=%04x bank=%u value=%08x",r[NV_PAPU_FECV/4],m==NV1BA0_PIO_SET_VOICE_SSL_B,v);return true;
+    case NV1BA0_PIO_SET_VOICE_SSL_A:case NV1BA0_PIO_SET_VOICE_SSL_B:{
+        unsigned h=r[NV_PAPU_FECV/4],bank=m==NV1BA0_PIO_SET_VOICE_SSL_B;
+        if(h>=MCPX_HW_MAX_VOICES)return false;
+        a->refill[h].outstanding&=~(1u<<bank);
+        if(v&255)a->refill[h].due=0;
+        a->ssl[h][bank]=v;
+        if(a->stream_trace++<24)xr_telemetry_note("telemetry=apu_ssl_config voice=%04x bank=%u value=%08x",h,bank,v);
+        return true;
+    }
     case NV1BA0_PIO_SET_VOICE_CFG_VBIN:return voice_word(a,NV_PAVS_VOICE_CFG_VBIN,UINT32_MAX,v);
     case NV1BA0_PIO_SET_VOICE_CFG_FMT:return voice_word(a,NV_PAVS_VOICE_CFG_FMT,UINT32_MAX,v);
     case NV1BA0_PIO_SET_VOICE_CFG_ENV0:return voice_word(a,NV_PAVS_VOICE_CFG_ENV0,UINT32_MAX,v);
@@ -1028,6 +1113,8 @@ static bool wr(void *ctx,uint32_t off,unsigned n,uint64_t value){
         ok=n==4&&vp_write(a,base-0x20000,word);
         if(!ok)xr_telemetry_note("telemetry=apu_vp_unsupported off=%05x data=%08x",off,word);
     }else{
+        if(old!=word&&(base==NV_PAPU_VPVADDR||base==NV_PAPU_VPSSLADDR||base==NV_PAPU_FENADDR))
+            for(unsigned h=0;h<MCPX_HW_MAX_VOICES;h++)forget_refill(&a->refill[h]);
         if(base==NV_PAPU_VPVADDR&&old!=word){
             memset(a->idle_mask,0,sizeof a->idle_mask);
             a->idle_dirty=false;

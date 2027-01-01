@@ -2528,3 +2528,23 @@ For streaming diagnostics, compare ssl_stop, apu_voice_idle, ssl_idle_ack (reads
 A VOICE_OFF clears ACTIVE_VOICE (0x00200000) and completes the DMA notifier once. On the next VP walk the APU corrects a stale descriptor write that restored ACTIVE without VOICE_ON. DirectSound can acknowledge the front-end trap while its voice manager is busy, before unlinking the voice. An inactive non-persistent voice still on the list can signal idle again after both ISTS acknowledgment and FECTL release. New stops take priority. Unlinking or restarting retires the retry, and a retry never consumes another SSL packet.
 
 For a stop pending longer than 100 ms, look for `telemetry=apu_stop_wait` with the handle, descriptor state, active mask, lock, trap count and FE registers. The Cemu core contract exercises stale ACTIVE, an ignored first trap, a second voice, the DMA and SSL counters, unlink and restart. Run 569 passed 10,173 checks across 11 suites.
+
+### Drained SSL streams
+
+Ports can opt a voice into refill recovery with `xr_apu_watch_ssl`.
+The callback runs under the APU lock. It must be a nonblocking read
+of a nonzero producer generation that changes on reopen and becomes
+zero on EOF. No port-specific handle is built into the mixer.
+
+A committed final bank arms a retry after 100 ms of mixer time if both
+banks stay empty. Subsequent retries back off to 500 ms and 2 s. The
+APU reasserts the front-end IRQ and repairs only an outstanding
+completion whose status was overwritten with busy (`8001`). A driver
+retirement returns ownership of that notifier. Paused or locked voices
+cannot retry, and release, stop, rebind or source change cancel the
+watchdog for that drain. Retries consume no PCM and do not increase
+the packet count. Watch for `ssl_refill_irq` and `ssl_refill_resumed`.
+
+The Cemu core contract (run 575, 583 checks) drops a completion,
+overwrites its status, services a new bank on the retry, and verifies
+new PCM, retirement and cancellation at EOF and source replacement.
