@@ -298,7 +298,7 @@ The mixer walks bit sets of active and releasing voices. It caches pitch
 steps and gains, then processes packed PCM in runs of up to 32 output
 frames. Each run stops at a page boundary or the end of the voice buffer.
 Fractional pitch survives page changes and loop wrap. An SSL run stays
-within one descriptor. Fades, overlap and bank transitions keep their
+within one descriptor. Fades and bank transitions keep their
 sample-accurate path. A rejected AX submission leaves the SSL cursor and
 completion notifications pending for retry.
 
@@ -312,33 +312,29 @@ The current stereo mix omits GP effects, HRTF and static ADPCM decoding.
 
 The streaming mixer crosses segment and SSL bank boundaries within one
 32-frame period. It commits cursors and notifiers only after the sink
-accepts the mix. At a bank handoff the mixer estimates the remaining
-duration from the segment lengths and pitch. For a last bank of at least
-96 ms it can stretch short stereo windows from the currently owned
-segment to target 264 to 320 ms of coverage, depending on the bank length.
-A late refill can add up to 36 ms. After repeated reserve exhaustion
-the mixer uses measured gaps to add up to 192 ms, capped at 512 ms
-total and three times the source duration. Early refills reduce the
-margin. A new bank cancels stretching. If the reserve runs
-out, the guarded voice fades over 2 ms and ramps back up on refill.
-Long gaps in guest delivery can still be audible.
+accepts the mix. SSL never stretches, loops or accelerates PCM to
+compensate for a late guest update. Untagged voices keep guest pitch.
+A continuous producer can opt in with `xr_apu_watch_ssl_pcm`, a live
+generation callback and the native sample rate. At 44,100 Hz, the
+fractional cursor advances exactly 147 frames per 160 AX frames, carrying
+phase across descriptors. New, resumed and starved streams wait for both
+banks. A single remaining bank plays through at EOF or release.
 
-`apu_clock` reports completed banks (`ssl_packets`), guarded banks
-(`ssl_guarded_banks`), late resumes (`ssl_starvations`) and extended periods
-(`ssl_paced_periods`) separately from AX underruns. The contracts exercise
-150 and 250 ms refills, a rejected submission, a longer gap, a short tail
-and a 16,512-frame burst across two device wraps.
+For asymmetric banks, a long stereo bank followed by just one or two
+packets leaves little time for the guest to schedule a refill. After AX
+accepts a period, the mixer can copy the final four to eight 2,048-frame
+segments into a private 64 KiB reserve before notifying the guest. This
+buys up to 372 ms at 44.1 kHz. If the reserve allocation or descriptor
+checks fail, direct playback continues. A last packet without a successor
+fades to silence over 2 ms. A refill fades back in. Other voices continue.
 
-Some guests submit short banks in bursts and stop and restart the voice
-on each menu update. After two similar slow restart intervals on the same
-voice and format, the mixer can distribute stereo overlaps across the burst.
-The extension is bounded by the observed interval and three times the
-source duration. A trained voice retains its estimate through one
-interrupted two-bank burst, then retrains if another is cut short.
-VOICE_OFF still stops the voice immediately. Only timing
-information survives a restart. `ssl_burst_periods` counts extended periods
-on this path. Use changes in `nonzero` and `delivered` to check for silence
-between restarts even when AX never underruns.
+`xr_apu_ssl_playback` counts accepted source movement in Q16 and AX output
+frames, prefill attempts, drains and reserve fills. `ssl_packets` counts DMA
+completions. `ssl_starvations` includes other voices and remains separate
+from AX underruns. Legacy paced, guarded and burst counters stay at zero.
+The Cafe contract checks 28,224 source frames over 30,720 output frames,
+pause, EOF, bank order, rejected AX submissions and immediate guest reuse
+of a retired bank while its saved PCM still plays.
 
 ## Architecture
 
@@ -2412,9 +2408,7 @@ Vertex unpacking shares signed CMP11/10 and normalized byte tables across array 
 
 Streamed draws reuse shader, blend, alpha, depth and culling state only within a GX2 binding epoch. Context restores, probes, non-stream draws and failed submissions invalidate reuse. Texture slots, uniform uploads, target clipping and hardware cache maintenance remain independent.
 
-Banks of at least four segments qualify for bounded overlap at 48 ms. Single packets keep the original minimum. The first eight late refills report voice, elapsed VP periods, descriptor counts and margin after AX accepts the mix.
-
-A 16-segment SSL bank can reserve up to 368 ms of coverage before learned margin. Contracts check a refill at 340 ms, prompt release of pacing and bank notification order. A failed core test now records its first source line.
+The first eight late SSL refills report voice, elapsed VP periods and descriptor counts after AX accepts the mix. See the streaming mixer notes above for native-rate playback and the private DMA reserve.
 
 Run `python tools/xr_scene_check.py TRACE MARKER [MARKER ...]` to check ordered scene markers, presentation progress and draw error counters. A particle event can mark a collision test. Verify the exit status and inspect the rendered image separately.
 
