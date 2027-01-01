@@ -4,6 +4,14 @@
 
 ## Display aperture and auxiliary view
 
+The bundled scene shader reads the 16 floats of `MatrixBlock` in
+little-endian order. The adapter identifies its program at registration
+and uses that layout even when the readback probe is disabled or cannot
+distinguish its white and black controls. A Cemu boot with
+`gx2_quad_variant matrix_swap=1 scene_default=1` uses this fallback.
+The BC texture policy still has its own hardware check. A retired swap
+or a frame counter alone cannot confirm that the display is visible.
+
 When a wide title submits a centered 640 by 448 region in a 640 by 480
 frame, the final pass samples rows 24 through 695 of the 1280 by 720
 target and fills the output height. This applies the vertical correction
@@ -18,7 +26,10 @@ On the auxiliary display the HAL projects the retained 128 by 128 faces
 of a complete dynamic environment map into a horizontal 90 degree view.
 `gx2_rear` reports the source and face count. This preview shares the
 reflection pass, including its visibility limits. It cannot show objects
-omitted from that pass. TV submission stays independent.
+omitted from that pass. A port can return true from
+`hal_xr_aux_mirror()` to sample the finished TV frame on the auxiliary
+display until a usable rear view is available. This leaves the second
+player's view alone and does not allocate another color or depth image.
 
 ## Submission and audio checks
 
@@ -742,9 +753,9 @@ directory, SD write access and free space first.
   If both draw paths return solid black on a verified target, the
   diagnostic retries with reversed 32-bit words in the base shader's
   MatrixBlock. Each retry starts with a verified black clear.
-  `gx2_quad_variant matrix_swap=1` means both draws then produced solid
-  white and the adapter kept that byte order for this shader. A failed
-  retry or unreadable target leaves native order intact. The original
+  `gx2_quad_variant matrix_swap=1 scene_default=0` means both retries
+  produced solid white. With `scene_default=1` the adapter uses the
+  bundled shader's byte order without a verified white result. The original
   `gx2_quad_probe` values describe the baseline. Check the later
   `gx2_probe_result` samples and the TV for actual game output.
   Lighting blocks and pixel constants are unchanged.

@@ -22,6 +22,18 @@
 #include <string.h>
 static bool native_hd;
 bool hal_xr_widescreen(void){return native_hd;}
+static bool mirror_test;
+static unsigned mirrors;
+bool hal_xr_aux_mirror(void){return mirror_test;}
+static bool scene_words(const GX2VertexShader *vs){
+    float m[16];hal_mvp_identity(m);
+    m[12]=-2.5f;
+    uint8_t bytes[64];
+    hal_gx2_pack_mvp(vs,bytes,m);
+    static const uint8_t one[]={0,0,0x80,0x3f},shift[]={0,0,0x20,0xc0};
+    return !memcmp(bytes,one,4)&&!memcmp(bytes+60,one,4)&&
+           !memcmp(bytes+48,shift,4)&&!memcmp(bytes+12,"\0\0\0\0",4);
+}
 /* Provide a distinct prepared base. Return a short level and then misses
  * to verify that even a partially cached chain uses the regular decoder. */
 static unsigned prepared_requests;
@@ -45,6 +57,7 @@ void xr_boot_event(const char *tag,const void *p,size_t bytes){
 static char probes[10][144];
 static unsigned probe_count,draw_starts,draw_completions,present_results,quad_probes,quad_controls,quad_variants,quad_coverage,quad_position,native_probes;
 void xr_telemetry_note(const char *fmt,...){
+    if(!strcmp(fmt,"telemetry=gx2_aux source=tv"))mirrors++;
     if(!strcmp(fmt,"telemetry=gx2_state_retired frame=%u"))state_fences++;
     if(!strncmp(fmt,"telemetry=gx2_native_probe ",27))native_probes++;
     if(!strncmp(fmt,"telemetry=gx2_quad_position ",28))quad_position++;
@@ -591,6 +604,8 @@ int main(void){
         CHECK(!nv2a_wiiu_four_variant(&rear));
         HalXrNvConfig cfg={.probe_frames=true,.read=read_guest,.read_span=guest_span,.width=640,.height=480,.shader=&shader};
         CHECK(hal_xr_nv2a_register(&cfg));CHECK(hooks&&hooks->on_draw&&hooks->on_clear&&hooks->on_flip);
+        CHECK(hal_xr_scene_matrix(shader.vertexShader)&&!hal_xr_scene_matrix(direct));
+        CHECK(scene_words(shader.vertexShader)&&!scene_words(direct));
         CHECK(!hal_xr_stream80_reserve(65537,3)&&!hal_xr_stream32_reserve(0,3));
         uint32_t *ext_preview=hal_xr_stream80_reserve(9,12);
         CHECK(ext_preview&&((uintptr_t)ext_preview%GX2_VERTEX_BUFFER_ALIGNMENT)==0);
@@ -609,11 +624,15 @@ int main(void){
          * Neither the second clear nor subsequent geometry may recreate it. */
         HalDisplayState state=hal_display_init();
         unsigned textures=texture_allocations;
+        mirror_test=true;
         for(unsigned i=0;i<2;i++){
             hooks->on_clear(0xf0);hooks->on_flip(16,2560);
             CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
             CHECK(quad_probes==1&&texture_allocations==textures+1);
         }
+        mirror_test=false;
+        CHECK(mirrors>0);
+        CHECK(scene_words(shader.vertexShader)&&!scene_words(direct));
         CHECK(preparations==2&&draw_starts==0&&texture_allocations==textures+1);
         hooks->on_clear(0xf0);hooks->on_draw(&d);
         CHECK(hal_xr_nv2a_stats().accepted==1);
@@ -1345,7 +1364,9 @@ int main(void){
         s=hal_xr_nv2a_stats();CHECK(s.rejected==1&&s.dropped==1&&s.texture_fail_reason==5);
         d.program=1;hooks->on_draw(&d);hooks->on_flip(16,2560);s=hal_xr_nv2a_stats();CHECK(s.rejected==2&&s.dropped==2);
         CHECK(probe_count==10);
-        hal_xr_nv2a_unregister();CHECK(!hooks);hal_xr_shader_free(&shader);
+        hal_xr_nv2a_unregister();CHECK(!hooks);
+        CHECK(!scene_words(shader.vertexShader));
+        hal_xr_shader_free(&shader);
     }
     hal_xr_audio_prepare();CHECK(xa2_channels()==2);CHECK(xa2_init());
     if(xa2_is_active()){

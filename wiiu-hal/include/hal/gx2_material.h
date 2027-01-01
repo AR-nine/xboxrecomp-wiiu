@@ -38,6 +38,7 @@ void hal_mvp_camera(float out[16],SceneCamera c,float aspect);
 void hal_mvp_identity(float out[16]);
 /* Render-thread override for a verified MatrixBlock shader only. */
 void hal_gx2_matrix_swap_shader(const GX2VertexShader *shader);
+void hal_gx2_pack_mvp(const GX2VertexShader *shader,void *dst,const float mvp[16]);
 bool hal_gx2_mvp_bind(const GX2VertexShader *shader,const char *name,const float mvp[16]);
 bool hal_gx2_clip_shader(const GX2VertexShader *shader);
 void hal_mvp_transform(float out[4],const float matrix[16],const float position[4]);

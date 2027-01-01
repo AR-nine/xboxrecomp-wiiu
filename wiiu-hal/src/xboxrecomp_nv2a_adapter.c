@@ -1,4 +1,5 @@
 #include <gx2/utils.h>
+#include <whb/gfx.h>
 #include <stddef.h>
 #include <coreinit/cache.h>
 #include <gx2r/surface.h>
@@ -120,6 +121,7 @@ typedef struct {Cmd *head,*tail;MeshRun *runs;DrawPage *pages;unsigned reserved,
     uint32_t heading;
 } Frame;
 extern uint32_t hal_xr_rear_heading(void) __attribute__((weak));
+extern bool hal_xr_aux_mirror(void) __attribute__((weak));
 /* The standalone adapter contract does not require a core telemetry sink. */
 extern void xr_profile_flip(uint64_t *,uint64_t *,uint64_t *) __attribute__((weak));
 extern void xr_profile_present(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,const uint64_t *) __attribute__((weak));
@@ -1667,7 +1669,10 @@ bool hal_xr_nv2a_register(const HalXrNvConfig *cfg){
     for(unsigned i=0;i<256;i++)factor_channel[i]=(float)i/255.f;
     a.cfg=*cfg;
     hal_nv2a_identity_override(NULL,NULL);
-    hal_gx2_matrix_swap_shader(NULL);
+    /* The scene VS consumes little-endian float words even before the
+     * diagnostic pass runs, or when readback is disabled altogether. */
+    const GX2VertexShader *base=cfg->shader->vertexShader;
+    hal_gx2_matrix_swap_shader(hal_xr_scene_matrix(base)?base:NULL);
     hal_gx2_expand_bc_uploads(false);
     for(unsigned i=0;i<NV2A_GSH_COUNT;i++)a.four_loaded[i]=hal_xr_four_shader_load(&a.four_shader[i],i+1);
     init_matrix_groups();
@@ -2406,6 +2411,9 @@ static bool native_scene_init(void){
     return true;
 }
 static void probe_quad(void){
+    /* Compare native PPC order first, preserving the independent hardware
+     * check for BC expansion. Restore the scene ABI if the control fails. */
+    hal_gx2_matrix_swap_shader(NULL);
     HalGX2Offscreen target={0};
     HalGX2Probe clear={0},bright={0},quad={0},plain={0},alt[2]={{0}};
     bool tried=false,selected=false;
@@ -2532,6 +2540,10 @@ static void probe_quad(void){
     bool control=bright_ok&&black_ok&&bright.samples==clear.samples;
     bool valid=control&&drawn&&readable&&quad.samples==clear.samples&&quad.changed==quad.samples;
     bool linear=control&&plain_ok&&plain.samples==clear.samples&&plain.changed==plain.samples;
+    bool verified_native=valid&&linear&&probe_solid(&quad,0xffffffu)&&probe_solid(&plain,0xffffffu);
+    bool fallback=!selected&&!verified_native&&!enabled&&!use_native&&
+                  hal_xr_scene_matrix(a.cfg.shader->vertexShader);
+    if(fallback)hal_gx2_matrix_swap_shader(a.cfg.shader->vertexShader);
     if(xr_telemetry_note){
         xr_telemetry_note("telemetry=gx2_upload_policy bc_to_rgba=%u",(unsigned)selected);
         xr_telemetry_note("telemetry=gx2_native_probe center_valid=%u center_lit=%u loaded=%u indexed_lit=%u linear_lit=%u enabled=%u",
@@ -2542,8 +2554,8 @@ static void probe_quad(void){
         xr_telemetry_note("telemetry=gx2_quad_coverage valid=%u lit=%u white=%u ones_valid=%u ones_lit=%u ones_white=%u",
             (unsigned)complete[0],checks[0].nonblack,(unsigned)(complete[0]&&probe_solid(&checks[0],0xffffffu)),
             (unsigned)complete[1],checks[1].nonblack,(unsigned)(complete[1]&&probe_solid(&checks[1],0xffffffu)));
-        xr_telemetry_note("telemetry=gx2_quad_variant linear_lit=%u tried=%u indexed_lit=%u linear_alt_lit=%u matrix_swap=%u",
-            plain.nonblack,(unsigned)tried,alt[0].nonblack,alt[1].nonblack,(unsigned)selected);
+        xr_telemetry_note("telemetry=gx2_quad_variant linear_lit=%u tried=%u indexed_lit=%u linear_alt_lit=%u matrix_swap=%u scene_default=%u",
+            plain.nonblack,(unsigned)tried,alt[0].nonblack,alt[1].nonblack,(unsigned)(selected||fallback),(unsigned)fallback);
         xr_telemetry_note("telemetry=gx2_quad_control clear_white=%u clear_black=%u linear_valid=%u linear_white=%u",
             (unsigned)bright_ok,(unsigned)black_ok,(unsigned)linear,(unsigned)(linear&&probe_solid(&plain,0xffffffu)));
         xr_telemetry_note(
@@ -2554,7 +2566,7 @@ static void probe_quad(void){
 }
 /* Borrow history only after TV retirement. No Cmd or texture pointer
  * survives the draw. The WHB swap fence owns the scratch until reuse. */
-static void draw_rear(Present *p){
+static bool draw_rear(Present *p){
     static HalNvVertex v[2][16] __attribute__((aligned(256)));
     _Static_assert(sizeof v[0]%GX2_VERTEX_BUFFER_ALIGNMENT==0,"fetch alignment");
     HalGX2Texture tex[2]={0};
@@ -2564,12 +2576,12 @@ static void draw_rear(Present *p){
         if(!hal_rear_quad(i,x,z,v[count]))continue;
         History *s=previous_color(p->rear[i]);
         if(!s||s->logical_w!=128||s->logical_h!=128||s->pitch!=512||
-           (s->format&0xff00)!=0x200||!hal_gx2_offscreen_texture(&s->target,&tex[count],true))return;
+           (s->format&0xff00)!=0x200||!hal_gx2_offscreen_texture(&s->target,&tex[count],true))return false;
         hal_kelvin_face_sampler(&tex[count].sampler);
         opaque_view(&tex[count]);
         count++;
     }
-    if(!count)return;
+    if(!count)return false;
     DCFlushRange(v,sizeof v);
     GX2Invalidate(GX2_INVALIDATE_MODE_ATTRIBUTE_BUFFER,v,sizeof v);
     float m[16];hal_mvp_identity(m);
@@ -2578,17 +2590,51 @@ static void draw_rear(Present *p){
         mesh.vertices.buffer=v[i];mesh.vertices.elemCount=4;mesh.vertices.elemSize=sizeof(HalNvVertex);
         HalNvDrawState s={.texture=&tex[i],.primitive=HAL_NV_TRIANGLE_STRIP,.guest_clip=true,
                          .clip_w=854,.clip_h=480,.source_w=854,.source_h=480};
-        if(!hal_nv2a_draw(&mesh,a.cfg.shader,&s,m)){p->errors++;return;}
+        if(!hal_nv2a_draw(&mesh,a.cfg.shader,&s,m)){p->errors++;return false;}
     }
     static unsigned shown;
     if(xr_telemetry_note&&!(shown++%120))
         xr_telemetry_note("telemetry=gx2_rear frames=%u faces=%u heading=%08x source=%08x",
                           shown,count,p->frame.heading,p->rear[0]);
+    return true;
+}
+/* The TV pass has retired and WHB has already bound the DRC. Borrow the
+ * finished TV color (including its aperture correction) until the swap. */
+static bool mirror_tv(void){
+    GX2ColorBuffer *tv=WHBGfxGetTVColourBuffer(),*pad=WHBGfxGetDRCColourBuffer();
+    if(!tv||!pad||tv->surface.image==pad->surface.image||
+       tv->surface.aa!=GX2_AA_MODE1X)return false;
+    HalGX2Offscreen source={.color=*tv,.valid=true};
+    HalGX2Texture view={0};
+    if(!hal_gx2_offscreen_texture(&source,&view,true))return false;
+    static HalNvVertex quad[4] __attribute__((aligned(256)))={
+        {.pos={-1, 1,0,1},.uv={0,0},.color={1,1,1,1}},
+        {.pos={ 1, 1,0,1},.uv={1,0},.color={1,1,1,1}},
+        {.pos={-1,-1,0,1},.uv={0,1},.color={1,1,1,1}},
+        {.pos={ 1,-1,0,1},.uv={1,1},.color={1,1,1,1}}};
+    static bool published;
+    if(!published){
+        DCFlushRange(quad,sizeof quad);
+        GX2Invalidate(GX2_INVALIDATE_MODE_ATTRIBUTE_BUFFER,quad,sizeof quad);
+        published=true;
+    }
+    HalNvMesh mesh={.vertex_count=4};
+    mesh.vertices.buffer=quad;mesh.vertices.elemCount=4;mesh.vertices.elemSize=sizeof *quad;
+    HalNvDrawState state={.texture=&view,.primitive=HAL_NV_TRIANGLE_STRIP};
+    float m[16];hal_mvp_identity(m);
+    return hal_nv2a_draw(&mesh,a.cfg.shader,&state,m);
 }
 static void render(HalView view,void *ctx){
     Present *p=ctx;
     if(view!=HAL_VIEW_PRIMARY){
-        if(view==HAL_VIEW_AUXILIARY&&p->rear_valid&&!p->errors)draw_rear(p);
+        if(view==HAL_VIEW_AUXILIARY&&!p->errors){
+            bool rear=p->rear_valid&&draw_rear(p);
+            if(!rear&&!p->errors&&hal_xr_aux_mirror&&hal_xr_aux_mirror()){
+                if(!mirror_tv())p->errors++;
+                else if(xr_telemetry_note&&hal_gx2_frames()<=2)
+                    xr_telemetry_note("telemetry=gx2_aux source=tv");
+            }
+        }
         if(p->extra)p->extra(view,p->context);
         return;
     }

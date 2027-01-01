@@ -193,20 +193,24 @@ void hal_xr_shader_free(WHBGfxShaderGroup *s){if(s&&hal_gx2_owner()&&hal_gx2_syn
 bool hal_xr_projected_load(WHBGfxShaderGroup *s){
     return load_basic(s,kelvin_projected_matrix_data);
 }
+bool hal_xr_scene_matrix(const GX2VertexShader *source){
+    enum { offset=1024, size=192 };
+    _Static_assert(sizeof scene_matrix_data>=offset+size,"scene GFD payload");
+    return source&&source->program&&source->size==size&&
+        source->mode==GX2_SHADER_MODE_UNIFORM_BLOCK&&source->uniformBlockCount==1&&
+        source->attribVarCount==3&&!memcmp(source->program,scene_matrix_data+offset,size);
+}
 const GX2VertexShader *hal_xr_identity_variant(const GX2VertexShader *source){
     /* Only the bundled CafeGLSL scene program has this exact export layout.
      * Its ALU writes R0 and scratch registers, leaving position R1 intact.
      * Change POS0's source GPR alone, preserving CALL_FS, ALU, EOP and PS. */
     static GX2VertexShader variant;
     static uint8_t code[256] __attribute__((aligned(GX2_SHADER_PROGRAM_ALIGNMENT)));
-    enum { offset=1024, size=192, pos=16 };
-    _Static_assert(sizeof scene_matrix_data>=offset+size,"scene GFD payload");
-    if(!hal_gx2_owner()||!source||!source->program||source->size!=size||
-       source->mode!=GX2_SHADER_MODE_UNIFORM_BLOCK||source->uniformBlockCount!=1||
-       source->attribVarCount!=3||memcmp(source->program,scene_matrix_data+offset,size)||
-       memcmp(scene_matrix_data+offset+pos,"\x3c\x20\x00\xc0\x88\x06\x00\x94",8))return NULL;
+    enum { pos=16 };
+    if(!hal_gx2_owner()||!hal_xr_scene_matrix(source)||
+       memcmp((const uint8_t *)source->program+pos,"\x3c\x20\x00\xc0\x88\x06\x00\x94",8))return NULL;
     if(!code[pos]){
-        memcpy(code,source->program,size);
+        memcpy(code,source->program,source->size);
         code[pos+1]|=0x80; /* little-endian SQ_CF_ALLOC_EXPORT_WORD0.RW_GPR bit 15 */
         DCFlushRange(code,sizeof code);
         GX2Invalidate(GX2_INVALIDATE_MODE_SHADER,code,sizeof code);

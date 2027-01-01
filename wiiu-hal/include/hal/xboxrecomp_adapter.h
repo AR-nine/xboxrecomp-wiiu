@@ -26,6 +26,8 @@ uint32_t *hal_xr_stream32_reserve(unsigned vertices,unsigned indices);
 uint32_t *hal_xr_stream80_reserve(unsigned vertices,unsigned indices);
 bool hal_xr_lighting_load(WHBGfxShaderGroup *);
 bool hal_xr_matrix_load(WHBGfxShaderGroup *,bool extended);
+/* Match the bundled scene program, not arbitrary port-defined uniform blocks. */
+bool hal_xr_scene_matrix(const GX2VertexShader *source);
 /* Borrowed scene descriptor. Its program is static and its metadata
  * remains owned by the original group. */
 const GX2VertexShader *hal_xr_identity_variant(const GX2VertexShader *source);
