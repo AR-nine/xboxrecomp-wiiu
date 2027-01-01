@@ -40,6 +40,7 @@ typedef struct {XrDeviceCond cond;OSMutex mutex;OSEvent ready;bool result;} Cond
 static int cond_job(void *arg){CondJob *j=arg;uint32_t ms=500;OSLockMutex(&j->mutex);OSSignalEvent(&j->ready);j->result=xr_device_cond_wait(&j->cond,&j->mutex,&ms);OSUnlockMutex(&j->mutex);return 0;}
 /* Standalone synthetic setup stream, no title data or code. */
 #include "xr_vsh_cache.h"
+#include "xr_stream32.h"
 #include <math.h>
 #if __has_include("../../wiiu-hal/include/hal/kelvin_clip.h")
 #include "../../wiiu-hal/include/hal/kelvin_clip.h"
@@ -192,6 +193,38 @@ static void test_directional_vsh(void){
         Nv2aVshOut ref;nv2a_vsh_run(code,0,c,0,v,&ref);
         CHECK(ref.ok&&!memcmp(ref.o[9],v[9],16));
         for(unsigned k=0;k<4;k++)CHECK(ref.o[3][k]==v[3][k]*(1+j));
+        /* The immediate path retains native V0 and V9 dwords plus the
+         * exact SET_VERTEX_DATA4UB word (RGBA, least significant byte
+         * first). Check all fetch bytes against the array path, and the
+         * decoded result against the actual Kelvin instructions. */
+        for(unsigned i=0;i<8;i++){
+            uint32_t pos[4]={0x3e000000u+i,0xbf000000u,0x3e800000u,0x3f800000u};
+            uint32_t uv[4]={0x3f000000u,0x3f400000u-i,0,0x3f800000u};
+            uint32_t rgba=0x007f80ffu^(0x21130517u*i);
+            uint32_t dst[8],array[8],xyz[3],st[2];
+            uint8_t color[4];
+            memcpy(v[0],pos,16);memcpy(v[9],uv,16);
+            for(unsigned k=0;k<3;k++)xyz[k]=__builtin_bswap32(pos[k]);
+            for(unsigned k=0;k<2;k++)st[k]=__builtin_bswap32(uv[k]);
+            for(unsigned k=0;k<4;k++){
+                unsigned channel=(rgba>>(k*8))&255;
+                v[3][k]=channel/255.f;
+                channel*=1+j;color[k]=channel>255?255:channel;
+            }
+            nv2a_vsh_run(code,0,c,0,v,&ref);
+            CHECK(xr_stream32_particle(dst,pos,uv,rgba,0xab332211u,matrix.twice)&&
+                  xr_stream32_pack(array,(uint8_t *)xyz,color,NULL,(uint8_t *)st,0xab332211u)&&
+                  !memcmp(dst,array,32));
+            CHECK(ref.ok&&!memcmp(ref.o[9],v[9],16));
+            for(unsigned k=0;k<4;k++){
+                float scalar=ref.o[3][k]<1.f?ref.o[3][k]:1.f;
+                float fetched=((uint8_t *)dst)[16+k]/255.f;
+                CHECK(!memcmp(&scalar,&fetched,4));
+            }
+            uv[3]=0;CHECK(!xr_stream32_particle(dst,pos,uv,rgba,0,false));
+            uv[3]=0x3f800000;pos[3]=0xbf800000;CHECK(!xr_stream32_particle(dst,pos,uv,rgba,0,false));
+            pos[3]=0x3f800000;pos[2]=0x7fc00000;CHECK(!xr_stream32_particle(dst,pos,uv,rgba,0,false));
+        }
     }
     code[5][3]^=1u<<16;
     CHECK(!xr_vsh_lower(xr_vsh_prepare(code,0),c,&matrix));

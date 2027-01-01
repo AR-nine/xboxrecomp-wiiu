@@ -32,6 +32,37 @@ static inline bool xr_stream32_pack(uint32_t dst[8],const uint8_t *p,
     return true;
 }
 
+/* SET_VERTEX_DATA4UB already supplies normalized RGBA lanes, whereas
+ * SET_VERTEX_DATA4F and SET_VERTEX_DATA2F store native numeric dwords.
+ * Latte fetch consumes little-endian words with GX2_ENDIAN_SWAP_NONE.
+ * Only implicit quads are eligible. Non-unit W, projective UVs and
+ * out-of-range inputs keep the original full-precision path. */
+static inline uint32_t xr_stream32_le(uint32_t word){
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    return __builtin_bswap32(word);
+#else
+    return word;
+#endif
+}
+static inline uint32_t xr_stream32_twice(uint32_t word){
+    /* Expand each high bit to a complete byte without a carry between
+     * channels. The remaining seven bits can be shifted in parallel. */
+    uint32_t saturated=((word>>7)&0x01010101u)*255u;
+    return ((word&0x7f7f7f7fu)<<1)|saturated;
+}
+static inline bool xr_stream32_particle(uint32_t dst[8],const uint32_t pos[4],
+        const uint32_t uv[4],uint32_t rgba,uint32_t fog,bool twice){
+    if(pos[3]!=0x3f800000u||uv[3]!=0x3f800000u||(uv[2]&0x7fffffffu))return false;
+    if((pos[0]&0x7fffffffu)>=0x5f000000u||(pos[1]&0x7fffffffu)>=0x5f000000u||
+       (pos[2]&0x7fffffffu)>=0x5f000000u||(uv[0]&0x7fffffffu)>=0x5f000000u||
+       (uv[1]&0x7fffffffu)>=0x5f000000u)return false;
+    dst[0]=xr_stream32_le(pos[0]);dst[1]=xr_stream32_le(pos[1]);
+    dst[2]=xr_stream32_le(pos[2]);dst[3]=xr_stream32_le(fog|0xff000000u);
+    dst[4]=xr_stream32_le(twice?xr_stream32_twice(rgba):rgba);dst[5]=0;
+    dst[6]=xr_stream32_le(uv[0]);dst[7]=xr_stream32_le(uv[1]);
+    return true;
+}
+
 /* No tagged lookup or duplicate work in this loop. The Fetch Shader
  * consumes the little-endian floats, normalized color and CMP bytes. */
 static __attribute__((noinline,unused)) bool xr_stream32_gather(uint32_t *restrict dst,

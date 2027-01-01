@@ -46,7 +46,12 @@ static bool reserve_immediate(void){
     immediate=true;
     return true;
 }
-static uint16_t quad_indices[NV_MAX_INDICES];
+/* Packed RGBA is consumed by program_batch before triangulation. These
+ * phases cannot overlap, so even a 65536-vertex packet needs no extra RAM. */
+static union {uint16_t indices[NV_MAX_INDICES];uint32_t color[IMM_MAX];} expansion;
+static bool rgba_bound,particle_batch;
+static uint32_t rgba_word;
+static unsigned particle_draws;
 static uint32_t *program_vertices,*flat_vertices;
 static size_t program_capacity,flat_capacity;
 static bool reserve_program(uint32_t **p,size_t *capacity,size_t vertices){
@@ -663,6 +668,8 @@ static inline void stream_normal(uint32_t w,float o[4]){
     o[2]=cmp10[w>>22];o[3]=1.f;
 }
 static void prepare_components(void){
+    rgba_bound=particle_batch=false;
+    particle_draws=0;
     for(unsigned i=0;i<METHOD_WORDS;i++){
         unsigned m=i*4;
         if(((m>=0x440&&m<0x7c0)||(m>=0x840&&m<0x940)||
@@ -921,8 +928,27 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
     unsigned inputs=xr_vsh_inputs(plan);
     uint32_t *direct=NULL;
     const bool stream=*accelerated&&!xr_vsh_extended(matrix)&&compact&&matrix_stream_layout(d,inputs,matrix);
-    const bool rgba=stream&&matrix->color&&d->attr[3].type==4;
+    bool rgba=stream&&matrix->color&&d->attr[3].type==4;
     const bool packed=stream&&stream32_params(matrix,interpolate_fog,params);
+    if(immediate&&particle_batch&&compact&&d->prim==8&&inputs==0x209&&
+       *accelerated&&matrix->color&&matrix->uv&&!matrix->light&&
+       hal_xr_stream32_reserve&&stream32_params(matrix,interpolate_fog,params)){
+        unsigned n=d->idx_count;
+        uint32_t *out=hal_xr_stream32_reserve(n,n/4*6);
+        if(out){
+            unsigned i=0;
+            for(;i<n;i++){
+                const uint32_t *src=d->inline_buf+i*IMM_WORDS;
+                if(!xr_stream32_particle(out+i*8,src,src+9*4,expansion.color[i],
+                                         fog?v.fog_color:0,matrix->twice))break;
+            }
+            if(i==n){
+                *raw=rgba=true;direct=out;unique=n;remap=g.idx;
+                if(++particle_draws==1||!(particle_draws&1023u))
+                    xr_telemetry_note("telemetry=gx2_particles draws=%u vertices=%u stride=32",particle_draws,n);
+            }
+        }
+    }
     if(packed&&hal_xr_stream32_reserve){
         unsigned n=d->idx_count;
         unsigned ic=d->prim==8?n/4*6:d->prim==7&&n>=3?(n-2)*3:n;
@@ -1105,7 +1131,7 @@ retry_program:
         /* Guest color bytes are still in little-endian stream order.
          * A scalar LIT result uses alpha=1 as multiplier. Particle ADD
          * doubles all four normalized lanes with saturation. */
-        if(matrix->full_specular||matrix->twice){
+        if(matrix->full_specular||(matrix->twice&&!immediate)){
             uint32_t *base=direct?direct:program_vertices;
             for(unsigned i=0;i<unique;i++){
                 unsigned char *bytes=(unsigned char *)(base+8*i+4);
@@ -1227,6 +1253,7 @@ static bool emit(const Subchannel *s,IndexedMesh *mesh){
     if(program&&!program_batch(&d,attrs,s->value[0x37c/4]==0x1d00,s->value[0x9fc/4]==1,&matrix,&accelerated,&raw,params,mesh)){
         xr_telemetry_note("telemetry=nv2a_program_rejected start=%u dwords=%u vertices=%u",v.start,v.prog_dwords,d.idx_count);return false;
     }
+    uint16_t *quad_indices=expansion.indices;
     if(d.prim==8){
         /* Each ordered quad becomes two triangles sharing the 0-2 edge.
          * Preserve vertex order, and keep the original index stream intact. */
@@ -1276,11 +1303,33 @@ static bool inline_attr(uint32_t m,uint32_t p){
     unsigned a,k;float *d;
     if(m>=0x1880&&m<0x1900){a=(m-0x1880)/8;k=((m-0x1880)%8)/4;d=v.inl[a];d[k]=as_float(p);d[2]=0;d[3]=1;}
     else if(m>=0x1900&&m<0x1940){a=(m-0x1900)/4;d=v.inl[a];d[0]=(float)(int16_t)p;d[1]=(float)(int16_t)(p>>16);d[2]=0;d[3]=1;}
-    else if(m>=0x1940&&m<0x1980){a=(m-0x1940)/4;d=v.inl[a];for(k=0;k<4;k++)d[k]=(float)((p>>(8*k))&255)/255.f;}
+    else if(m>=0x1940&&m<0x1980){a=(m-0x1940)/4;d=v.inl[a];for(k=0;k<4;k++)d[k]=unorm8[(p>>(8*k))&255];}
     else if(m>=0x1980&&m<0x1a00){a=(m-0x1980)/8;k=((m-0x1980)%8)/2;d=v.inl[a];d[k]=(float)(int16_t)p;d[k+1]=(float)(int16_t)(p>>16);}
     else if(m>=0x1a00&&m<0x1b00){a=(m-0x1a00)/16;k=((m-0x1a00)%16)/4;v.inl[a][k]=as_float(p);}
     else return false;
+    if(a==3){rgba_bound=m==0x194c;rgba_word=p;}
     inline_attr_mask|=1u<<a;return true;
+}
+static void capture_immediate(void){
+    _Static_assert(sizeof v.inl==IMM_WORDS*sizeof(uint32_t),"Kelvin immediate layout");
+    uint32_t *dst=vertex_words()+g.inline_count;
+    if(!g.inline_count){
+        particle_batch=false;
+        if(g.prim==8&&rgba_bound&&(v.mode&3)==2&&v.shader_prog<=1){
+            const XrVshProgram *plan=xr_vsh_prepare(v.prog,v.start);
+            particle_batch=plan&&xr_vsh_inputs(plan)==0x209;
+        }
+    }
+    if(!rgba_bound)particle_batch=false;
+    if(particle_batch){
+        /* The active program is immutable between BEGIN and END. Retain
+         * every used float lane, including W and UV.zw, for exact retry. */
+        memcpy(dst,v.inl[0],16);
+        memcpy(dst+3*4,v.inl[3],16);
+        memcpy(dst+9*4,v.inl[9],16);
+        expansion.color[g.inline_count/IMM_WORDS]=rgba_word;
+    }else memcpy(dst,v.inl,sizeof v.inl);
+    g.inline_count+=IMM_WORDS;
 }
 /* Commit current attributes only on the last component of position.
  * Use the existing bounded inline storage and restore array descriptors
@@ -1297,9 +1346,7 @@ static bool immediate_attr(uint32_t m,uint32_t p){
                           g.prim,g.idx_count,g.inline_count,(unsigned)immediate);
         return false;
     }
-    _Static_assert(sizeof v.inl==IMM_WORDS*sizeof(uint32_t),"Kelvin immediate layout");
-    memcpy(vertex_words()+g.inline_count,v.inl,sizeof v.inl);
-    g.inline_count+=IMM_WORDS;
+    capture_immediate();
     return true;
 }
 static __attribute__((noinline)) bool finish_primitive(const Subchannel *s){
@@ -1644,10 +1691,8 @@ static bool state_packet(uint32_t sub,uint32_t m,const uint8_t *src,
         unsigned attr=(m-0x1a00)/16;
         memcpy(v.inl+attr,data,n*4);
         inline_attr_mask|=((1u<<(n/4))-1)<<attr;
-        if(!attr&&g.prim){
-            memcpy(vertex_words()+g.inline_count,v.inl,sizeof v.inl);
-            g.inline_count+=IMM_WORDS;
-        }
+        if(attr<=3&&attr+n/4>3)rgba_bound=false;
+        if(!attr&&g.prim)capture_immediate();
     }else{
         VertexAttr *a=g.attr+(m-(offsets?0x1720:0x1760))/4;
         for(unsigned i=0;i<n;i++){
