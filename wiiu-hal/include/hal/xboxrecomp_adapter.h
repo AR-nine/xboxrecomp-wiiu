@@ -20,6 +20,10 @@ bool hal_xr_projected_load(WHBGfxShaderGroup *);
 bool hal_xr_stream32_load(WHBGfxShaderGroup *);
 bool hal_xr_stream32_rgba_load(WHBGfxShaderGroup *);
 bool hal_xr_skin_load(WHBGfxShaderGroup *);
+/* Producer only. Returns an uncommitted preview valid until the next
+ * reservation, submission or flip. A NULL result requests staging. */
+uint32_t *hal_xr_stream32_reserve(unsigned vertices,unsigned indices);
+uint32_t *hal_xr_stream80_reserve(unsigned vertices,unsigned indices);
 bool hal_xr_lighting_load(WHBGfxShaderGroup *);
 bool hal_xr_matrix_load(WHBGfxShaderGroup *,bool extended);
 /* Borrowed scene descriptor. Its program is static and its metadata

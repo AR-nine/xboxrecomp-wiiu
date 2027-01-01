@@ -1044,7 +1044,7 @@ int main(void){WHBProcInit();if(!WHBMountSdCard()){WHBProcShutdown();return 2;}
         CHECK(xr_guest_store(&mem,0xfd800040,4,phys+8)&&xr_guest_load(&mem,0xfd800044,4,&v)&&v==phys+8&&!xr_pb_faulted());
         /* Reuse each source span as soon as PUT returns. A worker that
          * retains a RAM pointer instead of a snapshot sees the poison.
-         * Only the final GET may drain the two alternating CPU1 slots. */
+         * Mix back-to-back PUTs with repeated GET drains on both slots. */
         bool started=xr_nv2a_worker_start(gpu);
         CHECK(started);
         if(started){
@@ -1059,6 +1059,13 @@ int main(void){WHBProcInit();if(!WHBMountSdCard()){WHBProcShutdown();return 2;}
                 CHECK(written&&xr_guest_store(&mem,0xfd800040,4,cursor+BATCH_BYTES));
                 CHECK(xr_memory_write(&mem,cursor,poison,sizeof poison));
                 cursor+=BATCH_BYTES;
+                if(i%7==4){
+                    CHECK(xr_guest_load(&mem,0xfd800044,4,&v)&&v==cursor);
+                    xr_nv2a_worker_drain(gpu);
+                    CHECK(xr_guest_load(&mem,0xfd800044,4,&v)&&v==cursor);
+                    CHECK(xr_pb_method_state(0,0x200,&width)&&
+                          width==((320u+(i+1)*BATCH_WORDS-1u)<<16));
+                }
             }
             CHECK(xr_guest_load(&mem,0xfd800044,4,&v)&&v==phys+8+BATCHES*BATCH_BYTES);
             /* A branch cannot be rebased into the linear copy. Jump over

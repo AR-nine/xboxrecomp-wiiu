@@ -1123,7 +1123,7 @@ typedef struct {
 } DmaJob;
 typedef struct XrDmaQueue {
     OSMutex submit;
-    DmaJob jobs[2],*current;
+    DmaJob jobs[2],*current,*pending;
     XrThread *thread;
     uint32_t next;
     uint64_t released_at,async_ticks;
@@ -1172,8 +1172,13 @@ bool xr_nv2a_worker_start(NV2AState *d){
     return true;
 }
 static void drain_submitted(XrDmaQueue *q){
-    OSWaitEvent(&q->jobs[0].retired);
-    OSWaitEvent(&q->jobs[1].retired);
+    /* submit serializes producers. Acknowledging the newest PUT implies
+     * every older slot retired on the single FIFO worker. Reads following
+     * the first drain therefore need no event operations. */
+    if(q->pending){
+        OSWaitEvent(&q->pending->retired);
+        q->pending=NULL;
+    }
 }
 void xr_nv2a_worker_drain(NV2AState *d){
     XrDmaQueue *q=d?d->queue:NULL;
@@ -1241,12 +1246,14 @@ static bool bus_write(void *ctx,uint32_t addr,unsigned n,uint64_t v){
     if(n==4&&addr>=USER_BASE&&addr<USER_BASE+32*0x10000u&&
        (addr&0xffff)==NV_USER_DMA_PUT){
         DmaJob *job=&q->jobs[q->next];
-        OSWaitEvent(&job->retired);
+        /* This is the OTHER slot: its intervening successor has already
+         * acknowledged, so no worker can still touch it. */
         OSResetEvent(&job->retired);
         job->address=addr;job->value=(uint32_t)v;
         q->next^=1;
         OSSignalEvent(&job->ready);
         OSWaitEvent(&job->accepted);
+        q->pending=job;
     }else{
         drain_submitted(q);
         ok=write_locked(ctx,addr,n,v);

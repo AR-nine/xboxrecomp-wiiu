@@ -595,7 +595,7 @@ typedef struct {
     uint16_t ordered[XR_INDEX_LIMIT],dense[XR_INDEX_LIMIT];
 } IndexedMesh;
 static uint32_t mesh_slots[65536],mesh_tag;
-static unsigned indexed_calls,indexed_indices,indexed_unique,indexed_streams;
+static unsigned indexed_calls,indexed_indices,indexed_unique,indexed_streams,extended_streams;
 static uint32_t next_tag(void){
     mesh_tag+=0x10000u;
     if(!mesh_tag){memset(mesh_slots,0,sizeof mesh_slots);mesh_tag=0x10000u;}
@@ -730,6 +730,7 @@ extern bool hal_xr_matrix_ready(const struct nv2a_pb_backend *) __attribute__((w
 extern void hal_xr_material_draw(const struct nv2a_pb_draw *,const float [4][4],
                                  const float *,const float *,bool,bool) __attribute__((weak));
 extern uint32_t *hal_xr_stream32_reserve(unsigned,unsigned) __attribute__((weak));
+extern uint32_t *hal_xr_stream80_reserve(unsigned,unsigned) __attribute__((weak));
 extern bool hal_xr_stream32_ready(const struct nv2a_pb_backend *) __attribute__((weak));
 extern void hal_xr_stream32_draw(const struct nv2a_pb_draw *,const float [4][4],
                                  const float *,const float *,const float [12][4]) __attribute__((weak));
@@ -957,6 +958,37 @@ retry_program:
         memcpy(input,v.inl,sizeof input);
         for(unsigned k=0;k<16;k++)if((inputs&(1u<<k))&&d->attr[k].size)enabled[count++]=k;
     }
+    /* Indexed geometry already owns both a dense remap and first-use
+     * order. Gather extended vertices once per ID into the actual CPU1
+     * arena. A failed conversion leaves the uncommitted preview unused
+     * and replays the complete draw through the interpreter below. */
+    if(!unique&&mesh&&!d->inline_data&&compact&&*accelerated&&xr_vsh_extended(matrix)){
+        uint32_t *slice=hal_xr_stream80_reserve?
+            hal_xr_stream80_reserve(mesh->unique,d->idx_count):NULL;
+        uint32_t *base=slice?slice:program_vertices;
+        for(unsigned i=0;i<mesh->unique;i++){
+            unsigned index=mesh->ordered[i];
+            for(unsigned j=0;j<count;j++){
+                unsigned k=enabled[j];
+                if(!program_input(&d->attr[k],index,NULL,streams[k],input[k])){
+                    xr_telemetry_note("telemetry=nv2a_vsh_failure reason=input vertex=%u attr=%u",i,k);
+                    return false;
+                }
+            }
+            bool ok=matrix->skinned?xr_vsh_skin_pack(matrix,v.c,input,base+20*i):
+                                      xr_vsh_effect_pack(matrix,input,fog,base+20*i);
+            if(!ok){
+                *accelerated=false;count=0;
+                goto retry_program;
+            }
+        }
+        unique=mesh->unique;
+        if(slice){
+            direct=slice;
+            if(++extended_streams==1||!(extended_streams&16383u))
+                xr_telemetry_note("telemetry=gx2_stream80 direct=%u vertices=%u",extended_streams,unique);
+        }
+    }
     if(!unique)for(unsigned i=0;i<d->idx_count;i++){
         unsigned index=d->idx[i],prior=previous[index];
         if(prior<i&&d->idx[prior]==index){
@@ -1095,7 +1127,7 @@ retry_program:
      * list directly, including to the quad and fan expanders below. */
     if(compact)d->idx=remap;
     else for(unsigned i=0;i<d->idx_count;i++)g.idx[i]=(uint16_t)i;
-    d->inline_data=1;d->inline_buf=*raw&&direct?direct:flat?flat_vertices:program_vertices;d->inline_bytes=(compact?unique:d->idx_count)*(*raw?32:80);
+    d->inline_data=1;d->inline_buf=direct&&(*raw||(*accelerated&&xr_vsh_extended(matrix)))?direct:flat?flat_vertices:program_vertices;d->inline_bytes=(compact?unique:d->idx_count)*(*raw?32:80);
     return true;
 }
 /* 8009 is GL_BLEND_EQUATION (a query token), not an equation. */
@@ -1811,7 +1843,7 @@ static XrPbResult dma_execute(void *ctx,uint32_t lo,uint32_t hi,uint32_t get,uin
     if(r==XR_PB_LIMIT)xr_telemetry_note("telemetry=nv2a_walk_limit lo=%08x hi=%08x get=%08x put=%08x budget=%u relative=%u",lo,hi,get,put,(uint32_t)budget,relative);
     return r;
 }
-bool xr_pb_init(XrMemory *m,NV2AState *gpu){if(mem||!m||!m->ram||!gpu)return false;mem=m;device=gpu;native_draws=xr_port_native_draws&&xr_port_native_draws();native_submitted=0;indexed_calls=indexed_indices=indexed_unique=indexed_streams=0;immediate=false;imm_high_water=NV_MAX_INLINE/IMM_WORDS;prepare_components();memset(depth_probes,0,sizeof depth_probes);memset(texture_seen,0,sizeof texture_seen);memset(blend_seen,0,sizeof blend_seen);line_smooth_noted=false;memset(&g,0,sizeof g);memset(&v,0,sizeof v);for(unsigned i=0;i<16;i++)v.inl[i][3]=1.f;memset(subs,0,sizeof subs);channel=xr_nv2a_channel(gpu);kelvin_bound=false;kelvin_instance=kelvin_sub=dma_bind_logs=0;memset(matrix,0,sizeof matrix);for(unsigned i=0;i<4;i++)matrix[i][i]=1;matrix_mask=inline_attr_mask=0;fault=texture_enabled=texture_offset_set=texture_format_supported=flip_armed=false;xr_nv2a_set_method_sink(gpu,method,NULL);xr_nv2a_set_dma_sink(gpu,dma_execute,NULL);return true;}
+bool xr_pb_init(XrMemory *m,NV2AState *gpu){if(mem||!m||!m->ram||!gpu)return false;mem=m;device=gpu;native_draws=xr_port_native_draws&&xr_port_native_draws();native_submitted=0;indexed_calls=indexed_indices=indexed_unique=indexed_streams=extended_streams=0;immediate=false;imm_high_water=NV_MAX_INLINE/IMM_WORDS;prepare_components();memset(depth_probes,0,sizeof depth_probes);memset(texture_seen,0,sizeof texture_seen);memset(blend_seen,0,sizeof blend_seen);line_smooth_noted=false;memset(&g,0,sizeof g);memset(&v,0,sizeof v);for(unsigned i=0;i<16;i++)v.inl[i][3]=1.f;memset(subs,0,sizeof subs);channel=xr_nv2a_channel(gpu);kelvin_bound=false;kelvin_instance=kelvin_sub=dma_bind_logs=0;memset(matrix,0,sizeof matrix);for(unsigned i=0;i<4;i++)matrix[i][i]=1;matrix_mask=inline_attr_mask=0;fault=texture_enabled=texture_offset_set=texture_format_supported=flip_armed=false;xr_nv2a_set_method_sink(gpu,method,NULL);xr_nv2a_set_dma_sink(gpu,dma_execute,NULL);return true;}
 void xr_pb_shutdown(void){if(device){xr_nv2a_worker_stop(device);xr_nv2a_set_dma_sink(device,NULL,NULL);xr_nv2a_set_method_sink(device,NULL,NULL);}stencil_reset();free(imm_storage);imm_storage=NULL;imm_capacity=0;immediate=false;free(transform_vertices);transform_vertices=NULL;transform_capacity=0;free(program_vertices);free(flat_vertices);program_vertices=flat_vertices=NULL;program_capacity=flat_capacity=0;device=NULL;mem=NULL;backend=NULL;}
 bool xr_pb_faulted(void){return fault;}
 XrPbResult xr_pb_execute(uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words){uint32_t n=0;XrPbResult r=execute(lo,hi,get,put,budget,&n,false);if(words)*words=n;xr_telemetry_nv_walk(r,n);return r;}

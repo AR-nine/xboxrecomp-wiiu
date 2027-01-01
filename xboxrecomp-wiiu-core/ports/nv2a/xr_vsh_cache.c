@@ -18,13 +18,23 @@ struct XrVshProgram {
 static bool screen_ops(const Op *);
 const XrVshProgram *xr_vsh_prepare(const uint32_t words[][4],unsigned start){
     static XrVshProgram table[32];
+    /* Compact metadata avoids probing 32 large programs in Espresso's
+     * D-cache. A hint never authorizes a hit without comparing all bytes. */
+    static uint32_t tags[32];
+    static uint8_t likely_slot[256];
     static unsigned next;
     if(!words||start>=NV2A_VSH_SLOTS)return NULL;
     const uint32_t (*code)[4]=words+start;
+    uint32_t tag=(code[0][1]^code[0][2]^code[0][3]^start)*2654435761u;
+    unsigned bucket=tag>>24,first=likely_slot[bucket];
     for(unsigned j=0;j<32;j++){
-        XrVshProgram *p=&table[j];
-        if(p->length&&p->start==start&&p->key[0][1]==code[0][1]&&
-           !memcmp(p->key,code,p->length*sizeof *code))return p;
+        unsigned slot=(first+j)&31;
+        if(tags[slot]!=tag)continue;
+        XrVshProgram *p=&table[slot];
+        if(p->length&&p->start==start&&!memcmp(p->key,code,p->length*sizeof *code)){
+            if(j)likely_slot[bucket]=slot;
+            return p;
+        }
     }
     unsigned pc=start;
     for(;pc<NV2A_VSH_SLOTS;pc++){
@@ -32,7 +42,10 @@ const XrVshProgram *xr_vsh_prepare(const uint32_t words[][4],unsigned start){
         if(NV2A_VSH_FINAL(words[pc]))break;
     }
     if(pc==NV2A_VSH_SLOTS)return NULL;
-    XrVshProgram *p=&table[next++%32];
+    unsigned slot=next++&31;
+    likely_slot[bucket]=slot;
+    tags[slot]=tag;
+    XrVshProgram *p=&table[slot];
     p->inputs=0;p->length=pc-start+1;p->start=start;
     memcpy(p->key,code,p->length*sizeof *code);
     for(unsigned i=0;i<p->length;i++){

@@ -124,7 +124,10 @@ extern void xr_profile_present(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,cons
 typedef struct {uint32_t offset,format,w,h;} ProbeKey;
 static struct {bool zpass;uint32_t zpass_pixels;Cmd *tex_head[256],*surface_head[256],*surface_tail[256];ProbeKey seen[10];unsigned probes,initial_draws;uint32_t load_formats;
     /* Producer-owned 64 KiB tiles covering the guest physical aperture. */
-    uint32_t frame,targets[2][64];
+    uint32_t frame,targets[2][64],last_target_first,last_target_end;
+    /* Only PFIFO writes these counters. Observers must not contend with
+     * frame retirement just to count a draw. */
+    atomic_uint accepted,clip_diffuse,four_submitted;
     /* Display-owner resources, independent of the pending frame lock. */
     HalGX2Texture white;
     WHBGfxShaderGroup native_owner,native_scene;
@@ -136,6 +139,9 @@ static struct {bool zpass;uint32_t zpass_pixels;Cmd *tex_head[256],*surface_head
     OSMutex lock;bool registered;HalXrNvConfig cfg;Frame pending[MAX_PENDING],build;unsigned pending_head,pending_count,video_frames;size_t pending_bytes;unsigned arena_hint;HalXrPoolLimits limits;HalXrNvStats stats;WHBGfxShaderGroup four_shader[NV2A_GSH_COUNT];bool four_loaded[NV2A_GSH_COUNT];const struct nv2a_pb_backend *previous;} a;
 /* The immutable vertex and index snapshots have the same lifetime.
  * Both strides are word aligned, including at the 65536 vertex limit. */
+static inline void count_draw(atomic_uint *value){
+    atomic_store_explicit(value,atomic_load_explicit(value,memory_order_relaxed)+1,memory_order_relaxed);
+}
 static unsigned stream_stride(const Cmd *c){return c->raw&&!c->skin?32u:c->four?80u:40u;}
 static bool alloc_mesh(Cmd *c){
     size_t n=(size_t)c->vc*stream_stride(c);
@@ -213,12 +219,21 @@ static bool alloc_stream(Cmd *c){return plan_stream(c,false);}
  * Size for the worst case before deduplication. The actual allocation
  * commits only referenced vertices and the final triangulated indices.
  * A rejected batch leaves no cursor, payload or ownership to unwind. */
-uint32_t *hal_xr_stream32_reserve(unsigned vertices,unsigned indices){
+static uint32_t *reserve_stream(unsigned vertices,unsigned indices,bool extended){
     if(!a.registered||a.build.bad||!vertices||vertices>65536||
        !indices||indices>NV_MAX_INDICES)return NULL;
     Cmd preview;
-    preview.raw=true;preview.vc=vertices;preview.ic=indices;
+    /* Initialize every input to stream_stride. Avoid clearing the much
+     * larger draw descriptor just to examine a candidate slice. */
+    preview.raw=true;preview.skin=extended;preview.four=1;
+    preview.vc=vertices;preview.ic=indices;
     return plan_stream(&preview,true)?(uint32_t *)preview.vertices:NULL;
+}
+uint32_t *hal_xr_stream32_reserve(unsigned vertices,unsigned indices){
+    return reserve_stream(vertices,indices,false);
+}
+uint32_t *hal_xr_stream80_reserve(unsigned vertices,unsigned indices){
+    return reserve_stream(vertices,indices,true);
 }
 static void release_sampler(Cmd *c){
     if(!c->pin)free(c->packed_source);
@@ -614,8 +629,12 @@ static void capture_target(Cmd *c,const struct nv2a_pb_gpu *g,const struct nv2a_
     }
     uint64_t stride=(g->format&0xff00)==0x200?c->target_w*target_bpp(g->format):g->pitch;
     uint64_t end=(uint64_t)c->surface+stride*c->target_h;
-    for(unsigned i=c->surface>>16;i<2048&&((uint64_t)i<<16)<end;i++)
-        a.targets[a.frame&1][i>>5]|=1u<<(i&31);
+    unsigned first=c->surface>>16,stop=end>=(2048u<<16)?2048u:(unsigned)((end+65535u)>>16);
+    if(first!=a.last_target_first||stop!=a.last_target_end){
+        for(unsigned i=first;i<stop;i++)
+            a.targets[a.frame&1][i>>5]|=1u<<(i&31);
+        a.last_target_first=first;a.last_target_end=stop;
+    }
     Cmd *p=target_owner(c->surface,g->pitch,g->format);
     if(p&&(!((g->format&0xff00)==0x200&&target_bpp(g->format))||p->target_format==g->format)&&g->clip_x+g->clip_w<=p->target_w&&g->clip_y+g->clip_h<=p->target_h){
         c->rt_owner=p;c->target_w=p->target_w;c->target_h=p->target_h;
@@ -1415,7 +1434,13 @@ vertices_ready:
             uint32_t area=g->clip_w*g->clip_h;
             a.zpass_pixels=area>UINT32_MAX-a.zpass_pixels?UINT32_MAX:a.zpass_pixels+area;
         }
-        OSLockMutex(&a.lock);a.stats.accepted++;if(direct==KELVIN_DIFFUSE)a.stats.clip_diffuse++;if(four&&units==4)a.stats.four_submitted++;OSUnlockMutex(&a.lock);}return;
+        /* Single writer. A relaxed load/store avoids an Espresso
+         * reservation loop and preserves visibility before FLIP. */
+        count_draw(&a.accepted);
+        if(direct==KELVIN_DIFFUSE)count_draw(&a.clip_diffuse);
+        if(four&&units==4)count_draw(&a.four_submitted);
+    }
+    return;
 fail:free_cmd(c);reject(REJECT_VERTEX,0);
 }
 static void queue_clear(bool depth,uint32_t mask){
@@ -1471,7 +1496,7 @@ static void queue_clear(bool depth,uint32_t mask){
 static void on_clear(uint32_t p){if(p&0xf0)queue_clear(false,p&0xf0);}
 static void on_zclear(uint32_t p){if(p&2){reject(REJECT_CLEAR,p);return;}if(p&1)queue_clear(true,0);}
 static void on_flip(uint32_t surface,uint32_t pitch){
-    ++a.frame;memset(a.targets[a.frame&1],0,sizeof a.targets[0]);
+    ++a.frame;memset(a.targets[a.frame&1],0,sizeof a.targets[0]);a.last_target_end=0;
     memset(a.tex_head,0,sizeof a.tex_head);
     memset(a.surface_head,0,sizeof a.surface_head);
     memset(a.surface_tail,0,sizeof a.surface_tail);
@@ -1630,6 +1655,7 @@ static void init_matrix_groups(void){
 bool hal_xr_nv2a_register(const HalXrNvConfig *cfg){
     if(a.registered||!cfg||!cfg->read||!cfg->shader||!cfg->width||!cfg->height)return false;
     memset(&a,0,sizeof a);OSInitMutex(&a.lock);
+    atomic_init(&a.accepted,0);atomic_init(&a.clip_diffuse,0);atomic_init(&a.four_submitted,0);
     for(unsigned i=0;i<256;i++)factor_channel[i]=(float)i/255.f;
     a.cfg=*cfg;
     hal_nv2a_identity_override(NULL,NULL);
@@ -1686,7 +1712,11 @@ void hal_xr_nv2a_unregister(void){if(!a.registered)return;hal_nv2a_identity_over
     }
     movie_ready=false;
 }
-HalXrNvStats hal_xr_nv2a_stats(void){if(!a.registered)return (HalXrNvStats){0};OSLockMutex(&a.lock);HalXrNvStats r=a.stats;OSUnlockMutex(&a.lock);return r;}
+HalXrNvStats hal_xr_nv2a_stats(void){if(!a.registered)return (HalXrNvStats){0};OSLockMutex(&a.lock);HalXrNvStats r=a.stats;
+    r.accepted=atomic_load_explicit(&a.accepted,memory_order_relaxed);
+    r.clip_diffuse=atomic_load_explicit(&a.clip_diffuse,memory_order_relaxed);
+    r.four_submitted=atomic_load_explicit(&a.four_submitted,memory_order_relaxed);
+    OSUnlockMutex(&a.lock);return r;}
 typedef struct {Frame frame;uint64_t bind_ticks;HalDrawView extra;HalDrawOverlay overlay;void *context;unsigned errors,draws,yuv_draws,offscreen_passes,offscreen_samples,four,raw_draws,raw_vertices,matrix_draws,matrix_vertices,lit_vertices,fog_vertices,projected_draws,reused,preserved,reseeds,feedback,cube_groups,cube_rebinds,cube_deferred,cube_hits;} Present;
 enum { DRAW_TEXTURE_SLOTS=2048 };
 /* Only the GX2 owner touches these entries. Snapshot identities expire

@@ -591,6 +591,11 @@ int main(void){
         CHECK(!nv2a_wiiu_four_variant(&rear));
         HalXrNvConfig cfg={.probe_frames=true,.read=read_guest,.read_span=guest_span,.width=640,.height=480,.shader=&shader};
         CHECK(hal_xr_nv2a_register(&cfg));CHECK(hooks&&hooks->on_draw&&hooks->on_clear&&hooks->on_flip);
+        CHECK(!hal_xr_stream80_reserve(65537,3)&&!hal_xr_stream32_reserve(0,3));
+        uint32_t *ext_preview=hal_xr_stream80_reserve(9,12);
+        CHECK(ext_preview&&((uintptr_t)ext_preview%GX2_VERTEX_BUFFER_ALIGNMENT)==0);
+        CHECK(hal_xr_stream32_reserve(9,12)==ext_preview);
+        CHECK(hal_xr_stream80_reserve(9,12)==ext_preview);
         g.clip_w=640;g.clip_h=480;g.color_offset=16;g.format=0x20;
         VertexAttr attrs[16]={0};attrs[0]=(VertexAttr){0,2,4,16};
         float xyz[3][4]={{100,100,0,1},{500,100,0,1},{100,400,0,1}};
@@ -610,7 +615,9 @@ int main(void){
             CHECK(quad_probes==1&&texture_allocations==textures+1);
         }
         CHECK(preparations==2&&draw_starts==0&&texture_allocations==textures+1);
-        hooks->on_clear(0xf0);hooks->on_draw(&d);hooks->on_flip(16,2560);
+        hooks->on_clear(0xf0);hooks->on_draw(&d);
+        CHECK(hal_xr_nv2a_stats().accepted==1);
+        hooks->on_flip(16,2560);
         HalXrNvStats s=hal_xr_nv2a_stats();CHECK(s.accepted==1&&s.frames==3&&s.rejected==0);
         CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
         CHECK(preparations==3&&draw_completions==1&&texture_allocations==textures+1);
