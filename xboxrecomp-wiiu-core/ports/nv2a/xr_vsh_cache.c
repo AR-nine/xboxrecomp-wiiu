@@ -11,9 +11,11 @@ typedef struct {
 } Op;
 struct XrVshProgram {
     unsigned length,start,inputs;
+    bool screen;
     uint32_t key[NV2A_VSH_SLOTS][4];
     Op ops[NV2A_VSH_SLOTS];
 };
+static bool screen_ops(const Op *);
 const XrVshProgram *xr_vsh_prepare(const uint32_t words[][4],unsigned start){
     static XrVshProgram table[32];
     static unsigned next;
@@ -75,6 +77,7 @@ const XrVshProgram *xr_vsh_prepare(const uint32_t words[][4],unsigned start){
             op->dst=4*(op->mm?op->mr:12+op->output)+3-__builtin_ctz(mask);
         }
     }
+    p->screen=p->length==6 && screen_ops(p->ops);
     return p;
 }
 unsigned xr_vsh_inputs(const XrVshProgram *p){return p->inputs;}
@@ -107,6 +110,21 @@ static inline float component(const Operand *a,unsigned lane,const float r[][4],
 /* Constant writes are disabled for Kelvin drawing. Read all operands
  * before either unit commits. R12 aliases oPos. */
 void xr_vsh_eval(const XrVshProgram *p,float c[][4],const float v[][4],Nv2aVshOut *out){
+    /* Flat screen sprites use a translated position and depth remap.
+     * Preserve the exact two rounding points and clamped reciprocal. */
+    if(p->screen){
+        const Op *ops=p->ops;
+        const float *bias=c[ops[0].src[2].reg];
+        const float z=(v[0][2]+bias[2])*c[ops[2].src[1].reg][2];
+        memset(out->o,0,sizeof out->o);
+        for(unsigned i=0;i<NV2A_VSH_O_COUNT;i++)out->o[i][3]=1;
+        out->o[0][0]=v[0][0]+bias[0];out->o[0][1]=v[0][1]+bias[1];
+        out->o[0][2]=z*rcc(bias[3])+c[ops[3].src[2].reg][2];
+        out->o[0][3]=bias[3];
+        memcpy(out->o[9],v[1],16);memcpy(out->o[3],v[2],16);
+        out->steps=6;out->ok=1;
+        return;
+    }
     float r[12+NV2A_VSH_O_COUNT][4]={{0}};
     for(unsigned j=12;j<12+NV2A_VSH_O_COUNT;j++)r[j][3]=1;
     int address=0;
@@ -156,6 +174,21 @@ static bool source(const Operand *a,unsigned bank,unsigned reg,unsigned swizzle)
     if(a->bank!=bank||a->reg!=reg||a->neg)return false;
     for(unsigned i=0;i<4;i++)if(a->lane[i]!=((swizzle>>(6-i*2))&3))return false;
     return true;
+}
+static bool screen_ops(const Op *q){
+    const unsigned mac[]={MAC_ADD,MAC_MOV,MAC_MUL,MAC_MAD,MAC_MOV,MAC_MOV};
+    const unsigned dest[]={0,0,0,0,9,3},masks[]={14,1,2,2,15,15};
+    for(unsigned i=0;i<6;i++){
+        if(q[i].mac!=mac[i]||q[i].output!=dest[i]||q[i].om!=masks[i]||
+           q[i].mm||q[i].unit||q[i].relative||q[i].ilu!=(i==1?ILU_RCC:0)||
+           q[i].im!=(i==1?8:0))return false;
+    }
+    unsigned k=q[0].src[2].reg,z=q[2].src[1].reg,d=q[3].src[2].reg;
+    return k<192&&z<192&&d<192&&source(q[0].src,2,0,26)&&source(q[0].src+2,3,k,26)&&
+        source(q[1].src,3,k,27)&&source(q[1].src+2,3,k,255)&&
+        source(q[2].src,1,12,170)&&source(q[2].src+1,3,z,170)&&
+        source(q[3].src,1,12,170)&&source(q[3].src+1,1,1,0)&&source(q[3].src+2,3,d,27)&&
+        source(q[4].src,2,1,27)&&source(q[5].src,2,2,27);
 }
 /* Two planar texture coordinates from position Z and X. The output
  * lanes of the viewport pair do not depend on the unused W swizzle. */
@@ -244,6 +277,58 @@ static const LightingStep reflection[]={
     STEP(MAD,X(R(4)),Y(K(14)),X(K(14)),5,8),VIEW,
     EMIT(MIN,X(R(5)),Z(K(14)),0,3,1),PROJECT
 };
+/* Three 3x4 rows are blended per vertex. The two address registers
+ * are relative to the first set, while the third term is absolute.
+ * All projection and illumination constants are named by role. */
+#define XYZ(s) SW(s,26)
+#define PAL(i) (0x4000u|((i)<<8)|27u)
+#define REL(op,a,b,c,r) {MAC_##op,a,b,c,0x100u|DST(r,15),0,0,0}
+static const LightingStep weighted[]={
+    {MAC_ARL,X(V(4)),0,0,0,0,0,0},
+    STEP(MOV,W(V(0)),0,0,9,1),
+    REL(MUL,X(V(5)),PAL(0),0,6), REL(MUL,X(V(5)),PAL(1),0,7),
+    REL(MUL,X(V(5)),PAL(2),0,8),
+    {MAC_ARL,Y(V(4)),0,0,0,0,0,0},
+    STEP(MOV,W(V(2)),0,0,0,1),
+    REL(MAD,Y(V(5)),PAL(0),R(6),6), REL(MAD,Y(V(5)),PAL(1),R(7),7),
+    REL(MAD,Y(V(5)),PAL(2),R(8),8),
+    STEP(MAD,Z(V(5)),PAL(3),R(6),6,15), STEP(MAD,Z(V(5)),PAL(4),R(7),7,15),
+    STEP(MAD,Z(V(5)),PAL(5),R(8),8,15),
+    STEP(DP4,V(0),R(6),0,9,8),STEP(DP4,V(0),R(7),0,9,4),STEP(DP4,V(0),R(8),0,9,2),
+    STEP(DP3,XYZ(V(2)),XYZ(R(6)),0,10,8),STEP(DP3,XYZ(V(2)),XYZ(R(7)),0,10,4),
+    STEP(DP3,XYZ(V(2)),XYZ(R(8)),0,10,2),
+    {MAC_DP4,R(9),K(6),V(9),DST(2,8),ILU_OUT(9,15),ILU_MOV,0},
+    STEP(DP3,XYZ(R(10)),XYZ(K(6)),0,0,8),
+    STEP(DP3,XYZ(R(10)),XYZ(K(7)),0,0,4),
+    STEP(DP3,XYZ(R(10)),XYZ(K(8)),0,0,2),
+    STEP(DP4,R(9),K(7),0,2,4),STEP(DP4,R(9),K(8),0,2,2),
+    STEP(ADD,XYZ(K(13)),0,NEG(XYZ(R(2))),3,14),
+    EMIT(DP4,R(9),K(0),0,0,8),
+    STEP(DP3,XYZ(R(3)),XYZ(R(3)),0,3,1),
+    EMIT(DP4,R(9),K(1),0,0,4),
+    {MAC_DP4,R(9),K(2),W(R(3)),0,DST(0,2),ILU_RSQ,1},
+    EMIT(DP4,R(9),K(3),0,0,1),
+    STEP(MUL,XYZ(R(3)),W(R(1)),0,3,14),
+    {MAC_DP3,XYZ(R(0)),XYZ(R(3)),W(R(12)),DST(5,1),0,ILU_RCC,8},
+    STEP(DP4,R(0),K(9),0,11,8),
+    STEP(MAX,W(R(5)),NEG(W(R(5))),0,5,1),
+    STEP(ADD,W(K(14)),0,NEG(W(R(5))),5,1),
+    STEP(DP4,R(0),K(10),0,11,4),
+    STEP(MUL,W(R(5)),W(R(5)),0,5,8),STEP(MUL,X(R(5)),X(R(5)),0,5,8),
+    STEP(MUL,X(R(5)),W(R(5)),0,5,8),
+    STEP(DP4,R(0),K(11),0,11,2),STEP(DP4,R(0),K(12),0,11,1),
+    STEP(DP3,XYZ(R(3)),XYZ(R(0)),0,4,1),
+    STEP(ADD,XYZ(R(0)),0,XYZ(R(0)),4,14),
+    STEP(MAD,X(R(5)),Y(K(14)),X(K(14)),5,8),
+    EMIT(MUL,XYZ(R(12)),XYZ(K(4)),0,0,14),
+    EMIT(DP4,R(11),R(0),0,3,14),
+    EMIT(MAD,XYZ(R(4)),W(R(4)),NEG(XYZ(R(3))),10,14),
+    EMIT(MIN,X(R(5)),Z(K(14)),0,3,1),
+    EMIT(MAD,XYZ(R(12)),X(R(1)),XYZ(K(5)),0,14)
+};
+#undef REL
+#undef PAL
+#undef XYZ
 #undef R
 #undef V
 #undef K
@@ -262,23 +347,35 @@ static const LightingStep reflection[]={
 #undef EMIT
 
 static bool lighting(const XrVshProgram *p,const float c[][4],XrMatrixPlan *o){
-    bool cube=p->length==sizeof reflection/sizeof *reflection;
+    bool skin=p->length==sizeof weighted/sizeof *weighted;
+    bool cube=skin||p->length==sizeof reflection/sizeof *reflection;
     if(!cube&&p->length!=sizeof directional/sizeof *directional)return false;
-    const LightingStep *steps=cube?reflection:directional;
+    const LightingStep *steps=skin?weighted:cube?reflection:directional;
+    /* The unmodulated LIT variant exports specular directly. */
+    const LightingStep spec={MAC_MOV,0x11aa,0,0,0,0x31,0,0};
+    o->full_specular=!cube && p->ops[14].mac==MAC_MOV;
+    o->skinned=skin;
+    memset(o->bone,255,sizeof o->bone);
     const float *k[15]={0};
     for(unsigned i=0;i<p->length;i++){
-        const LightingStep *s=steps+i;
+        const LightingStep *s=o->full_specular&&i==14?&spec:steps+i;
         const Op *op=p->ops+i;
         unsigned t=op->mm?op->mr*16u+op->mm:0;
         unsigned out=op->om?op->unit*256u+op->output*16u+op->om:0;
-        if(op->relative||op->mac!=s->mac||op->ilu!=s->ilu||op->im!=s->im||
+        if(op->relative)t|=0x100;
+        if(op->mac!=s->mac||op->ilu!=s->ilu||op->im!=s->im||
            t!=s->temp||out!=s->output)return false;
         unsigned src[3]={s->a,s->b,s->c};
         for(unsigned j=0;j<3;j++)if(src[j]){
             const Operand *a=op->src+j;
             unsigned id=(src[j]>>8)&15,bank=(src[j]>>12)&7;
-            if(a->neg!=(src[j]>>15)||a->bank!=bank)return false;
-            if(bank==NV2A_VSH_MUX_C){
+            if(a->neg!=(src[j]>>15))return false;
+            if(bank==4u){
+                if(a->bank!=NV2A_VSH_MUX_C||a->reg>=NV2A_VSH_CONSTANTS||id>=6||
+                   (o->bone[id]!=255&&o->bone[id]!=a->reg))return false;
+                o->bone[id]=a->reg;
+            }else if(a->bank!=bank)return false;
+            else if(bank==NV2A_VSH_MUX_C){
                 if(a->reg>=NV2A_VSH_CONSTANTS||(k[id]&&k[id]!=c[a->reg]))return false;
                 k[id]=c[a->reg];
             }else if(a->reg!=id)return false;
@@ -301,6 +398,132 @@ static bool lighting(const XrVshProgram *p,const float c[][4],XrMatrixPlan *o){
     }
     return true;
 }
+/* Remaining affine effects. The first four complete DP4 outputs have
+ * already been accepted. Keep UV1 distinct from the projected pair. */
+static bool output_is(const Op *q,unsigned mac,unsigned out,unsigned mask){
+    return q->mac==mac&&!q->ilu&&!q->im&&!q->mm&&!q->unit&&q->output==out&&q->om==mask;
+}
+static bool constant_is(const Operand *a,unsigned sw){
+    return a->reg<NV2A_VSH_CONSTANTS&&source(a,3,a->reg,sw);
+}
+static bool effects(const XrVshProgram *p,const float c[][4],XrMatrixPlan *o){
+    const Op *q=p->ops+4,*end=p->ops+p->length-1;
+    if(p->length!=7&&p->length!=9&&p->length!=11)return false;
+    for(const Op *x=q;x<=end;x++)if(x->relative)return false;
+    const bool scroll=p->length==9;
+    unsigned sw=scroll?26u:27u;
+    if(!output_is(end,MAC_MAD,0,14)||!source(end->src,1,12,sw)||
+       !source(end->src+1,1,1,0)||!constant_is(end->src+2,sw))return false;
+    const Op *m=scroll?q:end-1,*rc=scroll?q+1:m;
+    if(m->mac!=MAC_MUL||m->mm||m->unit||m->output||m->om!=14||
+       !source(m->src,1,12,sw)||!constant_is(m->src+1,sw)||
+       rc->ilu!=ILU_RCC||rc->im!=8||!source(rc->src+2,1,12,255))return false;
+    if(scroll){
+        if(m->ilu||m->im||rc->mac!=MAC_MOV||rc->unit||rc->mm||
+           rc->output!=9||rc->om!=15||!source(rc->src,2,9,27))return false;
+        const Op *copy=q+2,*shift=q+3;
+        if(copy->mac||copy->ilu!=ILU_MOV||copy->im||copy->mm||!copy->unit||
+           copy->output!=10||copy->om!=7||!source(copy->src+2,2,10,0x5b)||
+           !output_is(shift,MAC_ADD,10,8)||!source(shift->src,2,10,0)||
+           !constant_is(shift->src+2,255))return false;
+        o->light=XR_LIGHT_SCROLL;o->uv=true;
+        o->effects[0][0]=c[shift->src[2].reg][3];
+    }else if(p->length==7){
+        if(!output_is(q,MAC_MOV,3,15)||!constant_is(q->src,27))return false;
+        o->light=XR_LIGHT_CONSTANT;
+        memcpy(o->effects[0],c[q->src[0].reg],16);
+    }else{
+        const Op *dp=q+1,*fog=q+2,*scale=q+3,*bias=q+4;
+        if(!output_is(q,MAC_MOV,9,15)||!source(q->src,2,9,27)||
+           dp->mac!=MAC_DP3||dp->ilu||dp->im||dp->om||dp->mr!=2||dp->mm!=15||
+           !source(dp->src,2,2,27)||!constant_is(dp->src+1,27)||
+           !output_is(fog,MAC_MIN,5,15)||!source(fog->src,1,12,170)||
+           !constant_is(fog->src+1,170)||
+           scale->mac!=MAC_MUL||scale->ilu||scale->im||scale->om||scale->mr!=3||scale->mm!=15||
+           !source(scale->src,1,2,27)||!constant_is(scale->src+1,27)||
+           !output_is(bias,MAC_ADD,3,15)||!source(bias->src,1,3,27)||!constant_is(bias->src+2,27))return false;
+        o->light=XR_LIGHT_DIFFUSE;o->uv=true;o->fog=true;
+        o->fog_max=c[fog->src[1].reg][2];
+        memcpy(o->effects[0],c[dp->src[1].reg],16);
+        memcpy(o->effects[1],c[scale->src[1].reg],16);
+        memcpy(o->effects[2],c[bias->src[2].reg],16);
+    }
+    memcpy(o->scale,c[m->src[1].reg],16);
+    memcpy(o->offset,c[end->src[2].reg],16);
+    return true;
+}
+
+/* The viewport multiply can precede UV transfer. The parallel reciprocal
+ * still sees the original position W. The optional color is either an
+ * ILU copy or a doubled particle color, saturated at the output. */
+static bool delayed_rcc(const XrVshProgram *p,const float c[][4],XrMatrixPlan *o){
+    const Op *mul=p->ops+4,*tex=mul+1,*mad=p->ops+p->length-1;
+    if(p->length!=7&&p->length!=8)return false;
+    for(const Op *x=mul;x<=mad;x++)if(x->relative||x->mm)return false;
+    if(mul->mac!=MAC_MUL||mul->ilu||mul->unit||mul->output||mul->om!=14||
+       !source(mul->src,1,12,0x1a)||mul->src[1].reg>=192||!source(mul->src+1,3,mul->src[1].reg,0x1a)||
+       tex->mac!=MAC_MOV||tex->ilu!=ILU_RCC||tex->unit||tex->im!=8||tex->output!=9||tex->om!=15||
+       !source(tex->src,2,9,0x1b)||!source(tex->src+2,1,12,0xff)||
+       mad->mac!=MAC_MAD||mad->ilu||mad->unit||mad->output||mad->om!=14||
+       !source(mad->src,1,12,0x1a)||!source(mad->src+1,1,1,0)||
+       mad->src[2].reg>=192||!source(mad->src+2,3,mad->src[2].reg,0x1a))return false;
+    if(p->length==8){
+        const Op *color=tex+1;
+        if(color->output!=3||color->om!=15||color->im||!source(color->src+2,2,3,0x1b))return false;
+        if(color->mac==MAC_ADD&&!color->ilu&&!color->unit&&source(color->src,2,3,0x1b))o->twice=true;
+        else if(color->mac||color->ilu!=ILU_MOV||!color->unit)return false;
+        o->color=true;
+    }
+    o->uv=true;
+    memcpy(o->scale,c[mul->src[1].reg],16);
+    memcpy(o->offset,c[mad->src[2].reg],16);
+    return true;
+}
+
+bool xr_vsh_effect_pack(const XrMatrixPlan *m,const float v[][4],const float *fog,uint32_t dst[20]){
+    float out[20]={0};
+    memcpy(out,v[0],16);
+    if(m->uv){
+        if(v[9][3]!=1.f)return false;
+        memcpy(out+4,v[9],8);
+    }
+    if(m->light==XR_LIGHT_DIFFUSE)memcpy(out+6,v[2],12);
+    if(m->light==XR_LIGHT_SCROLL)memcpy(out+10,v[10],8);
+    if(fog)memcpy(out+12,fog,12);
+    for(unsigned i=0;i<15;i++)if(!(fabsf(out[i])<0x1p25f))return false;
+    memcpy(dst,out,sizeof out);
+    return true;
+}
+
+/* Native HalNvVertex lanes. Preserve full precision after blending and
+ * avoid a second quantization of the CMP normal. Do not publish any
+ * partially prepared draw. Unusual W, invalid addresses and exceptional
+ * arithmetic fall back to the original program before submission. */
+bool xr_vsh_skin_pack(const XrMatrixPlan *m,const float c[][4],const float v[][4],uint32_t dst[20]){
+    if(!m->skinned || v[0][3]!=1.f || v[2][3]!=1.f)return false;
+    unsigned address[2];
+    for(unsigned i=0;i<2;i++){
+        float x=v[4][i]+.001f;
+        if(!(x>=-192.f && x<192.f))return false;
+        address[i]=(unsigned)(int)floorf(x);
+    }
+    float out[20]={v[0][0],v[0][1],v[0][2],v[2][2],v[9][0],v[9][1]};
+    out[14]=v[2][0];out[15]=v[2][1];
+    for(unsigned j=0;j<3;j++){
+        unsigned x=m->bone[j]+address[0],y=m->bone[j]+address[1];
+        if(x>=NV2A_VSH_CONSTANTS||y>=NV2A_VSH_CONSTANTS)return false;
+        const float *a=c[x],*b=c[y],*fixed=c[m->bone[j+3]];
+        for(unsigned k=0;k<4;k++){
+            float val=v[5][0]*a[k];
+            val=v[5][1]*b[k]+val;
+            out[(j==0?6:j==1?10:16)+k]=v[5][2]*fixed[k]+val;
+        }
+    }
+    for(unsigned i=0;i<20;i++)if(!(fabsf(out[i])<0x1p25f))return false;
+    memcpy(dst,out,sizeof out);
+    return true;
+}
+
 /* Strict dataflow recognizer. Four independent DP4 lanes, optional
  * MIN fog and pass-through varyings, then viewport MUL+RCC and MAD.
  * Reject aliases, extra writes and dependencies outside this subset. */
@@ -312,6 +535,12 @@ bool xr_vsh_lower(const XrVshProgram *p,const float c[][4],XrMatrixPlan *o){
     if(p->length==10)return false;
     for(unsigned i=0;i<p->length;i++){
         const Op *op=&p->ops[i];const Operand *a=op->src,*b=a+1,*d=a+2;
+        if(i==4&&lanes==15&&effects(p,c,o))break;
+        if(i==4&&lanes==15&&(p->length==7||p->length==8)&&
+           op->mac==MAC_MUL&&!op->ilu){
+            if(!delayed_rcc(p,c,o))return false;
+            break;
+        }
         if(p->length==11&&i==4){
             if(lanes!=15||!planar(p,c,o))return false;
             break;
@@ -393,7 +622,7 @@ void xr_vsh_light(const XrMatrixPlan *plan,const float input[][4],float d0[4],fl
         }
         vec4 arg={{coeff[0],light_dp3(v,r),0.f,coeff[3]}};
         int wr;
-        d0[3]=input[3][3]*run_ilu(ILU_LIT,&arg,&wr).v[2];
+        d0[3]=(plan->full_specular?1.f:input[3][3])*run_ilu(ILU_LIT,&arg,&wr).v[2];
     }
     for(unsigned j=0;j<4;j++)d0[j]=d0[j]>0.f?(d0[j]<1.f?d0[j]:1.f):0.f;
 }

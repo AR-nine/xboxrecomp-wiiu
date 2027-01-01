@@ -564,11 +564,11 @@ int main(void){
     if(loaded){
         /* Load every linked pair under MEM2 pressure, including the larger
          * seven-stream fetch shaders. Verify the actual mappings and tails. */
-        for(unsigned n=0;n<NV2A_GSH_COUNT+4;n++){
+        for(unsigned n=0;n<NV2A_GSH_COUNT+5;n++){
             WHBGfxShaderGroup group={0};
             bool ready=n<2?hal_xr_matrix_load(&group,n==1):
                 n==2?hal_xr_projected_load(&group):n==3?hal_xr_lighting_load(&group):
-                hal_xr_four_shader_load(&group,n-3);
+                n==4?hal_xr_skin_load(&group):hal_xr_four_shader_load(&group,n-4);
             CHECK(ready&&group_ok(&group));
             if(ready)hal_xr_shader_free(&group);
             CHECK(!group.vertexShader&&!group.pixelShader&&!group.fetchShaderProgram);

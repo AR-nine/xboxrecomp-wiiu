@@ -168,15 +168,191 @@ static void test_directional_vsh(void){
         CHECK(fabsf(f-(1.f-.04f*ref.o[NV2A_VSH_O_FOG][0]))<1e-5f);
         for(unsigned k=0;k<2;k++)CHECK(in[9][k]+matrix.uv_add[k]==ref.o[NV2A_VSH_O_T0][k]);
     }
+    test_vsh_op(code[14],mov,0,TR(1,zzzz),none,none,0,0,0,3,1,0);
+    CHECK(xr_vsh_lower(xr_vsh_prepare(code,0),c,&matrix)&&matrix.full_specular);
     /* The same shape with a different reflection source must fall back. */
     test_vsh_op(code[11],dp3,0,TR(4,xyzw),TR(7,xyzw),none,9,4,0,0,0,0);
     plan=xr_vsh_prepare(code,0);
     CHECK(plan&&!xr_vsh_lower(plan,c,&matrix));
+    /* Position scaling before the deferred reciprocal. Exercise both
+     * particle colors, including the parallel UV+RCC instruction. */
+    for(unsigned i=0;i<4;i++)
+        test_vsh_op(code[i],dp4,0,TV(0,xyzw),TC(32+i,xyzw),none,0,0,0,0,8>>i,0);
+    test_vsh_op(code[4],mul,0,TR(12,26),TC(41,26),none,0,0,0,0,14,0);
+    test_vsh_op(code[5],mov,rcc,TV(9,xyzw),none,TR(12,wwww),0,0,8,9,15,0);
+    test_vsh_op(code[6],mad,0,TR(12,26),TR(1,xxxx),TC(42,26),0,0,0,0,14,0);
+    code[6][3]|=1;
+    CHECK(xr_vsh_lower(xr_vsh_prepare(code,0),c,&matrix)&&matrix.uv&&!matrix.color);
+    memcpy(code[7],code[6],16);
+    for(unsigned j=0;j<2;j++){
+        if(j)test_vsh_op(code[6],add,0,TV(3,xyzw),none,TV(3,xyzw),0,0,0,3,15,0);
+        else test_vsh_op(code[6],0,mov,none,none,TV(3,xyzw),0,0,0,3,15,1);
+        CHECK(xr_vsh_lower(xr_vsh_prepare(code,0),c,&matrix)&&matrix.uv&&matrix.color&&matrix.twice==j);
+        float v[16][4]={{.125f,-.5f,.25f,1},[3]={.375f,.25f,.125f,.5f},[9]={.5f,.75f,0,1}};
+        Nv2aVshOut ref;nv2a_vsh_run(code,0,c,0,v,&ref);
+        CHECK(ref.ok&&!memcmp(ref.o[9],v[9],16));
+        for(unsigned k=0;k<4;k++)CHECK(ref.o[3][k]==v[3][k]*(1+j));
+    }
+    code[5][3]^=1u<<16;
+    CHECK(!xr_vsh_lower(xr_vsh_prepare(code,0),c,&matrix));
+    float fx[16][4]={{.25f,.5f,.75f,1},[2]={.25f,.5f,.75f,1},
+                    [9]={.25f,.125f,0,1},[10]={.5f,.625f,0,1}};
+    c[58][3]=.25f;c[59][0]=.25f;c[59][1]=.125f;c[59][2]=.5f;c[59][3]=.125f;
+    uint32_t packed[20];float f[20];Nv2aVshOut ref;
+    test_vsh_op(code[5],mov,rcc,TV(9,xyzw),none,TR(12,wwww),0,0,8,9,15,0);
+    test_vsh_op(code[6],0,mov,none,none,TV(10,0x5b),0,0,0,10,7,1);
+    memcpy(code[8],code[7],16);
+    test_vsh_op(code[7],add,0,TV(10,xxxx),none,TC(58,wwww),0,0,0,10,8,0);
+    CHECK(xr_vsh_lower(xr_vsh_prepare(code,0),c,&matrix)&&matrix.light==XR_LIGHT_SCROLL);
+    CHECK(xr_vsh_effect_pack(&matrix,fx,NULL,packed));memcpy(f,packed,sizeof f);
+    nv2a_vsh_run(code,0,c,0,fx,&ref);
+    CHECK(ref.ok&&ref.o[10][0]==f[10]+matrix.effects[0][0]&&ref.o[10][1]==f[11]);
+    test_vsh_op(code[4],mov,0,TC(59,xyzw),none,none,0,0,0,3,15,0);
+    test_vsh_op(code[5],mul,rcc,TR(12,xyzw),TC(41,xyzw),TR(12,wwww),1,0,8,0,14,0);
+    test_vsh_op(code[6],mad,0,TR(12,xyzw),TR(1,xxxx),TC(42,xyzw),0,0,0,0,14,0);
+    code[6][3]|=1;
+    CHECK(xr_vsh_lower(xr_vsh_prepare(code,0),c,&matrix)&&matrix.light==XR_LIGHT_CONSTANT);
+    nv2a_vsh_run(code,0,c,0,fx,&ref);
+    CHECK(ref.ok&&!memcmp(ref.o[3],matrix.effects[0],16));
+    memcpy(code[9],code[5],16);memcpy(code[10],code[6],16);
+    test_vsh_op(code[4],mov,0,TV(9,xyzw),none,none,0,0,0,9,15,0);
+    test_vsh_op(code[5],dp3,0,TV(2,xyzw),TC(59,xyzw),none,2,15,0,0,0,0);
+    test_vsh_op(code[6],minimum,0,TR(12,zzzz),TC(40,zzzz),none,0,0,0,5,15,0);
+    test_vsh_op(code[7],mul,0,TR(2,xyzw),TC(59,xyzw),none,3,15,0,0,0,0);
+    test_vsh_op(code[8],add,0,TR(3,xyzw),none,TC(58,xyzw),0,0,0,3,15,0);
+    CHECK(xr_vsh_lower(xr_vsh_prepare(code,0),c,&matrix)&&matrix.light==XR_LIGHT_DIFFUSE);
+    CHECK(xr_vsh_effect_pack(&matrix,fx,c[59],packed));memcpy(f,packed,sizeof f);
+    nv2a_vsh_run(code,0,c,0,fx,&ref);
+    CHECK(ref.ok&&!memcmp(f+12,c[59],12)&&!memcmp(f+4,ref.o[9],8));
+    const float *d=matrix.effects[0];
+    float dot=f[6]*d[0]+f[7]*d[1]+f[8]*d[2];
+    for(unsigned k=0;k<4;k++)CHECK(ref.o[3][k]==dot*matrix.effects[1][k]+matrix.effects[2][k]);
+    code[8][3]^=2;
+    CHECK(!xr_vsh_lower(xr_vsh_prepare(code,0),c,&matrix));
+    test_vsh_op(code[0],add,0,TV(0,26),none,TC(37,26),7,0,0,0,14,0);
+    test_vsh_op(code[1],mov,rcc,TC(37,xyzw),none,TC(37,wwww),1,0,8,0,1,0);
+    test_vsh_op(code[2],mul,0,TR(12,zzzz),TC(58,zzzz),none,7,0,0,0,2,0);
+    test_vsh_op(code[3],mad,0,TR(12,zzzz),TR(1,xxxx),TC(59,xyzw),7,0,0,0,2,0);
+    test_vsh_op(code[4],mov,0,TV(1,xyzw),none,none,7,0,0,9,15,0);
+    test_vsh_op(code[5],mov,0,TV(2,xyzw),none,none,7,0,0,3,15,0);
+    code[5][3]|=1;
+    c[37][0]=.125f;c[37][2]=.3f;c[58][2]=3.5f;
+    for(int j=-4;j<5;j++){
+        c[37][3]=j*.75f;
+        if(j==4)code[4][1]^=1; /* Different UV swizzle must decline. */
+        Nv2aVshOut actual;
+        nv2a_vsh_run(code,0,c,0,fx,&ref);
+        xr_vsh_eval(xr_vsh_prepare(code,0),c,fx,&actual);
+        CHECK(ref.ok&&actual.ok&&actual.steps==6&&!memcmp(actual.o,ref.o,sizeof ref.o));
+    }
 #undef TC
 #undef TV
 #undef TR
 }
+/* Synthetic three-weight affine draw. Different palette, light, world
+ * and projection registers verify role binding independent of addresses. */
+static void test_weighted_vsh(void){
+    static uint32_t code[NV2A_VSH_SLOTS][4];
+    static float c[NV2A_VSH_CONSTANTS][4];
+    enum {mov=1,mul=2,add=3,mad=4,dp3=5,dp4=7,minimum=9,maximum=10,arl=13,rcc=3,rsq=4};
+    enum {xyzw=27,xyzz=26,x=0,y=85,z=170,w=255,neg=256};
+    const TestOperand no={0};
+#define R(n,s) ((TestOperand){1,n,s})
+#define V(n,s) ((TestOperand){2,n,s})
+#define K(n,s) ((TestOperand){3,n,s})
+#define TMP(i,op,a,b,d,r,mask) test_vsh_op(code[i],op,0,a,b,d,r,mask,0,0,0,0)
+#define OUT(i,op,a,b,d,o,mask) test_vsh_op(code[i],op,0,a,b,d,0,0,0,o,mask,0)
+    TMP(0,arl,V(4,x),no,no,0,0);
+    TMP(1,mov,V(0,w),no,no,9,1);
+    TMP(5,arl,V(4,y),no,no,0,0);
+    TMP(6,mov,V(2,w),no,no,0,1);
+    for(unsigned j=0;j<3;j++){
+        TMP(2+j,mul,V(5,x),K(47+j,xyzw),no,6+j,15);
+        TMP(7+j,mad,V(5,y),K(47+j,xyzw),R(6+j,xyzw),6+j,15);
+        code[2+j][3]|=2;code[7+j][3]|=2;
+        TMP(10+j,mad,V(5,z),K(39+j,xyzw),R(6+j,xyzw),6+j,15);
+        TMP(13+j,dp4,V(0,xyzw),R(6+j,xyzw),no,9,8>>j);
+        TMP(16+j,dp3,V(2,xyzz),R(6+j,xyzz),no,10,8>>j);
+        TMP(20+j,dp3,R(10,xyzz),K(67+j,xyzz),no,0,8>>j);
+        c[47+j][j]=1;c[47+j][3]=.5f;
+        c[50+j][j]=.5f;c[50+j][(j+1)%3]=.125f;
+        c[39+j][j]=.75f;c[39+j][3]=-.25f;
+        c[67+j][j]=1;c[67+j][3]=j;
+    }
+    test_vsh_op(code[19],dp4,mov,R(9,xyzw),K(67,xyzw),V(9,xyzw),2,8,0,9,15,1);
+    TMP(23,dp4,R(9,xyzw),K(68,xyzw),no,2,4);
+    TMP(24,dp4,R(9,xyzw),K(69,xyzw),no,2,2);
+    TMP(25,add,K(71,xyzz),no,R(2,neg|xyzz),3,14);
+    OUT(26,dp4,R(9,xyzw),K(28,xyzw),no,0,8);
+    TMP(27,dp3,R(3,xyzz),R(3,xyzz),no,3,1);
+    OUT(28,dp4,R(9,xyzw),K(29,xyzw),no,0,4);
+    test_vsh_op(code[29],dp4,rsq,R(9,xyzw),K(30,xyzw),R(3,w),0,0,1,0,2,0);
+    OUT(30,dp4,R(9,xyzw),K(31,xyzw),no,0,1);
+    TMP(31,mul,R(3,xyzz),R(1,w),no,3,14);
+    test_vsh_op(code[32],dp3,rcc,R(0,xyzz),R(3,xyzz),R(12,w),5,1,8,0,0,0);
+    TMP(33,dp4,R(0,xyzw),K(15,xyzw),no,11,8);
+    TMP(34,maximum,R(5,w),R(5,neg|w),no,5,1);
+    TMP(35,add,K(72,w),no,R(5,neg|w),5,1);
+    TMP(36,dp4,R(0,xyzw),K(16,xyzw),no,11,4);
+    TMP(37,mul,R(5,w),R(5,w),no,5,8);
+    TMP(38,mul,R(5,x),R(5,x),no,5,8);
+    TMP(39,mul,R(5,x),R(5,w),no,5,8);
+    TMP(40,dp4,R(0,xyzw),K(17,xyzw),no,11,2);
+    TMP(41,dp4,R(0,xyzw),K(18,xyzw),no,11,1);
+    TMP(42,dp3,R(3,xyzz),R(0,xyzz),no,4,1);
+    TMP(43,add,R(0,xyzz),no,R(0,xyzz),4,14);
+    TMP(44,mad,R(5,x),K(72,y),K(72,x),5,8);
+    OUT(45,mul,R(12,xyzz),K(101,xyzz),no,0,14);
+    OUT(46,dp4,R(11,xyzw),R(0,xyzw),no,3,14);
+    OUT(47,mad,R(4,xyzz),R(4,w),R(3,neg|xyzz),10,14);
+    OUT(48,minimum,R(5,x),K(72,z),no,3,1);
+    OUT(49,mad,R(12,xyzz),R(1,x),K(102,xyzz),0,14);
+    code[49][3]|=1;
+    for(unsigned i=0;i<4;i++){c[28+i][i]=1;c[15+i][i]=.25f;}
+    c[31][2]=.5f;c[71][2]=5.f;
+    c[72][0]=.25f;c[72][1]=.5f;c[72][2]=.8f;c[72][3]=1.f;
+    c[101][0]=320;c[101][1]=-240;c[101][2]=1;
+    c[102][0]=320;c[102][1]=240;
+    const XrVshProgram *p=xr_vsh_prepare(code,0);
+    XrMatrixPlan m;
+    bool match=p&&xr_vsh_lower(p,c,&m)&&m.skinned&&m.light==XR_LIGHT_CUBE;
+    CHECK(match);
+    if(!match)return;
+    for(unsigned i=0;i<8;i++){
+        float v[16][4]={{.125f*i,-.5f,.25f,1},[2]={.5f,-.5f,.25f,1},
+            [4]={.25f,3.f},[5]={.125f*i,.125f,.875f-.125f*i},[9]={.25f,.75f,0,1}};
+        Nv2aVshOut ref;nv2a_vsh_run(code,0,c,0,v,&ref);
+        uint32_t packed[20];float q[20];
+        CHECK(ref.ok&&xr_vsh_skin_pack(&m,c,v,packed));
+        memcpy(q,packed,sizeof q);
+        CHECK(!memcmp(q,v[0],12)&&q[3]==v[2][2]&&!memcmp(q+4,v[9],8)&&!memcmp(q+14,v[2],8));
+        float in[16][4]={{0}},d0[4],t1[3];
+        for(unsigned j=0;j<3;j++){
+            const float *row=q+(j==0?6:j==1?10:16);
+            in[0][j]=hal_kelvin_dp4(row,v[0]);
+            in[2][j]=row[0]*q[14]+row[1]*q[15]+row[2]*q[3];
+        }
+        in[0][3]=in[2][3]=1;
+        xr_vsh_light(&m,in,d0,t1);
+        CHECK(!memcmp(d0,ref.o[3],16)&&!memcmp(t1,ref.o[10],12));
+        float clip[4];
+        for(unsigned j=0;j<4;j++)clip[j]=hal_kelvin_dp4(m.rows[j],in[0]);
+        for(unsigned j=0;j<3;j++)clip[j]=(clip[j]*m.scale[j])*(1.f/clip[3])+m.offset[j];
+        CHECK(!memcmp(clip,ref.o[0],16));
+        v[4][0]=150;CHECK(!xr_vsh_skin_pack(&m,c,v,packed));
+        v[4][0]=0;v[2][3]=0;CHECK(!xr_vsh_skin_pack(&m,c,v,packed));
+    }
+    code[7][3]^=2;CHECK(!xr_vsh_lower(xr_vsh_prepare(code,0),c,&m));
+    code[7][3]^=2;code[48][1]^=1;CHECK(!xr_vsh_lower(xr_vsh_prepare(code,0),c,&m));
+#undef OUT
+#undef TMP
+#undef K
+#undef V
+#undef R
+}
+
 static void test_vsh_cache(void){
+    test_weighted_vsh();
     test_directional_vsh();
     static uint32_t code[NV2A_VSH_SLOTS][4];
     static float c[NV2A_VSH_CONSTANTS][4],in[16][4];

@@ -735,8 +735,11 @@ extern void hal_xr_stream32_draw(const struct nv2a_pb_draw *,const float [4][4],
                                  const float *,const float *,const float [12][4]) __attribute__((weak));
 extern void hal_xr_indexed_draw(const struct nv2a_pb_draw *,const float [4][4],
                                  const float *,const float *,const float [12][4]) __attribute__((weak));
+extern bool hal_xr_skin_ready(const struct nv2a_pb_backend *) __attribute__((weak));
+extern void hal_xr_skin_draw(const struct nv2a_pb_draw *,const float [4][4],
+                             const float *,const float *,const float [12][4]) __attribute__((weak));
 static bool stream32_params(const XrMatrixPlan *m,bool fog,float k[12][4]){
-    if(!xr_vsh_stream_allowed(m,v.shader_prog)||!hal_xr_stream32_ready||!hal_xr_stream32_draw||
+    if((!xr_vsh_extended(m)&&!xr_vsh_stream_allowed(m,v.shader_prog))||!hal_xr_stream32_ready||!hal_xr_stream32_draw||
        !hal_xr_stream32_ready(backend))return false;
     memcpy(k,m->effects,sizeof m->effects);
     if(m->fog)memcpy(k[9],m->rows[2],16);else memset(k[9],0,16);
@@ -771,7 +774,8 @@ static inline __attribute__((always_inline)) bool matrix_output(
         memcpy(dst+4,d0,16);
         if(cube)memcpy(dst+10,t1,12);
     }else if(m->color){
-        if(normalized)memcpy(dst+4,input[3],16);
+        if(m->twice)for(unsigned k=0;k<4;k++)dst[4+k]=as_word(saturate_color(input[3][k]*2.f));
+        else if(normalized)memcpy(dst+4,input[3],16);
         else for(unsigned k=0;k<4;k++)dst[4+k]=as_word(saturate_color(input[3][k]));
     }else{
         dst[4]=dst[5]=dst[6]=0;
@@ -893,6 +897,13 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
 
     if(*accelerated&&((matrix->light&&flat)||
         (v.shader_prog==0x61&&matrix->light!=XR_LIGHT_CUBE))) *accelerated=false;
+    /* No flat/provoking-color emulation or projective UV substitution
+     * on the full-precision skinned mesh path. A missing shader simply
+     * retains the exact CPU evaluator. */
+    if(*accelerated&&xr_vsh_extended(matrix)&&
+       ((matrix->skinned&&((v.shader_prog!=0x61&&v.shader_prog!=1)||interpolate_fog))||
+        !hal_xr_skin_draw||!hal_xr_skin_ready||!hal_xr_skin_ready(backend)||
+        !stream32_params(matrix,interpolate_fog,params)))*accelerated=false;
     /* Constant writes are disabled. Memoize pure shader invocations only
      * within this draw. Preserve per-corner results for flat shading. */
     static uint16_t previous[65536],scratch[65536];
@@ -908,7 +919,7 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
     const float *fog=interpolate_fog?fog_rgb:NULL;
     unsigned inputs=xr_vsh_inputs(plan);
     uint32_t *direct=NULL;
-    const bool stream=*accelerated&&compact&&matrix_stream_layout(d,inputs,matrix);
+    const bool stream=*accelerated&&!xr_vsh_extended(matrix)&&compact&&matrix_stream_layout(d,inputs,matrix);
     const bool rgba=stream&&matrix->color&&d->attr[3].type==4;
     const bool packed=stream&&stream32_params(matrix,interpolate_fog,params);
     if(packed&&hal_xr_stream32_reserve){
@@ -941,6 +952,7 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
     /* A nonfinite value retries scalar decoding for its exact diagnostic.
      * No remap is published before the complete batch succeeds. */
     float input[16][4];
+retry_program:
     if(!unique){
         memcpy(input,v.inl,sizeof input);
         for(unsigned k=0;k<16;k++)if((inputs&(1u<<k))&&d->attr[k].size)enabled[count++]=k;
@@ -961,6 +973,16 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
                 xr_telemetry_note("telemetry=nv2a_vsh_failure reason=input vertex=%u attr=%u",i,k);
                 return false;
             }
+        }
+        if(*accelerated&&xr_vsh_extended(matrix)){
+            uint32_t *dst=program_vertices+20*remap[i];
+            bool ok=matrix->skinned?xr_vsh_skin_pack(matrix,v.c,input,dst):
+                                      xr_vsh_effect_pack(matrix,input,fog,dst);
+            if(!ok){
+                *accelerated=false;unique=0;count=0;
+                goto retry_program;
+            }
+            continue;
         }
         if(*accelerated){
             if(!matrix_output(matrix,input,fog,false,v.shader_prog==0x61,
@@ -1048,6 +1070,17 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
     attrs[4]=(VertexAttr){64,2,4,80};
     for(unsigned t=0;t<4;t++)attrs[9+t]=(VertexAttr){32+8*t,2,2,80};
     if(*raw){
+        /* Guest color bytes are still in little-endian stream order.
+         * A scalar LIT result uses alpha=1 as multiplier. Particle ADD
+         * doubles all four normalized lanes with saturation. */
+        if(matrix->full_specular||matrix->twice){
+            uint32_t *base=direct?direct:program_vertices;
+            for(unsigned i=0;i<unique;i++){
+                unsigned char *bytes=(unsigned char *)(base+8*i+4);
+                if(matrix->full_specular)bytes[3]=255;
+                else for(unsigned k=0;k<4;k++)bytes[k]=bytes[k]>127?255:bytes[k]*2;
+            }
+        }
         attrs[0]=(VertexAttr){0,2,3,32};
         attrs[2]=(VertexAttr){20,6,1,32};
         attrs[3]=(VertexAttr){16,rgba?4:0,4,32};
@@ -1185,7 +1218,9 @@ static bool emit(const Subchannel *s,IndexedMesh *mesh){
         }
     }
     if(g.tex.valid&&!texture_seen[g.tex.color]){texture_seen[g.tex.color]=true;xr_telemetry_note("telemetry=nv2a_texture_draw format=%02x width=%u height=%u pitch=%u offset=%08x filter=%08x",g.tex.color,g.tex.width,g.tex.height,g.tex.pitch,g.tex.offset,g.tex.filter);}
-    if(raw&&mesh&&hal_xr_indexed_draw)
+    if(accelerated&&xr_vsh_extended(&matrix))
+        hal_xr_skin_draw(&d,matrix.rows,matrix.scale,matrix.offset,params);
+    else if(raw&&mesh&&hal_xr_indexed_draw)
         hal_xr_indexed_draw(&d,matrix.rows,matrix.scale,matrix.offset,params);
     else if(raw)hal_xr_stream32_draw(&d,matrix.rows,matrix.scale,matrix.offset,params);
     else if(accelerated)hal_xr_material_draw(&d,matrix.rows,matrix.scale,matrix.offset,

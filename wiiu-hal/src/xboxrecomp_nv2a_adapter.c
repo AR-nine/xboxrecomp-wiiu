@@ -83,7 +83,7 @@ typedef struct Cmd {
     TextureSource *pin;
     struct Cmd *next,*tex_next,*surface_next,*checked_tail;
     uint64_t validated_epoch,tex_epoch;
-    bool matrix,lighting,fogged,projected,native,cube_face,cube_target,pooled,raw,raw_rgba;
+    bool matrix,lighting,fogged,projected,native,cube_face,cube_target,pooled,raw,raw_rgba,skin;
     Kind kind;
     uint32_t surface,target_w,target_h,target_pitch,target_format,target_zeta;
     struct Cmd *rt_owner,*rt_source,*extra[6];
@@ -136,7 +136,7 @@ static struct {bool zpass;uint32_t zpass_pixels;Cmd *tex_head[256],*surface_head
     OSMutex lock;bool registered;HalXrNvConfig cfg;Frame pending[MAX_PENDING],build;unsigned pending_head,pending_count,video_frames;size_t pending_bytes;unsigned arena_hint;HalXrPoolLimits limits;HalXrNvStats stats;WHBGfxShaderGroup four_shader[NV2A_GSH_COUNT];bool four_loaded[NV2A_GSH_COUNT];const struct nv2a_pb_backend *previous;} a;
 /* The immutable vertex and index snapshots have the same lifetime.
  * Both strides are word aligned, including at the 65536 vertex limit. */
-static unsigned stream_stride(const Cmd *c){return c->raw?32u:c->four?80u:40u;}
+static unsigned stream_stride(const Cmd *c){return c->raw&&!c->skin?32u:c->four?80u:40u;}
 static bool alloc_mesh(Cmd *c){
     size_t n=(size_t)c->vc*stream_stride(c);
     /* A tight arena may spill a raw draw. Retain the aligned storage
@@ -1012,7 +1012,8 @@ static bool full_quad_target(const struct nv2a_pb_draw *d,unsigned w,unsigned h)
 enum { KELVIN_RESOLVE=10, KELVIN_DIFFUSE=12, KELVIN_OPAQUE_RGB=19 };
 static WHBGfxShaderGroup matrix_groups[2];
 static bool matrix_ready;
-static bool stream_ready;
+static bool stream_ready,skin_ready;
+static WHBGfxShaderGroup skin_owner,skin_views[NV2A_GSH_COUNT];
 static WHBGfxShaderGroup stream_owner,rgba_owner,stream_views[2][NV2A_GSH_COUNT];
 static WHBGfxShaderGroup projected_group;
 static bool projected_ready;
@@ -1040,7 +1041,7 @@ static bool sprite_vertices(Cmd *c,const struct nv2a_pb_draw *d,float size,float
 }
 static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
                         const float *scale,const float *offset,bool lit,bool fogged,
-                        const float params[12][4],bool indexed){
+                        const float params[12][4],bool indexed,bool skin){
     if(a.build.bad)return;
     const struct nv2a_pb_gpu *g=nv2a_pb_gpu_state();const struct nv2a_pb_vsh *v=nv2a_pb_vsh_state();
     HalNvBlend blend={0};
@@ -1082,7 +1083,7 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
         for(unsigned i=0;i<d->idx_count&&!a.build.bad;i+=16384){
             part.idx=d->idx+i;part.idx_count=d->idx_count-i;
             if(part.idx_count>16384)part.idx_count=16384;
-            submit_draw(&part,rows,scale,offset,lit,fogged,params,false);
+            submit_draw(&part,rows,scale,offset,lit,fogged,params,false,skin);
         }
         return;
     }
@@ -1116,9 +1117,11 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
             stages[i].addr_u=stages[i].addr_v=3;
         }
     }
-    unsigned count=d->inline_bytes/(params?32:80);
+    const unsigned stream_bytes=params&&!skin?32u:80u;
+    unsigned count=d->inline_bytes/stream_bytes;
     const bool layout=count && count<=65536u && (params?
-        d->inline_data&&d->inline_buf&&d->inline_bytes==count*32:packed_program(d,0,count-1));
+        d->inline_data&&d->inline_buf&&d->inline_bytes==count*stream_bytes:packed_program(d,0,count-1));
+    if(skin&&(!params||!skin_ready||(!cube&&v->shader_prog!=1&&v->shader_prog!=0x21))){reject(REJECT_DRAW_STATE,0x534b4e);return;}
     if(params&&(!layout||!rows||!four||four==KELVIN_RESOLVE||!stream_ready)){
         reject(REJECT_DRAW_STATE,0x533332);return;
     }
@@ -1139,7 +1142,7 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
     c->projected=direct==KELVIN_OPAQUE_RGB&&d->attr[9].size==4&&!rows;
     if(c->projected&&!projected_ready){free_cmd(c);reject(REJECT_SHADER,v->shader_prog);return;}
     if(sprite){c->vc=d->idx_count*4;c->ic=d->idx_count*6;}
-    c->raw=params!=NULL;
+    c->raw=params!=NULL;c->skin=skin;
     c->raw_rgba=c->raw&&d->attr[3].type==4;
     if(params){
         if(hi>=count||lo>hi)goto fail;
@@ -1219,9 +1222,9 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
     if(params){
         /* External producers and a failed preview can still supply a
          * detached buffer. Only the exact committed slice is zero-copy. */
-        const uint32_t *src=d->inline_buf+lo*8u;
+        const uint32_t *src=d->inline_buf+lo*(stride/4);
         if((const void *)c->vertices!=(const void *)src)
-            memmove(c->vertices,src,(size_t)c->vc*32u);
+            memmove(c->vertices,src,(size_t)c->vc*stride);
         goto vertices_ready;
     }
     const bool texels=rc!=RC_COLOR&&(g->tex.color==0x24||g->tex.color==0x25||
@@ -1539,21 +1542,25 @@ bool hal_xr_pvideo_submit(void *unused,uint8_t *rgba,unsigned w,unsigned h,unsig
     OSUnlockMutex(&a.lock);return true;
 }
 unsigned hal_xr_pvideo_frames(void){if(!a.registered)return 0;OSLockMutex(&a.lock);unsigned n=a.video_frames;OSUnlockMutex(&a.lock);return n;}
-static void on_draw(const struct nv2a_pb_draw *d){submit_draw(d,NULL,NULL,NULL,false,false,NULL,false);}
+static void on_draw(const struct nv2a_pb_draw *d){submit_draw(d,NULL,NULL,NULL,false,false,NULL,false,false);}
 void hal_xr_material_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
                         const float *scale,const float *offset,bool lit,bool fogged){
-    submit_draw(d,rows,scale,offset,lit,fogged,NULL,false);
+    submit_draw(d,rows,scale,offset,lit,fogged,NULL,false,false);
 }
 void hal_xr_stream32_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
         const float *scale,const float *offset,const float params[12][4]){
-    submit_draw(d,rows,scale,offset,params[11][0]!=0.f,params[11][3]>=0.f,params,false);
+    submit_draw(d,rows,scale,offset,params[11][0]!=0.f,params[11][3]>=0.f,params,false,false);
 }
 /* Private entry for a complete pre-remapped list or strip. The producer
  * assigned dense IDs while reading the guest index list. State, texture
  * binding, retirement and presentation still have a single owner. */
 void hal_xr_indexed_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
         const float *scale,const float *offset,const float params[12][4]){
-    submit_draw(d,rows,scale,offset,params[11][0]!=0.f,params[11][3]>=0.f,params,true);
+    submit_draw(d,rows,scale,offset,params[11][0]!=0.f,params[11][3]>=0.f,params,true,false);
+}
+void hal_xr_skin_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
+        const float *scale,const float *offset,const float params[12][4]){
+    submit_draw(d,rows,scale,offset,params[11][0]<4.f,params[11][3]>=0.f,params,false,true);
 }
 static void on_zpass(int enabled){a.zpass=enabled!=0;}
 static void on_zpass_clear(void){a.zpass_pixels=0;}
@@ -1584,6 +1591,10 @@ bool hal_xr_stream32_ready(const struct nv2a_pb_backend *b){
     }
     return true;
 }
+bool hal_xr_skin_ready(const struct nv2a_pb_backend *b){
+    const struct nv2a_pb_vsh *v=nv2a_pb_vsh_state();
+    return skin_ready&&b==&backend&&(v->shader_prog==0x61||v->shader_prog==1||v->shader_prog==0x21);
+}
 static void init_matrix_groups(void){
     projected_ready=hal_xr_projected_load(&projected_group);
     if(!hal_xr_matrix_load(&matrix_groups[0],false))return;
@@ -1606,6 +1617,15 @@ static void init_matrix_groups(void){
         for(unsigned j=0;j<2;j++)stream_views[j][i].pixelShader=a.four_shader[i].pixelShader;
     }
     stream_ready=true;
+    if(!hal_xr_skin_load(&skin_owner))return;
+    for(unsigned i=0;i<NV2A_GSH_COUNT;i++)if(a.four_loaded[i]){
+        if(skin_owner.vertexShader->mode!=a.four_shader[i].pixelShader->mode){
+            hal_xr_shader_free(&skin_owner);return;
+        }
+        skin_views[i]=skin_owner;
+        skin_views[i].pixelShader=a.four_shader[i].pixelShader;
+    }
+    skin_ready=true;
 }
 bool hal_xr_nv2a_register(const HalXrNvConfig *cfg){
     if(a.registered||!cfg||!cfg->read||!cfg->shader||!cfg->width||!cfg->height)return false;
@@ -1657,6 +1677,7 @@ static MeshRun *unfenced;
 void hal_xr_nv2a_unregister(void){if(!a.registered)return;hal_nv2a_identity_override(NULL,NULL);hal_gx2_matrix_swap_shader(NULL);
     hal_gx2_expand_bc_uploads(false);
     if(a.native_loaded&&hal_gx2_sync())WHBGfxFreeShaderGroup(&a.native_owner);
+    if(skin_ready){skin_ready=false;hal_xr_shader_free(&skin_owner);}
     if(stream_ready){stream_ready=false;hal_xr_shader_free(&rgba_owner);hal_xr_shader_free(&stream_owner);}
     release_textures();if(projected_ready){hal_xr_shader_free(&projected_group);projected_ready=false;}if(matrix_ready){matrix_ready=false;hal_xr_shader_free(&matrix_groups[0]);hal_xr_shader_free(&matrix_groups[1]);}nv2a_pb_set_backend(a.previous);for(unsigned i=0;i<MAX_PENDING;i++)free_frame(&a.pending[i]);free_frame(&a.build);for(unsigned i=0;i<NV2A_GSH_COUNT;i++)if(a.four_loaded[i])hal_xr_shader_free(&a.four_shader[i]);a.registered=false;
     if(movie_ready&&hal_gx2_sync()){
@@ -2740,7 +2761,8 @@ static void render(HalView view,void *ctx){
         bool uploaded=packed||(c->four?hal_nv2a_mesh_upload_extended(&mesh,c->vertices,(size_t)c->vc*80,c->vc,c->indices,(size_t)c->ic*2,c->ic,2):hal_nv2a_mesh_upload(&mesh,c->vertices,(size_t)c->vc*40,c->vc,c->indices,(size_t)c->ic*2,c->ic,2));
         bool ok=uploaded&&t==count;
         if(ok){
-            const WHBGfxShaderGroup *shader=c->raw?&stream_views[c->raw_rgba][c->four-1]:c->movie?&movie_shader:c->projected?&projected_group:
+            const WHBGfxShaderGroup *shader=c->skin?&skin_views[c->four-1]:
+                c->raw?&stream_views[c->raw_rgba][c->four-1]:c->movie?&movie_shader:c->projected?&projected_group:
                 c->four?&a.four_shader[c->four-1]:a.cfg.shader;
             /* Clear-only frames do not exercise the fetch/texture path.
              * Separate the first few submissions once, never in steady state. */
@@ -2789,6 +2811,15 @@ static void render(HalView view,void *ctx){
             else if(ok&&c->matrix){
                 p->matrix_draws++;p->matrix_vertices+=c->vc;
                 if(c->raw){p->raw_draws++;p->raw_vertices+=c->vc;}
+                if(c->skin&&xr_telemetry_note){
+                    static unsigned calls[6],vertices[6];
+                    unsigned mode=(unsigned)c->stream_params[44];
+                    if(mode<6){
+                        vertices[mode]+=c->vc;
+                        if(++calls[mode]==1||!(calls[mode]&4095u))
+                            xr_telemetry_note("telemetry=gx2_skin mode=%u draws=%u vertices=%u",mode,calls[mode],vertices[mode]);
+                    }
+                }
                 if(c->lighting)p->lit_vertices+=c->vc;
                 if(c->fogged)p->fog_vertices+=c->vc;
             }
