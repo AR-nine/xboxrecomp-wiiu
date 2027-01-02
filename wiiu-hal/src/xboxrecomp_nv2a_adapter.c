@@ -229,6 +229,10 @@ static bool resident_mesh(Cmd *c,const void *vertices,const uint16_t *ids){
      * signature alone for mutable guest data. */
     unsigned slot=(hash>>21)&~1u;
     Geometry *g=&sectors[slot],*other=g+1;
+    /* The single producer borrowed this exact allocation during the
+     * current draw. The indices were compared in the lookup. */
+    if(g->run&&g->run->data==src)goto borrowed;
+    if(other->run&&other->run->data==src){g=other;goto borrowed;}
     if(other->signature==hash && (g->signature!=hash ||
        (other->run&&other->vc==c->vc&&other->ic==c->ic&&
         same_vertex_bytes(other->run->data,src,vb)&&!memcmp(other->run->data+off,ids,ib))))
@@ -238,6 +242,7 @@ static bool resident_mesh(Cmd *c,const void *vertices,const uint16_t *ids){
         g=other;
     if(g->run&&g->vc==c->vc&&g->ic==c->ic&&
        same_vertex_bytes(g->run->data,src,vb)&&!memcmp(g->run->data+off,ids,ib)){
+borrowed:
         ++geo_hits;
     }else{
         /* Admit only repeat candidates. A one-frame effect should not

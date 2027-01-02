@@ -769,6 +769,7 @@ extern bool hal_xr_matrix_ready(const struct nv2a_pb_backend *) __attribute__((w
 extern void hal_xr_material_draw(const struct nv2a_pb_draw *,const float [4][4],
                                  const float *,const float *,bool,bool) __attribute__((weak));
 extern bool hal_xr_guest_fetch_ready(unsigned) __attribute__((weak));
+extern const void *hal_xr_mesh_candidate(unsigned,unsigned,unsigned,const uint16_t *) __attribute__((weak));
 extern uint32_t *hal_xr_stream32_reserve(unsigned,unsigned) __attribute__((weak));
 extern uint32_t *hal_xr_stream80_reserve(unsigned,unsigned) __attribute__((weak));
 extern bool hal_xr_stream32_ready(const struct nv2a_pb_backend *) __attribute__((weak));
@@ -1002,9 +1003,7 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
     if(packed&&hal_xr_stream32_reserve){
         unsigned n=d->idx_count;
         unsigned ic=d->prim==8?n/4*6:d->prim==7&&n>=3?(n-2)*3:n;
-        direct=hal_xr_stream32_reserve(mesh?mesh->unique:n,ic);
-        if(direct){
-            if(mesh){
+        if(mesh){
                 const VertexAttr *a=d->attr;
                 const XrIndexedPlanes planes={
                     streams[0],matrix->color?streams[3]:NULL,
@@ -1014,15 +1013,27 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
                 };
                 unsigned fmt=xr_xbox_layout(&planes);
                 if(fmt&&(!hal_xr_guest_fetch_ready||!hal_xr_guest_fetch_ready((fmt<<1)|rgba)))fmt=0;
-                if(fmt?xr_xbox_snapshot(direct,&planes,mesh->ordered,mesh->low,mesh->unique,fmt):
-                       xr_stream32_gather(direct,&planes,mesh->ordered,mesh->low,mesh->unique)){
+                const uint8_t *candidate=NULL;
+                if(fmt&&mesh->unique>=192&&!g.blend_enable&&v.shader_prog!=0x61&&hal_xr_mesh_candidate){
+                    unsigned hash=xr_fetch_key(&planes,mesh->ordered,mesh->low,mesh->unique,ic);
+                    candidate=hal_xr_mesh_candidate(hash,mesh->unique,ic,mesh->dense);
+                }
+                if(candidate&&xr_xbox_matches(candidate,&planes,mesh->ordered,mesh->low,mesh->unique,fmt)){
+                    /* No arena reservation, endian pass or guest pointer
+                     * publication. From here to the HAL the data is read-only. */
+                    direct=(uint32_t *)candidate;
+                    layout_id=fmt;unique=mesh->unique;indexed_streams++;
+                }else if((direct=hal_xr_stream32_reserve(mesh->unique,ic))&&
+                         (fmt?xr_xbox_snapshot(direct,&planes,mesh->ordered,mesh->low,mesh->unique,fmt):
+                       xr_stream32_gather(direct,&planes,mesh->ordered,mesh->low,mesh->unique))){
                     layout_id=fmt;
                     unique=mesh->unique;
                     indexed_streams++;
                 }
-            }else unique=matrix_stream_batch(d,matrix,fog,remap,true,direct,NULL);
-            *raw=unique!=0;
+        }else if((direct=hal_xr_stream32_reserve(n,ic))){
+            unique=matrix_stream_batch(d,matrix,fog,remap,true,direct,NULL);
         }
+        *raw=unique!=0;
     }
     if(!unique&&!reserve_program(&program_vertices,&program_capacity,d->idx_count))return false;
     if(!unique&&*accelerated&&xr_vsh_extended(matrix))direct=NULL;
