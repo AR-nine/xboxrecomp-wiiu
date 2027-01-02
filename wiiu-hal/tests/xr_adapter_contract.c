@@ -790,6 +790,7 @@ int main(void){
             CHECK(!hal_xr_yuv420_publish(4096,3,4,12,planes));
             for(unsigned k=0;k<2;k++){
                 y[0]=k?235:16;
+                CHECK(!hal_xr_yuv420_consumed(640,352));
                 CHECK(hal_xr_yuv420_publish(0xf0001000,4,4,16,planes));
                 hooks->on_draw(&d);
             }

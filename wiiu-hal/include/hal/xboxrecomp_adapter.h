@@ -37,6 +37,7 @@ const GX2VertexShader *hal_xr_identity_variant(const GX2VertexShader *source);
 const GX2VertexShader *hal_xr_center_variant(const GX2VertexShader *source);
 bool hal_xr_whb_scene(WHBGfxShaderGroup *out);
 bool hal_xr_yuv_shader_load(WHBGfxShaderGroup *out);
+bool hal_xr_yuv420_consumed(unsigned width,unsigned height);
 bool hal_xr_yuv420_publish(uint32_t dst,unsigned width,unsigned height,unsigned pitch,const uint8_t *const planes[3]);
 bool hal_xr_shader_load(WHBGfxShaderGroup *out);
 bool hal_xr_four_shader_load(WHBGfxShaderGroup *out,unsigned variant);

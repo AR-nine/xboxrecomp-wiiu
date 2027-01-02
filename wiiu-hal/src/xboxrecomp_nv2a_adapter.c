@@ -80,6 +80,8 @@ enum { MOVIE_SLOTS=MAX_PENDING+4 };
 static Movie movies[MOVIE_SLOTS];
 static WHBGfxShaderGroup movie_shader;
 static bool movie_ready;
+static unsigned last_movie_w,last_movie_h;
+static bool movie_consumed;
 /* The producer alone inserts/replaces. A queued draw pins both buffers
  * until the frame fence. Only the presentation thread invalidates GX2. */
 typedef struct {
@@ -536,6 +538,13 @@ static bool movie_plane(HalGX2Texture *t,unsigned w,unsigned h,const uint8_t *sr
     DCFlushRange(s->image,s->imageSize);
     return true;
 }
+bool hal_xr_yuv420_consumed(unsigned w,unsigned h){
+    if(!a.registered||!movie_ready)return false;
+    OSLockMutex(&a.lock);
+    bool confirmed=movie_consumed&&last_movie_w==w&&last_movie_h==h;
+    OSUnlockMutex(&a.lock);
+    return confirmed;
+}
 bool hal_xr_yuv420_publish(uint32_t dst,unsigned w,unsigned h,unsigned pitch,const uint8_t *const planes[3]){
     if(!a.registered||!movie_ready)return false;
     unsigned off=dst&0x03ffffff;
@@ -548,6 +557,9 @@ bool hal_xr_yuv420_publish(uint32_t dst,unsigned w,unsigned h,unsigned pitch,con
         if(!q->published&&!atomic_load(&q->refs)&&(!m||q->offset==off))m=q;
     }
     bool ok=false;
+    /* Keep RGB populated until a preceding publication was actually
+     * consumed by the scene. A surface can be scanned out without a draw. */
+    movie_consumed=false;
     if(m&&w>=2&&h>=2&&w<=640&&h<=480&&!((w|h)&1)&&pitch==4*w&&planes){
         const uint8_t *ram=guest_span(off,pitch*h);
         if(!ram)goto done;
@@ -578,7 +590,10 @@ static Movie *movie_get(const Texture *t){
         const uint8_t *ram=guest_span(m->offset,n);
         if(t->width!=m->w||t->height!=m->h||t->pitch!=m->pitch||
            !ram||memcmp(m->edges,ram,8)||memcmp(m->edges+8,ram+n-8,8))m->published=false;
-        else{atomic_fetch_add(&m->refs,1);found=m;}
+        else{
+            atomic_fetch_add(&m->refs,1);found=m;
+            movie_consumed=true;last_movie_w=m->w;last_movie_h=m->h;
+        }
         break;
     }
     OSUnlockMutex(&a.lock);
@@ -1934,7 +1949,7 @@ bool hal_xr_nv2a_register(const HalXrNvConfig *cfg){
     a.limits=hal_xr_pool_limits(heap);
     if(xr_telemetry_note)xr_telemetry_note("telemetry=gx2_pool heap_bytes=%u texture_bytes=%u arena_bytes=%u seed_bytes=%u display_slots=%u cube_slots=%u",
         heap,a.limits.texture_bytes,a.limits.arena_bytes,a.limits.seed_bytes,a.limits.display_slots,a.limits.cube_slots);
-    movie_ready=hal_xr_yuv_shader_load(&movie_shader);
+    movie_consumed=false;movie_ready=hal_xr_yuv_shader_load(&movie_shader);
     a.previous=nv2a_pb_get_backend();a.registered=true;nv2a_pb_set_backend(&backend);
     return true;
 }
