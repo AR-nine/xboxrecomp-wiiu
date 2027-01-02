@@ -17,12 +17,49 @@ void hal_input_init(void) {
     OSInitMutex(&input_lock);memset(&vp,0,sizeof vp);memset(kp,0,sizeof kp);
     KPADInit();for(unsigned i=0;i<4;i++)KPADSetButtonProcMode(i,KPAD_BUTTON_PROC_MODE_TIGHT);initialized=true;
 }
-void hal_input_shutdown(void) { initialized=false;KPADShutdown(); }
+static uint64_t motor_until[4];
+static int remote_channel[2]={-1,-1};
+static void stop_remote(unsigned i){
+    if(motor_until[i])WPADControlMotor((WPADChan)i,FALSE);
+    motor_until[i]=0;
+}
+void hal_input_shutdown(void) {
+    OSLockMutex(&input_lock);
+    initialized=false;
+    for(unsigned i=0;i<4;i++)stop_remote(i);
+    remote_channel[0]=remote_channel[1]=-1;
+    VPADStopMotor(VPAD_CHAN_0);
+    OSUnlockMutex(&input_lock);
+    KPADShutdown();
+}
+void hal_input_xid_rumble(unsigned port,uint16_t low,uint16_t high){
+    if(port>1||!initialized)return;
+    OSLockMutex(&input_lock);
+    unsigned power=low>high?low:high;
+    int ch=remote_channel[port];
+    if(initialized&&ch>=0){
+        if(power&&kp[ch].valid){
+            WPADControlMotor((WPADChan)ch,TRUE);
+            motor_until[ch]=OSGetSystemTime()+OSMillisecondsToTicks(250);
+        }else stop_remote(ch);
+    }else if(initialized&&!port&&vp.valid){
+        if(!power)VPADStopMotor(VPAD_CHAN_0);
+        else{
+            uint8_t pattern[15]={0};
+            unsigned duty=1+(power>>13);
+            for(unsigned i=0;i<24;i++)if(i%8<duty)pattern[i/8]|=0x80u>>(i%8);
+            VPADControlMotor(VPAD_CHAN_0,pattern,24);
+        }
+    }
+    OSUnlockMutex(&input_lock);
+}
 
 /* Called with the same lock from the main loop or a guest-facing consumer.
  * NO_SAMPLES is not a disconnect; preserve the last valid held state. */
 static void poll_locked(unsigned channel){
     uint64_t now=OSGetSystemTime(),period=OSMillisecondsToTicks(4);
+    for(unsigned i=0;i<4;i++)
+        if(motor_until[i]&&(now>=motor_until[i]||!kp[i].valid))stop_remote(i);
     if(now>=vp.next){
         vp.next=now+period;VPADStatus data[8];VPADReadError err;
         int n=VPADRead(VPAD_CHAN_0,data,8,&err);
@@ -80,6 +117,7 @@ bool hal_input_xid_report(void *context,uint8_t out[20]){
     static const uint32_t pmap[]={WPAD_PRO_BUTTON_UP,WPAD_PRO_BUTTON_DOWN,WPAD_PRO_BUTTON_LEFT,WPAD_PRO_BUTTON_RIGHT,WPAD_PRO_BUTTON_PLUS,WPAD_PRO_BUTTON_MINUS,WPAD_PRO_BUTTON_STICK_L,WPAD_PRO_BUTTON_STICK_R,WPAD_PRO_BUTTON_A,WPAD_PRO_BUTTON_B,WPAD_PRO_BUTTON_X,WPAD_PRO_BUTTON_Y,WPAD_PRO_BUTTON_R,WPAD_PRO_BUTTON_L};
     static const uint32_t cmap[]={WPAD_CLASSIC_BUTTON_UP,WPAD_CLASSIC_BUTTON_DOWN,WPAD_CLASSIC_BUTTON_LEFT,WPAD_CLASSIC_BUTTON_RIGHT,WPAD_CLASSIC_BUTTON_PLUS,WPAD_CLASSIC_BUTTON_MINUS,0,0,WPAD_CLASSIC_BUTTON_A,WPAD_CLASSIC_BUTTON_B,WPAD_CLASSIC_BUTTON_X,WPAD_CLASSIC_BUTTON_Y,WPAD_CLASSIC_BUTTON_ZR,WPAD_CLASSIC_BUTTON_ZL};
     if(!second&&vp.valid){
+        remote_channel[0]=-1;
         const VPADStatus *s=&vp.data;map=vmap;hold=s->hold;latch=hal_button_latch_read(&vp.latch);
         sticks[0]=s->leftStick.x;sticks[1]=s->leftStick.y;sticks[2]=s->rightStick.x;sticks[3]=s->rightStick.y;
         lt=(hold&VPAD_BUTTON_ZL)!=0;rt=(hold&VPAD_BUTTON_ZR)!=0;valid=true;
@@ -98,6 +136,7 @@ bool hal_input_xid_report(void *context,uint8_t out[20]){
             sticks[0]=(float)!!(hold&WPAD_BUTTON_RIGHT)-(float)!!(hold&WPAD_BUTTON_LEFT);
             rt=!!(hold&WPAD_BUTTON_2);lt=!!(hold&WPAD_BUTTON_1);
         }else continue;
+        remote_channel[second?1:0]=(int)i;
         latch=hal_button_latch_read(&kp[i].latch);valid=true;
     }
     if(valid){

@@ -83,12 +83,18 @@ static bool setup(Controller *h,const uint8_t s[8]){
         answer(h,data,n);ok=true;
     }else if(type==0xa1&&req==1&&!index&&(val==0x100||val==0)){
         report(h,data);answer(h,data,20);log_report(h,data);ok=true;
-    }else if(type==0x21&&req==9&&!index&&(val==0x200||val==0)&&h->expected==6)ok=true; /* rumble payload accepted, no motor bridge */
+    }else if(type==0x21&&req==9&&!index&&(val==0x200||val==0)&&h->expected==6)ok=true; /* XID output report */
     h->control_active=ok;
     if(!ok)xr_telemetry_note("telemetry=xid_stall type=%02x req=%02x value=%04x",type,req,val);
     return ok;
 }
+extern void hal_input_xid_rumble(unsigned,uint16_t,uint16_t) __attribute__((weak));
+static void motor(Controller *h,const uint8_t *p){
+    if(!p[0]&&p[1]==6&&hal_input_xid_rumble)
+        hal_input_xid_rumble(h->index,le16(p+2),le16(p+4));
+}
 static void status_stage(Controller *h){
+    if(!h->control_in&&h->expected==6&&h->sent==6)motor(h,h->response);
     if(h->set_address){h->address=h->pending_address;xr_telemetry_note("telemetry=xid_address address=%u",h->address);}
     if(h->set_config){h->configuration=h->pending_config;xr_telemetry_note("telemetry=xid_configuration value=%u",h->configuration);}
     h->control_active=false;h->set_address=h->set_config=false;
@@ -134,6 +140,7 @@ static unsigned execute(Controller *h,uint32_t ed,uint32_t info,uint32_t cbp,uin
             h->sent+=n;
         }else if(dp==1&&!h->control_in){
             if(b.len>h->expected-h->sent||b.len>sizeof data||!transfer(h,&b,data,b.len,false))return CC_BUFFER;
+            if(h->expected==6)memcpy(h->response+h->sent,data,b.len);
             h->sent+=b.len;n=b.len;
         }else return CC_STALL;
     }else if(ep==1&&dp==2&&h->configuration){
@@ -141,7 +148,7 @@ static unsigned execute(Controller *h,uint32_t ed,uint32_t info,uint32_t cbp,uin
         report(h,data);if(!transfer(h,&b,data,20,true))return CC_BUFFER;n=20;log_report(h,data);
     }else if(ep==2&&dp==1&&h->configuration){
         if(b.len!=6||!transfer(h,&b,data,6,false))return CC_STALL;
-        n=6;
+        motor(h,data);n=6;
     }else return CC_STALL;
     *next_cbp=n>=b.len?0:(n<b.first?b.a+n:b.b+n-b.first);
     *packets=n?(n+mps-1)/mps:1;

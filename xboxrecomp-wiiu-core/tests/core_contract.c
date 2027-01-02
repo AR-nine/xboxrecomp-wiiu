@@ -24,7 +24,10 @@ static int pcm_capture(const int16_t *s,int n){
     memcpy(pcm_block,s,sizeof pcm_block);
     return 1;
 }
-static unsigned xid_reports;
+static unsigned xid_reports,motor_port,motor_left,motor_right;
+void hal_input_xid_rumble(unsigned port,uint16_t l,uint16_t r){
+    motor_port=port;motor_left=l;motor_right=r;
+}
 static bool xid_test_input(void *ctx,uint8_t report[20]){
     (void)ctx;memset(report,0,20);report[1]=20;report[2]=0x10;report[4]=255;
     report[12]=0x34;report[13]=0x12;xid_reports++;return true;
@@ -144,6 +147,12 @@ int main(void){WHBProcInit();unsigned checks=0,fail=0;
             CHECK(xr_guest_load(&m,0x4084,4,&v)&&v==0x5210);
             CHECK(xr_guest_store(&m,XR_OHCI0_BASE+0xc,4,2));
             xr_sleep_ns(2000000);xr_ohci_tick(ohci);CHECK(xid_reports==1&&!xr_ohci_irq_pending(&m,1));
+            ie[0]=7|(2u<<7)|(1u<<11)|(32u<<16);ie[2]=0x5210;
+            it[0]=0xf0080000;it[1]=0x6100;it[3]=0x6105;
+            CHECK(words(&m,0x5200,ie,4)&&words(&m,0x5210,it,4));
+            CHECK(xr_guest_store(&m,0x6100,4,0x12340600)&&xr_guest_store(&m,0x6104,2,0xfedc));
+            xr_sleep_ns(2000000);xr_ohci_tick(ohci);
+            CHECK(motor_port==0&&motor_left==0x1234&&motor_right==0xfedc);
             xr_ohci_destroy(ohci);CHECK(!xr_guest_load(&m,XR_OHCI0_BASE,4,&v));
         }
         XrNvNet *nic=xr_nvnet_create(&m);CHECK(nic!=NULL);
