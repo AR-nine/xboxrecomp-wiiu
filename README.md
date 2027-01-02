@@ -474,7 +474,13 @@ A manual pump remains available if callback registration fails.
 `telemetry=ax_output` reports callbacks, retired source frames, frames
 with nonzero PCM before device gain, queue depth and underruns. These
 measure AX consumption. Host output routing and speaker volume are separate.
-The current stereo mix omits GP effects, HRTF and static ADPCM decoding.
+Ports that compile the mixer with `XR_PORT_NATIVE_SFX` can supply
+`xr_port_mix_sfx` for static S16 and Xbox IMA voices. The callback maps
+validated guest pages during one CPU0 tick and adds to the pending AX
+stereo periods before the shared clip. Returning false selects the core
+mixer and requires leaving the bus untouched. DirectSound controls, VP
+positions and completion notifiers stay with the guest and core. The
+stereo mix omits GP effects and HRTF.
 
 The streaming mixer crosses segment and SSL bank boundaries within one
 32-frame period. It commits cursors and notifiers only after the sink
@@ -502,11 +508,11 @@ The Cemu contract covers both two-segment single-bank orders, descriptor
 rewrites, an AX retry and EOF during prefill. In each case 3,528 source
 frames produce 3,840 AX frames with exactly one completion.
 
-For asymmetric banks, a long stereo bank followed by just one or two
-packets leaves little time for the guest to schedule a refill. After AX
-accepts a period, the mixer can copy the final four to eight 2,048-frame
-segments into a private 64 KiB reserve before notifying the guest. This
-buys up to 372 ms at 44.1 kHz. If the reserve allocation or descriptor
+When the successor bank contains one to eight segments, the mixer can
+stage four to sixteen full 2,048-frame stereo segments in a private
+128 KiB reserve. It waits for AX to accept the first period and checks
+the entire span before returning the bank to the guest. This buys up to
+743 ms at 44.1 kHz. If the reserve allocation or descriptor
 checks fail, direct playback continues. A last packet without a successor
 fades to silence over 2 ms. A refill fades back in. Other voices continue.
 
@@ -1856,7 +1862,7 @@ ADPCM uses container 2 (e.g. 0x9000e0c3). Both use inclusive EBO in sample
 units. On natural one-shot completion, the existing voice-off path clears
 ACTIVE_VOICE, updates the notifier, and queues the SE2FE_IDLE_VOICE trap
 and interrupt. Static PCM playback now shares the VP mix with SSL streams.
-Xbox ADPCM buffers retain cursor and completion emulation only.
+The static mixer also decodes Xbox ADPCM blocks of 64 source frames.
 
 Cemu 2.6 regression 77: 8101/8101 checks, 11/11 suites, zero unexpected Cemu
 errors. Tests independently cover static S16 and ADPCM cursor progression,

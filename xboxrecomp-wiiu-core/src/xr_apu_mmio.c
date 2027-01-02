@@ -21,7 +21,7 @@ typedef struct {
     bool primed;
 } PcmStream;
 enum { SSL_OUTPUT_HZ=48000, SSL_RAMP=96, SSL_PREFILL_NS=250000000 };
-enum { SSL_TAIL_COUNT=8, SSL_TAIL_FRAMES=2048 };
+enum { SSL_TAIL_COUNT=16, SSL_TAIL_FRAMES=2048 };
 typedef struct {
     uint8_t pcm[SSL_TAIL_COUNT][SSL_TAIL_FRAMES*4];
 } SslTail;
@@ -851,7 +851,10 @@ static __attribute__((noinline)) SslDecision ssl_segment(XrApuMmio *a,unsigned h
 static void ssl_reserve(XrApuMmio *a,StreamAdvance *p,PcmStream *s){
     unsigned h=p->h,bank=s->bank;
     unsigned peer=a->ssl[h][bank^1]&255,n=a->ssl[h][bank]&255;
-    if(!peer||peer>2||n<s->seg+4||n>s->seg+SSL_TAIL_COUNT||s->cursor>=(32u<<16))return;
+    /* Keep one acknowledged successor in guest ownership. Race
+     * streams use 8+8 and 16+8 as well as the very short 16+1 split.
+     * At 44.1 kHz eight entries cover just 371.5 ms. */
+    if(!peer||peer>8||n<s->seg+4||n>s->seg+SSL_TAIL_COUNT||s->cursor>=(32u<<16))return;
     SslRate *rate=&a->pcm_rate[h];
     if(!rate->tail||a->refill[h].source()!=s->owner||
        !(voice_field(a->m->ram+p->va,NV_PAVS_VOICE_CFG_FMT)&NV_PAVS_VOICE_CFG_FMT_STEREO))return;
