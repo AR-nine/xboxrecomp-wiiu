@@ -8,6 +8,7 @@
 #include "hal/gx2_wiiu.h"
 #include "xr_mem2_pressure.h"
 #include "../src/nv2a_arena.h"
+#include "../src/rear_view.h"
 #include "nv2a_combiner.h"
 #include "nv2a_wiiu_combiner_variant.h"
 #include "apu_xaudio2.h"
@@ -752,6 +753,14 @@ int main(void){
             CHECK(hal_nv2a_present_v(0,false)==0 && hal_nv2a_present_v(1,false)==1);
             clip.clip_y=0; CHECK(!hal_nv2a_safe_area(&clip));
             clip.clip_h=480; CHECK(!hal_nv2a_safe_area(&clip));
+            CHECK(hal_rear_target());
+            float rear[16],pos[3]={1,0,8},q[4];
+            CHECK(!hal_rear_camera(rear,0,pos));
+            CHECK(hal_rear_camera(rear,0x8001u,pos));
+            hal_kelvin_clip(q,rear,(float[4]){1,1.55f,-4,1});
+            CHECK(q[0]==0&&q[1]==0&&q[2]>0&&q[2]<q[3]);
+            hal_kelvin_clip(q,rear,(float[4]){1,1.55f,12,1});
+            CHECK(q[3]<0);
             HalNvVertex left[4],right[4];
             CHECK(hal_rear_quad(5,0,-1,left)&&!hal_rear_quad(4,0,-1,right));
             CHECK(left[0].pos[0]==-1 && left[1].pos[0]==1 && left[0].pos[3]==1);

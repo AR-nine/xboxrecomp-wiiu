@@ -19,6 +19,7 @@ extern bool nv2a_pb_ram_dirty(uint64_t,uint32_t,uint32_t,uint32_t *,uint32_t *) 
 #include "hal/kelvin_texel.h"
 #include "hal/kelvin_clip.h"
 #include "nv2a_arena.h"
+#include "rear_view.h"
 #include "nv2a_wiiu_vertex.h"
 #include <coreinit/cache.h>
 #include <coreinit/mutex.h>
@@ -119,8 +120,11 @@ typedef struct {Cmd *head,*tail;MeshRun *runs;DrawPage *pages;unsigned reserved,
     unsigned snapshot_hits,bc_pins,p8_pins,static_hits;
     uint64_t verify_ticks;
     uint32_t heading;
+    float rear_vp[16];
+    bool rear_pose;
 } Frame;
 extern uint32_t hal_xr_rear_heading(void) __attribute__((weak));
+extern void hal_xr_rear_position(float *) __attribute__((weak));
 extern bool hal_xr_aux_mirror(void) __attribute__((weak));
 /* The standalone adapter contract does not require a core telemetry sink. */
 extern void xr_profile_flip(uint64_t *,uint64_t *,uint64_t *) __attribute__((weak));
@@ -1501,6 +1505,11 @@ static void on_clear(uint32_t p){if(p&0xf0)queue_clear(false,p&0xf0);}
 static void on_zclear(uint32_t p){if(p&2){reject(REJECT_CLEAR,p);return;}if(p&1)queue_clear(true,0);}
 static void on_flip(uint32_t surface,uint32_t pitch){
     if(hal_xr_rear_heading)a.build.heading=hal_xr_rear_heading();
+    if(a.build.heading && hal_xr_rear_position){
+        float car[3];
+        hal_xr_rear_position(car);
+        a.build.rear_pose=hal_rear_camera(a.build.rear_vp,a.build.heading,car);
+    }
     ++a.frame;memset(a.targets[a.frame&1],0,sizeof a.targets[0]);a.last_target_end=0;
     memset(a.tex_head,0,sizeof a.tex_head);
     memset(a.surface_head,0,sizeof a.surface_head);
