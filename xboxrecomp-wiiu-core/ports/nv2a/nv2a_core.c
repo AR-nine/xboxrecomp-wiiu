@@ -1134,8 +1134,15 @@ static inline void accept_snapshot(DmaJob *job){
 }
 static inline void wait_snapshot(DmaJob *job){
     unsigned pending=0;
-    for(unsigned i=0;i<32;i++)
-        if(__atomic_load_n(&job->ack,__ATOMIC_RELAXED)==2)break;
+    /* CPU2 revisits the last PUT when scheduling the next slot. A
+     * published snapshot needs an acquire, not a failed compare/exchange
+     * on CPU1's cache line. Preserve the waiter handshake for races. */
+    for(unsigned i=0;i<32;i++){
+        if(__atomic_load_n(&job->ack,__ATOMIC_RELAXED)==2){
+            __atomic_thread_fence(__ATOMIC_ACQUIRE);
+            return;
+        }
+    }
     if(__atomic_compare_exchange_n(&job->ack,&pending,1,false,
                                    __ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))
         OSWaitEvent(&job->accepted);
@@ -1304,7 +1311,9 @@ static bool bus_write(void *ctx,uint32_t addr,unsigned n,uint64_t v){
        (addr&0xffff)==NV_USER_DMA_PUT){
         DmaJob *job=&q->jobs[q->next];
         /* One accepted slot plus at most one frozen slot in flight. */
-        if(q->pending)wait_snapshot(q->pending);
+        /* Synchronous submissions were acknowledged before bus_write
+         * returned. Only an ahead submission can still own its source. */
+        if(q->pending&&q->pending->captured)wait_snapshot(q->pending);
         job->captured=NULL;
         bool ahead=queue_ahead(q->pending,job,addr,(uint32_t)v);
         __atomic_store_n(&job->ack,0,__ATOMIC_RELAXED);
