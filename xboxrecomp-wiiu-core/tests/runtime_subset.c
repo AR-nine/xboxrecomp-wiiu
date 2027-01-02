@@ -1142,6 +1142,8 @@ int main(void){WHBProcInit();if(!WHBMountSdCard()){WHBProcShutdown();return 2;}
                     written=written&&xr_guest_store(&mem,cursor+j*4,4,(320u+i*BATCH_WORDS+j)<<16);
                 CHECK(written&&xr_guest_store(&mem,0xfd800040,4,cursor+BATCH_BYTES));
                 CHECK(xr_memory_write(&mem,cursor,poison,sizeof poison));
+                CHECK(xr_guest_store(&mem,0xfd100410,4,0x10000)&&
+                      xr_guest_load(&mem,0xfd100410,4,&v)&&v==0);
                 cursor+=BATCH_BYTES;
                 if(i%7==4){
                     CHECK(xr_guest_load(&mem,0xfd800044,4,&v)&&v==cursor);

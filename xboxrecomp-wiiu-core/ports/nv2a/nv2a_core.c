@@ -1263,6 +1263,13 @@ static bool bus_read(void *ctx,uint32_t addr,unsigned n,uint64_t *v){
     XrDmaQueue *q=d?d->queue:NULL;
     if(!q)return read_locked(ctx,addr,n,v);
     OSLockMutex(&q->submit);
+    /* PFB write-combine flush is a CPU producer barrier, not GPU idle.
+     * The worker never writes this register. All bus callers serialize here. */
+    if(v&&n==4&&addr==0x100410u){
+        *v=pfb_read(d,NV_PFB_WBC,4);
+        OSUnlockMutex(&q->submit);
+        return true;
+    }
     drain_submitted(q);
     bool ok=read_locked(ctx,addr,n,v);
     OSUnlockMutex(&q->submit);
@@ -1289,7 +1296,10 @@ static bool bus_write(void *ctx,uint32_t addr,unsigned n,uint64_t v){
     if(!q)return write_locked(ctx,addr,n,v);
     OSLockMutex(&q->submit);
     bool ok=true;
-    if(n==4&&addr>=USER_BASE&&addr<USER_BASE+32*0x10000u&&
+    if(n==4&&addr==0x100410u){
+        __atomic_thread_fence(__ATOMIC_RELEASE);
+        pfb_write(d,NV_PFB_WBC,v,4);
+    }else if(n==4&&addr>=USER_BASE&&addr<USER_BASE+32*0x10000u&&
        (addr&0xffff)==NV_USER_DMA_PUT){
         DmaJob *job=&q->jobs[q->next];
         /* One accepted slot plus at most one frozen slot in flight. */
