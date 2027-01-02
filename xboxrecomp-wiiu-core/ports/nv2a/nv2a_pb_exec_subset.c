@@ -989,7 +989,11 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
         (!xr_vsh_extended(matrix)||xr_vsh_stream_allowed(matrix,v.shader_prog));
     unsigned layout_id=0;
     bool rgba=stream&&matrix->color&&d->attr[3].type==4;
-    const bool packed=stream&&stream32_params(matrix,interpolate_fog,params);
+    /* Extended draws already validated and populated this exact block
+     * during palette lowering. Reuse the 48 uniform lanes and their
+     * bounds checks instead of rebuilding them for the fetch path. */
+    const bool packed=stream&&(xr_vsh_extended(matrix)||
+                                stream32_params(matrix,interpolate_fog,params));
     if(immediate&&particle_batch&&compact&&d->prim==8&&inputs==0x209&&
        *accelerated&&matrix->color&&matrix->uv&&!matrix->light&&
        hal_xr_stream32_reserve&&stream32_params(matrix,interpolate_fog,params)){
