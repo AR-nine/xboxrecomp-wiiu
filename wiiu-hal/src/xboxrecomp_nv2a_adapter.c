@@ -1318,7 +1318,11 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
         if(twice||direct==KELVIN_DIFFUSE)for(unsigned k=0;k<3;k++)col[k]*=2.f;
         if(direct==KELVIN_DIFFUSE)col[3]=1.f;
         if(direct==KELVIN_OPAQUE_RGB){col[0]=col[1]=col[2]=1.f;col[3]=c->projected?uv[3]:0.f;}
-        float q[20];
+        /* Write projected Q, dual UVs and diffuse alpha directly into the
+         * uncommitted slice. Resolve keeps its little-endian scratch path. */
+        uint8_t *vertex=c->vertices+(size_t)j*stride;
+        float resolve[20];
+        float *q=c->native?(float *)vertex:resolve;
         if(rows)hal_kelvin_clip(q,c->mvp,p);
         else{
             float w=1.f;
@@ -1356,10 +1360,13 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
                 q[10]=zw[0];q[11]=zw[1];
             }
         }
-        uint8_t *vertex=c->vertices+(size_t)j*stride;
         if(c->native){
-            if(!(four?hal_kelvin_store_vertex(vertex,q,20):
-                       hal_kelvin_store_vertex(vertex,q,10))){goto fail;}
+            uint32_t bad=0;
+            for(unsigned k=0;k<stride/4;k++){
+                uint32_t word;memcpy(&word,q+k,4);
+                bad|=hal_kelvin_invalid_lane(word);
+            }
+            if(bad>>31)goto fail;
             continue;
         }
         for(unsigned k=0;k<stride/4;k++){
