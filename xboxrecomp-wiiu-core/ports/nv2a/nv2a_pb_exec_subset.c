@@ -1772,7 +1772,7 @@ static bool method(void *ctx,uint32_t sub,uint32_t m,uint32_t p){
     uint64_t t=timed?OSGetSystemTime():0;
     /* A scalar write inside the run relinquishes the fast path.
      * Kelvin register mirrors are already current for scalar replay. */
-    if(assembling&&sub==0)assembling=false;
+    if(assembling&&sub==0&&m!=0x50)assembling=false;
     if(m==0x17fc){
         if(p){begin_pc=end_pc;begin_header=end_header;begin_call=end_call;}
         else if(!fault&&sub<8)audit_end();
@@ -1810,16 +1810,20 @@ static bool state_packet(uint32_t sub,uint32_t m,const uint8_t *src,
                          uint32_t n,uint32_t *shadow){
     if(assembling&&!sub&&g.prim){
         if(n==1&&m>=0x1800&&m<=0x1818)return stream_payload(sub,m,src,n,shadow);
-        if(((n==1&&m==0x194c)||(n==2&&(m==0x1880||
-              (m>=0x18c8&&m<=0x18e0&&!(m&7)))))&&packet_kelvin(0)){
-            if(m==0x1880&&!reserve_immediate())return false;
+        /* A single typed register run can end at most one vertex.
+         * Use the scalar conversion rules, including signed 2S/4S,
+         * packed colors and implicit W, without dispatching each word
+         * through the object, timing and DMA layers. */
+        unsigned width=m<0x1900?8:m<0x1980?4:m<0x1a00?8:16;
+        bool attribute=m>=0x1880&&m<0x1b00&&(m%width)+4*n<=width;
+        bool position=(m>=0x1500&&m+4*n<=0x150c)||(m>=0x1518&&m+4*n<=0x1528);
+        if((attribute||position)&&packet_kelvin(0)){
             for(unsigned k=0;k<n;k++){
                 unsigned val=stream_word(src+4*k);
+                if(!immediate_attr(m+k*4,val))return false;
                 shadow[k]=subs[0].value[m/4+k]=val;
                 subs[0].valid[m/4+k]=1;
-                inline_attr(m+k*4,val);
             }
-            if(m==0x1880)capture_immediate();
             xr_telemetry_nv_kelvin_range(0,m,shadow,n);
             return true;
         }

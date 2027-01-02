@@ -209,6 +209,15 @@ static void packet_test(NV2AState *gpu){
     CHECK(xf->rc_aocw[7]==120&&xf->rc_cicw[0]==121&&xf->rc_cicw[4]==125&&!xf->rc_cicw[5]);
     CHECK(xr_pb_method_state(0,0xad0,&retained)&&retained==125);
     CHECK(xf->inl[3][0]==1.f&&xf->inl[3][3]==4.f&&xf->inl[4][3]==8.f);
+    /* Hit the split attribute path with signed 2S/4S and normalized
+     * unsigned components, before a separate indexed submission. */
+    pos=0x4000;cmd(0x17fc,6);CHECK(run());
+    pos=0x4000;cmd(0x190c,0x7fff8000);push(0x819a0);push(0xffff0002);push(0xfffc0003);
+    cmd(0x1954,0xff0000ff);CHECK(run());
+    CHECK(xf->inl[3][0]==-32768.f&&xf->inl[3][1]==32767.f);
+    CHECK(xf->inl[4][0]==2&&xf->inl[4][1]==-1&&xf->inl[4][2]==3&&xf->inl[4][3]==-4);
+    CHECK(xf->inl[5][0]==1&&xf->inl[5][1]==0&&xf->inl[5][3]==1);
+    pos=0x4000;cmd(0x17fc,0);CHECK(run()&&!xr_pb_scalar_ends());
     pos=0x4000;cmd(0x17fc,6);CHECK(run());
     CHECK(nv2a_pb_gpu_state()->prim==6);
     pos=0x4000;cmd(0x1808,9);
