@@ -346,6 +346,21 @@ int main(void){
     unsigned constrained=hal_gx2_heap_budget();
     CHECK(held_mib>0&&held_mib<=XR_PRESSURE_BLOCKS*XR_PRESSURE_BLOCK_MIB);
     CHECK(!constrained||!budget||constrained<=budget);
+    /* Keep the pressure allocation live while changing extension types
+     * on the same sample storage. No stale camera axis or trigger. */
+    for(unsigned n=0;n<64;n++){
+        KPADStatus pad={0};const uint32_t *buttons=NULL;
+        uint32_t down=0;float axes[4]={0},l=0,r=0;
+        pad.extensionType=WPAD_EXT_CLASSIC;
+        pad.classic.rightStick.x=1;pad.classic.hold=WPAD_CLASSIC_BUTTON_ZR;
+        CHECK(hal_wii_controls(&pad,&buttons,&down,axes,&l,&r)&&axes[2]==1&&r==1);
+        pad=(KPADStatus){0};pad.extensionType=WPAD_EXT_NUNCHUK;
+        pad.nunchuk.stick.y=.5f;pad.nunchuk.hold=WPAD_BUTTON_Z;
+        CHECK(hal_wii_controls(&pad,&buttons,&down,axes,&l,&r)&&axes[1]==.5f&&!axes[2]&&l==1&&!r);
+        pad=(KPADStatus){0};pad.extensionType=WPAD_EXT_CORE;pad.acc.y=n&1?1.f:-1.f;
+        CHECK(hal_wii_controls(&pad,&buttons,&down,axes,&l,&r)&&axes[0]==pad.acc.y&&
+              !axes[1]&&!axes[2]&&!axes[3]&&!l&&!r);
+    }
     unsigned expanded_chains=0;
     if(loaded){
         /* Both native layouts preserve all finite words and stop at the
