@@ -1,6 +1,20 @@
 #include <stddef.h>
 #include "nv2a_arena.h"
 #include <gx2/draw.h>
+#include <gx2/displaylist.h>
+
+/* Only record the draw. Camera, attribute-window, material and shader
+ * pointers belong to the current presentation. Pinned indices include
+ * the window bias, so an arena relocation is harmless. Never overwrite
+ * a list referenced by an outstanding indirect buffer. */
+typedef struct __attribute__((aligned(256))) {
+    uint16_t indices[1024];
+    uint8_t commands[512];
+    unsigned count,bytes,mode;
+} SectorList;
+static SectorList sectors[256];
+extern void xr_telemetry_note(const char *,...) __attribute__((weak));
+static bool sector_list(GX2PrimitiveMode mode,unsigned count,const uint16_t *indices);
 #include <gx2/clear.h>
 #include <gx2/context.h>
 #include <gx2/registers.h>
@@ -15,6 +29,33 @@ extern bool hal_xr_widescreen(void) __attribute__((weak));
 static const GX2VertexShader *identity_source,*identity_variant;
 void hal_nv2a_identity_override(const GX2VertexShader *source,const GX2VertexShader *variant){
     identity_source=source;identity_variant=variant;
+}
+static bool sector_list(GX2PrimitiveMode mode,unsigned count,const uint16_t *indices){
+    if(count<24||count>1024)return false;
+    unsigned key=count*2654435761u+mode;
+    for(unsigned i=0;i<8;i++)key=(key^indices[i*(count-1)/7])*16777619u;
+    SectorList *list=sectors+(key>>24);
+    if(list->count){
+        if(!list->bytes||list->mode!=mode||list->count!=count||
+           memcmp(list->indices,indices,2*count))return false;
+        static unsigned hits;
+        if(xr_telemetry_note&&!(hits++&65535u))
+            xr_telemetry_note("telemetry=gx2_list hits=%u bytes=%u",hits,list->bytes);
+    }else{
+        if(GX2GetDisplayListWriteStatus())return false;
+        list->count=count;list->mode=mode;
+        memcpy(list->indices,indices,count*2);
+        DCFlushRange(list->indices,count*2);
+        GX2Invalidate(GX2_INVALIDATE_MODE_ATTRIBUTE_BUFFER,list->indices,count*2);
+        GX2BeginDisplayListEx(list->commands,sizeof list->commands,FALSE);
+        GX2DrawIndexedEx(mode,count,GX2_INDEX_TYPE_U16,list->indices,0,1);
+        unsigned bytes=GX2EndDisplayList(list->commands);
+        if(!bytes||bytes>sizeof list->commands||(bytes&3))return false;
+        DCFlushRange(list->commands,bytes);
+        list->bytes=bytes;
+    }
+    GX2CallDisplayList(list->commands,list->bytes);
+    return true;
 }
 static uint32_t le32(const uint8_t *p){return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;}
 static uint16_t le16(const uint8_t *p){return (uint16_t)(p[0]|(uint16_t)p[1]<<8);}
@@ -344,7 +385,11 @@ bool hal_nv2a_draw_aligned(const HalNvMesh *m,const WHBGfxShaderGroup *shader,
     /* On timeout the GPU still owns every bound allocation. */
     if(s->probe_state&&!hal_gx2_probe_draw_state())return false;
     if(s->probe_coverage)GX2SetColorControl(GX2_LOGIC_OP_SET,0,FALSE,TRUE);
-    if(m->index_count)GX2DrawIndexedEx(mode,count,m->index_size==2?GX2_INDEX_TYPE_U16:GX2_INDEX_TYPE_U32,m->indices.buffer,0,1);
+    if(m->index_count){
+        if(!(stream&&stride==32&&m->index_size==2&&s->depth_test&&!s->blend&&
+             mode==GX2_PRIMITIVE_MODE_TRIANGLE_STRIP&&sector_list(mode,count,m->indices.buffer)))
+            GX2DrawIndexedEx(mode,count,m->index_size==2?GX2_INDEX_TYPE_U16:GX2_INDEX_TYPE_U32,m->indices.buffer,0,1);
+    }
     else GX2DrawEx(mode,count,0,1);
     if(s->probe_coverage)GX2SetColorControl(GX2_LOGIC_OP_COPY,0,FALSE,TRUE);
     if(viewport)GX2SetViewport(0,0,target_w,target_h,0,1);
