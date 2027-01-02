@@ -8,9 +8,18 @@ The runtime polls KPAD channels 0 through 3 alongside VPAD. A GamePad
 and a supported remote, or two supported remotes without VPAD, can expose
 two XID devices. Attaching OHCI controller 1 is independent of the display
 mode callback. Input enumeration alone does not select split-screen output.
-The first physical button press selects the primary source. Classic and
-Classic Pro use the Classic extension. The other supported sources are
-Nunchuk, sideways Wii Remote and Wii U Pro Controller.
+When VPAD is present it owns the first logical XID. The remote keeps an
+independent latch for player two. In a single view its controls can also
+drive player one after 350 ms of GamePad inactivity. Split view disables
+mirroring. Classic, Classic Pro, Nunchuk, sideways Wii Remote and Wii U Pro
+Controller use KPAD channels 0 through 3.
+
+A guest that has configured OHCI1 with an operational HCCA receives the
+port change on IRQ9. For guests that initialize only OHCI0, the runtime
+waits for the first XID to acquire an address and configuration, then
+exposes the second XID on port 1 of that same hub (IRQ1). A second logical
+XID therefore does not imply a second active host controller. Guest software
+must reset and enumerate the device. USB transfers are never fabricated.
 
 In an ordered log, check these events in sequence.
 
@@ -23,6 +32,17 @@ In an ordered log, check these events in sequence.
 The Cemu core contract enumerates both virtual devices, sets addresses and
 configurations and checks data transfers and interrupts. It supplies simulated
 reports. A physical remote and a two-player game are separate hardware tests.
+
+The two-slot worker can freeze a consecutive linear PUT in the free
+slot after the preceding job has acknowledged its snapshot. The PFB
+write-combining flush publishes CPU writes. Reads of GET and other completion
+state still drain the worker. `nv2a_ahead` records successful speculative
+copies. Seeing `slots=3` alone only proves that both slots were used.
+
+Static meshes have two candidate slots per MEM2 bucket and need exact
+vertex and index matches for reuse. Mutable Xbox streams keep a private
+snapshot until the queued draw retires. Latte fetch interprets the packed
+lanes. It must never consume guest storage after the guest has reused it.
 
 The optional native draw transport keeps ordering with guest DMA. Native
 mesh, array and inline records coexist with ordinary Kelvin packets.
