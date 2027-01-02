@@ -90,7 +90,11 @@ try_release:
             if(ram&&count&&count<=budget-n&&get+4*count<=XR_KERNEL_DATA_BASE){
                 uint32_t end=get+4*count,increment=mode?0:4;
                 XrNv2aPacketSink packet=mode?stream:state;
-                if(packet&&count>=(mode?2u:4u)&&
+                /* A split draw may have just one trailing index, a
+                 * color or a UV pair left in this PUT. */
+                if(packet&&(count>=(mode?2u:4u)||
+                   (method>=0x1800&&method<=0x1818)||
+                   method==0x194c||method==0x18c8)&&
                    packet(sub,method,ram+get,count,d->pgraph.regs+method/4)){
                     n+=count;get=end;
                 }else{

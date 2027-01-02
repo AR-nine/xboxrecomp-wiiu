@@ -1707,6 +1707,10 @@ static bool method_impl(uint32_t sub,uint32_t m,uint32_t p,bool *unknown,uint32_
 }
 /* Count accepted source packets, not their emulated register writes.
  * One count per contiguous upload. Emit each scalar/range signature once. */
+/* A ring wrap can split BEGIN, payload and END across CPU1 jobs.
+ * Only validated packet sinks may extend a native continuation. */
+static bool assembling;
+static unsigned split_submits,split_cube;
 static unsigned routes[8],audit_frames,grouped[9],run_packets,empty_pairs;
 static uint32_t audited[2][64];
 static inline void audit_method(unsigned m,unsigned count,unsigned range){
@@ -1765,6 +1769,9 @@ static bool method(void *ctx,uint32_t sub,uint32_t m,uint32_t p){
      * can close a frame, so never span it with a method timer. */
     bool timed=m!=0x130&&m!=0x1818&&m!=0x1800&&m!=0x1808;
     uint64_t t=timed?OSGetSystemTime():0;
+    /* A scalar write inside the run relinquishes the fast path.
+     * Kelvin register mirrors are already current for scalar replay. */
+    if(assembling&&sub==0)assembling=false;
     if(m==0x17fc){
         if(p){begin_pc=end_pc;begin_header=end_header;begin_call=end_call;}
         else if(!fault&&sub<8)audit_end();
@@ -1775,6 +1782,7 @@ static bool method(void *ctx,uint32_t sub,uint32_t m,uint32_t p){
         routes[m==0x17fc&&!p?0:1]++;
         if(m==0x130&&!(++audit_frames%60)){
             audit_totals();
+            xr_telemetry_note("telemetry=gx2_spans flips=%u submitted=%u cube=%u",audit_frames,split_submits,split_cube);
             xr_telemetry_note("telemetry=gx2_runs flips=%u points=%u lines=%u triangles=%u strips=%u fans=%u quads=%u packets=%u empty=%u",
                 audit_frames,grouped[1],grouped[2],grouped[5],grouped[6],grouped[7],grouped[8],run_packets,empty_pairs);
             xr_telemetry_note("telemetry=pb_routes flips=%u scalar_draws=%u scalar_methods=%u ranges=%u payloads=%u tagged_mesh=%u legacy_mesh=%u tagged_batches=%u folded_batches=%u",
@@ -1796,8 +1804,22 @@ static inline bool packet_kelvin(uint32_t sub){
 /* Collapse complete, incrementing Kelvin uploads. No action registers,
  * flip, DMA writes or END in these ranges. Validate the entire destination
  * before modifying anything so a bad packet can fault on its exact word. */
+static bool stream_payload(uint32_t,uint32_t,const uint8_t *,uint32_t,uint32_t *);
 static bool state_packet(uint32_t sub,uint32_t m,const uint8_t *src,
                          uint32_t n,uint32_t *shadow){
+    if(assembling&&!sub&&g.prim){
+        if(n==1&&m>=0x1800&&m<=0x1818)return stream_payload(sub,m,src,n,shadow);
+        if(((n==1&&m==0x194c)||(n==2&&m==0x18c8))&&packet_kelvin(0)){
+            for(unsigned k=0;k<n;k++){
+                unsigned val=stream_word(src+4*k);
+                shadow[k]=subs[0].value[m/4+k]=val;
+                subs[0].valid[m/4+k]=1;
+                inline_attr(m+k*4,val);
+            }
+            xr_telemetry_nv_kelvin_range(0,m,shadow,n);
+            return true;
+        }
+    }
     const uint32_t end=m+n*4;
     bool rows=!(m&15)&&!(n&3);
     bool transform=rows&&m>=0x680&&end<=0x6c0;
@@ -2139,6 +2161,47 @@ static unsigned draw_run(const uint8_t *src,unsigned avail,bool *ok){
     g.prim=g.idx_count=g.inline_count=0;
     return run.words;
 }
+/* Snapshot owners may change across a split draw. Never keep a source
+ * pointer in the continuation. Rebuild the dense IDs once, at submit,
+ * using the exact same cube policy as a contiguous tagged vehicle. */
+static unsigned span_draw(const uint8_t *src,unsigned avail,bool *ok){
+    if(!avail||!packet_kelvin(0))return 0;
+    unsigned p=stream_word(src);
+    if(p){
+        if(g.prim||!(p==1||p==2||(p>=5&&p<=8)))return 0;
+        begin_pc=end_pc;begin_header=end_header;begin_call=end_call;
+        assembling=true;immediate=false;g.prim=p;g.idx_count=g.inline_count=0;
+        subs[0].valid[0x17fc/4]=1;
+        subs[0].value[0x17fc/4]=device->pgraph.regs[0x17fc/4]=p;
+        xr_telemetry_nv_kelvin_stream(0,0x17fc,p,1);
+        *ok=true;
+        return 1;
+    }
+    if(!assembling||!g.prim)return 0;
+    assembling=false;
+    uint64_t start=OSGetSystemTime();
+    bool populated=g.idx_count||g.inline_count;
+    if(!g.inline_count&&g.idx_count&&g.idx_count<=XR_INDEX_LIMIT&&
+       (g.prim==5||g.prim==6)&&(v.mode&3)==2){
+        static IndexedMesh remapped;
+        remapped.low=65535;remapped.high=remapped.unique=0;
+        unsigned tag=next_tag();
+        for(unsigned i=0;i<g.idx_count;i++)mesh_index(&remapped,i,g.idx[i],tag);
+        *ok=render_state_supported(subs)&&emit(subs,&remapped);
+    }else *ok=finish_primitive(subs);
+    xr_profile_method(1,OSGetSystemTime()-start);
+    if(!*ok){
+        log_draw_rejected(subs,"end",g.prim);
+        xr_telemetry_nv_method(0,0x97,0x17fc,0,false,false);
+        return 1;
+    }
+    if(populated){split_submits++;split_cube+=v.shader_prog==0x61;}
+    else empty_pairs++;
+    subs[0].value[0x17fc/4]=device->pgraph.regs[0x17fc/4]=0;
+    g.prim=g.idx_count=g.inline_count=0;
+    xr_telemetry_nv_kelvin_stream(0,0x17fc,0,1);
+    return 1;
+}
 static unsigned indexed_draw(const uint8_t *src,unsigned avail,uint32_t native,bool *ok){
     if(xr_batch_tag(native))return port_batch(src,avail,native,ok);
     if(!native&&native_draws){
@@ -2150,7 +2213,11 @@ static unsigned indexed_draw(const uint8_t *src,unsigned avail,uint32_t native,b
         if(!native_draws || !xr_native_view(src,avail,&draw))return 0;
         if(g.prim || ((v.mode&3)!=2&&(v.mode&3)!=0) || !packet_kelvin(0))return replay_mesh(&draw,ok);
     }else if(g.prim || (v.mode&3)!=2 || !packet_kelvin(0) ||
-             !xr_indexed_view(src,avail,&draw))return native_draws?draw_run(src,avail,ok):0;
+             !xr_indexed_view(src,avail,&draw)){
+        if(!native_draws)return 0;
+        unsigned used=draw_run(src,avail,ok);
+        return used?used:span_draw(src,avail,ok);
+    }
     Subchannel *s=subs;
     /* A complete draw has no control transfers or side-effecting writes
      * before END. Commit the original shadow values, including on errors. */
@@ -2259,7 +2326,7 @@ static XrPbResult dma_execute(void *ctx,uint32_t lo,uint32_t hi,uint32_t get,uin
     if(r==XR_PB_LIMIT)xr_telemetry_note("telemetry=nv2a_walk_limit lo=%08x hi=%08x get=%08x put=%08x budget=%u relative=%u",lo,hi,get,put,(uint32_t)budget,relative);
     return r;
 }
-bool xr_pb_init(XrMemory *m,NV2AState *gpu){if(mem||!m||!m->ram||!gpu)return false;mem=m;device=gpu;native_draws=xr_port_native_draws&&xr_port_native_draws();memset(grouped,0,sizeof grouped);hud_joins=run_packets=empty_pairs=0;end_used=end_overflow=begin_pc=begin_header=begin_call=0;native_submitted=audit_frames=0;memset(routes,0,sizeof routes);memset(audited,0,sizeof audited);indexed_calls=indexed_indices=indexed_unique=indexed_streams=extended_streams=0;immediate=false;imm_high_water=NV_MAX_INLINE/IMM_WORDS;prepare_components();memset(depth_probes,0,sizeof depth_probes);memset(texture_seen,0,sizeof texture_seen);memset(blend_seen,0,sizeof blend_seen);line_smooth_noted=false;memset(&g,0,sizeof g);memset(&v,0,sizeof v);for(unsigned i=0;i<16;i++)v.inl[i][3]=1.f;memset(subs,0,sizeof subs);channel=xr_nv2a_channel(gpu);kelvin_bound=false;kelvin_instance=kelvin_sub=dma_bind_logs=0;memset(matrix,0,sizeof matrix);for(unsigned i=0;i<4;i++)matrix[i][i]=1;matrix_mask=inline_attr_mask=0;fault=texture_enabled=texture_offset_set=texture_format_supported=flip_armed=false;xr_nv2a_set_method_sink(gpu,method,NULL);xr_nv2a_set_dma_sink(gpu,dma_execute,NULL);return true;}
+bool xr_pb_init(XrMemory *m,NV2AState *gpu){if(mem||!m||!m->ram||!gpu)return false;mem=m;device=gpu;native_draws=xr_port_native_draws&&xr_port_native_draws();memset(grouped,0,sizeof grouped);assembling=false;split_submits=split_cube=hud_joins=run_packets=empty_pairs=0;end_used=end_overflow=begin_pc=begin_header=begin_call=0;native_submitted=audit_frames=0;memset(routes,0,sizeof routes);memset(audited,0,sizeof audited);indexed_calls=indexed_indices=indexed_unique=indexed_streams=extended_streams=0;immediate=false;imm_high_water=NV_MAX_INLINE/IMM_WORDS;prepare_components();memset(depth_probes,0,sizeof depth_probes);memset(texture_seen,0,sizeof texture_seen);memset(blend_seen,0,sizeof blend_seen);line_smooth_noted=false;memset(&g,0,sizeof g);memset(&v,0,sizeof v);for(unsigned i=0;i<16;i++)v.inl[i][3]=1.f;memset(subs,0,sizeof subs);channel=xr_nv2a_channel(gpu);kelvin_bound=false;kelvin_instance=kelvin_sub=dma_bind_logs=0;memset(matrix,0,sizeof matrix);for(unsigned i=0;i<4;i++)matrix[i][i]=1;matrix_mask=inline_attr_mask=0;fault=texture_enabled=texture_offset_set=texture_format_supported=flip_armed=false;xr_nv2a_set_method_sink(gpu,method,NULL);xr_nv2a_set_dma_sink(gpu,dma_execute,NULL);return true;}
 void xr_pb_shutdown(void){if(device){xr_nv2a_worker_stop(device);xr_nv2a_set_dma_sink(device,NULL,NULL);xr_nv2a_set_method_sink(device,NULL,NULL);}stencil_reset();free(imm_storage);imm_storage=NULL;imm_capacity=0;immediate=false;free(transform_vertices);transform_vertices=NULL;transform_capacity=0;free(program_vertices);free(flat_vertices);program_vertices=flat_vertices=NULL;program_capacity=flat_capacity=0;device=NULL;mem=NULL;backend=NULL;}
 bool xr_pb_faulted(void){return fault;}
 XrPbResult xr_pb_execute(uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words){uint32_t n=0;XrPbResult r=execute(lo,hi,get,put,budget,&n,false);if(words)*words=n;xr_telemetry_nv_walk(r,n);return r;}

@@ -193,7 +193,9 @@ static void packet_test(NV2AState *gpu){
     CHECK(xf->rc_aocw[7]==120&&xf->rc_cicw[0]==121&&xf->rc_cicw[4]==125&&!xf->rc_cicw[5]);
     CHECK(xr_pb_method_state(0,0xad0,&retained)&&retained==125);
     CHECK(xf->inl[3][0]==1.f&&xf->inl[3][3]==4.f&&xf->inl[4][3]==8.f);
-    pos=0x4000;cmd(0x17fc,6);cmd(0x1808,9);
+    pos=0x4000;cmd(0x17fc,6);CHECK(run());
+    CHECK(nv2a_pb_gpu_state()->prim==6);
+    pos=0x4000;cmd(0x1808,9);
     push(0x40000000u|(2u<<18)|0x1800);push(0x00020001);push(0x00040003);
     CHECK(run());
     const struct nv2a_pb_gpu *draw=nv2a_pb_gpu_state();
