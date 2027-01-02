@@ -3247,31 +3247,35 @@ static void render_view(HalView view,void *ctx){
             cube_written=true;
             cached_cube=NULL;
         }
-        OSTime target_start=OSGetSystemTime();
-        if(dest!=active||c->kind!=DRAW||c==c->rt_owner)hal_nv2a_end_scissor();
-        if(dest!=active){
-            if(!(dest?hal_gx2_offscreen_bind(dest):hal_gx2_offscreen_restore())){p->errors++;continue;}
-            active=dest;
-        }
-        if(dest&&c->rt_owner==c){
-            /* First-use draw targets can leave edge pixels uncovered.
-             * Never expose recycled MEM2 contents through the next filter. */
-            const float black[4]={0,0,0,0};
-            bool initialize=c->cube_target&&!preserve&&c->kind!=COLOR;
-            /* Fold initial depth setup into the first explicit clear. A seed
-             * blit between clears must still observe the old ordering. */
-            if(c->kind!=DRAW&&!c->rt_seed){
-                hal_nv2a_clear(view,initialize||c->kind==COLOR,true,
-                               c->kind==COLOR?c->rgba:black,c->kind==DEPTH?c->depth:1.f);
-                if(!display)p->offscreen_passes++;
-                phase[6]+=OSGetSystemTime()-target_start;
-                continue;
+        /* A draw into the current initialized target changes no
+         * attachments. Keep clocks and clear handling off this path. */
+        if(dest!=active||c->kind!=DRAW||c==c->rt_owner){
+            OSTime target_start=OSGetSystemTime();
+            hal_nv2a_end_scissor();
+            if(dest!=active){
+                if(!(dest?hal_gx2_offscreen_bind(dest):hal_gx2_offscreen_restore())){p->errors++;continue;}
+                active=dest;
             }
-            hal_nv2a_clear(view,initialize||(c->kind==DRAW&&!c->rt_seed),true,black,1.f);
+            if(dest&&c->rt_owner==c){
+                /* First-use draw targets can leave edge pixels uncovered.
+                 * Never expose recycled MEM2 contents through the next filter. */
+                const float black[4]={0,0,0,0};
+                bool initialize=c->cube_target&&!preserve&&c->kind!=COLOR;
+                /* Fold initial depth setup into the first explicit clear. A seed
+                 * blit between clears must still observe the old ordering. */
+                if(c->kind!=DRAW&&!c->rt_seed){
+                    hal_nv2a_clear(view,initialize||c->kind==COLOR,true,
+                                   c->kind==COLOR?c->rgba:black,c->kind==DEPTH?c->depth:1.f);
+                    if(!display)p->offscreen_passes++;
+                    phase[6]+=OSGetSystemTime()-target_start;
+                    continue;
+                }
+                hal_nv2a_clear(view,initialize||(c->kind==DRAW&&!c->rt_seed),true,black,1.f);
+            }
+            if(dest&&c->rt_owner==c&&c->rt_seed&&!preserve&&!seed_color(c,m)){p->errors++;continue;}
+            if(c->kind!=DRAW){hal_nv2a_clear(view,c->kind==COLOR,c->kind==DEPTH,c->rgba,c->depth);if(!display)p->offscreen_passes++;phase[6]+=OSGetSystemTime()-target_start;continue;}
+            phase[6]+=OSGetSystemTime()-target_start;
         }
-        if(dest&&c->rt_owner==c&&c->rt_seed&&!preserve&&!seed_color(c,m)){p->errors++;continue;}
-        if(c->kind!=DRAW){hal_nv2a_clear(view,c->kind==COLOR,c->kind==DEPTH,c->rgba,c->depth);if(!display)p->offscreen_passes++;phase[6]+=OSGetSystemTime()-target_start;continue;}
-        phase[6]+=OSGetSystemTime()-target_start;
         if(p->frame.rear_pose&&c->rt_source&&rear_sky(c)){
             p->sky_owner[0]=c->rt_source;
             Cmd *other=c->extra[0]?c->extra[0]->rt_source:NULL;
