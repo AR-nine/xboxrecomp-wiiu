@@ -1225,6 +1225,7 @@ XrNvWorkerStats xr_nv2a_worker_stop(NV2AState *d){
     OSSignalEvent(&job->ready);
     if(!xr_thread_join(&q->thread,NULL))abort();
     XrNvWorkerStats stats=q->stats;
+    stats.ahead=q->ahead;
     d->queue=NULL;
     for(unsigned i=0;i<2;i++)free(q->jobs[i].copy);
     free(q);

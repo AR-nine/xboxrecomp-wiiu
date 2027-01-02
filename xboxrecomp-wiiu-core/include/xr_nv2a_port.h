@@ -11,7 +11,7 @@ typedef bool (*XrNv2aMethodSink)(void *,uint32_t,uint32_t,uint32_t);
 NV2AState *xr_nv2a_create(XrMemory *mem);
 void xr_nv2a_destroy(NV2AState *d);
 /* Start before attaching guest workers. Stop after guest exit, before HAL teardown. */
-typedef struct {uint32_t submitted,snapshots,core,slots;} XrNvWorkerStats;
+typedef struct {uint32_t submitted,snapshots,core,slots,ahead;} XrNvWorkerStats;
 bool xr_nv2a_worker_start(NV2AState *d);
 void xr_nv2a_worker_drain(NV2AState *d);
 XrNvWorkerStats xr_nv2a_worker_stop(NV2AState *d);

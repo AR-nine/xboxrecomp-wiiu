@@ -1131,9 +1131,9 @@ int main(void){WHBProcInit();if(!WHBMountSdCard()){WHBProcShutdown();return 2;}
             memset(poison,0xff,sizeof poison);
             uint32_t cursor=phys+8,width=0;
             for(unsigned i=0;i<BATCHES;i++){
-                /* Every other PUT jumps over a poison word. CPU1 must
+                /* Every other pair of PUTs jumps over a poison word. CPU1 must
                  * complete the branch before releasing the linear tail. */
-                unsigned prefix=i%2?2:0;
+                unsigned prefix=(i&2)?2:0;
                 bool written=!prefix||(xr_guest_store(&mem,cursor,4,(cursor+8)|1)&&
                     xr_guest_store(&mem,cursor+4,4,0xffffffffu));
                 written=written&&xr_guest_store(&mem,cursor+4*prefix,4,
@@ -1169,6 +1169,7 @@ int main(void){WHBProcInit();if(!WHBMountSdCard()){WHBProcShutdown();return 2;}
                               st.submitted,st.snapshots,st.core,st.slots);
             CHECK(st.submitted==BATCHES+1&&st.snapshots==BATCHES);
             CHECK(st.core==1&&st.slots==3);
+            CHECK(st.ahead>0&&st.ahead<=BATCHES/2);
             CHECK(!xr_pb_faulted()&&xr_pb_method_state(0,0x200,&width)&&
                   width==((320u+BATCHES*BATCH_WORDS-1u)<<16));
             CHECK(xr_guest_load(&mem,0xfd003244,4,&v)&&v==cursor);
