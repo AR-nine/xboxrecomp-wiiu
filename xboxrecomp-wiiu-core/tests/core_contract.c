@@ -174,6 +174,34 @@ int main(void){WHBProcInit();unsigned checks=0,fail=0;
             CHECK(xr_ohci_irq_pending(&m,9)&&xid_reports==2);
             CHECK(xr_guest_load(&m,0x6400,4,&v)&&v==0x00101400);
             xr_ohci_destroy(ohci);CHECK(!xr_guest_load(&m,XR_OHCI0_BASE,4,&v));
+            /* Reboot with only one live root hub. Connect an XID after
+             * 1000 USB frames while the original address is still active. */
+            ohci=xr_ohci_create(&m);
+            CHECK(ohci&&xr_ohci_attach_gamepad(ohci,xid_test_input,NULL));
+            CHECK(!xr_ohci_hotplug_second(ohci,xid_test_input,NULL));
+            CHECK(xr_guest_store(&m,XR_OHCI0_BASE+0x54,4,0x10010));
+            CHECK(xr_guest_store(&m,XR_OHCI0_BASE+0x18,4,0x4000));
+            CHECK(xr_guest_store(&m,XR_OHCI0_BASE+4,4,0x90));
+            CHECK(control(&m,ohci,0,address,0)&&control(&m,ohci,7,setconfig,0));
+            CHECK(xr_guest_store(&m,XR_OHCI0_BASE+0x54,4,0x1f0000));
+            CHECK(xr_guest_store(&m,XR_OHCI0_BASE+12,4,64));
+            CHECK(xr_guest_store(&m,XR_OHCI0_BASE+16,4,0x80000040));
+            xr_sleep_ns(1010000000);xr_ohci_tick(ohci);
+            CHECK(xr_guest_load(&m,XR_OHCI0_BASE+60,4,&v)&&v>1000);
+            CHECK(!xr_ohci_irq_pending(&m,1)&&xr_ohci_hotplug_second(ohci,xid_test_input,NULL));
+            CHECK(xr_ohci_irq_pending(&m,1)&&!xr_ohci_irq_pending(&m,9));
+            CHECK(xr_guest_load(&m,XR_OHCI0_BASE+0x58,4,&v)&&(v&0x10101)==0x10101);
+            CHECK(xr_guest_store(&m,XR_OHCI0_BASE+0x58,4,0x10010));
+            const uint8_t addr8[]={0,5,8,0,0,0,0,0};
+            CHECK(control(&m,ohci,0,device,18)&&control(&m,ohci,0,addr8,0));
+            CHECK(control(&m,ohci,8,config,32)&&control(&m,ohci,8,setconfig,0));
+            CHECK(control(&m,ohci,7,xid,16)&&control(&m,ohci,8,xid,16));
+            ie[0]=8|(1u<<7)|(2u<<11)|(32u<<16);ie[2]=0x5210;
+            CHECK(words(&m,0x5200,ie,4)&&words(&m,0x5210,it,4));
+            CHECK(xr_guest_store(&m,XR_OHCI0_BASE+4,4,0x94));
+            xr_sleep_ns(3000000);xr_ohci_tick(ohci);
+            CHECK(xid_reports==3);
+            xr_ohci_destroy(ohci);
         }
         XrNvNet *nic=xr_nvnet_create(&m);CHECK(nic!=NULL);
         if(nic){
