@@ -85,6 +85,7 @@ typedef struct Cmd {
     TextureSource *pin;
     struct Cmd *next,*tex_next,*surface_next,*checked_tail;
     uint64_t validated_epoch,tex_epoch;
+    uint8_t fetch_id;
     bool matrix,lighting,fogged,projected,native,cube_face,cube_target,pooled,raw,raw_rgba,skin,rear_sprite,raster;
     Kind kind;
     uint32_t surface,target_w,target_h,target_pitch,target_format,target_zeta;
@@ -1087,7 +1088,10 @@ static void init_raster(void){
     raster_ready=true;
 }
 static WHBGfxShaderGroup skin_owner,skin_views[NV2A_GSH_COUNT];
-static WHBGfxShaderGroup stream_owner,rgba_owner,stream_views[2][NV2A_GSH_COUNT];
+static WHBGfxShaderGroup stream_owner,rgba_owner,stream_views[8][NV2A_GSH_COUNT];
+static WHBGfxShaderGroup guest_fetch[8];
+static bool fetch_ok[8];
+bool hal_xr_guest_fetch_ready(unsigned id){return id>=2&&id<8&&fetch_ok[id];}
 static WHBGfxShaderGroup projected_group;
 static bool projected_ready;
 /* Fixed-function point sprites carry a center and a color. The clip
@@ -1227,6 +1231,12 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
     if(sprite){c->vc=d->idx_count*4;c->ic=d->idx_count*6;}
     c->raw=params!=NULL;c->skin=skin;
     c->raw_rgba=c->raw&&d->attr[3].type==4;
+    c->fetch_id=c->raw_rgba;
+    if(c->raw&&!skin&&d->attr[4].offset==28){
+        unsigned fmt=d->attr[9].offset==16?1:d->attr[3].offset==12?2:3;
+        c->fetch_id|=fmt<<1;
+        if(!hal_xr_guest_fetch_ready(c->fetch_id))goto fail;
+    }
     if(params){
         if(hi>=count||lo>hi)goto fail;
         memcpy(c->stream_params,params,sizeof c->stream_params);
@@ -1757,6 +1767,13 @@ static void init_matrix_groups(void){
         stream_views[1][i]=rgba_owner;
         for(unsigned j=0;j<2;j++)stream_views[j][i].pixelShader=a.four_shader[i].pixelShader;
     }
+    for(unsigned j=2;j<8;j++){
+        if(!(fetch_ok[j]=hal_xr_guest_fetch_load(&guest_fetch[j],j)))continue;
+        for(unsigned i=0;i<NV2A_GSH_COUNT;i++)if(a.four_loaded[i]){
+            stream_views[j][i]=guest_fetch[j];
+            stream_views[j][i].pixelShader=a.four_shader[i].pixelShader;
+        }
+    }
     stream_ready=true;
     if(!hal_xr_skin_load(&skin_owner))return;
     for(unsigned i=0;i<NV2A_GSH_COUNT;i++)if(a.four_loaded[i]){
@@ -1827,6 +1844,9 @@ void hal_xr_nv2a_unregister(void){if(!a.registered)return;hal_nv2a_identity_over
         raster_ready=false;hal_xr_shader_free(raster_owner+1);hal_xr_shader_free(raster_owner);
     }
     if(skin_ready){skin_ready=false;hal_xr_shader_free(&skin_owner);}
+    for(unsigned j=2;j<8;j++)if(fetch_ok[j]){
+        hal_xr_shader_free(&guest_fetch[j]);fetch_ok[j]=false;
+    }
     if(stream_ready){stream_ready=false;hal_xr_shader_free(&rgba_owner);hal_xr_shader_free(&stream_owner);}
     release_textures();if(projected_ready){hal_xr_shader_free(&projected_group);projected_ready=false;}if(matrix_ready){matrix_ready=false;hal_xr_shader_free(&matrix_groups[0]);hal_xr_shader_free(&matrix_groups[1]);}nv2a_pb_set_backend(a.previous);for(unsigned i=0;i<MAX_PENDING;i++)free_frame(&a.pending[i]);free_frame(&a.build);pages_shutdown();for(unsigned i=0;i<NV2A_GSH_COUNT;i++)if(a.four_loaded[i])hal_xr_shader_free(&a.four_shader[i]);a.registered=false;
     if(movie_ready&&hal_gx2_sync()){
@@ -2935,7 +2955,7 @@ static bool rear_scene(Present *p){
         m.vertices.elemSize=1;m.vertices.elemCount=remaining<bound?remaining:bound;
         m.indices.buffer=c->indices;
         const WHBGfxShaderGroup *shader=c->raster?raster_group(id):c->skin?&skin_views[id-1]:
-            c->raw?&stream_views[c->raw_rgba][id-1]:id?&a.four_shader[id-1]:a.cfg.shader;
+            c->raw?&stream_views[c->fetch_id][id-1]:id?&a.four_shader[id-1]:a.cfg.shader;
         bool rebound;
         if(!hal_nv2a_draw_aligned(&m,shader,&s,(c->raw||c->raster)?matrix:identity,stride,&rebound,true)){
             p->errors++;break;
@@ -3243,7 +3263,7 @@ static void render_view(HalView view,void *ctx){
         bool ok=uploaded&&t==count;
         if(ok){
             const WHBGfxShaderGroup *shader=c->raster?raster_group(c->four):c->skin?&skin_views[c->four-1]:
-                c->raw?&stream_views[c->raw_rgba][c->four-1]:c->movie?&movie_shader:c->projected?&projected_group:
+                c->raw?&stream_views[c->fetch_id][c->four-1]:c->movie?&movie_shader:c->projected?&projected_group:
                 c->four?&a.four_shader[c->four-1]:a.cfg.shader;
             /* Clear-only frames do not exercise the fetch/texture path.
              * Separate the first few submissions once, never in steady state. */

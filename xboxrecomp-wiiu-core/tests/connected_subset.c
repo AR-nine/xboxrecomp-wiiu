@@ -175,6 +175,15 @@ static void stream32_test(void){
     }
     XrIndexedPlanes ip={inter[0],inter[0]+12,inter[0]+16,inter[0]+20,28,28,28,28,planes.fog};
     uint32_t actual[24];
+    CHECK(xr_xbox_layout(&ip)==2);
+    CHECK(xr_xbox_snapshot(actual,&ip,order,65533,3,2));
+    for(unsigned k=0;k<3;k++){
+        CHECK(!memcmp(actual+k*8,inter[order[k]-65533],28));
+        CHECK(actual[k*8+7]==packed[k*8+3]);
+    }
+    ip.normal_stride++;
+    CHECK(!xr_xbox_layout(&ip));
+    ip.normal_stride--;
     CHECK(xr_stream32_gather(actual,&ip,order,65533,3)&&!memcmp(actual,packed,sizeof actual));
     for(unsigned j=0;j<5;j++){
         unsigned k=3+4*j+(j>=3?8:0);

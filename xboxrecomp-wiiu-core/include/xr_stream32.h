@@ -65,6 +65,36 @@ static inline bool xr_stream32_particle(uint32_t dst[8],const uint32_t pos[4],
 
 /* No tagged lookup or duplicate work in this loop. The Fetch Shader
  * consumes the little-endian floats, normalized color and CMP bytes. */
+/* Preserve the complete guest prefix. Latte interprets the attribute
+ * offsets and the byte order. Fog occupies the last word of the snapshot.
+ * The caller has checked the byte spans of the active source planes. */
+static inline unsigned xr_xbox_layout(const XrIndexedPlanes *p){
+    unsigned s=p->pos_stride;
+    if(!p->color||!p->uv||s!=p->color_stride||s!=p->uv_stride||
+       (p->normal&&p->normal_stride!=s))return 0;
+    uintptr_t color=(uintptr_t)p->color-(uintptr_t)p->pos;
+    uintptr_t uv=(uintptr_t)p->uv-(uintptr_t)p->pos;
+    uintptr_t normal=(uintptr_t)p->normal-(uintptr_t)p->pos;
+    if(!p->normal&&color==12&&uv==16&&s>=24)return 1;
+    if(uv!=20||s<28)return 0;
+    if(color==12&&(!p->normal||normal==16))return 2;
+    if(color==16&&(!p->normal||normal==12))return 3;
+    return 0;
+}
+static inline bool xr_xbox_snapshot(uint32_t *dst,const XrIndexedPlanes *p,
+    const uint16_t *order,unsigned low,unsigned n,unsigned layout){
+    uint32_t fog=xr_stream32_le(p->fog|0xff000000);
+    for(unsigned i=0;i<n;i++,dst+=8){
+        const uint8_t *src=p->pos+(order[i]-low)*p->pos_stride;
+        if(layout==1){memcpy(dst,src,24);dst[6]=0;}
+        else memcpy(dst,src,28);
+        dst[7]=fog;
+        unsigned uv=layout==1?16:20;
+        if((src[3]&127)>=95||(src[7]&127)>=95||(src[11]&127)>=95||
+           (src[uv+3]&127)>=95||(src[uv+7]&127)>=95)return false;
+    }
+    return true;
+}
 static __attribute__((noinline,unused)) bool xr_stream32_gather(uint32_t *restrict dst,
         const XrIndexedPlanes *p,const uint16_t *order,unsigned low,unsigned n){
     /* Hoist stream selection and stride arithmetic out of common

@@ -152,17 +152,21 @@ static bool init_fetch(WHBGfxShaderGroup *s){
 }
 /* Keep the packed CMP bytes in guest order. The fetch stage handles the
  * source colour order once per draw without rewriting each vertex. */
-static bool load_stream32(WHBGfxShaderGroup *s,bool rgba){
+bool hal_xr_guest_fetch_load(WHBGfxShaderGroup *s,unsigned variant){
+    if(variant>=8)return false;
+    unsigned layout=variant>>1;
+    bool rgba=variant&1;
+    const unsigned color[]={16,12,12,16},normal[]={20,24,16,12},uv[]={24,16,20,20};
     if(!hal_gx2_owner()||!s)return false;
     memset(s,0,sizeof *s);
     if(!load_programs(s,kelvin_stream_matrix_data))return false;
     const GX2UniformBlock *b=GX2GetVertexUniformBlock(s->vertexShader,"LightingBlock");
     if(!b||b->size!=256||s->vertexShader->mode!=GX2_SHADER_MODE_UNIFORM_BLOCK||
        !WHBGfxInitShaderAttribute(s,"aPosition",0,0,GX2_ATTRIB_FORMAT_FLOAT_32_32_32)||
-       !WHBGfxInitShaderAttribute(s,"aColor",0,16,GX2_ATTRIB_FORMAT_UNORM_8_8_8_8)||
-       !WHBGfxInitShaderAttribute(s,"aCMP",0,20,GX2_ATTRIB_FORMAT_UNORM_8_8_8_8)||
-       !WHBGfxInitShaderAttribute(s,"aUV",0,24,GX2_ATTRIB_FORMAT_FLOAT_32_32)||
-       !WHBGfxInitShaderAttribute(s,"aFog",0,12,GX2_ATTRIB_FORMAT_UNORM_8_8_8_8))goto fail;
+       !WHBGfxInitShaderAttribute(s,"aColor",0,color[layout],GX2_ATTRIB_FORMAT_UNORM_8_8_8_8)||
+       !WHBGfxInitShaderAttribute(s,"aCMP",0,normal[layout],GX2_ATTRIB_FORMAT_UNORM_8_8_8_8)||
+       !WHBGfxInitShaderAttribute(s,"aUV",0,uv[layout],GX2_ATTRIB_FORMAT_FLOAT_32_32)||
+       !WHBGfxInitShaderAttribute(s,"aFog",0,layout?28:12,GX2_ATTRIB_FORMAT_UNORM_8_8_8_8))goto fail;
     s->attributes[1].mask=rgba?GX2_COMP_MAP(0,1,2,3):GX2_COMP_MAP(2,1,0,3);
     s->attributes[2].mask=GX2_COMP_MAP(0,1,2,3);
     if(init_fetch_order(s,GX2_ENDIAN_SWAP_NONE))return true;
@@ -171,10 +175,10 @@ fail:
     return false;
 }
 bool hal_xr_stream32_load(WHBGfxShaderGroup *s){
-    return load_stream32(s,false);
+    return hal_xr_guest_fetch_load(s,0);
 }
 bool hal_xr_stream32_rgba_load(WHBGfxShaderGroup *s){
-    return load_stream32(s,true);
+    return hal_xr_guest_fetch_load(s,1);
 }
 static bool load_basic(WHBGfxShaderGroup *s,const uint8_t *data){
     if(!hal_gx2_owner()||!s)return false;
