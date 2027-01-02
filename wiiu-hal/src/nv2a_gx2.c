@@ -10,7 +10,7 @@
 typedef struct __attribute__((aligned(256))) {
     uint16_t indices[1024];
     uint8_t commands[512];
-    unsigned count,bytes,mode;
+    unsigned count,bytes,mode,tag;
 } SectorList;
 static SectorList sectors[256];
 extern void xr_telemetry_note(const char *,...) __attribute__((weak));
@@ -36,13 +36,19 @@ static bool sector_list(GX2PrimitiveMode mode,unsigned count,const uint16_t *ind
     for(unsigned i=0;i<8;i++)key=(key^indices[i*(count-1)/7])*16777619u;
     /* Four immutable ways per set. Bound miss traffic even for sectors
      * that share their first indices. No reuse until GPU retirement. */
-    SectorList *set=sectors+((key>>24)&252u),*list=NULL;
-    for(unsigned way=0;way<4;way++){
-        SectorList *slot=set+way;
-        if(!slot->count||(slot->mode==mode&&slot->count==count&&
-                          slot->bytes&&!memcmp(slot->indices,indices,2*count))){
-            list=slot;break;
+    SectorList *list=NULL;
+    /* Keep a second choice for crowded cells without growing MEM2.
+     * Tags reject unrelated payloads but never authorize a hit. */
+    for(unsigned shift=24;!list;shift-=8){
+        SectorList *set=sectors+((key>>shift)&252u);
+        for(unsigned way=0;way<4;way++){
+            SectorList *slot=set+way;
+            if(!slot->count||(slot->tag==key&&slot->mode==mode&&slot->count==count&&
+                              slot->bytes&&!memcmp(slot->indices,indices,2*count))){
+                list=slot;break;
+            }
         }
+        if(shift==16)break;
     }
     if(!list)return false;
     if(list->count){
@@ -51,7 +57,7 @@ static bool sector_list(GX2PrimitiveMode mode,unsigned count,const uint16_t *ind
             xr_telemetry_note("telemetry=gx2_list hits=%u bytes=%u",hits,list->bytes);
     }else{
         if(GX2GetDisplayListWriteStatus())return false;
-        list->count=count;list->mode=mode;
+        list->tag=key;list->mode=mode;
         memcpy(list->indices,indices,count*2);
         DCFlushRange(list->indices,count*2);
         GX2Invalidate(GX2_INVALIDATE_MODE_ATTRIBUTE_BUFFER,list->indices,count*2);
@@ -60,7 +66,7 @@ static bool sector_list(GX2PrimitiveMode mode,unsigned count,const uint16_t *ind
         unsigned bytes=GX2EndDisplayList(list->commands);
         if(!bytes||bytes>sizeof list->commands||(bytes&3))return false;
         DCFlushRange(list->commands,bytes);
-        list->bytes=bytes;
+        list->bytes=bytes;list->count=count;
     }
     GX2CallDisplayList(list->commands,list->bytes);
     return true;
