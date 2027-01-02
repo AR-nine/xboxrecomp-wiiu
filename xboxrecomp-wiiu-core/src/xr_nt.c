@@ -686,6 +686,8 @@ XrNtStatus xr_nt_create_file_shared_ex(XrNt *nt,const char *guest,unsigned acces
     bool slot=false;for(unsigned i=0;i<SLOTS;i++)if(!nt->slot[i].obj&&nt->slot[i].generation!=0xffffffu){slot=true;break;}
     if(!slot){r=XR_NT_NO_MEMORY;goto failed;}
     if(mount.partition0&&!compatible_share(nt,path,access,share)){r=XR_NT_SHARING_VIOLATION;goto failed;}
+    /* A staged exclusive create owns the guest name before rename. */
+    if(mount.drive==2&&!compatible_share(nt,path,access,share)){r=XR_NT_SHARING_VIOLATION;goto failed;}
     if(may_create&&!mount.partition0){
         if((r=ensure_mount_root(nt->mount[mount.drive])))goto failed;
         if((r=directory_parent(path)))goto failed;
@@ -714,7 +716,7 @@ XrNtStatus xr_nt_create_file_shared_ex(XrNt *nt,const char *guest,unsigned acces
      * sharing allows it. Never bypass compatible_share or guest access. */
     /* Whole-file replacements only. In-place random edits and shared
      * writers retain their normal NT visibility semantics. */
-    if(mount.drive==2&&(access&XR_FILE_WRITE)&&!(share&XR_FILE_WRITE)&&(truncate||!exists)){
+    if(mount.drive==2&&(access&XR_FILE_WRITE)&&!share&&(truncate||!exists)){
         static unsigned nonce;
         o->u.file.stage=malloc(PATH_CAP);
         if(!o->u.file.stage){r=XR_NT_NO_MEMORY;goto failed;}
@@ -756,7 +758,7 @@ XrNtStatus xr_nt_create_file_shared_ex(XrNt *nt,const char *guest,unsigned acces
         /* Match the requested Xbox compatibility result for supersede and
          * overwrite-if, including when those dispositions create a file. */
         *information=disp==XR_FILE_SUPERSEDE?XR_FILE_SUPERSEDED:
-                     truncate?XR_FILE_OVERWRITTEN:created?XR_FILE_CREATED:XR_FILE_OPENED;
+                     truncate?XR_FILE_OVERWRITTEN:!exists?XR_FILE_CREATED:XR_FILE_OPENED;
     }
     OSUnlockMutex(&nt->lock);
     if(mount.partition0){

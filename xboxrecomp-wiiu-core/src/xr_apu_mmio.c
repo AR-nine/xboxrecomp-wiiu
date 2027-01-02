@@ -851,10 +851,10 @@ static __attribute__((noinline)) SslDecision ssl_segment(XrApuMmio *a,unsigned h
 static void ssl_reserve(XrApuMmio *a,StreamAdvance *p,PcmStream *s){
     unsigned h=p->h,bank=s->bank;
     unsigned peer=a->ssl[h][bank^1]&255,n=a->ssl[h][bank]&255;
-    /* Keep one acknowledged successor in guest ownership. Race
-     * streams use 8+8 and 16+8 as well as the very short 16+1 split.
-     * At 44.1 kHz eight entries cover just 371.5 ms. */
-    if(!peer||peer>8||n<s->seg+4||n>s->seg+SSL_TAIL_COUNT||s->cursor>=(32u<<16))return;
+    /* The successor may be a full bank. Release the current DMA
+     * only after making a private copy, even on a 16+12 transition.
+     * Reject descriptors outside the supported music bank geometry. */
+    if(!peer||peer>SSL_TAIL_COUNT||n<s->seg+4||n>s->seg+SSL_TAIL_COUNT||s->cursor>=(32u<<16))return;
     SslRate *rate=&a->pcm_rate[h];
     if(!rate->tail||a->refill[h].source()!=s->owner||
        !(voice_field(a->m->ram+p->va,NV_PAVS_VOICE_CFG_FMT)&NV_PAVS_VOICE_CFG_FMT_STEREO))return;
@@ -904,6 +904,9 @@ static unsigned stream_locked(XrApuMmio *a,const PeriodMix *slot){
              * Keep the queued tail at its original rate, without waiting. */
             uint32_t queued=owner?owner:rate->prefill_owner;
             if(queued&&!s->held&&s->owner!=queued){
+                /* A new producer has its own sample origin. A sub-sample
+                 * remainder belongs to the previous drained track only. */
+                if(!s->seg&&s->drained&&s->cursor<65536u)s->cursor=0;
                 s->owner=queued;
                 s->phase=0;
                 s->primed=false;

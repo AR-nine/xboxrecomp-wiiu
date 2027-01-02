@@ -410,44 +410,48 @@ int main(void){WHBProcInit();unsigned checks=0,fail=0;
             CHECK(continuous&&!xr_apu_stream_step(apu)&&xr_guest_load(&m,0x986e,2,&v)&&v==0x101);
             CHECK(xr_apu_ssl_playback(apu,1,&t)&&t.reserves==1&&t.output_frames==38400+17938);
             CHECK(xr_apu_clock(apu,&c1)&&c1.ssl_packets==c0.ssl_packets+2);
-            /* A complete 16+8 handoff. The 16-entry B bank can be
-             * reused immediately after the first accepted period. A
-             * rejected period must neither retire nor consume it. */
-            source_id=103;
-            CHECK(xr_apu_watch_ssl_pcm(apu,1,active_source,44100));
-            loaded=true;
-            for(unsigned i=0;i<24;i++)
-                if(!xr_guest_store(&m,0x9008+i*8,4,0xe000)||
-                   !xr_guest_store(&m,0x900c+i*8,4,0x850800))loaded=false;
-            CHECK(loaded&&xr_guest_store(&m,0x987e,2,0x8000)&&
-                  xr_guest_store(&m,0x986e,2,0x8000)&&
-                  xr_guest_store(&m,bb,4,0x110)&&xr_guest_store(&m,aa,4,0x1108)&&
-                  xr_apu_clock(apu,&c0));
-            xr_apu_stream_set_sink(apu,pcm_reject);
-            CHECK(!xr_apu_stream_step(apu)&&xr_guest_load(&m,0x987e,2,&v)&&v==0x8000);
-            xr_apu_stream_set_sink(apu,pcm_capture);
-            CHECK(xr_apu_stream_step(apu)==32&&xr_guest_load(&m,0x987e,2,&v)&&v==0x101&&
-                  xr_guest_load(&m,0x986e,2,&v)&&v==0x8000&&
-                  xr_apu_ssl_playback(apu,1,&t)&&t.reserves==1&&t.output_frames==32);
-            for(unsigned i=0;i<2048;i++)
-                if(!xr_guest_store(&m,0xe000+4*i,4,0xf0000800))loaded=false;
-            CHECK(loaded&&xr_apu_clock(apu,&c1)&&c1.ssl_packets==c0.ssl_packets+1);
-            c0=c1;
-            continuous=true;
-            for(unsigned i=1;i<1672;i++){
-                if(xr_apu_stream_step(apu)!=32)continuous=false;
-                if(i>=3&&i<1668&&(pcm_block[0]!=(i<1115?4096:2048)||pcm_block[1]!=-4096))
-                    continuous=false;
-                if(i==999)CHECK(xr_apu_ssl_playback(apu,1,&t)&&t.output_frames==32000&&
-                                t.source_q16==((uint64_t)29400<<16));
+            for(unsigned pass=0;pass<2;pass++){
+                unsigned peer=pass?12:8;
+                unsigned frames=((16+peer)*2048*160+146)/147,periods=(frames+31)/32;
+                /* Exercise 16+8 and 16+12 handoffs. The 16-entry B bank can be
+                 * reused immediately after the first accepted period. A
+                 * rejected period must neither retire nor consume it. */
+                source_id=103+pass;
+                CHECK(xr_apu_watch_ssl_pcm(apu,1,active_source,44100));
+                loaded=true;
+                for(unsigned i=0;i<16+peer;i++)
+                    if(!xr_guest_store(&m,0x9008+i*8,4,0xe000)||
+                       !xr_guest_store(&m,0x900c+i*8,4,0x850800))loaded=false;
+                CHECK(loaded&&xr_guest_store(&m,0x987e,2,0x8000)&&
+                      xr_guest_store(&m,0x986e,2,0x8000)&&
+                      xr_guest_store(&m,bb,4,0x110)&&xr_guest_store(&m,aa,4,(0x1100u|peer))&&
+                      xr_apu_clock(apu,&c0));
+                xr_apu_stream_set_sink(apu,pcm_reject);
+                CHECK(!xr_apu_stream_step(apu)&&xr_guest_load(&m,0x987e,2,&v)&&v==0x8000);
+                xr_apu_stream_set_sink(apu,pcm_capture);
+                CHECK(xr_apu_stream_step(apu)==32&&xr_guest_load(&m,0x987e,2,&v)&&v==0x101&&
+                      xr_guest_load(&m,0x986e,2,&v)&&v==0x8000&&
+                      xr_apu_ssl_playback(apu,1,&t)&&t.reserves==1&&t.output_frames==32);
+                for(unsigned i=0;i<2048;i++)
+                    if(!xr_guest_store(&m,0xe000+4*i,4,0xf0000800))loaded=false;
+                CHECK(loaded&&xr_apu_clock(apu,&c1)&&c1.ssl_packets==c0.ssl_packets+1);
+                c0=c1;
+                continuous=true;
+                for(unsigned i=1;i<periods;i++){
+                    if(xr_apu_stream_step(apu)!=32)continuous=false;
+                    if(i>=3&&i<periods-4&&(pcm_block[0]!=(i<1115?4096:2048)||pcm_block[1]!=-4096))
+                        continuous=false;
+                    if(i==999)CHECK(xr_apu_ssl_playback(apu,1,&t)&&t.output_frames==32000&&
+                                    t.source_q16==((uint64_t)29400<<16));
+                }
+                CHECK(continuous&&!xr_apu_stream_step(apu)&&xr_guest_load(&m,0x986e,2,&v)&&v==0x101);
+                CHECK(xr_apu_ssl_playback(apu,1,&t)&&t.reserves==1&&t.output_frames==frames);
+                CHECK(xr_apu_clock(apu,&c1)&&c1.ssl_packets==c0.ssl_packets+1&&
+                      c1.ssl_starvations==c0.ssl_starvations);
+                for(unsigned i=0;i<2048;i++)
+                    if(!xr_guest_store(&m,0xe000+4*i,4,0xf0001000))loaded=false;
+                CHECK(loaded);
             }
-            CHECK(continuous&&!xr_apu_stream_step(apu)&&xr_guest_load(&m,0x986e,2,&v)&&v==0x101);
-            CHECK(xr_apu_ssl_playback(apu,1,&t)&&t.reserves==1&&t.output_frames==53499);
-            CHECK(xr_apu_clock(apu,&c1)&&c1.ssl_packets==c0.ssl_packets+1&&
-                  c1.ssl_starvations==c0.ssl_starvations);
-            for(unsigned i=0;i<2048;i++)
-                if(!xr_guest_store(&m,0xe000+4*i,4,0xf0001000))loaded=false;
-            CHECK(loaded);
             /* One bank can be the producer's entire outstanding batch.
              * Replay A=2 B=0 and B=2 A=0 at 44.1 kHz. Reject the first
              * eligible period. The retry cannot wait another 250 ms. */

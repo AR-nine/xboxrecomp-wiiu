@@ -78,7 +78,9 @@ int main(void){
         unlink(dest);
         for(unsigned i=1;i<=12;i++){
             XrHandle slot;
-            XrNtStatus rc=xr_nt_create_file_shared(nt,"U:\\xr-atomic.bin",XR_FILE_WRITE,XR_FILE_OVERWRITE_IF,0,&slot);
+            uint32_t info=0;
+            XrNtStatus rc=xr_nt_create_file_shared_ex(nt,"U:\\xr-atomic.bin",XR_FILE_WRITE,i==1?XR_FILE_OPEN_IF:XR_FILE_OVERWRITE_IF,0,&slot,&info);
+            CHECK(info==(i==1?XR_FILE_CREATED:XR_FILE_OVERWRITTEN));
             CHECK(rc==XR_NT_OK);
             if(rc)break;
             CHECK(xr_nt_write_file(nt,slot,&i,sizeof i,NULL,&size)==XR_NT_OK&&size==sizeof i);
