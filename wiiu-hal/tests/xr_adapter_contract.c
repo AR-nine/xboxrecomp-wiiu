@@ -1442,6 +1442,19 @@ int main(void){
         CHECK(probe_count==10);
         hal_xr_nv2a_unregister();CHECK(!hooks);
         CHECK(!scene_words(shader.vertexShader));
+        /* Tear down the adapter with queued work, just as at a level exit. */
+        for(unsigned repeat=0;repeat<12;repeat++){
+            cfg.probe_frames=false;
+            bool ok=hal_xr_nv2a_register(&cfg);
+            CHECK(ok&&hooks);
+            if(!ok||!hooks)break;
+            g.tex.valid=0;g.color_offset=16;g.format=0x128;g.pitch=2560;
+            g.clip_w=640;g.clip_h=480;g.clip_y=g.clip_x=0;d.program=0;
+            hooks->on_clear(0xf0);hooks->on_flip(16,2560);
+            CHECK(hal_xr_nv2a_stats().queue_depth==1);
+            hal_xr_nv2a_unregister();
+            CHECK(!hooks&&!scene_words(shader.vertexShader));
+        }
         hal_xr_shader_free(&shader);
     }
     hal_xr_audio_prepare();CHECK(xa2_channels()==2);CHECK(xa2_init());

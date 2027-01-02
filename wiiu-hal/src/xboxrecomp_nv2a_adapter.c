@@ -145,6 +145,7 @@ static struct {bool zpass;uint32_t zpass_pixels;Cmd *tex_head[256],*surface_head
     bool native_loaded;
     unsigned prepared,probe_draw_frames;
     bool geometry_seen,quad_checked;
+    OSMutex page_lock;DrawPage *spare;unsigned spare_count,page_hits;
     OSMutex lock;bool registered;HalXrNvConfig cfg;Frame pending[MAX_PENDING],build;unsigned pending_head,pending_count,video_frames;size_t pending_bytes;unsigned arena_hint;HalXrPoolLimits limits;HalXrNvStats stats;WHBGfxShaderGroup four_shader[NV2A_GSH_COUNT];bool four_loaded[NV2A_GSH_COUNT];const struct nv2a_pb_backend *previous;} a;
 /* The immutable vertex and index snapshots have the same lifetime.
  * Both strides are word aligned, including at the 65536 vertex limit. */
@@ -249,12 +250,37 @@ static void release_sampler(Cmd *c){
     if(c->pin)source_drop(c->pin);
     else if(!c->shared_tex)free(c->tex);
 }
+/* Only command metadata is reusable. GPU buffers and texture references
+ * retain their normal fence lifetimes. Never acquire a.lock from here:
+ * queue overflow may retire a frame with that lock already held. */
+static DrawPage *page_acquire(void){
+    OSLockMutex(&a.page_lock);
+    DrawPage *p=a.spare;
+    if(p){a.spare=p->next;a.spare_count--;a.page_hits++;}
+    OSUnlockMutex(&a.page_lock);
+    return p?p:malloc(sizeof *p);
+}
+static void pages_return(DrawPage *p){
+    if(!p)return;
+    OSLockMutex(&a.page_lock);
+    while(p&&a.spare_count<(1024u*1024u)/sizeof *p){
+        DrawPage *next=p->next;
+        p->next=a.spare;a.spare=p;a.spare_count++;p=next;
+    }
+    OSUnlockMutex(&a.page_lock);
+    while(p){DrawPage *next=p->next;free(p);p=next;}
+}
+static void pages_shutdown(void){
+    if(xr_telemetry_note)xr_telemetry_note("telemetry=gx2_pages hits=%u retained=%u",a.page_hits,(unsigned)(a.spare_count*sizeof(DrawPage)));
+    while(a.spare){DrawPage *p=a.spare;a.spare=p->next;free(p);}
+    a.spare_count=0;
+}
 static Cmd *alloc_draw(unsigned n){
     Frame *f=&a.build;
     DrawPage *p=f->pages;
     if(!p||n>DRAW_PAGE-p->used){
         if(sizeof *p>BUDGET-f->bytes)return calloc(n,sizeof(Cmd));
-        p=malloc(sizeof *p);
+        p=page_acquire();
         if(!p)return calloc(n,sizeof(Cmd));
         p->used=0;
         p->next=f->pages;f->pages=p;f->bytes+=sizeof *p;
@@ -280,7 +306,7 @@ static void free_cmd(Cmd *c){
 static void free_frame(Frame *f){
     Cmd *c=f->head;
     while(c){Cmd *next=c->next;free_cmd(c);c=next;}
-    while(f->pages){DrawPage *next=f->pages->next;free(f->pages);f->pages=next;}
+    pages_return(f->pages);
     release_runs(f->runs);memset(f,0,sizeof *f);
 }
 enum {REJECT_BUDGET=1,REJECT_DRAW_STATE,REJECT_COMBINER,REJECT_SHADER,REJECT_CLIP,REJECT_ALLOC,REJECT_VERTEX,REJECT_TEXTURE,REJECT_CLEAR};
@@ -1683,7 +1709,7 @@ static void init_matrix_groups(void){
 }
 bool hal_xr_nv2a_register(const HalXrNvConfig *cfg){
     if(a.registered||!cfg||!cfg->read||!cfg->shader||!cfg->width||!cfg->height)return false;
-    memset(&a,0,sizeof a);OSInitMutex(&a.lock);
+    memset(&a,0,sizeof a);OSInitMutex(&a.lock);OSInitMutex(&a.page_lock);
     atomic_init(&a.accepted,0);atomic_init(&a.clip_diffuse,0);atomic_init(&a.four_submitted,0);
     for(unsigned i=0;i<256;i++)factor_channel[i]=(float)i/255.f;
     a.cfg=*cfg;
@@ -1737,7 +1763,7 @@ void hal_xr_nv2a_unregister(void){if(!a.registered)return;hal_nv2a_identity_over
     if(a.native_loaded&&hal_gx2_sync())WHBGfxFreeShaderGroup(&a.native_owner);
     if(skin_ready){skin_ready=false;hal_xr_shader_free(&skin_owner);}
     if(stream_ready){stream_ready=false;hal_xr_shader_free(&rgba_owner);hal_xr_shader_free(&stream_owner);}
-    release_textures();if(projected_ready){hal_xr_shader_free(&projected_group);projected_ready=false;}if(matrix_ready){matrix_ready=false;hal_xr_shader_free(&matrix_groups[0]);hal_xr_shader_free(&matrix_groups[1]);}nv2a_pb_set_backend(a.previous);for(unsigned i=0;i<MAX_PENDING;i++)free_frame(&a.pending[i]);free_frame(&a.build);for(unsigned i=0;i<NV2A_GSH_COUNT;i++)if(a.four_loaded[i])hal_xr_shader_free(&a.four_shader[i]);a.registered=false;
+    release_textures();if(projected_ready){hal_xr_shader_free(&projected_group);projected_ready=false;}if(matrix_ready){matrix_ready=false;hal_xr_shader_free(&matrix_groups[0]);hal_xr_shader_free(&matrix_groups[1]);}nv2a_pb_set_backend(a.previous);for(unsigned i=0;i<MAX_PENDING;i++)free_frame(&a.pending[i]);free_frame(&a.build);pages_shutdown();for(unsigned i=0;i<NV2A_GSH_COUNT;i++)if(a.four_loaded[i])hal_xr_shader_free(&a.four_shader[i]);a.registered=false;
     if(movie_ready&&hal_gx2_sync()){
         for(unsigned i=0;i<MOVIE_SLOTS;i++)movie_free(movies+i);
         hal_xr_shader_free(&movie_shader);

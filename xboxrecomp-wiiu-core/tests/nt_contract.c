@@ -89,6 +89,16 @@ int main(void){
             }
             CHECK(xr_nt_close(nt,slot)==XR_NT_OK);
         }
+        XrNt *lost=xr_nt_create(&m);CHECK(lost);
+        if(lost){
+            XrHandle dirty;
+            CHECK(xr_nt_create_file_shared(lost,"U:\\xr-atomic.bin",XR_FILE_WRITE,XR_FILE_OVERWRITE_IF,0,&dirty)==XR_NT_OK);
+            CHECK(xr_nt_write_file(lost,dirty,"!",1,NULL,&size)==XR_NT_OK);
+            xr_nt_destroy(lost);
+            FILE *old=fopen(dest,"rb");unsigned last=0;
+            CHECK(old&&fread(&last,sizeof last,1,old)==1&&last==12);
+            if(old)fclose(old);
+        }
         unlink(dest);
     }
     XrMemory mem={0};CHECK(xr_memory_init(&mem));if(mem.ram){

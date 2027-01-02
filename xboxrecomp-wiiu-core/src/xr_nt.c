@@ -250,7 +250,13 @@ XrNt *xr_nt_create_app_mounts(const char *root){
     snprintf(u,sizeof u,"%s%sU",root,slash);snprintf(z,sizeof z,"%s%sZ",root,slash);
     XrMounts m={d,t,u,z};return xr_nt_create(&m);
 }
-void xr_nt_destroy(XrNt *nt){if(!nt)return;xr_io_destroy(nt->io);while(nt->owned_mutants){Object *o=nt->owned_mutants;nt->owned_mutants=o->u.mutant.next;drop_locked(o);}for(unsigned i=0;i<SLOTS;i++)if(nt->slot[i].obj)drop_locked(nt->slot[i].obj);for(unsigned i=0;i<26;i++)if(nt->links[i])drop_locked(nt->links[i]);for(unsigned i=0;i<SLOTS;i++)if(nt->running[i])drop_locked(nt->running[i]);for(unsigned i=0;i<SLOTS;i++){Ref *r=&nt->reference[i];if(r->obj){Object *o=r->obj;if(o->shadow_mem)memset(xr_ram_span(o->shadow_mem,o->shadow_va,XR_OBJECT_REGION_STRIDE),0,XR_OBJECT_REGION_STRIDE);o->shadow_mem=NULL;o->shadow_va=0;while(r->count){r->count--;drop_locked(o);}}}while(nt->critical){Critical *next=nt->critical->next;free(nt->critical);nt->critical=next;}free(nt);}
+void xr_nt_destroy(XrNt *nt){if(!nt)return;xr_io_destroy(nt->io);
+    /* Unclosed staged saves at process shutdown are not a commit. */
+    for(unsigned i=0;i<SLOTS;i++){
+        Object *o=nt->slot[i].obj;
+        if(o&&o->kind==FILE_OBJECT&&o->u.file.stage)o->u.file.failed=true;
+    }
+    while(nt->owned_mutants){Object *o=nt->owned_mutants;nt->owned_mutants=o->u.mutant.next;drop_locked(o);}for(unsigned i=0;i<SLOTS;i++)if(nt->slot[i].obj)drop_locked(nt->slot[i].obj);for(unsigned i=0;i<26;i++)if(nt->links[i])drop_locked(nt->links[i]);for(unsigned i=0;i<SLOTS;i++)if(nt->running[i])drop_locked(nt->running[i]);for(unsigned i=0;i<SLOTS;i++){Ref *r=&nt->reference[i];if(r->obj){Object *o=r->obj;if(o->shadow_mem)memset(xr_ram_span(o->shadow_mem,o->shadow_va,XR_OBJECT_REGION_STRIDE),0,XR_OBJECT_REGION_STRIDE);o->shadow_mem=NULL;o->shadow_va=0;while(r->count){r->count--;drop_locked(o);}}}while(nt->critical){Critical *next=nt->critical->next;free(nt->critical);nt->critical=next;}free(nt);}
 XrNtStatus xr_nt_close(XrNt *nt,XrHandle h){return remove_id(nt,h,false);}
 XrNtStatus xr_nt_duplicate(XrNt *nt,XrHandle h,uint32_t options,XrHandle *out){
     if(!nt||!out||(options&~3u))return XR_NT_INVALID_PARAMETER;
@@ -823,7 +829,9 @@ static XrNtStatus transfer(XrNt *nt,XrHandle h,void *buf,size_t n,const int64_t 
 }
 XrNtStatus xr_nt_read_file(XrNt *nt,XrHandle h,void *p,size_t n,const int64_t *off,size_t *done){return transfer(nt,h,p,n,off,done,false);}
 XrNtStatus xr_nt_write_file(XrNt *nt,XrHandle h,const void *p,size_t n,const int64_t *off,size_t *done){return transfer(nt,h,(void *)p,n,off,done,true);}
-XrNtStatus xr_nt_flush_file(XrNt *nt,XrHandle h){Object *o=acquire(nt,h,false,FILE_OBJECT);if(!o)return XR_NT_INVALID_HANDLE;OSLockMutex(&o->lock);XrNtStatus r=fsync(o->u.file.fd)==0?XR_NT_OK:from_errno(errno);OSUnlockMutex(&o->lock);release(nt,o);return r;}
+XrNtStatus xr_nt_flush_file(XrNt *nt,XrHandle h){Object *o=acquire(nt,h,false,FILE_OBJECT);if(!o)return XR_NT_INVALID_HANDLE;OSLockMutex(&o->lock);XrNtStatus r=fsync(o->u.file.fd)==0?XR_NT_OK:from_errno(errno);
+    if(r&&o->u.file.stage)o->u.file.failed=true;
+    OSUnlockMutex(&o->lock);release(nt,o);return r;}
 
 XrNtStatus xr_nt_file_info(XrNt *nt,XrHandle h,XrFileInfo *out){
     if(!out)return XR_NT_INVALID_PARAMETER;
@@ -851,6 +859,7 @@ XrNtStatus xr_nt_file_set_size(XrNt *nt,XrHandle h,uint64_t size){
     Object *o=acquire(nt,h,false,FILE_OBJECT);if(!o)return XR_NT_INVALID_HANDLE;
     OSLockMutex(&o->lock);XrNtStatus r=!(o->u.file.access&XR_FILE_WRITE)?XR_NT_ACCESS_DENIED:
         (ftruncate(o->u.file.fd,(off_t)size)?from_errno(errno):XR_NT_OK);
+    if(r&&o->u.file.stage)o->u.file.failed=true;
     OSUnlockMutex(&o->lock);release(nt,o);return r;
 }
 XrNtStatus xr_nt_volume_info_full(XrNt *nt,XrHandle h,XrVolumeInfo *out,uint64_t *actual){
