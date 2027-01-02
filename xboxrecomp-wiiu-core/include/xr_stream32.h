@@ -84,14 +84,21 @@ static inline unsigned xr_xbox_layout(const XrIndexedPlanes *p){
 static inline bool xr_xbox_snapshot(uint32_t *dst,const XrIndexedPlanes *p,
     const uint16_t *order,unsigned low,unsigned n,unsigned layout){
     uint32_t fog=xr_stream32_le(p->fog|0xff000000);
+    const unsigned uv=layout==1?16:20,stride=p->pos_stride;
+    const uint8_t *base=p->pos;
     for(unsigned i=0;i<n;i++,dst+=8){
-        const uint8_t *src=p->pos+(order[i]-low)*p->pos_stride;
-        if(layout==1){memcpy(dst,src,24);dst[6]=0;}
-        else memcpy(dst,src,28);
+        const uint8_t *src=base+(order[i]-low)*stride;
+        if(i+4<n)__builtin_prefetch(base+(order[i+4]-low)*stride,0,1);
+        /* Small unaligned-safe loads avoid an out-of-line block copy on
+         * Espresso. Pack four exponent checks without inter-byte carry. */
+#pragma GCC unroll 6
+        for(unsigned j=0;j<6;j++)memcpy(dst+j,src+4*j,4);
+        if(layout==1)dst[6]=0;
+        else memcpy(dst+6,src+24,4);
         dst[7]=fog;
-        unsigned uv=layout==1?16:20;
-        if((src[3]&127)>=95||(src[7]&127)>=95||(src[11]&127)>=95||
-           (src[uv+3]&127)>=95||(src[uv+7]&127)>=95)return false;
+        unsigned lanes=((unsigned)src[3]<<24)|(src[7]<<16)|(src[11]<<8)|src[uv+3];
+        if(__builtin_expect((((lanes&0x7f7f7f7fu)+0x21212121u)&0x80808080u)||
+                            (src[uv+7]&127u)>=95,0))return false;
     }
     return true;
 }

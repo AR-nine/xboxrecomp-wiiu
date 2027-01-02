@@ -182,8 +182,25 @@ static bool alloc_mesh(Cmd *c){
 }
 /* Probe by samples, accept only full vertex AND index equality. Never
  * alias mutable guest pointers or replace an in-flight generation. */
+static inline bool same_vertex_bytes(const uint8_t *lhs,const uint8_t *rhs,unsigned bytes){
+    /* The allocation contains exactly vc complete 32-byte records. */
+    for(unsigned off=0;off<bytes;off+=32){
+        uint32_t delta=0;
+#pragma GCC unroll 8
+        for(unsigned i=0;i<32;i+=4){
+            uint32_t x,y;
+            memcpy(&x,lhs+off+i,4);memcpy(&y,rhs+off+i,4);
+            delta|=x^y;
+        }
+        if(delta)return false;
+    }
+    return true;
+}
 static bool resident_mesh(Cmd *c,const void *vertices,const uint16_t *ids){
-    if(c->vc<24||c->vc>4096||!c->ic||c->ic>8192)return false;
+    /* Rebinding an independent MEM2 allocation for a small strip costs
+     * more than rebasing its indices in the already populated arena.
+     * Keep small or moving passes on shared, sequential storage. */
+    if(c->vc<192||c->vc>4096||!c->ic||c->ic>8192)return false;
     unsigned vb=c->vc*32u,ib=2*c->ic,off=(vb+255u)&~255u;
     const uint8_t *src=vertices;
     uint32_t x,y;
@@ -191,7 +208,7 @@ static bool resident_mesh(Cmd *c,const void *vertices,const uint16_t *ids){
     unsigned hash=(x^(y*33u)^c->vc^(c->ic<<16))*2654435761u;
     Geometry *g=&sectors[hash>>21];
     if(g->run&&g->vc==c->vc&&g->ic==c->ic&&
-       !memcmp(g->run->data,src,vb)&&!memcmp(g->run->data+off,ids,ib)){
+       same_vertex_bytes(g->run->data,src,vb)&&!memcmp(g->run->data+off,ids,ib)){
         ++geo_hits;
     }else{
         /* Admit only repeat candidates. A one-frame effect should not
@@ -1337,7 +1354,7 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
     if((four||morton_target(c))&&c->rt_owner&&c->target_w<a.cfg.width)c->rt_owner->rt_needed=true;
     if(bytes>BUDGET-a.build.bytes)goto fail;
     if(c->fetch_id>=2)geo_fetch++;
-    if(indexed&&dense&&c->raw&&!skin&&!sprite&&!lo&&c->vc==count&&
+    if(indexed&&dense&&c->raw&&!skin&&!sprite&&!cube&&!g->blend_enable&&!lo&&c->vc==count&&
        d->inline_bytes==32u*c->vc&&resident_mesh(c,d->inline_buf,d->idx))goto vertices_ready;
     if(!(four==KELVIN_RESOLVE?alloc_mesh(c):alloc_stream(c)))goto fail;
     if(rc==RC_MODULATE&&!four&&!rows&&!c->projected)c->movie=movie_get(stages);

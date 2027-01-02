@@ -2,6 +2,60 @@
 
 **Experimental, source-level porting toolkit.** xboxrecomp-wiiu is an open infrastructure project for independently authorized original Xbox software. It combines a static-recompiler-compatible CafeOS runtime with a native Wii U graphics, input and audio HAL. It does not contain commercial games, XBE images, generated title source code, game assets, proprietary soundtracks, firmware or SDK binaries.
 
+## Two input ports and graphics telemetry
+
+The runtime polls KPAD channels 0 through 3 alongside VPAD. A GamePad
+and a supported remote, or two supported remotes without VPAD, can expose
+two XID devices. Attaching OHCI controller 1 is independent of the display
+mode callback. Input enumeration alone does not select split-screen output.
+The first physical button press selects the primary source. Classic and
+Classic Pro use the Classic extension. The other supported sources are
+Nunchuk, sideways Wii Remote and Wii U Pro Controller.
+
+In an ordered log, check these events in sequence.
+
+* `xid_sources` reports VPAD presence, a hexadecimal KPAD channel mask
+  (bits 0 through 3), the first available channel and its extension.
+* `xid_connected hc=1` confirms the second virtual port was attached.
+* `xid_input hc=1` records an input transaction on that controller.
+  A neutral report still counts. Verify button changes separately.
+
+The Cemu core contract enumerates both virtual devices, sets addresses and
+configurations and checks data transfers and interrupts. It supplies simulated
+reports. A physical remote and a two-player game are separate hardware tests.
+
+The optional native draw transport keeps ordering with guest DMA. Native
+mesh, array and inline records coexist with ordinary Kelvin packets.
+`pb_routes` reports cumulative counts every 60 flips. `folded_batches`
+counts existing single-range and inline packets recognized after BEGIN.
+`tagged_mesh` and `tagged_batches` count port records. Scalar ENDs and
+remaining state writes have separate counters. Payload runs can belong to
+a tagged or folded draw. Do not sum all counters to estimate draw coverage.
+`pb_site` reports the first observed length for each scalar or bulk start
+offset. It omits later lengths and does not identify game call sites.
+
+For supported interleaved layouts, GX2 fetch reads packed position, colour,
+normal and UV data from a frozen snapshot. Guest RAM can change before
+the GPU retires the frame. A 16 MiB cache compares complete vertex and
+index data, pins matching 256-byte aligned MEM2 allocations and skips
+repeated GPU uploads. `gx2_resident` and `gx2_topology` report reuse.
+The remaining gather, equality checks, state changes, queries and
+unrecognized packets still consume CPU time.
+
+`gx2_cost` separates the TV residual (`tv_misc_us`), rear or second view
+(`drc_us`), scanout (`scan_us`) and completion (`finish_us`). These timers
+measure host work. Weight each interval by its frame count.
+First-use clears can share a context restore and unretained surfaces
+are freed only after a successful render fence.
+
+In Cemu run 9512 all 22,070 checks across the runtime and port passed.
+The adapter contract held a 512 MiB reserve and exercised three RGBA8 mip
+chains. The separate race run sampled 355 scalar and packet starts and
+reported 90.45 ms/frame of NV2A work. Large static geometry is eligible
+from 192 vertices onward. The arena binding fraction was 8.4% across
+the race, down from 47.2% with small meshes admitted. Timings vary with
+the workload and do not establish a speedup on Wii U hardware.
+
 ## Latte vertex processing
 
 The HAL submits object-space positions and screen-space XYZRHW to

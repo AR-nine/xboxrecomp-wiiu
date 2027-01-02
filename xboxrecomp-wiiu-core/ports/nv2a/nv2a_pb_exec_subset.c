@@ -636,7 +636,7 @@ static void map_indices(const XrIndexedDraw *draw,IndexedMesh *mesh){
  * PFIFO serialization protects these slots. Copy the mapping on a hit,
  * since flat shading and primitive expansion may edit the scratch IDs. */
 static void map_atomic(const XrIndexedDraw *draw,IndexedMesh *mesh){
-    typedef struct {unsigned count,odd; IndexedMesh ids;uint16_t original[XR_INDEX_LIMIT];} Topology;
+    typedef struct {unsigned count,odd; IndexedMesh ids;uint16_t original[XR_INDEX_LIMIT],native[XR_INDEX_LIMIT];} Topology;
     static Topology cache[128];
     static unsigned hits,misses;
     unsigned n=draw->indices;
@@ -649,11 +649,12 @@ static void map_atomic(const XrIndexedDraw *draw,IndexedMesh *mesh){
         mesh->low=t->ids.low;mesh->high=t->ids.high;mesh->unique=t->ids.unique;
         memcpy(mesh->ordered,t->ids.ordered,2*mesh->unique);
         memcpy(mesh->dense,t->ids.dense,2*n);
-        for(unsigned j=0;j<n;j++)g.idx[j]=mesh->ordered[mesh->dense[j]];
+        memcpy(g.idx,t->native,2*n);
         hits++;
     }else{
         map_indices(draw,mesh);
         memcpy(t->original,p,bytes);
+        memcpy(t->native,g.idx,2*n);
         memcpy(t->ids.ordered,mesh->ordered,2*mesh->unique);
         memcpy(t->ids.dense,mesh->dense,2*n);
         t->ids.low=mesh->low;t->ids.high=mesh->high;t->ids.unique=mesh->unique;
@@ -1967,7 +1968,9 @@ static unsigned indexed_draw(const uint8_t *src,unsigned avail,uint32_t native,b
      * before END. Commit the original shadow values, including on errors. */
     static IndexedMesh mesh;
     uint64_t begin=OSGetSystemTime();
-    if(native)map_atomic(&draw,&mesh);
+    /* Only the vehicle environment passes reuse the same topology
+     * often enough to justify checking a second copy of the index data. */
+    if(native&&v.shader_prog==0x61)map_atomic(&draw,&mesh);
     else map_indices(&draw,&mesh);
     uint64_t pack=OSGetSystemTime()-begin;
     unsigned last=draw.runs-1;
