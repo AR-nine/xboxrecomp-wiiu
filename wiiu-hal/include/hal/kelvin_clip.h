@@ -71,8 +71,15 @@ static inline void hal_kelvin_rebase(uint8_t *restrict out,const uint16_t *restr
     if(low==base){memcpy(out,in,n*2u);return;}
     uint32_t delta=base-low,both=delta*65537u;
     unsigned i=0;
-    if(!(((uintptr_t)out|(uintptr_t)in)&3u)){
-        #pragma GCC unroll 4
+    /* A strip following an odd index count can leave both cursors
+     * halfway through a word. Peel one lane, then process 16 IDs per
+     * unrolled group. Never assume alignment across different phases. */
+    if(n&&((uintptr_t)out&3u)==2&&((uintptr_t)in&3u)==2){
+        uint16_t first=(uint16_t)(in[0]+delta);
+        memcpy(out,&first,2);i=1;
+    }
+    if(!(((uintptr_t)(out+2*i)|(uintptr_t)(in+i))&3u)){
+        #pragma GCC unroll 8
         for(;i+1<n;i+=2){
             uint32_t x;
             memcpy(&x,__builtin_assume_aligned(in+i,4),4);
