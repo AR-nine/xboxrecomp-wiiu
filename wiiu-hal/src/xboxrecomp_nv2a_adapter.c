@@ -88,7 +88,7 @@ typedef struct {
     atomic_uint refs;
     MeshRun *run;
     void *allocation;
-    unsigned bytes,vc,ic,signature;
+    unsigned bytes,vc,ic,signature,layout;
     bool dirty;
 } Geometry;
 enum { GEO_SLOTS=2048,GEO_LIMIT=16*1024*1024 };
@@ -201,13 +201,13 @@ static inline bool same_vertex_bytes(const uint8_t *lhs,const uint8_t *rhs,unsig
 /* Borrow a producer-owned candidate for the current synchronous draw.
  * The core must validate the full vertex payload before using it. Only
  * resident_mesh publishes it to the consumer and takes a fence ref. */
-const void *hal_xr_mesh_candidate(unsigned hash,unsigned vc,unsigned ic,const uint16_t *ids){
+const void *hal_xr_mesh_candidate(unsigned hash,unsigned vc,unsigned ic,const uint16_t *ids,unsigned layout){
     if(vc<192||vc>4096||!ic||ic>8192)return NULL;
     unsigned off=(vc*32u+255u)&~255u;
     Geometry *pair=sectors+((hash>>21)&~1u);
     for(unsigned way=0;way<2;way++){
         Geometry *g=pair+way;
-        if(g->signature==hash&&g->run&&g->vc==vc&&g->ic==ic&&
+        if(g->signature==hash&&g->layout==layout&&g->run&&g->vc==vc&&g->ic==ic&&
            !memcmp(g->run->data+off,ids,ic*2u))return g->run->data;
     }
     return NULL;
@@ -263,7 +263,7 @@ borrowed:
         run->used=off+ib;run->view=0;run->stride=32;run->capacity=run->used;run->next=NULL;
         memcpy(run->data,src,vb);memcpy(run->data+off,ids,ib);
         DCFlushRange(run->data,run->used);
-        g->vc=c->vc;g->ic=c->ic;g->dirty=true;++geo_fills;
+        g->vc=c->vc;g->ic=c->ic;g->layout=c->fetch_id>>1;g->dirty=true;++geo_fills;
     }
     atomic_fetch_add_explicit(&g->refs,1,memory_order_relaxed);
     c->resident=g;c->run=g->run;c->vertices=g->run->data;c->indices=c->vertices+off;

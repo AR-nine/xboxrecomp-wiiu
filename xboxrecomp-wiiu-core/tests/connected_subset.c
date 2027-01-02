@@ -177,6 +177,10 @@ static void stream32_test(void){
     uint16_t order[3]={65535,65533,65534};
     uint32_t packed[24];
     CHECK(xr_stream32_gather(packed,&planes,order,65533,3));
+    CHECK(xr_xbox_matches((uint8_t *)packed,&planes,order,65533,3,0));
+    normals[2][2]^=4;
+    CHECK(!xr_xbox_matches((uint8_t *)packed,&planes,order,65533,3,0));
+    normals[2][2]^=4;
     for(unsigned i=0;i<3;i++){
         unsigned j=order[i]-65533;
         CHECK(xr_stream32_pack(out,positions[j],colors[j],normals[j],uvs[j],planes.fog));

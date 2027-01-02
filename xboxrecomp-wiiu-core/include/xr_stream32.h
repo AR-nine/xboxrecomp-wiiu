@@ -181,7 +181,19 @@ static __attribute__((noinline,unused)) bool xr_stream32_gather(uint32_t *restri
 static inline bool xr_xbox_matches(const uint8_t *resident,const XrIndexedPlanes *p,
         const uint16_t *order,unsigned low,unsigned n,unsigned layout){
     const uint32_t fog=xr_stream32_le(p->fog|0xff000000u);
-    if(!layout||layout>3)return false;
+    if(layout>3)return false;
+    if(!layout){
+        for(unsigned i=0;i<n;i++,resident+=32){
+            unsigned j=order[i]-low;
+            uint32_t packed[8];
+            if(!xr_stream32_pack(packed,p->pos+j*p->pos_stride,
+                   p->color?p->color+j*p->color_stride:NULL,
+                   p->normal?p->normal+j*p->normal_stride:NULL,
+                   p->uv?p->uv+j*p->uv_stride:NULL,p->fog)||
+               memcmp(resident,packed,32))return false;
+        }
+        return true;
+    }
     for(unsigned i=0;i<n;i++,resident+=32){
         const uint8_t *src=p->pos+(order[i]-low)*p->pos_stride;
         uint32_t diff=0;

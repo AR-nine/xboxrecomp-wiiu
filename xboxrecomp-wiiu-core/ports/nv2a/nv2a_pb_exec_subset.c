@@ -769,7 +769,7 @@ extern bool hal_xr_matrix_ready(const struct nv2a_pb_backend *) __attribute__((w
 extern void hal_xr_material_draw(const struct nv2a_pb_draw *,const float [4][4],
                                  const float *,const float *,bool,bool) __attribute__((weak));
 extern bool hal_xr_guest_fetch_ready(unsigned) __attribute__((weak));
-extern const void *hal_xr_mesh_candidate(unsigned,unsigned,unsigned,const uint16_t *) __attribute__((weak));
+extern const void *hal_xr_mesh_candidate(unsigned,unsigned,unsigned,const uint16_t *,unsigned) __attribute__((weak));
 extern uint32_t *hal_xr_stream32_reserve(unsigned,unsigned) __attribute__((weak));
 extern uint32_t *hal_xr_stream80_reserve(unsigned,unsigned) __attribute__((weak));
 extern bool hal_xr_stream32_ready(const struct nv2a_pb_backend *) __attribute__((weak));
@@ -1014,9 +1014,9 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
                 unsigned fmt=xr_xbox_layout(&planes);
                 if(fmt&&(!hal_xr_guest_fetch_ready||!hal_xr_guest_fetch_ready((fmt<<1)|rgba)))fmt=0;
                 const uint8_t *candidate=NULL;
-                if(fmt&&mesh->unique>=192&&!g.blend_enable&&v.shader_prog!=0x61&&hal_xr_mesh_candidate){
+                if(mesh->unique>=192&&!g.blend_enable&&v.shader_prog!=0x61&&hal_xr_mesh_candidate){
                     unsigned hash=xr_fetch_key(&planes,mesh->ordered,mesh->low,mesh->unique,ic);
-                    candidate=hal_xr_mesh_candidate(hash,mesh->unique,ic,mesh->dense);
+                    candidate=hal_xr_mesh_candidate(hash,mesh->unique,ic,mesh->dense,fmt);
                 }
                 if(candidate&&xr_xbox_matches(candidate,&planes,mesh->ordered,mesh->low,mesh->unique,fmt)){
                     /* No arena reservation, endian pass or guest pointer
