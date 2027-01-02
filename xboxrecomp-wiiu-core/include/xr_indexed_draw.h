@@ -89,11 +89,11 @@ static inline bool xr_draw_run(const uint8_t *src,unsigned limit,
                                 unsigned max_indices,unsigned max_inline,XrDrawRun *out){
     if(limit<3)return false;
     unsigned prim=xr_draw_word(src),at=1,kind=0,count=0,packets=0;
-    if(prim!=6&&prim!=7)return false;
+    if(prim<5||prim>8)return false;
     while(at<limit){
         unsigned header=xr_draw_word(src+4*at++);
         if(header==0x417fc){
-            if(at>=limit||xr_draw_word(src+4*at)||!count)return false;
+            if(at>=limit||xr_draw_word(src+4*at)||(!count&&packets))return false;
             *out=(XrDrawRun){at+1,prim,kind,count,packets};
             return true;
         }

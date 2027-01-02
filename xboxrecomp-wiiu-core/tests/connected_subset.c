@@ -53,6 +53,17 @@ static void indexed_test(void){
     run[5]=__builtin_bswap32(2);run[3]=__builtin_bswap32(0x40001818);
     CHECK(!xr_draw_run(data,8,3,16,&parts));
 
+    uint32_t seq[]={8,0x417fc,0,0x417fc};
+    for(unsigned i=0;i<4;i++)seq[i]=__builtin_bswap32(seq[i]);
+    CHECK(xr_draw_run((const uint8_t *)seq,4,3,16,&parts)&&parts.words==3&&!parts.count);
+    seq[2]=__builtin_bswap32(6);
+    CHECK(!xr_draw_run((const uint8_t *)seq,4,3,16,&parts));
+    uint32_t arrays[]={5,0x40081810,0x02000000,0x0200fffd,0x417fc,0};
+    for(unsigned i=0;i<6;i++)arrays[i]=__builtin_bswap32(arrays[i]);
+    CHECK(xr_draw_run((const uint8_t *)arrays,6,6,0,&parts)&&parts.count==6&&parts.kind==XR_RUN_ARRAY);
+    CHECK(!xr_draw_run((const uint8_t *)arrays,6,5,0,&parts));
+    arrays[3]=__builtin_bswap32(0x0200fffe);
+    CHECK(!xr_draw_run((const uint8_t *)arrays,6,6,0,&parts));
     /* Prefix, body, zero-count tail, odd singleton and END. Extra data
      * must remain on the wire for the following state packet. */
     uint32_t w[]={6,0x40041800,0x00070003,0x40081800,0x00030007,0xfffe0001,
