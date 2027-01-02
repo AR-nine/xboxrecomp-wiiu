@@ -605,7 +605,10 @@ static void idle_service_locked(XrApuMmio *a){
                         h,state,NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE,fmt,(unsigned)a->voice_lock[h],
                         s->traps,r[NV_PAPU_FECTL/4],r[NV_PAPU_ISTS/4],(unsigned)((now-s->since)*2/3));
                 }
-                if(ready&&!a->voice_lock[h]&&now>=s->next&&
+                /* A stopped voice may stay locked until the driver gets
+                 * this trap. Never unlock it or change a live descriptor. */
+                bool stranded=state==0&&now-s->since>=75&&!(a->live_mask[w]&bit);
+                if(ready&&(!a->voice_lock[h]||stranded)&&now>=s->next&&
                    (pick==MCPX_HW_MAX_VOICES||s->next<a->stops[pick].next)){
                     pick=h;
                     pick_fmt=fmt;
