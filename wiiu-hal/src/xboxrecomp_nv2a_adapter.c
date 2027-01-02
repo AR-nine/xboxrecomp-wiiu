@@ -2688,6 +2688,37 @@ static bool rear_inside(const Cmd *c,const float *matrix,unsigned stride){
     }
     return false;
 }
+/* No cockpit, HUD, video, depth-tested decals or feedback surfaces.
+ * Only replay perspective sky geometry from the main colour attachment. */
+static bool rear_sky(const Cmd *c){
+    if(c->kind!=DRAW||!c->matrix||!c->native||!c->run||!c->ic||
+       !c->rt_owner||!c->rt_owner->hd||c->rt_owner->cube_target||
+       c->state.depth_test||c->state.blend||c->state.alpha_test||c->extra[5]||
+       c->lighting||c->rt_source||c->movie||c->yuv)return false;
+    float length=hal_rear_dot(c->mvp+12,c->mvp+12);
+    return length>1.e-8f&&isfinite(length);
+}
+static bool rear_horizon(const float identity[16]){
+    /* Guest clipping can discard the entire sky before submission. Keep
+     * an untextured daylight gradient behind surviving sky geometry. */
+    static const float horizon[4]={.79f,.84f,.89f,1};
+    static HalNvVertex sky[4] __attribute__((aligned(256)))={
+        {.pos={-1,1,0,1},.color={.21f,.37f,.66f,1}},
+        {.pos={ 1,1,0,1},.color={.21f,.37f,.66f,1}},
+        {.pos={-1,0,0,1},.color={.79f,.84f,.89f,1}},
+        {.pos={ 1,0,0,1},.color={.79f,.84f,.89f,1}}};
+    static bool ready;
+    hal_gx2_clear_active(true,false,horizon,1.f);
+    if(!ready){
+        DCFlushRange(sky,sizeof sky);
+        GX2Invalidate(GX2_INVALIDATE_MODE_ATTRIBUTE_BUFFER,sky,sizeof sky);
+        ready=true;
+    }
+    HalNvMesh m={.vertex_count=4};
+    m.vertices.buffer=sky;m.vertices.elemCount=4;m.vertices.elemSize=sizeof *sky;
+    HalNvDrawState state={.texture=white_texture(),.primitive=HAL_NV_TRIANGLE_STRIP};
+    return state.texture&&hal_nv2a_draw(&m,a.cfg.shader,&state,identity);
+}
 static bool rear_scene(Present *p){
     if(!p->frame.rear_pose||!hal_rear_target())return false;
     /* World sectors share their camera transform, while wheel/body
@@ -2720,8 +2751,14 @@ static bool rear_scene(Present *p){
     unsigned inside=0,body=0,sprites=0;
     float identity[16];hal_mvp_identity(identity);
     hal_gx2_reset_attrib_binding();
-    for(Cmd *c=p->frame.head;c;c=c->next){
-        if(!rear_mesh(c))continue;
+    if(!rear_horizon(identity))return false;
+    HalRearTransform rotation=basis;
+    for(unsigned j=0;j<3;j++)rotation.rows[j][3]=0;
+    unsigned skies=0;
+    for(unsigned pass=0;pass<2&&!p->errors;pass++)for(Cmd *c=p->frame.head;c;c=c->next){
+        bool sky=pass==0;
+        if(!(sky?rear_sky(c):rear_mesh(c)))continue;
+        const HalRearTransform *transform=sky?&rotation:&basis;
         unsigned id=c->extra[5]?KELVIN_DIFFUSE:c->four;
         if(id&&!a.four_loaded[id-1])continue;
         unsigned count=id?nv2a_wiiu_units(id):1;
@@ -2730,6 +2767,7 @@ static bool rear_scene(Present *p){
         s.guest_clip=true;s.clip_x=s.clip_y=0;
         s.clip_w=s.source_w=REAR_W;s.clip_h=s.source_h=REAR_H;
         s.depth_compare=GX2_COMPARE_FUNC_LEQUAL;
+        if(sky)s.depth_write=false;
         s.color_keep=0;s.fit_display=false;s.probe_state=false;
         s.texture=NULL;s.extra_count=count?count-1:0;
         memset(s.extra_texture,0,sizeof s.extra_texture);
@@ -2747,7 +2785,7 @@ static bool rear_scene(Present *p){
         unsigned stride=stream_stride(c);
         float matrix[16];
         if(c->raw){
-            hal_rear_object(matrix,&basis,c->mvp);
+            hal_rear_object(matrix,transform,c->mvp);
         }else{
             /* Packed clip vertices have no source-space position left.
              * Each reservation is disjoint. Change only XYZW after TV. */
@@ -2757,7 +2795,7 @@ static bool rear_scene(Present *p){
                 sprites++;
             }else for(unsigned j=0;j<c->vc;j++){
                 float *q=(float *)(c->vertices+(size_t)j*stride);
-                hal_rear_transform(&basis,q,q,1.f);
+                hal_rear_transform(transform,q,q,1.f);
             }
             DCFlushRange(c->vertices,c->vc*stride);
             GX2Invalidate(GX2_INVALIDATE_MODE_ATTRIBUTE_BUFFER,c->vertices,c->vc*stride);
@@ -2775,6 +2813,7 @@ static bool rear_scene(Present *p){
         if(!hal_nv2a_draw_aligned(&m,shader,&s,c->raw?matrix:identity,stride,&rebound,true)){
             p->errors++;break;
         }
+        if(sky){skies++;continue;}
         issued++;
         if(probe&&rear_inside(c,c->raw?matrix:identity,stride)){
             inside++;body+=c->extra[5]!=NULL;
@@ -2784,8 +2823,8 @@ static bool rear_scene(Present *p){
     }
     hal_nv2a_end_scissor();
     if(xr_telemetry_note&&(probe||p->errors))
-        xr_telemetry_note("telemetry=gx2_rear frames=%u heading=%08x target=854x480 draws=%u world=%u objects=%u paint=%u packed=%u uploads=%u errors=%u inside=%u body=%u sprites=%u",
-            frames,p->frame.heading,issued,best,objects,paint,packed,uploads,p->errors,inside,body,sprites);
+        xr_telemetry_note("telemetry=gx2_rear frames=%u heading=%08x target=854x480 draws=%u world=%u objects=%u paint=%u packed=%u uploads=%u errors=%u inside=%u body=%u sprites=%u sky=%u horizon=1",
+            frames,p->frame.heading,issued,best,objects,paint,packed,uploads,p->errors,inside,body,sprites,skies);
     return issued!=0;
 }
 static void render(HalView view,void *ctx){

@@ -73,7 +73,7 @@ void xr_telemetry_note(const char *fmt,...){
         char record[240];
         va_list ap;va_start(ap,fmt);
         vsnprintf(record,sizeof record,fmt,ap);va_end(ap);
-        if(strstr(record,"target=854x480 draws=2 ")&&strstr(record,"errors=0"))
+        if(strstr(record,"target=854x480 draws=2 ")&&strstr(record,"errors=0")&&strstr(record,"sky=1 horizon=1"))
             rear_presented++;
     }
     if(!strcmp(fmt,"telemetry=gx2_aux source=tv"))mirrors++;
@@ -1183,6 +1183,8 @@ int main(void){
                      * the next three flips without a rear pose. */
                     float scene_rows[4][4]={{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,1,0}};
                     float scale[4]={320,-240,1,0},offset[4]={320,240,0,0};
+                    v.depth_enable=0;
+                    hal_xr_material_draw(&d,scene_rows,scale,offset,false,false);
                     v.depth_enable=1;
                     for(unsigned j=0;j<3;j++){
                         putf(16*j,(float)(j==1?1:-1));
