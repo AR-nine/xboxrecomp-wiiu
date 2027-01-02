@@ -86,6 +86,29 @@ static inline bool xr_xbox_snapshot(uint32_t *dst,const XrIndexedPlanes *p,
     uint32_t fog=xr_stream32_le(p->fog|0xff000000);
     const unsigned uv=layout==1?16:20,stride=p->pos_stride;
     const uint8_t *base=p->pos;
+    /* Keep the Xbox fetch layout intact. On aligned streams read whole
+     * words directly from RAM and validate the register values, avoiding
+     * five additional byte loads per vertex. The queue still owns a
+     * snapshot: the guest may overwrite its source immediately after PUT. */
+    if(!(((uintptr_t)base|stride)&3u)){
+        for(unsigned i=0;i<n;i++,dst+=8){
+            if(i+6<n)__builtin_prefetch(base+(order[i+6]-low)*stride,0,1);
+            const uint8_t *src=__builtin_assume_aligned(base+(order[i]-low)*stride,4);
+            uint32_t w[7];
+            memcpy(w,src,24);
+            if(layout!=1)memcpy(w+6,src+24,4);else w[6]=0;
+            uint32_t limit=0x5f000000u;
+            if(__builtin_expect((xr_stream32_le(w[0])&0x7f000000u)>=limit||
+               (xr_stream32_le(w[1])&0x7f000000u)>=limit||
+               (xr_stream32_le(w[2])&0x7f000000u)>=limit||
+               (xr_stream32_le(w[uv/4])&0x7f000000u)>=limit||
+               (xr_stream32_le(w[uv/4+1])&0x7f000000u)>=limit,0))return false;
+#pragma GCC unroll 7
+            for(unsigned k=0;k<7;k++)dst[k]=w[k];
+            dst[7]=fog;
+        }
+        return true;
+    }
     for(unsigned i=0;i<n;i++,dst+=8){
         const uint8_t *src=base+(order[i]-low)*stride;
         if(i+4<n)__builtin_prefetch(base+(order[i+4]-low)*stride,0,1);
