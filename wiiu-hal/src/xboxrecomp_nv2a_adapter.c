@@ -1159,15 +1159,18 @@ static bool sprite_vertices(Cmd *c,const struct nv2a_pb_draw *d,float size,float
     c->native=true;
     for(unsigned i=0;i<d->idx_count;i++){
         float p[4],q[10]={0,0,0,0,0,0,1,1,1,1};
-        if(!attr(d,0,d->idx[i],p)||(d->attr[3].size&&!attr(d,3,d->idx[i],q+6))||!p[3])return false;
+        const VertexAttr *pos=d->attr,*col=d->attr+3;
+        if(d->inline_data&&d->inline_buf&&pos->type==2&&pos->size==3&&!pos->offset&&
+           pos->stride==16&&col->type==0&&col->size==4&&col->offset==12&&col->stride==16&&
+           d->idx[i]<d->inline_bytes/16){
+            const uint32_t *src=d->inline_buf+4*d->idx[i];
+            memcpy(p,src,12);p[3]=1.f;nv2a_rc_unpack(src[3],q+6);
+        }else if(!attr(d,0,d->idx[i],p)||(col->size&&!attr(d,3,d->idx[i],q+6))||!p[3])return false;
         if(c->raster){
             /* The same centre is replayed twice. UV selects one corner,
              * with no guest position expansion or TV-to-DRC writeback. */
             memcpy(q,p,16);
-            for(unsigned k=0;k<4;k++){
-                q[4]=(k==1||k==2);q[5]=(k>=2);
-                if(!hal_kelvin_store_vertex(c->vertices+(4*i+k)*40,q,10))return false;
-            }
+            if(!hal_kelvin_sprite(c->vertices+i*160,q))return false;
         }else{
             float w=1.f/p[3];
             q[2]=p[2]/zmax*w;q[3]=w;

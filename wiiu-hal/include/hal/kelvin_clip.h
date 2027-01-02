@@ -37,6 +37,18 @@ static inline bool hal_kelvin_store_vertex(uint8_t *dst,const float *q,unsigned 
     return !(flags>>31);
 }
 
+/* The raster shader chooses corners using UV. Validate the common
+ * attributes once. The other three vertices differ in just two lanes. */
+static inline bool hal_kelvin_sprite(uint8_t *dst,const float q[10]){
+    if(!hal_kelvin_store_vertex(dst,q,10))return false;
+    const float uv[4][2]={{0,0},{1,0},{1,1},{0,1}};
+    for(unsigned k=0;k<4;k++){
+        if(k){memcpy(dst+40*k,dst,16);memcpy(dst+40*k+24,dst+24,16);}
+        memcpy(dst+40*k+16,uv[k],8);
+    }
+    return true;
+}
+
 /* Bounds are known from the index scan. Each biased half remains
  * in [0,65535], so adding the signed delta twice cannot carry/borrow
  * across the low half. Works in either native byte order. */

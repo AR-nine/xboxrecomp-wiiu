@@ -346,7 +346,14 @@ int main(void){
         /* Both native layouts preserve all finite words and stop at the
          * last active lane. A NaN or infinity in any used lane rejects it. */
         float lanes[20]={-0.f,0x1.fffffep+127f,-0x1.fffffep+127f,1.f,-.25f};
-        uint8_t native[80];
+        uint8_t native[80],corners[160];
+        CHECK(hal_kelvin_sprite(corners,lanes));
+        for(unsigned i=0;i<4;i++){
+            float expected[10];memcpy(expected,lanes,sizeof expected);
+            expected[4]=i==1||i==2;expected[5]=i>=2;
+            CHECK(!memcmp(corners+40*i,expected,40));
+        }
+        lanes[3]=NAN;CHECK(!hal_kelvin_sprite(corners,lanes));lanes[3]=1.f;
         lanes[19]=NAN;
         memset(native,0xac,sizeof native);
         CHECK(hal_kelvin_store_vertex(native,lanes,10)&&!memcmp(native,lanes,40)&&native[40]==0xac);
