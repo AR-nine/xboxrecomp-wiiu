@@ -633,35 +633,31 @@ static void map_indices(const XrIndexedDraw *draw,IndexedMesh *mesh){
 }
 /* Rigid, reflected and deformed passes often share topology but never
  * share evaluated vertices. Store only the source IDs and dense mapping.
- * PFIFO serialization protects these slots. Copy the mapping on a hit,
- * since flat shading and primitive expansion may edit the scratch IDs. */
-static void map_atomic(const XrIndexedDraw *draw,IndexedMesh *mesh){
+ * PFIFO serialization protects these slots. The compact program path
+ * borrows the ordered IDs and remap until synchronous HAL submission.
+ * Flat shading uses scratch remaps, never a borrowed cache entry. */
+static IndexedMesh *map_atomic(const XrIndexedDraw *draw,IndexedMesh *mesh){
     typedef struct {unsigned count,odd; IndexedMesh ids;uint16_t original[XR_INDEX_LIMIT],native[XR_INDEX_LIMIT];} Topology;
     static Topology cache[128];
     static unsigned hits,misses;
     unsigned n=draw->indices;
-    if(draw->runs!=1||n<24||n>XR_INDEX_LIMIT){map_indices(draw,mesh);return;}
+    if(draw->runs!=1||n<24||n>XR_INDEX_LIMIT){map_indices(draw,mesh);return mesh;}
     unsigned bytes=(n&~1u)*2;
     const uint8_t *p=draw->pairs[0];
     unsigned key=(stream_word(p)^stream_word(p+bytes-4)^(n*31u)) * 2654435761u;
     Topology *t=cache+(key>>25);
     if(t->count==n&&t->odd==draw->odd&&!memcmp(t->original,p,bytes)){
-        mesh->low=t->ids.low;mesh->high=t->ids.high;mesh->unique=t->ids.unique;
-        memcpy(mesh->ordered,t->ids.ordered,2*mesh->unique);
-        memcpy(mesh->dense,t->ids.dense,2*n);
         memcpy(g.idx,t->native,2*n);
         hits++;
     }else{
-        map_indices(draw,mesh);
+        map_indices(draw,&t->ids);
         memcpy(t->original,p,bytes);
         memcpy(t->native,g.idx,2*n);
-        memcpy(t->ids.ordered,mesh->ordered,2*mesh->unique);
-        memcpy(t->ids.dense,mesh->dense,2*n);
-        t->ids.low=mesh->low;t->ids.high=mesh->high;t->ids.unique=mesh->unique;
         t->count=n;t->odd=draw->odd;misses++;
     }
     if(!((hits+misses)&16383u))
         xr_telemetry_note("telemetry=gx2_topology hits=%u misses=%u",hits,misses);
+    return &t->ids;
 }
 static bool prepare_streams(const VertexAttr *attrs,const IndexedMesh *mesh){
     unsigned low=65535,high=0;
@@ -956,7 +952,7 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
     /* Constant writes are disabled. Memoize pure shader invocations only
      * within this draw. Preserve per-corner results for flat shading. */
     static uint16_t previous[65536],scratch[65536];
-    uint16_t *remap=mesh?mesh->dense:scratch;
+    uint16_t *remap=mesh&&!flat?mesh->dense:scratch;
     unsigned unique=0,enabled[16],count=0;
     const bool compact=!flat;
     /* A single PROJECT2D stage owns the otherwise unused T1 pair.
@@ -1981,7 +1977,8 @@ static unsigned indexed_draw(const uint8_t *src,unsigned avail,uint32_t native,b
     uint64_t begin=OSGetSystemTime();
     /* Only the vehicle environment passes reuse the same topology
      * often enough to justify checking a second copy of the index data. */
-    if(native&&v.shader_prog==0x61)map_atomic(&draw,&mesh);
+    IndexedMesh *mapped=&mesh;
+    if(native&&v.shader_prog==0x61)mapped=map_atomic(&draw,&mesh);
     else map_indices(&draw,&mesh);
     uint64_t pack=OSGetSystemTime()-begin;
     unsigned last=draw.runs-1;
@@ -1995,7 +1992,7 @@ static unsigned indexed_draw(const uint8_t *src,unsigned avail,uint32_t native,b
         s->value[0x1808/4]=device->pgraph.regs[0x1808/4]=draw.odd;
         s->valid[0x1808/4]=1;
     }
-    *ok=render_state_supported(s)&&emit(s,&mesh);
+    *ok=render_state_supported(s)&&emit(s,mapped);
     xr_profile_batch(pack,0);
     xr_profile_method(1,OSGetSystemTime()-begin);
     xr_telemetry_nv_kelvin_stream(0,0x17fc,draw.primitive,1+*ok);
