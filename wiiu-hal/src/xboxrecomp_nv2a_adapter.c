@@ -2782,6 +2782,23 @@ static bool rear_scene(Present *p){
         if(id&&!a.four_loaded[id-1])continue;
         unsigned count=id?nv2a_wiiu_units(id):1;
         if(count>4||(!count&&!id))continue;
+        /* Quads are expanded in disjoint slices. Transform once after
+         * TV, then reject entire invisible batches before texture work.
+         * Cull only distant DRC particles, never vehicles or the sky. */
+        if(c->rear_sprite&&!c->raw){
+            bool visible=false;
+            if(c->vc%4||stream_stride(c)!=40)continue;
+            for(unsigned j=0;j<c->vc;j+=4){
+                float *q=(float *)(c->vertices+40u*j);
+                hal_rear_sprite(&basis,q);
+                float w=q[3];
+                visible|=w>=.15f&&w<=250.f&&
+                    !((q[0]<-w&&q[20]<-w)||(q[0]>w&&q[20]>w)||
+                      (q[1]<-w&&q[21]<-w)||(q[1]>w&&q[21]>w));
+            }
+            if(!visible)continue;
+            sprites++;
+        }
         HalNvDrawState s=c->state;
         s.guest_clip=true;s.clip_x=s.clip_y=0;
         s.clip_w=s.source_w=REAR_W;s.clip_h=s.source_h=REAR_H;
@@ -2822,11 +2839,7 @@ static bool rear_scene(Present *p){
         }else{
             /* Packed clip vertices have no source-space position left.
              * Each reservation is disjoint. Change only XYZW after TV. */
-            if(c->rear_sprite){
-                for(unsigned j=0;j<c->vc;j+=4)
-                    hal_rear_sprite(&basis,(float *)(c->vertices+(size_t)j*stride));
-                sprites++;
-            }else for(unsigned j=0;j<c->vc;j++){
+            if(!c->rear_sprite)for(unsigned j=0;j<c->vc;j++){
                 float *q=(float *)(c->vertices+(size_t)j*stride);
                 hal_rear_transform(transform,q,q,1.f);
             }
