@@ -80,6 +80,48 @@ static inline uint32_t xr_compact_batch(const uint8_t *src,unsigned avail,XrNati
     *out=(XrNativeBatch){n+4,p,n,1};
     return XR_NATIVE_INLINE_TAG;
 }
+/* A run ends only at a matching END on subchannel zero. Never follow
+ * guest branches here. Empty alignment headers consume a word but add
+ * no payload. A failed probe has no externally visible side effects. */
+enum { XR_RUN_INDEX=1,XR_RUN_INLINE=2,XR_RUN_ARRAY=3 };
+typedef struct {unsigned words,prim,kind,count,packets;} XrDrawRun;
+static inline bool xr_draw_run(const uint8_t *src,unsigned limit,
+                                unsigned max_indices,unsigned max_inline,XrDrawRun *out){
+    if(limit<3)return false;
+    unsigned prim=xr_draw_word(src),at=1,kind=0,count=0,packets=0;
+    if(prim!=6&&prim!=7)return false;
+    while(at<limit){
+        unsigned header=xr_draw_word(src+4*at++);
+        if(header==0x417fc){
+            if(at>=limit||xr_draw_word(src+4*at)||!count)return false;
+            *out=(XrDrawRun){at+1,prim,kind,count,packets};
+            return true;
+        }
+        unsigned n=(header>>18)&2047,reg=header&0x1ffc;
+        if(n>limit-at)return false;
+        if((header&0xe003e003u)!=0x40000000u&&
+           ((header&0xe003e003u)!=0||n!=1))return false;
+        unsigned mode=reg==0x1800||reg==0x1808?XR_RUN_INDEX:
+                      reg==0x1818?XR_RUN_INLINE:reg==0x1810?XR_RUN_ARRAY:0;
+        if(!mode||(kind&&mode!=kind))return false;
+        kind=mode;
+        if(reg==0x1810){
+            for(unsigned i=0;i<n;i++){
+                unsigned range=xr_draw_word(src+4*(at+i)),span=1+(range>>24);
+                if((range&0xffffffu)>65536-span||span>max_indices-count)return false;
+                count+=span;
+            }
+        }else{
+            unsigned size=reg==0x1800?n*2:n;
+            if(size>(reg==0x1818?max_inline:max_indices)-count)return false;
+            if(reg==0x1808)for(unsigned i=0;i<n;i++)
+                if(xr_draw_word(src+4*(at+i))>65535)return false;
+            count+=size;
+        }
+        at+=n;packets++;
+    }
+    return false;
+}
 static inline bool xr_batch_tag(uint32_t tag){
     return tag==XR_NATIVE_ARRAY_TAG||tag==XR_NATIVE_INLINE_TAG;
 }

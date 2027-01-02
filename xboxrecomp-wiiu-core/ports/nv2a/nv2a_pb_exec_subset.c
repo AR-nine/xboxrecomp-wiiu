@@ -1707,7 +1707,7 @@ static bool method_impl(uint32_t sub,uint32_t m,uint32_t p,bool *unknown,uint32_
 }
 /* Count accepted source packets, not their emulated register writes.
  * One count per contiguous upload. Emit each scalar/range signature once. */
-static unsigned routes[8],audit_frames;
+static unsigned routes[8],audit_frames,grouped[9],run_packets;
 static uint32_t audited[2][64];
 static inline void audit_method(unsigned m,unsigned count,unsigned range){
     if(m>=8192)return;
@@ -1775,6 +1775,8 @@ static bool method(void *ctx,uint32_t sub,uint32_t m,uint32_t p){
         routes[m==0x17fc&&!p?0:1]++;
         if(m==0x130&&!(++audit_frames%60)){
             audit_totals();
+            xr_telemetry_note("telemetry=gx2_runs flips=%u points=%u lines=%u triangles=%u strips=%u fans=%u quads=%u packets=%u",
+                audit_frames,grouped[1],grouped[2],grouped[5],grouped[6],grouped[7],grouped[8],run_packets);
             xr_telemetry_note("telemetry=pb_routes flips=%u scalar_draws=%u scalar_methods=%u ranges=%u payloads=%u tagged_mesh=%u legacy_mesh=%u tagged_batches=%u folded_batches=%u",
                 audit_frames,routes[0],routes[1],routes[2],routes[3],routes[4],routes[5],routes[6],routes[7]);}
         subs[sub].value[m/4]=p;subs[sub].valid[m/4]=1;}
@@ -2027,6 +2029,39 @@ static unsigned nested_mesh(const uint8_t *src,unsigned avail,uint32_t native,bo
     return replay_mesh(&draw,ok);
 }
 
+/* Submit a whole validated run on the FIFO owner. Preserve the two
+ * register mirrors and exact method accounting, including failure at END. */
+static unsigned draw_run(const uint8_t *src,unsigned avail,bool *ok){
+    XrDrawRun run;
+    if(g.prim||!packet_kelvin(0)||
+       !xr_draw_run(src,avail,NV_MAX_INDICES,NV_MAX_INLINE,&run))return 0;
+    unsigned at=1;
+    g.prim=run.prim;immediate=false;g.inline_count=g.idx_count=0;
+    subs[0].valid[0x17fc/4]=1;
+    subs[0].value[0x17fc/4]=device->pgraph.regs[0x17fc/4]=g.prim;
+    while(at<run.words-2){
+        unsigned h=xr_draw_word(src+4*at++),reg=h&0x1ffc,n=h>>18&2047;
+        if(n&&!stream_payload(0,reg,src+4*at,n,&device->pgraph.regs[reg/4])){
+            *ok=false;
+            return at+n;
+        }
+        at+=n;
+    }
+    uint64_t start=OSGetSystemTime();
+    *ok=finish_primitive(subs);
+    xr_profile_method(1,OSGetSystemTime()-start);
+    xr_telemetry_nv_kelvin_stream(0,0x17fc,g.prim,1+*ok);
+    if(!*ok){
+        log_draw_rejected(subs,"end",g.prim);
+        xr_telemetry_nv_method(0,0x97,0x17fc,0,false,false);
+        return run.words;
+    }
+    grouped[run.prim]++;
+    run_packets+=run.packets;
+    subs[0].value[0x17fc/4]=device->pgraph.regs[0x17fc/4]=0;
+    g.prim=g.idx_count=g.inline_count=0;
+    return run.words;
+}
 static unsigned indexed_draw(const uint8_t *src,unsigned avail,uint32_t native,bool *ok){
     if(xr_batch_tag(native))return port_batch(src,avail,native,ok);
     if(!native&&native_draws){
@@ -2038,7 +2073,7 @@ static unsigned indexed_draw(const uint8_t *src,unsigned avail,uint32_t native,b
         if(!native_draws || !xr_native_view(src,avail,&draw))return 0;
         if(g.prim || ((v.mode&3)!=2&&(v.mode&3)!=0) || !packet_kelvin(0))return replay_mesh(&draw,ok);
     }else if(g.prim || (v.mode&3)!=2 || !packet_kelvin(0) ||
-             !xr_indexed_view(src,avail,&draw))return 0;
+             !xr_indexed_view(src,avail,&draw))return native_draws?draw_run(src,avail,ok):0;
     Subchannel *s=subs;
     /* A complete draw has no control transfers or side-effecting writes
      * before END. Commit the original shadow values, including on errors. */
@@ -2147,7 +2182,7 @@ static XrPbResult dma_execute(void *ctx,uint32_t lo,uint32_t hi,uint32_t get,uin
     if(r==XR_PB_LIMIT)xr_telemetry_note("telemetry=nv2a_walk_limit lo=%08x hi=%08x get=%08x put=%08x budget=%u relative=%u",lo,hi,get,put,(uint32_t)budget,relative);
     return r;
 }
-bool xr_pb_init(XrMemory *m,NV2AState *gpu){if(mem||!m||!m->ram||!gpu)return false;mem=m;device=gpu;native_draws=xr_port_native_draws&&xr_port_native_draws();end_used=end_overflow=begin_pc=begin_header=begin_call=0;native_submitted=audit_frames=0;memset(routes,0,sizeof routes);memset(audited,0,sizeof audited);indexed_calls=indexed_indices=indexed_unique=indexed_streams=extended_streams=0;immediate=false;imm_high_water=NV_MAX_INLINE/IMM_WORDS;prepare_components();memset(depth_probes,0,sizeof depth_probes);memset(texture_seen,0,sizeof texture_seen);memset(blend_seen,0,sizeof blend_seen);line_smooth_noted=false;memset(&g,0,sizeof g);memset(&v,0,sizeof v);for(unsigned i=0;i<16;i++)v.inl[i][3]=1.f;memset(subs,0,sizeof subs);channel=xr_nv2a_channel(gpu);kelvin_bound=false;kelvin_instance=kelvin_sub=dma_bind_logs=0;memset(matrix,0,sizeof matrix);for(unsigned i=0;i<4;i++)matrix[i][i]=1;matrix_mask=inline_attr_mask=0;fault=texture_enabled=texture_offset_set=texture_format_supported=flip_armed=false;xr_nv2a_set_method_sink(gpu,method,NULL);xr_nv2a_set_dma_sink(gpu,dma_execute,NULL);return true;}
+bool xr_pb_init(XrMemory *m,NV2AState *gpu){if(mem||!m||!m->ram||!gpu)return false;mem=m;device=gpu;native_draws=xr_port_native_draws&&xr_port_native_draws();memset(grouped,0,sizeof grouped);run_packets=0;end_used=end_overflow=begin_pc=begin_header=begin_call=0;native_submitted=audit_frames=0;memset(routes,0,sizeof routes);memset(audited,0,sizeof audited);indexed_calls=indexed_indices=indexed_unique=indexed_streams=extended_streams=0;immediate=false;imm_high_water=NV_MAX_INLINE/IMM_WORDS;prepare_components();memset(depth_probes,0,sizeof depth_probes);memset(texture_seen,0,sizeof texture_seen);memset(blend_seen,0,sizeof blend_seen);line_smooth_noted=false;memset(&g,0,sizeof g);memset(&v,0,sizeof v);for(unsigned i=0;i<16;i++)v.inl[i][3]=1.f;memset(subs,0,sizeof subs);channel=xr_nv2a_channel(gpu);kelvin_bound=false;kelvin_instance=kelvin_sub=dma_bind_logs=0;memset(matrix,0,sizeof matrix);for(unsigned i=0;i<4;i++)matrix[i][i]=1;matrix_mask=inline_attr_mask=0;fault=texture_enabled=texture_offset_set=texture_format_supported=flip_armed=false;xr_nv2a_set_method_sink(gpu,method,NULL);xr_nv2a_set_dma_sink(gpu,dma_execute,NULL);return true;}
 void xr_pb_shutdown(void){if(device){xr_nv2a_worker_stop(device);xr_nv2a_set_dma_sink(device,NULL,NULL);xr_nv2a_set_method_sink(device,NULL,NULL);}stencil_reset();free(imm_storage);imm_storage=NULL;imm_capacity=0;immediate=false;free(transform_vertices);transform_vertices=NULL;transform_capacity=0;free(program_vertices);free(flat_vertices);program_vertices=flat_vertices=NULL;program_capacity=flat_capacity=0;device=NULL;mem=NULL;backend=NULL;}
 bool xr_pb_faulted(void){return fault;}
 XrPbResult xr_pb_execute(uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words){uint32_t n=0;XrPbResult r=execute(lo,hi,get,put,budget,&n,false);if(words)*words=n;xr_telemetry_nv_walk(r,n);return r;}

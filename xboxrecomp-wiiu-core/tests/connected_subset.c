@@ -39,6 +39,20 @@ static bool video_test_sink(void *unused,uint8_t *rgba,unsigned w,unsigned h,uns
     video_samples++;return hal_xr_pvideo_submit(NULL,rgba,w,h,x,y);
 }
 static void indexed_test(void){
+    uint32_t run[]={6,0x40041800,0x00010000,0x40001800,0x41808,2,0x417fc,0};
+    for(unsigned k=0;k<8;k++)run[k]=__builtin_bswap32(run[k]);
+    const uint8_t *data=(const uint8_t *)run;
+    XrDrawRun parts;
+    for(unsigned k=0;k<8;k++)CHECK(!xr_draw_run(data,k,3,16,&parts));
+    CHECK(xr_draw_run(data,8,3,16,&parts)&&parts.count==3&&parts.words==8&&parts.packets==3);
+    CHECK(!xr_draw_run(data,8,2,16,&parts));
+    run[0]=__builtin_bswap32(7);
+    CHECK(xr_draw_run(data,8,3,16,&parts)&&parts.prim==7);
+    run[5]=__builtin_bswap32(65536);
+    CHECK(!xr_draw_run(data,8,3,16,&parts));
+    run[5]=__builtin_bswap32(2);run[3]=__builtin_bswap32(0x40001818);
+    CHECK(!xr_draw_run(data,8,3,16,&parts));
+
     /* Prefix, body, zero-count tail, odd singleton and END. Extra data
      * must remain on the wire for the following state packet. */
     uint32_t w[]={6,0x40041800,0x00070003,0x40081800,0x00030007,0xfffe0001,
