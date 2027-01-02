@@ -92,6 +92,14 @@ static void compare_runs(NV2AState *gpu){
     use_packets=true;
 }
 static void indexed_test(void){
+    uint32_t blur[]={5,0x818c8,0,0,0x818d0,1,1,0x818d8,2,2,0x818e0,3,3,
+                     0x81880,0,0,0x81880,1,0,0x81880,0,1,0x417fc,0};
+    XrDrawRun fx;
+    for(unsigned i=0;i<24;i++)blur[i]=__builtin_bswap32(blur[i]);
+    CHECK(xr_attr_run((const uint8_t *)blur,24,&fx)&&fx.count==3&&fx.packets==7);
+    for(unsigned i=0;i<24;i++)CHECK(!xr_attr_run((const uint8_t *)blur,i,&fx));
+    blur[10]=__builtin_bswap32(0x818e4);
+    CHECK(!xr_attr_run((const uint8_t *)blur,24,&fx));
     uint32_t ribbon[]={6,0x4194c,0xa0b0c0d0,0x818c8,0,0x3f800000,
                        0x101a00,0,0,0,0x3f800000,0x101a00,1,2,3,4,
                        0x101a00,5,6,7,8,0x417fc,0};

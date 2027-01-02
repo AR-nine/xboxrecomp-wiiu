@@ -90,19 +90,22 @@ typedef struct {unsigned words,prim,kind,count,packets;} XrDrawRun;
 static inline bool xr_attr_run(const uint8_t *src,unsigned limit,XrDrawRun *out){
     if(limit<3)return false;
     unsigned prim=xr_draw_word(src);
-    if(prim!=6&&prim!=8)return false;
+    if(prim!=5&&prim!=6&&prim!=8)return false;
     unsigned at=1,n=0,packets=0;
     while(at<limit){
         unsigned h=xr_draw_word(src+4*at++);
         if(h==0x417fc){
-            if(n<3||(prim==8&&n%4)||at>=limit||xr_draw_word(src+4*at))return false;
+            if(n<3||(prim==5&&n%3)||(prim==8&&n%4)||at>=limit||xr_draw_word(src+4*at))return false;
             *out=(XrDrawRun){at+1,prim,XR_RUN_ATTR,n,packets};
             return true;
         }
-        if(h!=0x4194c&&h!=0x818c8&&h!=0x101a00)return false;
+        /* 2F position commits an implicit z=0,w=1. The four UV
+         * sets are independent, not padded 4F position data. */
+        if(h!=0x4194c&&h!=0x81880&&h!=0x101a00&&
+           h!=0x818c8&&h!=0x818d0&&h!=0x818d8&&h!=0x818e0)return false;
         unsigned words=h>>18;
         if(words>limit-at)return false;
-        if(h==0x101a00&&++n>65536)return false;
+        if((h==0x101a00||h==0x81880)&&++n>65536)return false;
         at+=words;packets++;
     }
     return false;

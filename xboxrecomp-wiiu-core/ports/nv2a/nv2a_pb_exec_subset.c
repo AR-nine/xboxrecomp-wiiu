@@ -1810,13 +1810,16 @@ static bool state_packet(uint32_t sub,uint32_t m,const uint8_t *src,
                          uint32_t n,uint32_t *shadow){
     if(assembling&&!sub&&g.prim){
         if(n==1&&m>=0x1800&&m<=0x1818)return stream_payload(sub,m,src,n,shadow);
-        if(((n==1&&m==0x194c)||(n==2&&m==0x18c8))&&packet_kelvin(0)){
+        if(((n==1&&m==0x194c)||(n==2&&(m==0x1880||
+              (m>=0x18c8&&m<=0x18e0&&!(m&7)))))&&packet_kelvin(0)){
+            if(m==0x1880&&!reserve_immediate())return false;
             for(unsigned k=0;k<n;k++){
                 unsigned val=stream_word(src+4*k);
                 shadow[k]=subs[0].value[m/4+k]=val;
                 subs[0].valid[m/4+k]=1;
                 inline_attr(m+k*4,val);
             }
+            if(m==0x1880)capture_immediate();
             xr_telemetry_nv_kelvin_range(0,m,shadow,n);
             return true;
         }
@@ -2127,7 +2130,7 @@ static unsigned draw_run(const uint8_t *src,unsigned avail,bool *ok){
                 subs[0].valid[slot+k]=1;
                 inline_attr((slot+k)*4,value);
             }
-            if(h==0x101a00){
+            if(h==0x101a00||h==0x81880){
                 if(!reserve_immediate()){*ok=false;return at;}
                 capture_immediate();
             }

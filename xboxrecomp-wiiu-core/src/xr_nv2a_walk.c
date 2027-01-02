@@ -97,7 +97,7 @@ try_release:
                  * color or a UV pair left in this PUT. */
                 if(packet&&(count>=(mode?2u:4u)||
                    (method>=0x1800&&method<=0x1818)||
-                   method==0x194c||method==0x18c8)&&
+                   method==0x194c||method==0x1880||(method>=0x18c8&&method<=0x18e0))&&
                    packet(sub,method,ram+get,count,d->pgraph.regs+method/4)){
                     n+=count;get=end;
                 }else{
