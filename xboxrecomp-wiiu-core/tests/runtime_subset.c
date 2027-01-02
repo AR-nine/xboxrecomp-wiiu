@@ -1205,8 +1205,9 @@ int main(void){WHBProcInit();if(!WHBMountSdCard()){WHBProcShutdown();return 2;}
             while(fgets(line,sizeof line,trace)){
                 empty|=strstr(line,"status=done mode=physical")&&strstr(line,"instance=0000011c words=0");
                 detail|=strstr(line,"mode=object instance=0000011c inst_w0=00030002 inst_w1=ffffffff")&&strstr(line,"inst_w2=")&&strstr(line,"inst_w3=13579bdf inst_valid=1");
-                /* Original PUT + 16 pairs of 23 and 21 methods and the branch. */
-                counts|=strstr(line,"pb_accepted=34 pb_rejected=1")&&strstr(line,"nv2a_accepted=706 nv2a_rejected=0");
+                /* 34 original PUTs plus eight single-line PUTs.
+                 * 706 original methods plus eight groups of seven. */
+                counts|=strstr(line,"pb_accepted=42 pb_rejected=1")&&strstr(line,"nv2a_accepted=762 nv2a_rejected=0");
             }fclose(trace);CHECK(empty&&detail&&counts);}
         /* Linear DMA object at PRAMIN+0x100. Object-relative jump to +8. */
         CHECK(xr_guest_store(&mem,0xfd700100,4,2)&&xr_guest_store(&mem,0xfd700104,4,0xff)&&xr_guest_store(&mem,0xfd700108,4,0x4000));

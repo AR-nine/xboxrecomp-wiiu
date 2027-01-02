@@ -212,9 +212,17 @@ static void stream32_test(void){
         bytes[shift+27]=0x7f;
         CHECK(!xr_xbox_snapshot(actual,&moved,order,65533,3,2));
     }
+    /* A failed unaligned pack can leave partial output. Restore the
+     * reference before testing that every single-byte mutation misses. */
+    CHECK(xr_xbox_snapshot(actual,&ip,order,65533,3,2));
     CHECK(xr_fetch_key(&ip,order,65533,3,5)==
           ((actual[0]^(actual[16]*33u)^actual[9]^3u^(5u<<16))*2654435761u));
     CHECK(xr_xbox_matches((uint8_t *)actual,&ip,order,65533,3,2));
+    uint8_t *bad_uv=(uint8_t *)actual+32+27;
+    uint8_t saved_uv=*bad_uv;
+    *bad_uv=0x7f;
+    CHECK(!xr_xbox_matches((uint8_t *)actual,&ip,order,65533,3,2));
+    *bad_uv=saved_uv;
     for(unsigned byte=0;byte<sizeof inter;byte++){
         inter[byte/28][byte%28]^=1;
         CHECK(!xr_xbox_matches((uint8_t *)actual,&ip,order,65533,3,2));
@@ -223,6 +231,12 @@ static void stream32_test(void){
     ip.fog^=1;
     CHECK(!xr_xbox_matches((uint8_t *)actual,&ip,order,65533,3,2));
     ip.fog^=1;
+    for(unsigned fmt=1;fmt<=3;fmt++){
+        CHECK(xr_xbox_snapshot(actual,&ip,order,65533,3,fmt));
+        CHECK(xr_xbox_matches((uint8_t *)actual,&ip,order,65533,3,fmt));
+        actual[14]^=1;
+        CHECK(!xr_xbox_matches((uint8_t *)actual,&ip,order,65533,3,fmt));
+    }
     ip.normal_stride++;
     CHECK(!xr_xbox_layout(&ip));
     ip.normal_stride--;

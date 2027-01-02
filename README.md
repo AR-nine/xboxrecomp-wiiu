@@ -2,6 +2,22 @@
 
 **Experimental, source-level porting toolkit.** xboxrecomp-wiiu is an open infrastructure project for independently authorized original Xbox software. It combines a static-recompiler-compatible CafeOS runtime with a native Wii U graphics, input and audio HAL. It does not contain commercial games, XBE images, generated title source code, game assets, proprietary soundtracks, firmware or SDK binaries.
 
+## Native geometry ownership
+
+The producer probes immutable MEM2 buffers before allocating a 32-byte
+vertex stream. A hit requires the complete index sequence, fetch layout,
+fog and all vertex bytes to match. The key only selects candidates.
+The draw pins storage through the frame fence. Mutable guest addresses
+never become persistent GPU pointers. The cache remains capped at 16 MiB.
+Separate bounded remap tables serve world strips and cube passes.
+
+In a single local log, compare the cumulative `gx2_resident early_hits`
+with `hits` to distinguish pre-gather reuse from post-pack reuse.
+`gx2_topology` measures index reuse only. The worker can capture linear
+submissions as short as 32 bytes. Queries, writes to synchronization
+objects and control transfers retain the ordered path. The scalar NV2A
+executor remains available for unsupported draws and recorded commands.
+
 ## Two input ports and graphics telemetry
 
 The runtime polls KPAD channels 0 through 3 alongside VPAD. A GamePad
