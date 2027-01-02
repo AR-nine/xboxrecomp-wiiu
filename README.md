@@ -20,16 +20,31 @@ stay in the same coordinate system. Full-height frames keep all 720 rows.
 Check `gx2_aperture` and `gx2_hd` alongside a picture on the TV. These
 records establish the chosen rectangle and attachment sizes only.
 
-A port may supply `hal_xr_rear_heading()` once per frame as two signed
-16-bit horizontal direction components. A zero heading disables the view.
-On the auxiliary display the HAL projects the retained 128 by 128 faces
-of a complete dynamic environment map into a horizontal 90 degree view.
-`gx2_rear` reports the source and face count. This preview shares the
-reflection pass, including its visibility limits. It cannot show objects
-omitted from that pass. A port can return true from
-`hal_xr_aux_mirror()` to sample the finished TV frame on the auxiliary
-display until a usable rear view is available. This leaves the second
-player's view alone and does not allocate another color or depth image.
+For an independent GamePad view, publish `hal_xr_rear_heading()` as two
+signed 16-bit horizontal components and `hal_xr_rear_position(float[3])`
+as a Y-up world position before the flip. The frame owns a copy of the
+projection. A zero heading disables this view. A port can return true
+from `hal_xr_aux_mirror()` to mirror the TV during menus and unavailable
+poses. The second local player's view takes precedence.
+
+The auxiliary pass uses WHB's separate 854 by 480 color and depth
+attachments. The title must admit rear geometry during visibility tests.
+After the TV fence, CPU1 reuses the frame's immutable texture sources and
+the owned mesh arena. It identifies the common world transform, composes
+the object projection or transforms packed clip positions in place, and
+rebuilds depth-tested point sprites around their projected centres.
+The camera uses a 90 degree horizontal lens. Cubemap targets, screen
+feedback, movies and flat HUD draws are excluded. Reflective body
+materials use a diffuse pass on the GamePad. The TV reflection path
+retains all six faces and uses paired arithmetic for the supported basis.
+
+An optional `hal_xr_rear_repeat()` can request one reuse of the previous
+auxiliary image. The HAL checks frame continuity, attachment identity,
+the display plan and extra draws. It still submits both scanouts.
+`gx2_rear_hold` gives both frame IDs. In `gx2_rear`, `inside` counts
+batches with at least one sampled vertex in the rear frustum, and
+`body` counts the subset using the reflective material. Neither counter
+measures final pixel coverage or identifies individual cars.
 
 ## Submission and audio checks
 
@@ -45,13 +60,19 @@ The interpreter remains available for unsupported programs and attributes.
 Port-specific mesh, array and inline records keep ordering with state and
 DMA methods. CPU1 can resume a validated linear tail after a barrier.
 Jumps, mutable control flow and readbacks retain explicit synchronization.
-The native static voice mixer supports Xbox ADPCM across page boundaries
-and a port decoder callback. It uses the existing AX output worker.
+The optional static voice run callback mixes mapped PCM16 and Xbox IMA
+directly into the pending stereo period on the AX worker. Other voices,
+page crossings that cannot be mapped, and guest catch-up retain the
+ordinary path. Voice control and completion notifications stay with the
+guest driver. The SSL tail can retain up to 16 segments during a bank
+handoff without changing playback rate.
 
-Cemu run 816 passed 21,117 checks in 16 runtime and port suites.
-It included 512 MiB of reserved MEM2, expanded RGBA8 mip
-chains, viewport and rear projection checks, packed particle lanes and
-queue barrier cases. Console frame times still require hardware telemetry.
+Cemu run 9016 passed 21,350 checks in 16 runtime and port suites.
+The adapter completed 362 stress frames with a 512 MiB MEM2 reservation,
+three expanded RGBA8 mip chains, viewport and simultaneous rear draw
+checks, packed particle lanes and queue barriers. The contract also
+checks one retained DRC frame and the footprint of a projected sprite.
+Console frame times still require hardware telemetry.
 
 ## Wide display and the CPU1 geometry path
 
