@@ -80,7 +80,7 @@ void xr_profile_flip(uint64_t *guest,uint64_t *dma,uint64_t phases[9]){
 }
 void xr_profile_audio(uint64_t ticks){audio_ticks+=ticks;}
 void xr_profile_present(uint64_t guest,uint64_t dma,uint64_t decode,
-                        uint64_t submit,uint64_t bind,const uint64_t phases[13]){
+                        uint64_t submit,uint64_t bind,const uint64_t phases[17]){
     uint64_t audio=audio_ticks;
     audio_ticks=0;
     if(!guest&&!dma)return;
@@ -124,6 +124,10 @@ void xr_profile_present(uint64_t guest,uint64_t dma,uint64_t decode,
     interval.fence+=phases[8];
     uint64_t measured=phases[5]+phases[6]+phases[7]+phases[8];
     if(measured<submit-bind)interval.other+=submit-bind-measured;
+    if(phases[13]>measured+bind)interval.tv_misc+=phases[13]-measured-bind;
+    interval.drc+=phases[14];
+    interval.scan+=phases[15];
+    interval.finish+=phases[16];
     interval.apu+=audio;
 }
 static uint64_t average_us(uint64_t ticks,unsigned frames){
@@ -157,6 +161,8 @@ XrFrameProfile xr_profile_interval(void){
         .xmv_ff=average_us(atomic_exchange(&video_decode,0),t.frames),
         .xmv_yuv=average_us(atomic_exchange(&video_convert,0),t.frames),
         .xmv_upload=average_us(atomic_exchange(&video_upload,0),t.frames),
+        .tv_misc=average_us(t.tv_misc,t.frames),.drc=average_us(t.drc,t.frames),
+        .scan=average_us(t.scan,t.frames),.finish=average_us(t.finish,t.frames),
         .guest=average_us(t.guest,t.frames),.nv2a=average_us(t.nv2a,t.frames),
         .tex=average_us(t.tex,t.frames),.gx2=average_us(t.gx2,t.frames),
         .apu=average_us(t.apu,t.frames),.frames=t.frames,

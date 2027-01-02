@@ -336,6 +336,9 @@ int main(int argc,char **argv){
             const char *hot="top10=off";
 #endif
             xr_lan_frame(presented,"nt_stats");
+            xr_telemetry_note("telemetry=gx2_cost frames=%u tv_misc_us=%llu drc_us=%llu scan_us=%llu finish_us=%llu",
+                avg.frames,(unsigned long long)avg.tv_misc,(unsigned long long)avg.drc,
+                (unsigned long long)avg.scan,(unsigned long long)avg.finish);
             uint32_t yields=xr_nt_cs_yields(nt);
             xr_lan_frame(presented,"stats_log");
             xr_telemetry_note("telemetry=runtime_progress texture_hits=%u texture_uploads=%u texture_refreshes=%u cs_poll_yields=%u texture_snapshot_hits=%u"

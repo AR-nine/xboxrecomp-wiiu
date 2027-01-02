@@ -1630,6 +1630,18 @@ static bool method_impl(uint32_t sub,uint32_t m,uint32_t p,bool *unknown,uint32_
     if(m==0x180&&klass!=0x30)return dma_binding(s,m,p);
     *unknown=true;return false;
 }
+/* Count accepted source packets, not their emulated register writes.
+ * One count per contiguous upload. Emit each scalar/range signature once. */
+static unsigned routes[7],audit_frames;
+static uint32_t audited[2][64];
+static inline void audit_method(unsigned m,unsigned count,unsigned range){
+    if(m>=8192)return;
+    uint32_t mask=1u<<((m>>2)&31),*slot=&audited[range][m>>7];
+    if(!(*slot&mask)){
+        *slot|=mask;
+        xr_telemetry_note("telemetry=pb_site first=%04x words=%u range=%u",m,count,range);
+    }
+}
 static bool method(void *ctx,uint32_t sub,uint32_t m,uint32_t p){
     (void)ctx;bool unknown=false;uint32_t klass=0xffff;
     /* Raw stream payload and FLIP belong to the DMA walker. FLIP
@@ -1637,7 +1649,13 @@ static bool method(void *ctx,uint32_t sub,uint32_t m,uint32_t p){
     bool timed=m!=0x130&&m!=0x1818&&m!=0x1800&&m!=0x1808;
     uint64_t t=timed?OSGetSystemTime():0;
     bool ok=method_impl(sub,m,p,&unknown,&klass);
-    if(ok){subs[sub].value[m/4]=p;subs[sub].valid[m/4]=1;}
+    if(ok){
+        audit_method(m,1,0);
+        routes[m==0x17fc&&!p?0:1]++;
+        if(m==0x130&&!(++audit_frames%60))
+            xr_telemetry_note("telemetry=pb_routes flips=%u scalar_draws=%u scalar_methods=%u ranges=%u payloads=%u tagged_mesh=%u legacy_mesh=%u tagged_batches=%u",
+                audit_frames,routes[0],routes[1],routes[2],routes[3],routes[4],routes[5],routes[6]);
+        subs[sub].value[m/4]=p;subs[sub].valid[m/4]=1;}
     if(timed)xr_profile_method(m==0x17fc&&!p,OSGetSystemTime()-t);
     /* Include early dispatch/context failures, not just emit() failures. */
     if(!ok&&m==0x17fc&&sub<8)log_draw_rejected(&subs[sub],p?"begin":"end",p?p:g.prim);
@@ -1732,6 +1750,7 @@ static bool state_packet(uint32_t sub,uint32_t m,const uint8_t *src,
         }
     }
     xr_profile_method(0,OSGetSystemTime()-start);
+    audit_method(m,n,1);routes[2]++;
     xr_telemetry_nv_kelvin_range(sub,m,data,n);
     return true;
 }
@@ -1785,6 +1804,7 @@ static bool stream_payload(uint32_t sub,uint32_t m,const uint8_t *src,
     }else return false;
     *shadow=subs[sub].value[m/4]=stream_word(src+4*(count-1));
     subs[sub].valid[m/4]=1;
+    audit_method(m,count,1);routes[3]++;
     xr_telemetry_nv_kelvin_stream(sub,m,stream_word(src),count);
     return true;
 }
@@ -1815,6 +1835,7 @@ static unsigned port_batch(const uint8_t *src,unsigned avail,uint32_t tag,bool *
     if(!native_draws||!xr_native_batch(tag,src,avail,&b))return 0;
     /* The producer validated the complete HUD/effect payload. Preserve
      * the observable last values without dispatching BEGIN/END twice. */
+    routes[6]++;
     bool arrays=tag==XR_NATIVE_ARRAY_TAG;
     if(!g.prim&&packet_kelvin(0)&&(arrays?b.count<=NV_MAX_INDICES:b.count*b.arg<=NV_MAX_INLINE)){
         uint64_t begin=OSGetSystemTime();
@@ -1920,6 +1941,7 @@ static unsigned indexed_draw(const uint8_t *src,unsigned avail,uint32_t native,b
     g.prim=g.idx_count=g.inline_count=0;
     if(native && (++native_submitted==1 || !(native_submitted&16383u)))
         xr_telemetry_note("telemetry=gx2_direct submitted=%u prim=%u count=%u",native_submitted,draw.primitive,draw.indices);
+    routes[native?4:5]++;
     indexed_calls++;
     indexed_indices+=draw.indices;
     indexed_unique+=mesh.unique;
@@ -1986,7 +2008,7 @@ static XrPbResult dma_execute(void *ctx,uint32_t lo,uint32_t hi,uint32_t get,uin
     if(r==XR_PB_LIMIT)xr_telemetry_note("telemetry=nv2a_walk_limit lo=%08x hi=%08x get=%08x put=%08x budget=%u relative=%u",lo,hi,get,put,(uint32_t)budget,relative);
     return r;
 }
-bool xr_pb_init(XrMemory *m,NV2AState *gpu){if(mem||!m||!m->ram||!gpu)return false;mem=m;device=gpu;native_draws=xr_port_native_draws&&xr_port_native_draws();native_submitted=0;indexed_calls=indexed_indices=indexed_unique=indexed_streams=extended_streams=0;immediate=false;imm_high_water=NV_MAX_INLINE/IMM_WORDS;prepare_components();memset(depth_probes,0,sizeof depth_probes);memset(texture_seen,0,sizeof texture_seen);memset(blend_seen,0,sizeof blend_seen);line_smooth_noted=false;memset(&g,0,sizeof g);memset(&v,0,sizeof v);for(unsigned i=0;i<16;i++)v.inl[i][3]=1.f;memset(subs,0,sizeof subs);channel=xr_nv2a_channel(gpu);kelvin_bound=false;kelvin_instance=kelvin_sub=dma_bind_logs=0;memset(matrix,0,sizeof matrix);for(unsigned i=0;i<4;i++)matrix[i][i]=1;matrix_mask=inline_attr_mask=0;fault=texture_enabled=texture_offset_set=texture_format_supported=flip_armed=false;xr_nv2a_set_method_sink(gpu,method,NULL);xr_nv2a_set_dma_sink(gpu,dma_execute,NULL);return true;}
+bool xr_pb_init(XrMemory *m,NV2AState *gpu){if(mem||!m||!m->ram||!gpu)return false;mem=m;device=gpu;native_draws=xr_port_native_draws&&xr_port_native_draws();native_submitted=audit_frames=0;memset(routes,0,sizeof routes);memset(audited,0,sizeof audited);indexed_calls=indexed_indices=indexed_unique=indexed_streams=extended_streams=0;immediate=false;imm_high_water=NV_MAX_INLINE/IMM_WORDS;prepare_components();memset(depth_probes,0,sizeof depth_probes);memset(texture_seen,0,sizeof texture_seen);memset(blend_seen,0,sizeof blend_seen);line_smooth_noted=false;memset(&g,0,sizeof g);memset(&v,0,sizeof v);for(unsigned i=0;i<16;i++)v.inl[i][3]=1.f;memset(subs,0,sizeof subs);channel=xr_nv2a_channel(gpu);kelvin_bound=false;kelvin_instance=kelvin_sub=dma_bind_logs=0;memset(matrix,0,sizeof matrix);for(unsigned i=0;i<4;i++)matrix[i][i]=1;matrix_mask=inline_attr_mask=0;fault=texture_enabled=texture_offset_set=texture_format_supported=flip_armed=false;xr_nv2a_set_method_sink(gpu,method,NULL);xr_nv2a_set_dma_sink(gpu,dma_execute,NULL);return true;}
 void xr_pb_shutdown(void){if(device){xr_nv2a_worker_stop(device);xr_nv2a_set_dma_sink(device,NULL,NULL);xr_nv2a_set_method_sink(device,NULL,NULL);}stencil_reset();free(imm_storage);imm_storage=NULL;imm_capacity=0;immediate=false;free(transform_vertices);transform_vertices=NULL;transform_capacity=0;free(program_vertices);free(flat_vertices);program_vertices=flat_vertices=NULL;program_capacity=flat_capacity=0;device=NULL;mem=NULL;backend=NULL;}
 bool xr_pb_faulted(void){return fault;}
 XrPbResult xr_pb_execute(uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words){uint32_t n=0;XrPbResult r=execute(lo,hi,get,put,budget,&n,false);if(words)*words=n;xr_telemetry_nv_walk(r,n);return r;}

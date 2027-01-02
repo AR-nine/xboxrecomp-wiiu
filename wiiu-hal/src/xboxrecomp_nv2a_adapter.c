@@ -116,7 +116,7 @@ typedef struct Cmd {
 enum { DRAW_PAGE=32 };
 typedef struct DrawPage {struct DrawPage *next;unsigned used;Cmd records[DRAW_PAGE];} DrawPage;
 typedef struct {Cmd *head,*tail;MeshRun *runs;DrawPage *pages;unsigned reserved,payload,used;size_t bytes;unsigned count;bool bad,video;uint32_t surface;
-    uint64_t guest_ticks,dma_ticks,decode_ticks,phases[13];
+    uint64_t guest_ticks,dma_ticks,decode_ticks,phases[17];
     unsigned snapshot_hits,bc_pins,p8_pins,static_hits;
     uint64_t verify_ticks;
     uint32_t heading;
@@ -2959,7 +2959,7 @@ static bool rear_scene(Present *p){
             frames,p->frame.heading,issued,best,objects,paint,packed,uploads,p->errors,inside,body,sprites,skies,p->sky_map[0].valid+2*p->sky_map[1].valid,sky_inside);
     return issued!=0;
 }
-static void render(HalView view,void *ctx){
+static void render_view(HalView view,void *ctx){
     Present *p=ctx;
     if(view!=HAL_VIEW_PRIMARY){
         if(view==HAL_VIEW_SECOND_PLAYER&&!p->errors){
@@ -3435,6 +3435,12 @@ static void render(HalView view,void *ctx){
     }
     if(p->extra)p->extra(view,p->context);
 }
+static void render(HalView view,void *ctx){
+    Present *p=ctx;
+    OSTime begin=OSGetSystemTime();
+    render_view(view,ctx);
+    p->frame.phases[view==HAL_VIEW_PRIMARY?13:14]+=OSGetSystemTime()-begin;
+}
 static void overlay(void *ctx){Present *p=ctx;if(p->overlay)p->overlay(p->context);}
 bool hal_xr_nv2a_present(HalFramePlan plan,HalDrawView extra,HalDrawOverlay ov,void *context){
     if(!hal_gx2_owner()||!a.registered)return false;
@@ -3496,6 +3502,8 @@ bool hal_xr_nv2a_present(HalFramePlan plan,HalDrawView extra,HalDrawOverlay ov,v
         if(xr_telemetry_note&&!(holds++%120))
             xr_telemetry_note("telemetry=gx2_rear_hold frame=%u source=%u",hal_gx2_frames(),last_rear);
     }
+    OSTime finish=OSGetSystemTime();
+    p.frame.phases[15]=finish-begin-p.frame.phases[13]-p.frame.phases[14];
     for(unsigned i=0;i<2;i++)if(p.sky_map[i].valid&&hal_gx2_healthy()){
         if(p.sky_retain[i]&&!p.errors)retain_color(p.sky_owner[i],&p.sky_map[i]);
         else hal_gx2_offscreen_destroy(&p.sky_map[i]);
@@ -3521,6 +3529,7 @@ bool hal_xr_nv2a_present(HalFramePlan plan,HalDrawView extra,HalDrawOverlay ov,v
         if(xr_telemetry_checkpoint)xr_telemetry_checkpoint();
     }
     bool video=p.frame.video;
+    p.frame.phases[16]=OSGetSystemTime()-finish;
     if(!p.errors&&xr_profile_present)
         xr_profile_present(p.frame.guest_ticks,p.frame.dma_ticks,p.frame.decode_ticks,
                            OSGetSystemTime()-begin,p.bind_ticks,p.frame.phases);
