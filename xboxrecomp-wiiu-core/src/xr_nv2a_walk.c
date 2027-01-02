@@ -29,7 +29,7 @@ XrPbResult xr_nv2a_walk_streams(NV2AState *d,XrMemory *mem,uint32_t lo,uint32_t 
     unsigned retries=ram&&d->queue&&check?2:0;
 try_release:
     if(ram&&d->queue&&check&&put>get&&put<=XR_KERNEL_DATA_BASE&&
-       put-get>=64&&(put-get)/4<=budget-n){
+       put-get>=32&&(put-get)/4<=budget-n){
         const uint8_t *copy=xr_nv2a_snapshot(d,ram+get,put-get);
         if(copy&&check(copy,put-get)){
             /* No branches or embedded writes. Rebase within the snapshot
@@ -104,7 +104,7 @@ try_release:
             }
         }
         if(get!=put&&!valid(get,lo,hi)){r=XR_PB_BAD_ADDRESS;break;}
-        if(retries&&!called&&get<put&&put-get>=64){
+        if(retries&&!called&&get<put&&put-get>=32){
             unsigned first=w&0x1ffc;
             /* Only retry after a control transition or a potentially
              * synchronizing method. Revalidate the entire remaining span

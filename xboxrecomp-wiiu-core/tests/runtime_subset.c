@@ -1173,6 +1173,25 @@ int main(void){WHBProcInit();if(!WHBMountSdCard()){WHBProcShutdown();return 2;}
             CHECK(!xr_pb_faulted()&&xr_pb_method_state(0,0x200,&width)&&
                   width==((320u+BATCHES*BATCH_WORDS-1u)<<16));
             CHECK(xr_guest_load(&mem,0xfd003244,4,&v)&&v==cursor);
+            /* One Espresso cache line per PUT, alternating both slots.
+             * Overwrite immediately to catch any post-ack guest reads. */
+            bool small=xr_nv2a_worker_start(gpu);
+            CHECK(small);
+            if(small){
+                for(unsigned k=0;k<8;k++){
+                    CHECK(xr_guest_store(&mem,cursor,4,0x401c0200u));
+                    for(unsigned m=1;m<8;m++)
+                        CHECK(xr_guest_store(&mem,cursor+4*m,4,(640u+k)<<16));
+                    CHECK(xr_guest_store(&mem,0xfd800040,4,cursor+32));
+                    CHECK(xr_memory_write(&mem,cursor,poison,32));
+                    cursor+=32;
+                }
+                xr_nv2a_worker_drain(gpu);
+                XrNvWorkerStats line=xr_nv2a_worker_stop(gpu);
+                CHECK(line.snapshots==8&&line.slots==3&&line.ahead>0);
+                CHECK(xr_pb_method_state(0,0x200,&width)&&width==(647u<<16));
+                CHECK(xr_guest_load(&mem,0xfd003244,4,&v)&&v==cursor);
+            }
         }
         /* A non-RAM target is rejected even with an exact allocation base. */
         CHECK(xr_guest_store(&mem,0xfd7011c0,4,0x00030002)&&xr_guest_store(&mem,0xfd003244,4,0));

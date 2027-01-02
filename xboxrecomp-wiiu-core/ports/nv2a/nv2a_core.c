@@ -1291,7 +1291,7 @@ static bool queue_ahead(DmaJob *prev,DmaJob *job,uint32_t address,uint32_t put){
     if(!prev||!prev->released||prev->address!=address||prev->value!=prev->end||
        put<=prev->end||put>prev->limit||put>XR_KERNEL_DATA_BASE||(put&3))return false;
     uint32_t n=put-prev->end;
-    if(n<64||n>job->capacity||!prev->check)return false;
+    if(n<32||n>job->capacity||!prev->check)return false;
     const uint8_t *src=prev->base+prev->end;
     memcpy(job->copy,src,n);
     if(!prev->check(job->copy,n))return false;
