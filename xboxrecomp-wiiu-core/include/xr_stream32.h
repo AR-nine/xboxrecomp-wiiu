@@ -198,3 +198,14 @@ static inline bool xr_xbox_matches(const uint8_t *resident,const XrIndexedPlanes
     }
     return true;
 }
+
+/* Same key on both sides of the ABI, including mixed-endian hosts.
+ * Samples are read in memory order, not as guest float values. */
+static inline unsigned xr_fetch_key(const XrIndexedPlanes *p,const uint16_t *order,
+                                    unsigned low,unsigned vc,unsigned ic){
+    uint32_t first,last,mid;
+    memcpy(&first,p->pos+(order[0]-low)*p->pos_stride,4);
+    memcpy(&last,p->pos+(order[vc-1]-low)*p->pos_stride,4);
+    memcpy(&mid,p->pos+(order[vc>>1]-low)*p->pos_stride+4,4);
+    return (first^(last*33u)^mid^vc^(ic<<16))*2654435761u;
+}

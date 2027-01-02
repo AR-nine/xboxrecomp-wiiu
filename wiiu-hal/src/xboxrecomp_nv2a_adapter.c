@@ -198,6 +198,20 @@ static inline bool same_vertex_bytes(const uint8_t *lhs,const uint8_t *rhs,unsig
     }
     return true;
 }
+/* Borrow a producer-owned candidate for the current synchronous draw.
+ * The core must validate the full vertex payload before using it. Only
+ * resident_mesh publishes it to the consumer and takes a fence ref. */
+const void *hal_xr_mesh_candidate(unsigned hash,unsigned vc,unsigned ic,const uint16_t *ids){
+    if(vc<192||vc>4096||!ic||ic>8192)return NULL;
+    unsigned off=(vc*32u+255u)&~255u;
+    Geometry *pair=sectors+((hash>>21)&~1u);
+    for(unsigned way=0;way<2;way++){
+        Geometry *g=pair+way;
+        if(g->signature==hash&&g->run&&g->vc==vc&&g->ic==ic&&
+           !memcmp(g->run->data+off,ids,ic*2u))return g->run->data;
+    }
+    return NULL;
+}
 static bool resident_mesh(Cmd *c,const void *vertices,const uint16_t *ids){
     /* Rebinding an independent MEM2 allocation for a small strip costs
      * more than rebasing its indices in the already populated arena.
