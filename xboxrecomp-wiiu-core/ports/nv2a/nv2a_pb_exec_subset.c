@@ -1677,7 +1677,7 @@ static bool method_impl(uint32_t sub,uint32_t m,uint32_t p,bool *unknown,uint32_
 }
 /* Count accepted source packets, not their emulated register writes.
  * One count per contiguous upload. Emit each scalar/range signature once. */
-static unsigned routes[7],audit_frames;
+static unsigned routes[8],audit_frames;
 static uint32_t audited[2][64];
 static inline void audit_method(unsigned m,unsigned count,unsigned range){
     if(m>=8192)return;
@@ -1698,8 +1698,8 @@ static bool method(void *ctx,uint32_t sub,uint32_t m,uint32_t p){
         audit_method(m,1,0);
         routes[m==0x17fc&&!p?0:1]++;
         if(m==0x130&&!(++audit_frames%60))
-            xr_telemetry_note("telemetry=pb_routes flips=%u scalar_draws=%u scalar_methods=%u ranges=%u payloads=%u tagged_mesh=%u legacy_mesh=%u tagged_batches=%u",
-                audit_frames,routes[0],routes[1],routes[2],routes[3],routes[4],routes[5],routes[6]);
+            xr_telemetry_note("telemetry=pb_routes flips=%u scalar_draws=%u scalar_methods=%u ranges=%u payloads=%u tagged_mesh=%u legacy_mesh=%u tagged_batches=%u folded_batches=%u",
+                audit_frames,routes[0],routes[1],routes[2],routes[3],routes[4],routes[5],routes[6],routes[7]);
         subs[sub].value[m/4]=p;subs[sub].valid[m/4]=1;}
     if(timed)xr_profile_method(m==0x17fc&&!p,OSGetSystemTime()-t);
     /* Include early dispatch/context failures, not just emit() failures. */
@@ -1877,10 +1877,15 @@ static unsigned replay_mesh(const XrIndexedDraw *d,bool *ok){
  * Keep device state transitions, bypass per-word packet dispatch. */
 static unsigned port_batch(const uint8_t *src,unsigned avail,uint32_t tag,bool *ok){
     XrNativeBatch b;
-    if(!native_draws||!xr_native_batch(tag,src,avail,&b))return 0;
-    /* The producer validated the complete HUD/effect payload. Preserve
-     * the observable last values without dispatching BEGIN/END twice. */
-    routes[6]++;
+    bool folded=!tag;
+    if(!native_draws)return 0;
+    if(folded){
+        tag=xr_compact_batch(src,avail,&b);
+        if(!tag||g.prim||!packet_kelvin(0)||
+           b.count>(tag==XR_NATIVE_ARRAY_TAG?NV_MAX_INDICES:NV_MAX_INLINE))return 0;
+    }else if(!xr_native_batch(tag,src,avail,&b))return 0;
+    /* Distinguish guest-generated envelopes from native port submissions. */
+    routes[folded?7:6]++;
     bool arrays=tag==XR_NATIVE_ARRAY_TAG;
     if(!g.prim&&packet_kelvin(0)&&(arrays?b.count<=NV_MAX_INDICES:b.count*b.arg<=NV_MAX_INLINE)){
         uint64_t begin=OSGetSystemTime();
@@ -1930,7 +1935,7 @@ legacy:
     }
     if(*ok)*ok=xr_nv2a_method(device,0,0x17fc,0);
 submitted:
-    if(*ok){
+    if(*ok&&!folded){
         static unsigned issued[2];
         unsigned count=++issued[tag==XR_NATIVE_INLINE_TAG];
         if(count==1||!(count&16383u))
@@ -1947,6 +1952,10 @@ static unsigned nested_mesh(const uint8_t *src,unsigned avail,uint32_t native,bo
 
 static unsigned indexed_draw(const uint8_t *src,unsigned avail,uint32_t native,bool *ok){
     if(xr_batch_tag(native))return port_batch(src,avail,native,ok);
+    if(!native&&native_draws){
+        unsigned used=port_batch(src,avail,0,ok);
+        if(used)return used;
+    }
     XrIndexedDraw draw;
     if(native){
         if(!native_draws || !xr_native_view(src,avail,&draw))return 0;

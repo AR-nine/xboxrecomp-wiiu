@@ -59,6 +59,27 @@ static inline bool xr_indexed_view(const uint8_t *src,unsigned limit,XrIndexedDr
 #define XR_NATIVE_INLINE_TAG UINT32_C(0xc67a1e08)
 
 typedef struct { unsigned words,prim,count,arg; } XrNativeBatch;
+/* Recognize a complete subchannel-zero primitive at an existing BEGIN.
+ * Never fold command sequences containing extra state or a second range.
+ * The caller bounds avail at PUT, the DMA limit and the execution budget. */
+static inline uint32_t xr_compact_batch(const uint8_t *src,unsigned avail,XrNativeBatch *out){
+    if(avail<5)return 0;
+    unsigned hdr=xr_draw_word(src+4),n=(hdr>>18)&2047u;
+    bool arrays=hdr==0x41810u||hdr==0x40041810u;
+    if(!arrays&&(hdr&0xe003ffffu)!=0x40001818u)return 0;
+    if(!n||n+4>avail)return 0;
+    unsigned p=xr_draw_word(src);
+    if(!(p==1||p==2||p==5||p==6||p==7||p==8)||
+       xr_draw_word(src+4*(n+2))!=0x417fcu||xr_draw_word(src+4*(n+3)))return 0;
+    if(arrays){
+        unsigned range=xr_draw_word(src+8),base=range&0xffffffu,count=(range>>24)+1;
+        if(base>65536u-count)return 0;
+        *out=(XrNativeBatch){5,p,count,base};
+        return XR_NATIVE_ARRAY_TAG;
+    }
+    *out=(XrNativeBatch){n+4,p,n,1};
+    return XR_NATIVE_INLINE_TAG;
+}
 static inline bool xr_batch_tag(uint32_t tag){
     return tag==XR_NATIVE_ARRAY_TAG||tag==XR_NATIVE_INLINE_TAG;
 }
