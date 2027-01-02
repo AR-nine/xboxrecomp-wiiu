@@ -207,8 +207,21 @@ static bool resident_mesh(Cmd *c,const void *vertices,const uint16_t *ids){
     const uint8_t *src=vertices;
     uint32_t x,y;
     memcpy(&x,src,4);memcpy(&y,src+vb-32,4);
-    unsigned hash=(x^(y*33u)^c->vc^(c->ic<<16))*2654435761u;
-    Geometry *g=&sectors[hash>>21];
+    uint32_t middle;
+    memcpy(&middle,src+((c->vc>>1)*32u)+4,4);
+    unsigned hash=(x^(y*33u)^middle^c->vc^(c->ic<<16))*2654435761u;
+    /* Two resident ways per bucket. Two sectors with the same end
+     * points must not continually evict each other. Never rely on the
+     * signature alone for mutable guest data. */
+    unsigned slot=(hash>>21)&~1u;
+    Geometry *g=&sectors[slot],*other=g+1;
+    if(other->signature==hash && (g->signature!=hash ||
+       (other->run&&other->vc==c->vc&&other->ic==c->ic&&
+        same_vertex_bytes(other->run->data,src,vb)&&!memcmp(other->run->data+off,ids,ib))))
+        g=other;
+    else if(g->signature!=hash&&g->run&&
+            (!other->run||atomic_load_explicit(&g->refs,memory_order_acquire)))
+        g=other;
     if(g->run&&g->vc==c->vc&&g->ic==c->ic&&
        same_vertex_bytes(g->run->data,src,vb)&&!memcmp(g->run->data+off,ids,ib)){
         ++geo_hits;
