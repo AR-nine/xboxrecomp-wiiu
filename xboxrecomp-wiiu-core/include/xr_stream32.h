@@ -97,12 +97,15 @@ static inline bool xr_xbox_snapshot(uint32_t *dst,const XrIndexedPlanes *p,
             uint32_t w[7];
             memcpy(w,src,24);
             if(layout!=1)memcpy(w+6,src+24,4);else w[6]=0;
-            uint32_t limit=0x5f000000u;
-            if(__builtin_expect((xr_stream32_le(w[0])&0x7f000000u)>=limit||
-               (xr_stream32_le(w[1])&0x7f000000u)>=limit||
-               (xr_stream32_le(w[2])&0x7f000000u)>=limit||
-               (xr_stream32_le(w[uv/4])&0x7f000000u)>=limit||
-               (xr_stream32_le(w[uv/4+1])&0x7f000000u)>=limit,0))return false;
+            /* Reject all five lanes with one conditional branch. Bits
+             * below the exponent cannot carry into its top byte. */
+            unsigned invalid=0;
+#pragma GCC unroll 3
+            for(unsigned k=0;k<3;k++)
+                invalid|=(xr_stream32_le(w[k])&0x7f000000u)+0x21000000u;
+            invalid|=(xr_stream32_le(w[uv/4])&0x7f000000u)+0x21000000u;
+            invalid|=(xr_stream32_le(w[uv/4+1])&0x7f000000u)+0x21000000u;
+            if(__builtin_expect(invalid>>31,0))return false;
 #pragma GCC unroll 7
             for(unsigned k=0;k<7;k++)dst[k]=w[k];
             dst[7]=fog;
