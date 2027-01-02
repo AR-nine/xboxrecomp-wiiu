@@ -140,6 +140,10 @@ static void test_directional_vsh(void){
         for(unsigned j=0;j<4;j++)CHECK(fabsf(d0[j]-ref.o[NV2A_VSH_O_D0][j])<1e-5f);
         XrMatrixPlan cube={0};
         float (*k)[4]=cube.effects;
+        CHECK(xr_vsh_cube_exact(0x61,true,false));
+        CHECK(xr_vsh_cube_exact(0x61,false,true));
+        CHECK(!xr_vsh_cube_exact(0x61,false,false));
+        CHECK(!xr_vsh_cube_exact(0x21,true,true));
         cube.light=XR_LIGHT_CUBE;
         float rigid[16][4]={{2,3,4,1}, {0}, {-.25f,.5f,.75f,1}};
         uint32_t lanes[20];

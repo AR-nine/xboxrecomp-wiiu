@@ -19,6 +19,9 @@ typedef struct {
 } XrMatrixPlan;
 /* Reflection directions are sensitive to CMP reconstruction and rounding
  * at cube seams. Preserve the CPU D0/T1 calculation and the GX2 clip rows. */
+static inline bool xr_vsh_cube_exact(uint32_t shader,bool blend,bool alpha_test){
+    return shader==0x61&&(blend||alpha_test);
+}
 static inline bool xr_vsh_stream_allowed(const XrMatrixPlan *plan, uint32_t shader_prog) {
     return shader_prog != 0x61 && plan->light != XR_LIGHT_CUBE && !plan->project_uv1;
 }

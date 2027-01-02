@@ -905,7 +905,10 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
                  (v.shader_prog<=1||v.shader_prog==0x21||v.shader_prog==0x61)&&xr_vsh_lower(plan,v.c,matrix);
     const bool interpolate_fog=v.fog_enable&&(v.rc_fcw0==0x130c0300||v.rc_fcw0==0x13000300);
 
-    if(*accelerated&&((matrix->light&&flat)||
+    /* Glass and cutouts need the guest reflection vector at the
+     * cube face boundary. Opaque body geometry retains the GPU palette. */
+    if(*accelerated&&(xr_vsh_cube_exact(v.shader_prog,g.blend_enable,v.atest_enable)||
+        (matrix->light&&flat)||
         (v.shader_prog==0x61&&matrix->light!=XR_LIGHT_CUBE))) *accelerated=false;
     /* No flat/provoking-color emulation or projective UV substitution
      * on the full-precision skinned mesh path. A missing shader simply
