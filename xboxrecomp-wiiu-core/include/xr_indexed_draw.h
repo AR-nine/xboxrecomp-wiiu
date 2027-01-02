@@ -87,12 +87,21 @@ enum { XR_RUN_INDEX=1,XR_RUN_INLINE=2,XR_RUN_ARRAY=3,XR_RUN_ATTR=4 };
 typedef struct {unsigned words,prim,kind,count,packets;} XrDrawRun;
 /* The immediate ABI commits at the last position component. Never
  * consume a color or UV belonging to the following draw. */
+static inline bool xr_ribbon_vertex(const uint8_t *p,unsigned words){
+    return words>=10&&xr_draw_word(p)==0x4194c&&
+           xr_draw_word(p+8)==0x818c8&&xr_draw_word(p+20)==0x101a00;
+}
 static inline bool xr_attr_run(const uint8_t *src,unsigned limit,XrDrawRun *out){
     if(limit<3)return false;
     unsigned prim=xr_draw_word(src);
     if(prim!=5&&prim!=6&&prim!=8)return false;
     unsigned at=1,n=0,packets=0;
     while(at<limit){
+        if(xr_ribbon_vertex(src+4*at,limit-at)){
+            if(++n>65536)return false;
+            at+=10;packets+=3;
+            continue;
+        }
         unsigned h=xr_draw_word(src+4*at++);
         if(h==0x417fc){
             if(n<3||(prim==5&&n%3)||(prim==8&&n%4)||at>=limit||xr_draw_word(src+4*at))return false;

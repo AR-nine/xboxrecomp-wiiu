@@ -1998,7 +1998,7 @@ static bool finish_arrays(unsigned prim){
     }
     return render_state_supported(subs)&&emit(subs,&linear);
 }
-/* Adjacent screen quads with no intervening state share the same
+/* Adjacent screen triangles and quads with no intervening state share the same
  * material. Limit the merge to complete sprites with the exact active
  * inline stride. Never cross depth/query boundaries or consume a header
  * from the following PUT. */
@@ -2010,12 +2010,13 @@ static unsigned hud_tail(const uint8_t *src,unsigned avail,unsigned used,
     unsigned stride=0;
     for(unsigned i=0;i<16;i++)if(g.attr[i].size)
         stride+=(attr_bytes(g.attr[i])+3)/4;
-    if(!stride||count%(4*stride))return used;
-    while(*joined<15&&used<avail&&xr_draw_word(src+4*used)==0x417fc){
+    unsigned unit=(g.prim==5?3:4)*stride;
+    if(!unit||count%unit)return used;
+    while(*joined<31&&used<avail&&xr_draw_word(src+4*used)==0x417fc){
         XrNativeBatch next;
         const uint8_t *data=src+4*(used+1);
         if(xr_compact_batch(data,avail-used-1,&next)!=XR_NATIVE_INLINE_TAG||
-           next.prim!=8||next.count%(4*stride)||next.count>4096-count)break;
+           next.prim!=g.prim||next.count%unit||next.count>4096-count)break;
         if(!stream_payload(0,0x1818,data+8,next.count,&device->pgraph.regs[0x1818/4]))break;
         count+=next.count;
         used+=1+next.words;
@@ -2045,7 +2046,7 @@ static unsigned port_batch(const uint8_t *src,unsigned avail,uint32_t tag,bool *
                 g.prim=0;
                 goto legacy;
             }
-            if(folded&&b.prim==8)
+            if(folded&&(b.prim==5||b.prim==8))
                 b.words=hud_tail(src,avail,b.words,words,&joined);
         }else{
             g.idx_count=b.count;
@@ -2108,6 +2109,13 @@ static unsigned nested_mesh(const uint8_t *src,unsigned avail,uint32_t native,bo
 
 /* Submit a whole validated run on the FIFO owner. Preserve the two
  * register mirrors and exact method accounting, including failure at END. */
+/* Consume adjacent RGBA/UV/XYZW tuples as one burst. The scanner
+ * has certified every word. Only the final tuple survives in PGRAPH,
+ * but each position commits a separate snapshot of the active inputs. */
+static inline void mirror_tuple(unsigned slot,uint32_t word){
+    device->pgraph.regs[slot]=subs[0].value[slot]=word;
+    subs[0].valid[slot]=1;
+}
 static unsigned draw_run(const uint8_t *src,unsigned avail,bool *ok){
     XrDrawRun run;
     if(g.prim||!packet_kelvin(0)||
@@ -2127,6 +2135,26 @@ static unsigned draw_run(const uint8_t *src,unsigned avail,bool *ok){
     if(run.kind==XR_RUN_ATTR){
         uint64_t start=OSGetSystemTime();
         while(at<run.words-2){
+            const uint8_t *tuple=src+4*at;
+            if(xr_ribbon_vertex(tuple,run.words-2-at)){
+                do{
+                    if(!reserve_immediate()){*ok=false;return at;}
+                    inline_attr(0x194c,stream_word(tuple+4));
+                    v.inl[9][0]=as_float(stream_word(tuple+12));
+                    v.inl[9][1]=as_float(stream_word(tuple+16));
+                    v.inl[9][2]=0;v.inl[9][3]=1;
+                    for(unsigned k=0;k<4;k++)
+                        v.inl[0][k]=as_float(stream_word(tuple+24+4*k));
+                    inline_attr_mask|=0x201;
+                    capture_immediate();
+                    at+=10;tuple+=40;
+                }while(xr_ribbon_vertex(tuple,run.words-2-at));
+                tuple-=40;
+                mirror_tuple(0x194c/4,rgba_word);
+                for(unsigned k=0;k<2;k++)mirror_tuple(0x18c8/4+k,stream_word(tuple+12+4*k));
+                for(unsigned k=0;k<4;k++)mirror_tuple(0x1a00/4+k,stream_word(tuple+24+4*k));
+                continue;
+            }
             unsigned h=xr_draw_word(src+4*at++),slot=(h&0x1ffc)>>2,n=h>>18;
             for(unsigned k=0;k<n;k++){
                 unsigned value=stream_word(src+4*at++);
