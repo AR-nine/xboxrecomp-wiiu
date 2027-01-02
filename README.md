@@ -2,6 +2,33 @@
 
 **Experimental, source-level porting toolkit.** xboxrecomp-wiiu is an open infrastructure project for independently authorized original Xbox software. It combines a static-recompiler-compatible CafeOS runtime with a native Wii U graphics, input and audio HAL. It does not contain commercial games, XBE images, generated title source code, game assets, proprietary soundtracks, firmware or SDK binaries.
 
+## Rear scene, command submission and validation
+
+The 854×480 auxiliary pass clears its own colour target to a daylight
+horizon. It replays eligible depth-free perspective skies and recognizes
+the dual-texture 33×8 atmosphere mesh with the mode-4 vertex program.
+The latter uses depth testing on TV without writing depth. Its rendered
+maps remain owned through the DRC fence. The sky uses the rotation of
+the rear view with depth fixed inside the clip volume. The road and
+vehicles keep their ordinary depth state. A gradient remains visible
+where the scene submits no matching cover. The TV remains 1280×720.
+
+In sampled `gx2_rear` records, `sky` counts submitted sky draws and
+`sky_inside` counts those with a sampled vertex inside the frustum.
+`sky_maps` is a bitmask of retained source slots. These counters check
+geometry and lifetime. They cannot establish pixel colour or coverage.
+
+The single FIFO worker now signals retirement only for a registered
+waiter. Compact meshes keep first-use order through shader fallback.
+Complete native array and inline records skip individual method dispatch.
+Immutable display lists use four slots per set for eligible triangle and
+strip index buffers. Bindings, transforms and material state remain live
+outside each list. Unsupported packets keep the Kelvin path.
+
+Cemu regression 9116 passed all 16 suites (21,559 checks), including the
+748 adapter checks with 512 MiB of MEM2 held back and three RGBA8 mip
+chains. The isolated profiler and package builds use separate settings.
+
 ## Dual-controller output and resource lifetime
 
 In the default runtime a valid VPAD plus a valid channel-zero KPAD can
