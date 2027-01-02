@@ -80,7 +80,20 @@ enum { MOVIE_SLOTS=MAX_PENDING+4 };
 static Movie movies[MOVIE_SLOTS];
 static WHBGfxShaderGroup movie_shader;
 static bool movie_ready;
+/* The producer alone inserts/replaces. A queued draw pins both buffers
+ * until the frame fence. Only the presentation thread invalidates GX2. */
+typedef struct {
+    atomic_uint refs;
+    MeshRun *run;
+    void *allocation;
+    unsigned bytes,vc,ic,signature;
+    bool dirty;
+} Geometry;
+enum { GEO_SLOTS=2048,GEO_LIMIT=16*1024*1024 };
+static Geometry sectors[GEO_SLOTS];
+static unsigned geo_bytes,geo_hits,geo_fills,geo_fetch;
 typedef struct Cmd {
+    Geometry *resident;
     Movie *movie;
     TextureSource *pin;
     struct Cmd *next,*tex_next,*surface_next,*checked_tail;
@@ -165,6 +178,48 @@ static bool alloc_mesh(Cmd *c){
     hal_gx2_alloc_note("mesh_fallback",c->vertices,n+2u*c->ic);
     if(!c->vertices)return false;
     c->indices=c->vertices+n;
+    return true;
+}
+/* Probe by samples, accept only full vertex AND index equality. Never
+ * alias mutable guest pointers or replace an in-flight generation. */
+static bool resident_mesh(Cmd *c,const void *vertices,const uint16_t *ids){
+    if(c->vc<24||c->vc>4096||!c->ic||c->ic>8192)return false;
+    unsigned vb=c->vc*32u,ib=2*c->ic,off=(vb+255u)&~255u;
+    const uint8_t *src=vertices;
+    uint32_t x,y;
+    memcpy(&x,src,4);memcpy(&y,src+vb-32,4);
+    unsigned hash=(x^(y*33u)^c->vc^(c->ic<<16))*2654435761u;
+    Geometry *g=&sectors[hash>>21];
+    if(g->run&&g->vc==c->vc&&g->ic==c->ic&&
+       !memcmp(g->run->data,src,vb)&&!memcmp(g->run->data+off,ids,ib)){
+        ++geo_hits;
+    }else{
+        /* Admit only repeat candidates. A one-frame effect should not
+         * compete with the track for resident storage. */
+        if(g->signature!=hash){g->signature=hash;return false;}
+        if(atomic_load_explicit(&g->refs,memory_order_acquire))return false;
+        unsigned want=off+ib+sizeof(MeshRun)+511;
+        if(want>g->bytes){
+            if(want>GEO_LIMIT-geo_bytes+g->bytes)return false;
+            void *ptr=MEMAllocFromDefaultHeapEx(want,256);
+            if(!ptr)return false;
+            if(g->allocation)MEMFreeToDefaultHeap(g->allocation);
+            geo_bytes+=want-g->bytes;g->allocation=ptr;g->bytes=want;
+            uintptr_t data=((uintptr_t)ptr+offsetof(MeshRun,data)+255u)&~(uintptr_t)255;
+            g->run=(MeshRun *)(data-offsetof(MeshRun,data));
+        }
+        MeshRun *run=g->run;
+        run->used=off+ib;run->view=0;run->stride=32;run->capacity=run->used;run->next=NULL;
+        memcpy(run->data,src,vb);memcpy(run->data+off,ids,ib);
+        DCFlushRange(run->data,run->used);
+        g->vc=c->vc;g->ic=c->ic;g->dirty=true;++geo_fills;
+    }
+    atomic_fetch_add_explicit(&g->refs,1,memory_order_relaxed);
+    c->resident=g;c->run=g->run;c->vertices=g->run->data;c->indices=c->vertices+off;
+    c->base_vertex=c->view=0;c->native=true;
+    if(xr_telemetry_note&&!((geo_hits+geo_fills)&8191u))
+        xr_telemetry_note("telemetry=gx2_resident hits=%u fills=%u bytes=%u guest_fetch=%u",
+                          geo_hits,geo_fills,geo_bytes,geo_fetch);
     return true;
 }
 static void release_runs(MeshRun *run){
@@ -296,6 +351,7 @@ static Cmd *alloc_draw(unsigned n){
 }
 static void free_cmd(Cmd *c){
     if(!c)return;
+    if(c->resident)atomic_fetch_sub_explicit(&c->resident->refs,1,memory_order_release);
     if(c->movie)atomic_fetch_sub(&c->movie->refs,1);
     for(unsigned i=0;i<6&&c->extra[i];i++)release_sampler(c->extra[i]);
     if(!c->run&&c->vertices){
@@ -1277,6 +1333,9 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
     bytes+=mark_primary(c);
     if((four||morton_target(c))&&c->rt_owner&&c->target_w<a.cfg.width)c->rt_owner->rt_needed=true;
     if(bytes>BUDGET-a.build.bytes)goto fail;
+    if(c->fetch_id>=2)geo_fetch++;
+    if(indexed&&dense&&c->raw&&!skin&&!sprite&&!lo&&c->vc==count&&
+       d->inline_bytes==32u*c->vc&&resident_mesh(c,d->inline_buf,d->idx))goto vertices_ready;
     if(!(four==KELVIN_RESOLVE?alloc_mesh(c):alloc_stream(c)))goto fail;
     if(rc==RC_MODULATE&&!four&&!rows&&!c->projected)c->movie=movie_get(stages);
     /* Only publish raw screen/object positions to a compatible shader.
@@ -1848,6 +1907,15 @@ void hal_xr_nv2a_unregister(void){if(!a.registered)return;hal_nv2a_identity_over
         hal_xr_shader_free(&guest_fetch[j]);fetch_ok[j]=false;
     }
     if(stream_ready){stream_ready=false;hal_xr_shader_free(&rgba_owner);hal_xr_shader_free(&stream_owner);}
+    if(hal_gx2_healthy()){
+        for(unsigned k=0;k<GEO_SLOTS;k++){
+            Geometry *g=sectors+k;
+            if(g->allocation&&!atomic_load(&g->refs)){
+                MEMFreeToDefaultHeap(g->allocation);geo_bytes-=g->bytes;
+                g->allocation=NULL;g->run=NULL;g->bytes=0;
+            }
+        }
+    }
     release_textures();if(projected_ready){hal_xr_shader_free(&projected_group);projected_ready=false;}if(matrix_ready){matrix_ready=false;hal_xr_shader_free(&matrix_groups[0]);hal_xr_shader_free(&matrix_groups[1]);}nv2a_pb_set_backend(a.previous);for(unsigned i=0;i<MAX_PENDING;i++)free_frame(&a.pending[i]);free_frame(&a.build);pages_shutdown();for(unsigned i=0;i<NV2A_GSH_COUNT;i++)if(a.four_loaded[i])hal_xr_shader_free(&a.four_shader[i]);a.registered=false;
     if(movie_ready&&hal_gx2_sync()){
         for(unsigned i=0;i<MOVIE_SLOTS;i++)movie_free(movies+i);
@@ -3016,6 +3084,10 @@ static void render_view(HalView view,void *ctx){
         GX2Invalidate(GX2_INVALIDATE_MODE_ATTRIBUTE_BUFFER,run->data,run->used);
         flushes++;
     }
+    for(Cmd *q=p->frame.head;q;q=q->next)if(q->resident&&q->resident->dirty){
+        GX2Invalidate(GX2_INVALIDATE_MODE_ATTRIBUTE_BUFFER,q->vertices,q->run->used);
+        q->resident->dirty=false;flushes++;
+    }
     phase[5]+=OSGetSystemTime()-start;
     HalGX2Offscreen *active=NULL,*output=NULL;
     bool scene_frame=false,cube_written=true,safe=false;
@@ -3553,6 +3625,8 @@ bool hal_xr_nv2a_present(HalFramePlan plan,HalDrawView extra,HalDrawOverlay ov,v
     if(!p.errors&&xr_profile_present)
         xr_profile_present(p.frame.guest_ticks,p.frame.dma_ticks,p.frame.decode_ticks,
                            OSGetSystemTime()-begin,p.bind_ticks,p.frame.phases);
+    /* A failed fence cannot authorize recycling GPU-visible memory. */
+    if(p.errors)for(Cmd *q=p.frame.head;q;q=q->next)q->resident=NULL;
     free_frame(&p.frame);
     if(checkpoint&&a.prepared>=63&&a.prepared<=68){
         xr_telemetry_note("telemetry=gx2_released n=%u",a.prepared);
