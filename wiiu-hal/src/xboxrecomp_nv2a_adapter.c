@@ -2573,40 +2573,6 @@ static void probe_quad(void){
             (unsigned)valid,(unsigned)(valid&&probe_solid(&quad,0xffffffu)));
     }
 }
-/* Borrow history only after TV retirement. No Cmd or texture pointer
- * survives the draw. The WHB swap fence owns the scratch until reuse. */
-static bool draw_rear(Present *p){
-    static HalNvVertex v[2][16] __attribute__((aligned(256)));
-    _Static_assert(sizeof v[0]%GX2_VERTEX_BUFFER_ALIGNMENT==0,"fetch alignment");
-    HalGX2Texture tex[2]={0};
-    unsigned count=0;
-    float x=(int16_t)(p->frame.heading>>16)/32767.f,z=(int16_t)p->frame.heading/32767.f;
-    for(unsigned i=0;i<6&&count<2;i++){
-        if(!hal_rear_quad(i,x,z,v[count]))continue;
-        History *s=previous_color(p->rear[i]);
-        if(!s||s->logical_w!=128||s->logical_h!=128||s->pitch!=512||
-           (s->format&0xff00)!=0x200||!hal_gx2_offscreen_texture(&s->target,&tex[count],true))return false;
-        hal_kelvin_face_sampler(&tex[count].sampler);
-        opaque_view(&tex[count]);
-        count++;
-    }
-    if(!count)return false;
-    DCFlushRange(v,sizeof v);
-    GX2Invalidate(GX2_INVALIDATE_MODE_ATTRIBUTE_BUFFER,v,sizeof v);
-    float m[16];hal_mvp_identity(m);
-    for(unsigned i=0;i<count;i++){
-        HalNvMesh mesh={.vertex_count=4};
-        mesh.vertices.buffer=v[i];mesh.vertices.elemCount=4;mesh.vertices.elemSize=sizeof(HalNvVertex);
-        HalNvDrawState s={.texture=&tex[i],.primitive=HAL_NV_TRIANGLE_STRIP,.guest_clip=true,
-                         .clip_w=854,.clip_h=480,.source_w=854,.source_h=480};
-        if(!hal_nv2a_draw(&mesh,a.cfg.shader,&s,m)){p->errors++;return false;}
-    }
-    static unsigned shown;
-    if(xr_telemetry_note&&!(shown++%120))
-        xr_telemetry_note("telemetry=gx2_rear frames=%u faces=%u heading=%08x source=%08x",
-                          shown,count,p->frame.heading,p->rear[0]);
-    return true;
-}
 /* The TV pass has retired and WHB has already bound the DRC. Borrow the
  * finished TV color (including its aperture correction) until the swap. */
 static bool mirror_tv(void){
@@ -2633,11 +2599,109 @@ static bool mirror_tv(void){
     float m[16];hal_mvp_identity(m);
     return hal_nv2a_draw(&mesh,a.cfg.shader,&state,m);
 }
+/* Replay only full-resolution perspective submissions. Neither a cube
+ * face nor a history texture is a camera. The TV fence has retired, but
+ * the vertex arena and source snapshots still belong to this frame. */
+static bool rear_mesh(const Cmd *c){
+    return c->kind==DRAW&&c->matrix&&c->native&&c->run&&c->ic&&
+           c->rt_owner&&c->rt_owner->hd&&!c->rt_owner->cube_target&&
+           c->state.depth_test&&!c->rt_source&&!c->movie&&!c->yuv;
+}
+static bool rear_scene(Present *p){
+    if(!p->frame.rear_pose||!hal_rear_target())return false;
+    /* World sectors share their camera transform, while wheel/body
+     * matrices are object-local. Find the largest set of identical
+     * full-size transforms, excluding skinned geometry. */
+    typedef struct { const Cmd *ref; unsigned score; } View;
+    View views[64]={0};
+    const Cmd *ref=NULL;
+    unsigned best=0;
+    for(Cmd *c=p->frame.head;c;c=c->next){
+        if(!rear_mesh(c)||c->lighting||c->extra[5]||c->state.blend)continue;
+        float norm=hal_rear_dot(c->mvp+12,c->mvp+12);
+        if(!(norm>.95f&&norm<1.05f))continue;
+        unsigned key;
+        memcpy(&key,c->mvp+15,4);
+        for(unsigned j=0;j<64;j++){
+            View *v=&views[((key^(key>>16))+j)&63];
+            if(!v->ref)v->ref=c;
+            else if(memcmp(v->ref->mvp,c->mvp,64))continue;
+            if(++v->score>best){ref=c;best=v->score;}
+            break;
+        }
+    }
+    HalRearTransform basis;
+    if(!ref||best<2||!hal_rear_basis(&basis,p->frame.rear_vp,ref->mvp))return false;
+    const unsigned stride_limit=FETCH_WINDOW;
+    unsigned issued=0,objects=0,packed=0,paint=0,hits=0,uploads=0,refreshes=0;
+    float identity[16];hal_mvp_identity(identity);
+    hal_gx2_reset_attrib_binding();
+    for(Cmd *c=p->frame.head;c;c=c->next){
+        if(!rear_mesh(c))continue;
+        unsigned id=c->extra[5]?KELVIN_DIFFUSE:c->four;
+        unsigned count=id?nv2a_wiiu_units(id):1;
+        if(count>4||(!count&&!id))continue;
+        HalNvDrawState s=c->state;
+        s.guest_clip=true;s.clip_x=s.clip_y=0;
+        s.clip_w=s.source_w=REAR_W;s.clip_h=s.source_h=REAR_H;
+        s.depth_compare=GX2_COMPARE_FUNC_LEQUAL;
+        s.color_keep=0;s.fit_display=false;s.probe_state=false;
+        s.texture=NULL;s.extra_count=count?count-1:0;
+        memset(s.extra_texture,0,sizeof s.extra_texture);
+        ++draw_id;
+        unsigned i;
+        for(i=0;i<count;i++){
+            const Cmd *x=i?c->extra[i-1]:c;
+            if(!x||x->rt_source)break;
+            HalGX2Texture *tex=x->tex?draw_texture(x,&hits,&uploads,&refreshes):white_texture();
+            if(!tex)break;
+            if(!i)s.texture=tex;
+            else s.extra_texture[i-1]=tex;
+        }
+        if(i!=count)continue;
+        unsigned stride=stream_stride(c);
+        float matrix[16];
+        if(c->raw){
+            hal_rear_object(matrix,&basis,c->mvp);
+        }else{
+            /* Packed clip vertices have no source-space position left.
+             * Each reservation is disjoint. Change only XYZW after TV. */
+            for(unsigned j=0;j<c->vc;j++){
+                float *q=(float *)(c->vertices+(size_t)j*stride);
+                hal_rear_transform(&basis,q,q,1.f);
+            }
+            DCFlushRange(c->vertices,c->vc*stride);
+            GX2Invalidate(GX2_INVALIDATE_MODE_ATTRIBUTE_BUFFER,c->vertices,c->vc*stride);
+            packed++;
+        }
+        unsigned bound=c->vc*stride,remaining=c->run->used-c->view;
+        if(bound<stride_limit)bound=stride_limit;
+        HalNvMesh m={.vertex_count=c->base_vertex+c->vc,.index_count=c->ic,.index_size=2};
+        m.vertices.buffer=c->run->data+c->view;
+        m.vertices.elemSize=1;m.vertices.elemCount=remaining<bound?remaining:bound;
+        m.indices.buffer=c->indices;
+        const WHBGfxShaderGroup *shader=c->skin?&skin_views[id-1]:
+            c->raw?&stream_views[c->raw_rgba][id-1]:id?&a.four_shader[id-1]:a.cfg.shader;
+        bool rebound;
+        if(!hal_nv2a_draw_aligned(&m,shader,&s,c->raw?matrix:identity,stride,&rebound,true)){
+            p->errors++;break;
+        }
+        issued++;
+        objects+=memcmp(ref->mvp,c->mvp,64)!=0;
+        paint+=c->extra[5]!=NULL;
+    }
+    hal_nv2a_end_scissor();
+    static unsigned frames;
+    if(xr_telemetry_note&&(!(frames++%60)||p->errors))
+        xr_telemetry_note("telemetry=gx2_rear frames=%u heading=%08x target=854x480 draws=%u world=%u objects=%u paint=%u packed=%u uploads=%u errors=%u",
+            frames,p->frame.heading,issued,best,objects,paint,packed,uploads,p->errors);
+    return issued!=0;
+}
 static void render(HalView view,void *ctx){
     Present *p=ctx;
     if(view!=HAL_VIEW_PRIMARY){
         if(view==HAL_VIEW_AUXILIARY&&!p->errors){
-            bool rear=p->rear_valid&&draw_rear(p);
+            bool rear=rear_scene(p);
             if(!rear&&!p->errors&&hal_xr_aux_mirror&&hal_xr_aux_mirror()){
                 if(!mirror_tv())p->errors++;
                 else if(xr_telemetry_note&&hal_gx2_frames()<=2)

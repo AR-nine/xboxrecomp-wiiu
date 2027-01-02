@@ -35,3 +35,47 @@ static inline bool hal_rear_camera(float m[16],uint32_t heading,const float car[
     m[11]-=.15f*a;
     return true;
 }
+
+/* The main viewport preserves homogeneous X, Y and W. Invert those
+ * three rows of the world projection, including any off-centre shift.
+ * Matching object-local draws then only need one 3x4 change of basis.
+ * Never invert the near-singular 24-bit depth row. */
+typedef struct { float rows[3][4]; } HalRearTransform;
+static inline float hal_rear_dot(const float *a,const float *b){
+    return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+}
+static inline void hal_rear_cross(float *d,const float *a,const float *b){
+    d[0]=a[1]*b[2]-a[2]*b[1]; d[1]=a[2]*b[0]-a[0]*b[2]; d[2]=a[0]*b[1]-a[1]*b[0];
+}
+static inline bool hal_rear_basis(HalRearTransform *t,const float rear[16],const float scene[16]){
+    float a[3],b[3],c[3];
+    hal_rear_cross(a,scene+4,scene+12);
+    hal_rear_cross(b,scene+12,scene);
+    hal_rear_cross(c,scene,scene+4);
+    float det=hal_rear_dot(scene,a);
+    if(!(fabsf(det)>.01f&&fabsf(det)<64.f))return false;
+    for(unsigned i=0;i<3;i++){
+        const float *row=rear+(i==2?12:4*i);
+        float *q=t->rows[i];
+        q[0]=hal_rear_dot(row,a)/det;
+        q[1]=hal_rear_dot(row,b)/det;
+        q[2]=hal_rear_dot(row,c)/det;
+        q[3]=row[3]-(q[0]*scene[3]+q[1]*scene[7]+q[2]*scene[15]);
+        if(!isfinite(q[3]))return false;
+    }
+    return true;
+}
+static inline void hal_rear_transform(const HalRearTransform *t,float out[4],const float in[4],float point){
+    float v[]={in[0],in[1],in[3]};
+    out[0]=hal_rear_dot(t->rows[0],v)+point*t->rows[0][3];
+    out[1]=hal_rear_dot(t->rows[1],v)+point*t->rows[1][3];
+    out[3]=hal_rear_dot(t->rows[2],v)+point*t->rows[2][3];
+    out[2]=(out[3]-.15f*point)*(500.f/(500.f-.15f));
+}
+static inline void hal_rear_object(float out[16],const HalRearTransform *t,const float m[16]){
+    for(unsigned j=0;j<4;j++){
+        float col[4]={m[j],m[4+j],0,m[12+j]},v[4];
+        hal_rear_transform(t,v,col,j==3);
+        for(unsigned i=0;i<4;i++)out[i*4+j]=v[i];
+    }
+}
