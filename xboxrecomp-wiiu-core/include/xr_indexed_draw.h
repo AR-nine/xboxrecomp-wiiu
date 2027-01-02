@@ -88,13 +88,15 @@ typedef struct {unsigned words,prim,kind,count,packets;} XrDrawRun;
 /* The immediate ABI commits at the last position component. Never
  * consume a color or UV belonging to the following draw. */
 static inline bool xr_attr_run(const uint8_t *src,unsigned limit,XrDrawRun *out){
-    if(limit<3||xr_draw_word(src)!=6)return false;
+    if(limit<3)return false;
+    unsigned prim=xr_draw_word(src);
+    if(prim!=6&&prim!=8)return false;
     unsigned at=1,n=0,packets=0;
     while(at<limit){
         unsigned h=xr_draw_word(src+4*at++);
         if(h==0x417fc){
-            if(n<3||at>=limit||xr_draw_word(src+4*at))return false;
-            *out=(XrDrawRun){at+1,6,XR_RUN_ATTR,n,packets};
+            if(n<3||(prim==8&&n%4)||at>=limit||xr_draw_word(src+4*at))return false;
+            *out=(XrDrawRun){at+1,prim,XR_RUN_ATTR,n,packets};
             return true;
         }
         if(h!=0x4194c&&h!=0x818c8&&h!=0x101a00)return false;

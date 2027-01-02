@@ -1968,6 +1968,31 @@ static bool finish_arrays(unsigned prim){
     }
     return render_state_supported(subs)&&emit(subs,&linear);
 }
+/* Adjacent screen quads with no intervening state share the same
+ * material. Limit the merge to complete sprites with the exact active
+ * inline stride. Never cross depth/query boundaries or consume a header
+ * from the following PUT. */
+static unsigned hud_joins;
+static unsigned hud_tail(const uint8_t *src,unsigned avail,unsigned used,
+                         unsigned count,unsigned *joined){
+    if(v.depth_enable||v.shader_prog!=1||subs[0].zpass_enabled||
+       count>4096||used>=avail||xr_draw_word(src+4*used)!=0x417fc)return used;
+    unsigned stride=0;
+    for(unsigned i=0;i<16;i++)if(g.attr[i].size)
+        stride+=(attr_bytes(g.attr[i])+3)/4;
+    if(!stride||count%(4*stride))return used;
+    while(*joined<15&&used<avail&&xr_draw_word(src+4*used)==0x417fc){
+        XrNativeBatch next;
+        const uint8_t *data=src+4*(used+1);
+        if(xr_compact_batch(data,avail-used-1,&next)!=XR_NATIVE_INLINE_TAG||
+           next.prim!=8||next.count%(4*stride)||next.count>4096-count)break;
+        if(!stream_payload(0,0x1818,data+8,next.count,&device->pgraph.regs[0x1818/4]))break;
+        count+=next.count;
+        used+=1+next.words;
+        (*joined)++;
+    }
+    return used;
+}
 static unsigned port_batch(const uint8_t *src,unsigned avail,uint32_t tag,bool *ok){
     XrNativeBatch b;
     bool folded=!tag;
@@ -1982,6 +2007,7 @@ static unsigned port_batch(const uint8_t *src,unsigned avail,uint32_t tag,bool *
     bool arrays=tag==XR_NATIVE_ARRAY_TAG;
     if(!g.prim&&packet_kelvin(0)&&(arrays?b.count<=NV_MAX_INDICES:b.count*b.arg<=NV_MAX_INLINE)){
         uint64_t begin=OSGetSystemTime();
+        unsigned joined=0;
         immediate=false;g.prim=b.prim;g.inline_count=g.idx_count=0;
         if(!arrays){
             unsigned words=b.arg*b.count;
@@ -1989,6 +2015,8 @@ static unsigned port_batch(const uint8_t *src,unsigned avail,uint32_t tag,bool *
                 g.prim=0;
                 goto legacy;
             }
+            if(folded&&b.prim==8)
+                b.words=hud_tail(src,avail,b.words,words,&joined);
         }else{
             g.idx_count=b.count;
 #pragma GCC unroll 4
@@ -2003,7 +2031,12 @@ static unsigned port_batch(const uint8_t *src,unsigned avail,uint32_t tag,bool *
         subs[0].valid[0x17fc/4]=1;
         *ok=arrays?finish_arrays(b.prim):finish_primitive(subs);
         xr_profile_method(1,OSGetSystemTime()-begin);
-        xr_telemetry_nv_kelvin_stream(0,0x17fc,b.prim,1+*ok);
+        xr_telemetry_nv_kelvin_stream(0,0x17fc,b.prim,1+*ok+joined*2);
+        if(*ok&&joined){
+            routes[7]+=joined;hud_joins+=joined;
+            if(hud_joins==joined||(hud_joins>>10)!=((hud_joins-joined)>>10))
+                xr_telemetry_note("telemetry=gx2_hud joined=%u",hud_joins);
+        }
         if(!*ok){
             log_draw_rejected(subs,"end",g.prim);
             xr_telemetry_nv_method(0,0x97,0x17fc,0,false,false);
@@ -2223,7 +2256,7 @@ static XrPbResult dma_execute(void *ctx,uint32_t lo,uint32_t hi,uint32_t get,uin
     if(r==XR_PB_LIMIT)xr_telemetry_note("telemetry=nv2a_walk_limit lo=%08x hi=%08x get=%08x put=%08x budget=%u relative=%u",lo,hi,get,put,(uint32_t)budget,relative);
     return r;
 }
-bool xr_pb_init(XrMemory *m,NV2AState *gpu){if(mem||!m||!m->ram||!gpu)return false;mem=m;device=gpu;native_draws=xr_port_native_draws&&xr_port_native_draws();memset(grouped,0,sizeof grouped);run_packets=empty_pairs=0;end_used=end_overflow=begin_pc=begin_header=begin_call=0;native_submitted=audit_frames=0;memset(routes,0,sizeof routes);memset(audited,0,sizeof audited);indexed_calls=indexed_indices=indexed_unique=indexed_streams=extended_streams=0;immediate=false;imm_high_water=NV_MAX_INLINE/IMM_WORDS;prepare_components();memset(depth_probes,0,sizeof depth_probes);memset(texture_seen,0,sizeof texture_seen);memset(blend_seen,0,sizeof blend_seen);line_smooth_noted=false;memset(&g,0,sizeof g);memset(&v,0,sizeof v);for(unsigned i=0;i<16;i++)v.inl[i][3]=1.f;memset(subs,0,sizeof subs);channel=xr_nv2a_channel(gpu);kelvin_bound=false;kelvin_instance=kelvin_sub=dma_bind_logs=0;memset(matrix,0,sizeof matrix);for(unsigned i=0;i<4;i++)matrix[i][i]=1;matrix_mask=inline_attr_mask=0;fault=texture_enabled=texture_offset_set=texture_format_supported=flip_armed=false;xr_nv2a_set_method_sink(gpu,method,NULL);xr_nv2a_set_dma_sink(gpu,dma_execute,NULL);return true;}
+bool xr_pb_init(XrMemory *m,NV2AState *gpu){if(mem||!m||!m->ram||!gpu)return false;mem=m;device=gpu;native_draws=xr_port_native_draws&&xr_port_native_draws();memset(grouped,0,sizeof grouped);hud_joins=run_packets=empty_pairs=0;end_used=end_overflow=begin_pc=begin_header=begin_call=0;native_submitted=audit_frames=0;memset(routes,0,sizeof routes);memset(audited,0,sizeof audited);indexed_calls=indexed_indices=indexed_unique=indexed_streams=extended_streams=0;immediate=false;imm_high_water=NV_MAX_INLINE/IMM_WORDS;prepare_components();memset(depth_probes,0,sizeof depth_probes);memset(texture_seen,0,sizeof texture_seen);memset(blend_seen,0,sizeof blend_seen);line_smooth_noted=false;memset(&g,0,sizeof g);memset(&v,0,sizeof v);for(unsigned i=0;i<16;i++)v.inl[i][3]=1.f;memset(subs,0,sizeof subs);channel=xr_nv2a_channel(gpu);kelvin_bound=false;kelvin_instance=kelvin_sub=dma_bind_logs=0;memset(matrix,0,sizeof matrix);for(unsigned i=0;i<4;i++)matrix[i][i]=1;matrix_mask=inline_attr_mask=0;fault=texture_enabled=texture_offset_set=texture_format_supported=flip_armed=false;xr_nv2a_set_method_sink(gpu,method,NULL);xr_nv2a_set_dma_sink(gpu,dma_execute,NULL);return true;}
 void xr_pb_shutdown(void){if(device){xr_nv2a_worker_stop(device);xr_nv2a_set_dma_sink(device,NULL,NULL);xr_nv2a_set_method_sink(device,NULL,NULL);}stencil_reset();free(imm_storage);imm_storage=NULL;imm_capacity=0;immediate=false;free(transform_vertices);transform_vertices=NULL;transform_capacity=0;free(program_vertices);free(flat_vertices);program_vertices=flat_vertices=NULL;program_capacity=flat_capacity=0;device=NULL;mem=NULL;backend=NULL;}
 bool xr_pb_faulted(void){return fault;}
 XrPbResult xr_pb_execute(uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words){uint32_t n=0;XrPbResult r=execute(lo,hi,get,put,budget,&n,false);if(words)*words=n;xr_telemetry_nv_walk(r,n);return r;}

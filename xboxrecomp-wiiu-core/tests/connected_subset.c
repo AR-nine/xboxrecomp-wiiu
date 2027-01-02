@@ -92,6 +92,8 @@ static void indexed_test(void){
     for(unsigned i=0;i<23;i++)CHECK(!xr_attr_run((const uint8_t *)ribbon,i,&r));
     CHECK(xr_attr_run((const uint8_t *)ribbon,23,&r)&&r.packets==5&&r.words==23&&r.count==3);
 
+    ribbon[0]=__builtin_bswap32(8);
+    CHECK(!xr_attr_run((const uint8_t *)ribbon,23,&r));
     uint32_t run[]={6,0x40041800,0x00010000,0x40001800,0x41808,2,0x417fc,0};
     for(unsigned k=0;k<8;k++)run[k]=__builtin_bswap32(run[k]);
     const uint8_t *data=(const uint8_t *)run;
