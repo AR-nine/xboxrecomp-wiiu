@@ -638,18 +638,36 @@ static void map_indices(const XrIndexedDraw *draw,IndexedMesh *mesh){
  * Flat shading uses scratch remaps, never a borrowed cache entry. */
 static IndexedMesh *map_atomic(const XrIndexedDraw *draw,IndexedMesh *mesh){
     typedef struct {unsigned count,odd; IndexedMesh ids;uint16_t original[XR_INDEX_LIMIT],native[XR_INDEX_LIMIT];} Topology;
-    static Topology cache[128];
+    /* Isolate animated passes from the world working set. Two ways per
+     * world bucket prevent neighboring strips with identical endpoints
+     * from evicting one another. All entries own their source bytes. */
+    static Topology cache[128+256];
+    static uint8_t victim[128];
     static unsigned hits,misses;
     unsigned n=draw->indices;
     if(draw->runs!=1||n<24||n>XR_INDEX_LIMIT){map_indices(draw,mesh);return mesh;}
     unsigned bytes=(n&~1u)*2;
     const uint8_t *p=draw->pairs[0];
     unsigned key=(stream_word(p)^stream_word(p+bytes-4)^(n*31u)) * 2654435761u;
-    Topology *t=cache+(key>>25);
-    if(t->count==n&&t->odd==draw->odd&&!memcmp(t->original,p,bytes)){
+    bool world=v.shader_prog!=0x61;
+    if(world)key^=stream_word(p+(bytes/8)*4)*2246822519u;
+    unsigned bucket=key>>25;
+    Topology *pair=cache+(world?128+2*bucket:bucket);
+    Topology *t=NULL;
+    for(unsigned way=0;way<1u+world;way++){
+        Topology *slot=pair+way;
+        if(slot->count==n&&slot->odd==draw->odd&&!memcmp(slot->original,p,bytes)){
+            t=slot;
+            if(world)victim[bucket]=way^1;
+            break;
+        }
+    }
+    if(t){
         memcpy(g.idx,t->native,2*n);
         hits++;
     }else{
+        t=pair;
+        if(world){t+=victim[bucket];victim[bucket]^=1;}
         map_indices(draw,&t->ids);
         memcpy(t->original,p,bytes);
         memcpy(t->native,g.idx,2*n);
@@ -1975,10 +1993,9 @@ static unsigned indexed_draw(const uint8_t *src,unsigned avail,uint32_t native,b
      * before END. Commit the original shadow values, including on errors. */
     static IndexedMesh mesh;
     uint64_t begin=OSGetSystemTime();
-    /* Only the vehicle environment passes reuse the same topology
-     * often enough to justify checking a second copy of the index data. */
+    /* Tiny strips stay on the tag remapper. */
     IndexedMesh *mapped=&mesh;
-    if(native&&v.shader_prog==0x61)mapped=map_atomic(&draw,&mesh);
+    if(native&&(v.shader_prog==0x61||((v.mode&3)==2&&draw.indices>=48)))mapped=map_atomic(&draw,&mesh);
     else map_indices(&draw,&mesh);
     uint64_t pack=OSGetSystemTime()-begin;
     unsigned last=draw.runs-1;
@@ -2015,7 +2032,7 @@ static unsigned indexed_draw(const uint8_t *src,unsigned avail,uint32_t native,b
     routes[native?4:5]++;
     indexed_calls++;
     indexed_indices+=draw.indices;
-    indexed_unique+=mesh.unique;
+    indexed_unique+=mapped->unique;
     if(indexed_calls==1||!(indexed_calls&65535u))
         xr_telemetry_note("telemetry=gx2_indexed draws=%u indices=%u unique=%u arena=%u",
                           indexed_calls,indexed_indices,indexed_unique,indexed_streams);
