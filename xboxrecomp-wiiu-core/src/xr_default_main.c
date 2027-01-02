@@ -286,7 +286,7 @@ int main(int argc,char **argv){
             }
             if(!paired && snapshot.kpad_valid &&
                (snapshot.vpad_valid || (snapshot.kpad_mask&(snapshot.kpad_mask-1))))
-                paired=xr_ohci_attach_second(ohci,hal_input_xid_report,ohci);
+                paired=xr_ohci_hotplug_second(ohci,hal_input_xid_report,ohci);
             if(paired&&snapshot.kpad_valid&&snapshot.vpad_valid)mode=HAL_TWO_PLAYER;
             HalFramePlan plan=hal_display_plan(&state);
             if(paired&&mode==HAL_TWO_PLAYER)plan.player2=HAL_PAD_KPAD;

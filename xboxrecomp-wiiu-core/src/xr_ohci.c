@@ -17,7 +17,7 @@ typedef struct {struct XrOhci *owner;OSMutex lock;uint32_t reg[25];uint64_t fram
     uint8_t response[64];unsigned length,sent,expected;bool set_address,set_config;
     XrXidInput input;void *context;
 } Controller;
-struct XrOhci {XrMemory *m;Controller hc[2];};
+struct XrOhci {XrMemory *m;Controller hc[2],aux; /* aux belongs to hc[0].lock */};
 static const uint8_t device_desc[]={18,1,0x10,1,0,0,0,8,0x5e,4,0x89,2,0x21,1,0,0,0,1};
 static const uint8_t config_desc[]={9,2,32,0,1,1,0,0x80,50,9,4,0,0,2,0x58,0x42,0,0,
                                   7,5,0x81,3,32,0,4,7,5,2,3,32,0,4};
@@ -43,6 +43,10 @@ static void reset(Controller *h){
     memset(h->reg,0,sizeof h->reg);h->reg[REV/4]=0x10;h->reg[FI/4]=0x27782edf;
     h->reg[PS/4]=0x3e67;h->reg[LS/4]=0x628;h->reg[RHA/4]=0x202;
     h->reg[PORT/4]=h->reg[PORT/4+1]=PPS;h->frame_ns=xr_monotonic_ns();h->done_pending=0;device_reset(h);
+    if(!h->index&&h->owner->aux.attached){
+        device_reset(&h->owner->aux);
+        h->reg[PORT/4+1]|=CCS|CSC;h->reg[STS/4]|=RHSC;
+    }
     if(h->attached){h->reg[PORT/4]|=CCS|CSC;h->reg[STS/4]|=RHSC;}
 }
 static void report(Controller *h,uint8_t p[20]){
@@ -121,7 +125,12 @@ static bool transfer(Controller *h,const Buffer *b,uint8_t *p,unsigned n,bool in
 static unsigned execute(Controller *h,uint32_t ed,uint32_t info,uint32_t cbp,uint32_t be,uint32_t *next_cbp,unsigned *packets){
     unsigned ep=(ed>>7)&15,dir=(ed>>11)&3,dp=dir?dir:((info>>19)&3),mps=(ed>>16)&2047;
     *next_cbp=cbp;*packets=0;
-    if(!h->attached||!(h->reg[PORT/4]&PES)||(ed&127)!=h->address)return CC_NO_DEVICE;
+    /* A guest may enumerate only the first root hub. EP0 and interrupt
+     * endpoints use the selected port device, TDs still retire on its hub. */
+    Controller *aux=&h->owner->aux;
+    if(!h->index&&aux->attached&&(h->reg[PORT/4+1]&PES)&&(ed&127)==aux->address)
+        h=aux;
+    else if(!h->attached||!(h->reg[PORT/4]&PES)||(ed&127)!=h->address)return CC_NO_DEVICE;
     if(dp>2||!mps||(ed&0x8000))return CC_STALL;
     Buffer b;if(!buffer(h,cbp,be,dp==2,&b))return CC_BUFFER;
     unsigned n=0;uint8_t data[64];
@@ -239,7 +248,10 @@ static bool wr(void *ctx,uint32_t off,unsigned n,uint64_t val){
     case STS:
         if((v&WDH)&&(old&WDH)){uint32_t hcca=h->reg[HCCA/4];if(hcca)writeword(h,hcca+0x84,0);h->reg[DONE/4]=0;}
         h->reg[STS/4]&=~v;break;
-    case IEN:h->reg[IEN/4]|=v;break;
+    case IEN:
+        h->reg[IEN/4]|=v;
+        if((v&RHSC)&&((h->reg[PORT/4]|h->reg[PORT/4+1])&0x1f0000u))h->reg[STS/4]|=RHSC;
+        break;
     case IDS:h->reg[IEN/4]&=~v;break;
     case HCCA:h->reg[HCCA/4]=next&~255u;break;
     case CHED:case CUR:case BHED:case BUR:h->reg[a/4]=next&~15u;break;
@@ -251,7 +263,11 @@ static bool wr(void *ctx,uint32_t off,unsigned n,uint64_t val){
         if((v&2)&&(*p&CCS))*p|=PES;
         if((v&4)&&(*p&PES))*p|=PSS;
         if(v&8)*p&=~PSS;
-        if((v&16)&&(*p&CCS)){*p|=PES|PRSC;device_reset(h);xr_telemetry_note("telemetry=xid_port_reset hc=%u",h->index);}
+        if((v&16)&&(*p&CCS)){
+            Controller *dev=a==PORT?h:&h->owner->aux;
+            *p|=PES|PRSC;device_reset(dev);
+            xr_telemetry_note("telemetry=xid_port_reset hc=%u hub=%u port=%u",dev->index,h->index,(a-PORT)/4);
+        }
         if(!(h->reg[RHA/4]&0x200)){if(v&0x100)*p|=PPS;if(v&0x200)*p&=~(PPS|PES);}
         if(*p&0x1f0000u)h->reg[STS/4]|=RHSC;
         break;}
@@ -278,8 +294,30 @@ bool xr_ohci_attach_second(XrOhci *o,XrXidInput input,void *context){
     Controller *h=&o->hc[1];OSLockMutex(&h->lock);
     if(!h->attached){
         h->input=input;h->context=context;h->attached=true;device_reset(h);
-        xr_telemetry_note("telemetry=xid_connected hc=1 port=0 address=0");
+        xr_telemetry_note("telemetry=xid_connected hc=1 port=0 address=0 hub=1 irq=9");
         h->reg[PORT/4]|=CCS|CSC|PPS;h->reg[STS/4]|=RHSC;
+    }
+    OSUnlockMutex(&h->lock);return true;
+}
+/* Select once, after the guest has started its USB stack. An unconfigured
+ * OHCI1 has no ISR, so use the free port of the primary hub in that case.
+ * Do not acknowledge RHSC on behalf of the guest or invent an address. */
+bool xr_ohci_hotplug_second(XrOhci *o,XrXidInput input,void *context){
+    if(!o||!input)return false;
+    Controller *second=&o->hc[1],*h=&o->hc[0],*d=&o->aux;
+    OSLockMutex(&second->lock);
+    bool ready=second->attached||((second->reg[CTL/4]&0xc0)==0x80&&second->reg[HCCA/4]);
+    OSUnlockMutex(&second->lock);
+    if(ready)return xr_ohci_attach_second(o,input,context);
+    OSLockMutex(&h->lock);
+    if(!h->configuration||!h->address||(h->reg[CTL/4]&0xc0)!=0x80){
+        OSUnlockMutex(&h->lock);return false;
+    }
+    if(!d->attached){
+        d->owner=o;d->index=1;d->attached=true;d->input=input;d->context=context;device_reset(d);
+        h->reg[PORT/4+1]|=CCS|CSC|PPS;
+        h->reg[STS/4]|=RHSC;
+        xr_telemetry_note("telemetry=xid_connected hc=1 hub=0 port=1 irq=1 enable=%08x",h->reg[IEN/4]);
     }
     OSUnlockMutex(&h->lock);return true;
 }
