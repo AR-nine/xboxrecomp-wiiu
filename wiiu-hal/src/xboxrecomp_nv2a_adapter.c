@@ -3213,6 +3213,15 @@ static void render_view(HalView view,void *ctx){
              * Never expose recycled MEM2 contents through the next filter. */
             const float black[4]={0,0,0,0};
             bool initialize=c->cube_target&&!preserve&&c->kind!=COLOR;
+            /* Fold initial depth setup into the first explicit clear. A seed
+             * blit between clears must still observe the old ordering. */
+            if(c->kind!=DRAW&&!c->rt_seed){
+                hal_nv2a_clear(view,initialize||c->kind==COLOR,true,
+                               c->kind==COLOR?c->rgba:black,c->kind==DEPTH?c->depth:1.f);
+                if(!display)p->offscreen_passes++;
+                phase[6]+=OSGetSystemTime()-target_start;
+                continue;
+            }
             hal_nv2a_clear(view,initialize||(c->kind==DRAW&&!c->rt_seed),true,black,1.f);
         }
         if(dest&&c->rt_owner==c&&c->rt_seed&&!preserve&&!seed_color(c,m)){p->errors++;continue;}
@@ -3496,7 +3505,7 @@ static void render_view(HalView view,void *ctx){
                 p->sky_map[slot]=rt[i].target;p->sky_retain[slot]=keep;
                 memset(&rt[i].target,0,sizeof rt[i].target);
             }else if(keep)retain_color(owner,&rt[i].target);
-            else hal_gx2_offscreen_destroy(&rt[i].target);
+            /* Untransferred surfaces retire together at the render fence. */
         }
     }
     phase[9]+=snapshot_ticks;phase[12]+=upload_ticks;
@@ -3506,6 +3515,8 @@ static void render_view(HalView view,void *ctx){
     bool synced=hal_gx2_sync_at("render");
     phase[8]+=OSGetSystemTime()-start;
     if(synced){
+        for(unsigned i=0;i<RT_SLOTS&&rt[i].owner;i++)
+            if(rt[i].target.valid)hal_gx2_offscreen_destroy_retired(&rt[i].target);
         release_runs(unfenced);unfenced=NULL;retire_textures(cache_limit);
     }else{
         /* A failed fence does not grant permission to free GPU input. */

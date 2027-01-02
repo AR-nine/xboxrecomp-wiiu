@@ -210,6 +210,10 @@ bool hal_gx2_offscreen_sample(HalGX2Offscreen *t){
 }
 void hal_gx2_offscreen_destroy(HalGX2Offscreen *t){
     if(!t||!t->valid||!hal_gx2_owner()||target_color==&t->color||!hal_gx2_sync())return;
+    hal_gx2_offscreen_destroy_retired(t);
+}
+void hal_gx2_offscreen_destroy_retired(HalGX2Offscreen *t){
+    if(!t||!t->valid||!hal_gx2_owner()||target_color==&t->color)return;
     GX2RDestroySurfaceEx(&t->depth.surface,0);GX2RDestroySurfaceEx(&t->color.surface,0);memset(t,0,sizeof *t);
 }
 void hal_gx2_clear_active(bool color,bool depth,const float c[4],float z){

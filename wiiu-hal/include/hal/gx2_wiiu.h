@@ -60,6 +60,8 @@ bool hal_gx2_offscreen_bind(HalGX2Offscreen *target);
 bool hal_gx2_offscreen_restore(void);
 bool hal_gx2_offscreen_sample(HalGX2Offscreen *target);
 void hal_gx2_offscreen_destroy(HalGX2Offscreen *target);
+/* Only after a successful frame fence covering all uses of this surface. */
+void hal_gx2_offscreen_destroy_retired(HalGX2Offscreen *target);
 void hal_gx2_clear_active(bool color,bool depth,const float rgba[4],float z);
 /* Renders each physical display separately. Callback may issue GX2 draws
  * within the active WHB context. Overlay is called only in single mode. */
