@@ -1022,15 +1022,25 @@ retry_program:
                 xr_telemetry_note("telemetry=gx2_stream80 direct=%u vertices=%u",extended_streams,unique);
         }
     }
-    if(!unique)for(unsigned i=0;i<d->idx_count;i++){
-        unsigned index=d->idx[i],prior=previous[index];
-        if(prior<i&&d->idx[prior]==index){
-            remap[i]=remap[prior];
-            if(!compact)memcpy(program_vertices+20*i,program_vertices+20*prior,80);
-            continue;
+    /* Native vehicle passes already have first-use order and the exact
+     * dense remap, including on retry after a skin palette miss. */
+    const bool ordered=compact&&mesh;
+    if(!unique)for(unsigned i=0;i<(ordered?mesh->unique:d->idx_count);i++){
+        unsigned index,dst_index;
+        if(ordered){
+            index=mesh->ordered[i];
+            dst_index=unique++;
+        }else{
+            index=d->idx[i];
+            unsigned prior=previous[index];
+            if(prior<i&&d->idx[prior]==index){
+                remap[i]=remap[prior];
+                if(!compact)memcpy(program_vertices+20*i,program_vertices+20*prior,80);
+                continue;
+            }
+            previous[index]=i;
+            dst_index=remap[i]=compact?unique++:i;
         }
-        previous[index]=i;
-        remap[i]=compact?unique++:i;
         Nv2aVshOut out;
         for(unsigned slot=0;slot<count;slot++){
             unsigned k=enabled[slot];
@@ -1040,7 +1050,7 @@ retry_program:
             }
         }
         if(*accelerated&&xr_vsh_extended(matrix)){
-            uint32_t *dst=program_vertices+20*remap[i];
+            uint32_t *dst=program_vertices+20*dst_index;
             bool ok=(matrix->skinned||matrix->light==XR_LIGHT_CUBE)?xr_vsh_skin_pack(matrix,v.c,input,dst):
                                       xr_vsh_effect_pack(matrix,input,fog,dst);
             if(!ok){
@@ -1051,7 +1061,7 @@ retry_program:
         }
         if(*accelerated){
             if(!matrix_output(matrix,input,fog,false,v.shader_prog==0x61,
-                              program_vertices+20*remap[i]))return false;
+                              program_vertices+20*dst_index))return false;
             continue;
         }
         uint64_t eval_start=OSGetSystemTime();
