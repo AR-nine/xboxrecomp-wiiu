@@ -1717,19 +1717,66 @@ static inline void audit_method(unsigned m,unsigned count,unsigned range){
         xr_telemetry_note("telemetry=pb_site first=%04x words=%u range=%u",m,count,range);
     }
 }
+/* Preserve the original END count including redundant ENDs. Describe
+ * input layout before finish_primitive restores temporary attributes. */
+typedef struct {
+    unsigned prim,kind,mode,shader,layout[16],source,header,called;
+} EndSignature;
+extern unsigned xr_pb_writer(unsigned addr) __attribute__((weak));
+/* Optional last-writer hints only. On ring reuse a writer that was
+ * not instrumented can leave an old hint. Never dispatch by this PC. */
+static unsigned end_pc,end_header,end_call;
+void xr_pb_origin(unsigned address,unsigned called,unsigned first){
+    end_pc=xr_pb_writer?xr_pb_writer(address):0;
+    end_header=first&0xe003ffff;
+    end_call=called;
+}
+static struct { EndSignature key; unsigned count; } end_sites[256];
+static unsigned end_used,end_overflow,begin_pc,begin_header,begin_call;
+static void audit_end(void){
+    EndSignature k={g.prim,immediate?3:g.inline_count?2:g.idx_count?1:0,v.mode,v.shader_prog,
+                    {0},begin_pc,begin_header,begin_call};
+    for(unsigned i=0;i<16;i++){
+        VertexAttr a=g.attr[i];
+        if(a.size)k.layout[i]=a.type|(a.size<<4)|(a.stride<<8);
+    }
+    unsigned i=0;
+    while(i<end_used&&memcmp(&k,&end_sites[i].key,sizeof k))i++;
+    if(i==256){end_overflow++;return;}
+    if(i==end_used){
+        end_sites[i].key=k;end_used++;
+        xr_telemetry_note("telemetry=pb_origin id=%u prim=%u kind=%u mode=%x shader=%x writer=%08x first=%08x call=%u",
+            i,k.prim,k.kind,k.mode,k.shader,k.source,k.header,k.called);
+        for(unsigned j=0;j<16;j++)if(k.layout[j])
+            xr_telemetry_note("telemetry=pb_layout id=%u attr=%u format=%x",i,j,k.layout[j]);
+    }
+    end_sites[i].count++;
+}
+static void audit_totals(void){
+    for(unsigned i=0;i<end_used;i++)if(end_sites[i].count){
+        xr_telemetry_note("telemetry=pb_count flips=%u id=%u n=%u",audit_frames,i,end_sites[i].count);
+        end_sites[i].count=0;
+    }
+    if(end_overflow)xr_telemetry_note("telemetry=pb_overflow count=%u",end_overflow);
+}
 static bool method(void *ctx,uint32_t sub,uint32_t m,uint32_t p){
     (void)ctx;bool unknown=false;uint32_t klass=0xffff;
     /* Raw stream payload and FLIP belong to the DMA walker. FLIP
      * can close a frame, so never span it with a method timer. */
     bool timed=m!=0x130&&m!=0x1818&&m!=0x1800&&m!=0x1808;
     uint64_t t=timed?OSGetSystemTime():0;
+    if(m==0x17fc){
+        if(p){begin_pc=end_pc;begin_header=end_header;begin_call=end_call;}
+        else if(!fault&&sub<8)audit_end();
+    }
     bool ok=method_impl(sub,m,p,&unknown,&klass);
     if(ok){
         audit_method(m,1,0);
         routes[m==0x17fc&&!p?0:1]++;
-        if(m==0x130&&!(++audit_frames%60))
+        if(m==0x130&&!(++audit_frames%60)){
+            audit_totals();
             xr_telemetry_note("telemetry=pb_routes flips=%u scalar_draws=%u scalar_methods=%u ranges=%u payloads=%u tagged_mesh=%u legacy_mesh=%u tagged_batches=%u folded_batches=%u",
-                audit_frames,routes[0],routes[1],routes[2],routes[3],routes[4],routes[5],routes[6],routes[7]);
+                audit_frames,routes[0],routes[1],routes[2],routes[3],routes[4],routes[5],routes[6],routes[7]);}
         subs[sub].value[m/4]=p;subs[sub].valid[m/4]=1;}
     if(timed)xr_profile_method(m==0x17fc&&!p,OSGetSystemTime()-t);
     /* Include early dispatch/context failures, not just emit() failures. */
@@ -2100,7 +2147,7 @@ static XrPbResult dma_execute(void *ctx,uint32_t lo,uint32_t hi,uint32_t get,uin
     if(r==XR_PB_LIMIT)xr_telemetry_note("telemetry=nv2a_walk_limit lo=%08x hi=%08x get=%08x put=%08x budget=%u relative=%u",lo,hi,get,put,(uint32_t)budget,relative);
     return r;
 }
-bool xr_pb_init(XrMemory *m,NV2AState *gpu){if(mem||!m||!m->ram||!gpu)return false;mem=m;device=gpu;native_draws=xr_port_native_draws&&xr_port_native_draws();native_submitted=audit_frames=0;memset(routes,0,sizeof routes);memset(audited,0,sizeof audited);indexed_calls=indexed_indices=indexed_unique=indexed_streams=extended_streams=0;immediate=false;imm_high_water=NV_MAX_INLINE/IMM_WORDS;prepare_components();memset(depth_probes,0,sizeof depth_probes);memset(texture_seen,0,sizeof texture_seen);memset(blend_seen,0,sizeof blend_seen);line_smooth_noted=false;memset(&g,0,sizeof g);memset(&v,0,sizeof v);for(unsigned i=0;i<16;i++)v.inl[i][3]=1.f;memset(subs,0,sizeof subs);channel=xr_nv2a_channel(gpu);kelvin_bound=false;kelvin_instance=kelvin_sub=dma_bind_logs=0;memset(matrix,0,sizeof matrix);for(unsigned i=0;i<4;i++)matrix[i][i]=1;matrix_mask=inline_attr_mask=0;fault=texture_enabled=texture_offset_set=texture_format_supported=flip_armed=false;xr_nv2a_set_method_sink(gpu,method,NULL);xr_nv2a_set_dma_sink(gpu,dma_execute,NULL);return true;}
+bool xr_pb_init(XrMemory *m,NV2AState *gpu){if(mem||!m||!m->ram||!gpu)return false;mem=m;device=gpu;native_draws=xr_port_native_draws&&xr_port_native_draws();end_used=end_overflow=begin_pc=begin_header=begin_call=0;native_submitted=audit_frames=0;memset(routes,0,sizeof routes);memset(audited,0,sizeof audited);indexed_calls=indexed_indices=indexed_unique=indexed_streams=extended_streams=0;immediate=false;imm_high_water=NV_MAX_INLINE/IMM_WORDS;prepare_components();memset(depth_probes,0,sizeof depth_probes);memset(texture_seen,0,sizeof texture_seen);memset(blend_seen,0,sizeof blend_seen);line_smooth_noted=false;memset(&g,0,sizeof g);memset(&v,0,sizeof v);for(unsigned i=0;i<16;i++)v.inl[i][3]=1.f;memset(subs,0,sizeof subs);channel=xr_nv2a_channel(gpu);kelvin_bound=false;kelvin_instance=kelvin_sub=dma_bind_logs=0;memset(matrix,0,sizeof matrix);for(unsigned i=0;i<4;i++)matrix[i][i]=1;matrix_mask=inline_attr_mask=0;fault=texture_enabled=texture_offset_set=texture_format_supported=flip_armed=false;xr_nv2a_set_method_sink(gpu,method,NULL);xr_nv2a_set_dma_sink(gpu,dma_execute,NULL);return true;}
 void xr_pb_shutdown(void){if(device){xr_nv2a_worker_stop(device);xr_nv2a_set_dma_sink(device,NULL,NULL);xr_nv2a_set_method_sink(device,NULL,NULL);}stencil_reset();free(imm_storage);imm_storage=NULL;imm_capacity=0;immediate=false;free(transform_vertices);transform_vertices=NULL;transform_capacity=0;free(program_vertices);free(flat_vertices);program_vertices=flat_vertices=NULL;program_capacity=flat_capacity=0;device=NULL;mem=NULL;backend=NULL;}
 bool xr_pb_faulted(void){return fault;}
 XrPbResult xr_pb_execute(uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint32_t budget,uint32_t *words){uint32_t n=0;XrPbResult r=execute(lo,hi,get,put,budget,&n,false);if(words)*words=n;xr_telemetry_nv_walk(r,n);return r;}

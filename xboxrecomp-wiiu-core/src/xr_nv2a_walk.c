@@ -2,6 +2,9 @@
 #include "xr_ram_scalar.h"
 #include "xr_indexed_draw.h"
 #include "../ports/nv2a/nv2a_state.h"
+/* Diagnostic builds can stamp the producing PC alongside FIFO writes.
+ * Report the original physical header, even in a CPU1 snapshot. */
+extern void xr_pb_origin(unsigned address,unsigned called,unsigned first) __attribute__((weak));
 static bool valid(uint32_t a,uint32_t lo,uint32_t hi){return !(a&3)&&a>=lo&&a<hi;}
 static inline XrPbResult fetch(XrMemory *m,const uint8_t *ram,uint32_t *get,uint32_t lo,uint32_t hi,uint32_t budget,uint32_t *n,uint32_t *word){
     if(*n>=budget)return XR_PB_LIMIT;
@@ -17,7 +20,7 @@ static inline XrPbResult fetch(XrMemory *m,const uint8_t *ram,uint32_t *get,uint
 XrPbResult xr_nv2a_walk_streams(NV2AState *d,XrMemory *mem,uint32_t lo,uint32_t hi,
     uint32_t get,uint32_t put,uint32_t budget,uint32_t *words,bool relative,
     XrNv2aMethodSink owner,XrNv2aPacketSink stream,XrNv2aPacketSink state,XrNv2aLinearCheck check,XrNv2aDrawSink draw){
-    uint32_t n=0,ret=0;bool called=false;XrPbResult r=XR_PB_DONE;
+    uint32_t origin=0,n=0,ret=0;bool called=false;XrPbResult r=XR_PB_DONE;
     if(!d||!mem||lo>=hi||hi>XR_RAM_BYTES||((lo|hi|get|put)&3)||get<lo||get>hi||put<lo||put>hi||!xr_memory_access(mem,lo,hi-lo,XR_ACCESS_READ)){r=XR_PB_BAD_ADDRESS;goto end;}
     /* Only the synchronous executor guarantees ownership of the checked,
      * contiguous physical range. Keep arbitrary sinks and live exports scalar. */
@@ -35,7 +38,7 @@ try_release:
             /* No branches or embedded writes. Rebase within the snapshot
              * without ever forming a pointer before its allocation. */
             xr_nv2a_snapshot_ready(d,ram,put,relative?put:hi,check);
-            retries=0;ram=copy;put-=get;get=lo=0;hi=put;
+            origin=get;retries=0;ram=copy;put-=get;get=lo=0;hi=put;
         }
     }
     while(get!=put||called){uint32_t w;r=fetch(mem,ram,&get,lo,hi,budget,&n,&w);if(r)break;
@@ -76,6 +79,8 @@ try_release:
         else if((w&0xffff0003u)==0x00020000u){if(!called){r=XR_PB_BAD_COMMAND;break;}get=ret;called=false;}
         else{uint32_t mode=w&0xe0030003u;if(mode!=0&&mode!=0x40000000u){r=XR_PB_BAD_COMMAND;break;}
             uint32_t count=(w>>18)&0x7ff,sub=(w>>13)&7,method=w&0x1ffc;
+            if(method==0x17fc&&count&&ram&&xr_pb_origin)
+                xr_pb_origin(origin+get-4,called,get+8<=hi?xr_draw_word(ram+get+4):0);
             if(count&&(mode==0&&method+4*(count-1)>=0x2000)){r=XR_PB_BAD_COMMAND;break;}
             if(count>(hi-get)/4||(!called&&get<=put&&count>(put-get)/4)){r=XR_PB_BAD_ADDRESS;break;}
             /* The entire payload is within the checked DMA span. Keep
