@@ -46,11 +46,16 @@ try_release:
          * budget, branch boundary or live kernel export. Retain the
          * scalar fault position for incomplete and irregular packets. */
         bool native=w==XR_NATIVE_MESH_TAG||xr_batch_tag(w);
-        if((native || (w==0x417fcu && !called && get<put)) && ram && draw && get<XR_KERNEL_DATA_BASE){
+        /* At ring wrap, GET can exceed PUT. The tail remains a
+         * bounded command interval up to hi, just like a CALL body.
+         * draw() validates the grammar and will not eat JUMP/RETURN. */
+        if((native || (w==0x417fcu && (called||get!=put))) && ram && draw && get<XR_KERNEL_DATA_BASE){
             uint32_t last=!called&&get<=put?put:hi;
             if(last>XR_KERNEL_DATA_BASE)last=XR_KERNEL_DATA_BASE;
             unsigned avail=(last-get)/4;
             if(avail>budget-n)avail=budget-n;
+            if(!native&&avail&&xr_pb_origin)
+                xr_pb_origin(origin+get-4,called,avail>=2?xr_draw_word(ram+get+4):0);
             bool ok=true;
             unsigned used=draw(ram+get,avail,native?w:0,&ok);
             if(used){
@@ -79,8 +84,6 @@ try_release:
         else if((w&0xffff0003u)==0x00020000u){if(!called){r=XR_PB_BAD_COMMAND;break;}get=ret;called=false;}
         else{uint32_t mode=w&0xe0030003u;if(mode!=0&&mode!=0x40000000u){r=XR_PB_BAD_COMMAND;break;}
             uint32_t count=(w>>18)&0x7ff,sub=(w>>13)&7,method=w&0x1ffc;
-            if(method==0x17fc&&count&&ram&&xr_pb_origin)
-                xr_pb_origin(origin+get-4,called,get+8<=hi?xr_draw_word(ram+get+4):0);
             if(count&&(mode==0&&method+4*(count-1)>=0x2000)){r=XR_PB_BAD_COMMAND;break;}
             if(count>(hi-get)/4||(!called&&get<=put&&count>(put-get)/4)){r=XR_PB_BAD_ADDRESS;break;}
             /* The entire payload is within the checked DMA span. Keep

@@ -56,7 +56,7 @@ static void record_draw(const struct nv2a_pb_draw *d){
 }
 static void compare_runs(NV2AState *gpu){
     static const struct nv2a_pb_backend tap={.on_draw=record_draw};
-    for(unsigned kind=0;kind<8;kind++){
+    for(unsigned kind=0;kind<12;kind++){
         DrawCapture reference={0};
         for(unsigned packet=0;packet<2;packet++){
             use_packets=packet!=0;
@@ -64,7 +64,8 @@ static void compare_runs(NV2AState *gpu){
             nv2a_pb_set_backend(&tap);
             memset(&record,0,sizeof record);
             unsigned prim=5+kind%4,n=prim==5?3:4;
-            pos=0x4000;cmd(0x200,640u<<16);cmd(0x204,480u<<16);
+            pos=kind<8?0x4000:0x5800;
+            cmd(0x200,640u<<16);cmd(0x204,480u<<16);
             cmd(0x208,0x128);cmd(0x20c,0x0a000a00);cmd(0x210,0x10000);cmd(0x214,0x200000);
             cmd(0x1760,0x42);cmd(0x176c,0x40);
             cmd(0x17fc,prim);
@@ -74,7 +75,14 @@ static void compare_runs(NV2AState *gpu){
                 push(0x80000000u);push(word(1));push(0xff00ff00u+kind*16+v);
             }
             cmd(0x17fc,0);
-            CHECK(run());
+            if(kind<8)CHECK(run());
+            else{
+                push(0x4001);
+                unsigned traversed=0;
+                CHECK(xr_pb_execute(0x4000,0x6000,0x5800,0x4000,4096,&traversed)==XR_PB_DONE);
+                CHECK(traversed==(pos-0x5800)/4);
+            }
+            CHECK(xr_pb_scalar_ends()==(packet?0u:1u));
             CHECK(record.calls==1&&record.bytes==n*20);
             if(!packet)reference=record;
             else CHECK(!memcmp(&record,&reference,sizeof record));

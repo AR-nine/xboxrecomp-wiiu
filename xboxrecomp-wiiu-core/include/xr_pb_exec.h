@@ -12,6 +12,9 @@ XrPbResult xr_pb_execute(uint32_t lo,uint32_t hi,uint32_t get,uint32_t put,uint3
 /* Failed walks poison this executor. Caller must discard its queued frame,
  * unregister the backend, and reinitialize before submitting another stream. */
 bool xr_pb_faulted(void);
+/* Read from the FIFO owner, or after joining the worker. Includes
+ * accepted scalar ENDs with no vertices, exactly as in pb_routes. */
+uint32_t xr_pb_scalar_ends(void);
 /* Introspection of successfully submitted methods (current channel).
  * Returns false for unprogrammed slots. */
 bool xr_pb_method_state(uint32_t sub,uint32_t method,uint32_t *value);

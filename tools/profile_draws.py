@@ -42,6 +42,8 @@ def profile(path, race, frames=0):
                     break
     if not start or previous[0] <= start[0] or frames and previous[0]-start[0]!=frames:
         raise ValueError("missing interval")
+    if previous[1]-start[1] != sum(hits.values()):
+        raise ValueError("profile totals disagree")
     print("flips", start[0], previous[0], "scalar", sum(hits.values()))
     by_prim = collections.Counter()
     by_kind = collections.Counter()

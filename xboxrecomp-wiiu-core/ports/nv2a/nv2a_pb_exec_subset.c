@@ -1712,6 +1712,7 @@ static bool method_impl(uint32_t sub,uint32_t m,uint32_t p,bool *unknown,uint32_
 static bool assembling;
 static unsigned split_submits,split_cube;
 static unsigned routes[8],audit_frames,grouped[9],run_packets,empty_pairs;
+uint32_t xr_pb_scalar_ends(void){return routes[0];}
 static uint32_t audited[2][64];
 static inline void audit_method(unsigned m,unsigned count,unsigned range){
     if(m>=8192)return;
