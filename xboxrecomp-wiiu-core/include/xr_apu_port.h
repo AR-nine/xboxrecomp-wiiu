@@ -24,6 +24,23 @@ bool xr_apu_decode_adpcm(const uint8_t *block,size_t bytes,unsigned channels,int
 /* Optional executable override of the static voice decoder. Same contract
  * as xr_apu_decode_adpcm, called under the VP lock without allocation. */
 bool xr_port_decode_adpcm(const uint8_t *block,size_t bytes,unsigned channels,int16_t *out,size_t capacity);
+/* A native mix callback may handle a complete static SFX run. The source
+ * mapping lasts just for the call. map() returns a validated 4 KiB guest
+ * page or NULL. Output is interleaved signed stereo, accumulated without
+ * clipping until the AX sink combines it with SSL. The callback owns no
+ * guest state. Return false only before writing any samples. */
+typedef struct { uint64_t period; int32_t pcm[64]; } XrSfxPeriod;
+typedef struct {
+    const uint8_t *(*map)(void *context,uint32_t page_offset);
+    void *context;
+    uint32_t base,position,loop_start,end;
+    uint32_t phase_q21,step_q21;
+    unsigned left_q15,right_q15,channels;
+    bool loop;
+    XrApuFormat format;
+} XrSfxRun;
+bool xr_port_mix_sfx(const XrSfxRun *run,XrSfxPeriod *ring,unsigned capacity,
+                     uint64_t first,unsigned count);
 typedef struct XrApuVoices XrApuVoices;
 typedef struct {uint64_t address;uint32_t frames,loop_start,loop_end,step_q16;unsigned channels;bool loop;float gain_l,gain_r;XrApuFormat format;} XrApuVoiceConfig;
 XrApuVoices *xr_apu_voices_create(XrMemory *mem);

@@ -6,6 +6,9 @@
 #include "xr_ram_scalar.h"
 #include "xr_telemetry.h"
 #include "apu_regs.h"
+#ifdef XR_PORT_NATIVE_SFX
+#include <coreinit/core.h>
+#endif
 #include <stdlib.h>
 #include <math.h>
 #include <string.h>
@@ -32,7 +35,7 @@ typedef struct {
     XrSslPlayback total;
 } SslRate;
 enum { MIX_PERIODS=64, VOICE_WORDS=(MCPX_HW_MAX_VOICES+31)/32 };
-typedef struct {uint64_t period;int32_t pcm[64];} PeriodMix;
+typedef XrSfxPeriod PeriodMix;
 typedef struct {
     uint64_t since, next; /* VP frames, 1500 Hz */
     unsigned traps;
@@ -56,6 +59,10 @@ struct XrApuMmio {
     uint32_t idle_mask[VOICE_WORDS];
     IdleStop stops[MCPX_HW_MAX_VOICES];
     PeriodMix mix[MIX_PERIODS];
+#ifdef XR_PORT_NATIVE_SFX
+    bool native_sfx;
+    uint32_t sfx_pcm_runs,sfx_ima_runs;
+#endif
     uint32_t idle_deferred, idle_reads;
     bool idle_stream;
     SslRate pcm_rate[MCPX_HW_MAX_VOICES];
@@ -140,7 +147,16 @@ static void pending_streams(XrApuMmio *a){
     }
 }
 static void voice_service_locked(XrApuMmio *a);
-void xr_apu_tick(XrApuMmio *a){if(a){OSLockMutex(&a->lock);clock_locked(a);gp_service_locked(a);voice_service_locked(a);
+void xr_apu_tick(XrApuMmio *a){if(a){OSLockMutex(&a->lock);clock_locked(a);gp_service_locked(a);
+#ifdef XR_PORT_NATIVE_SFX
+    /* Synchronous catch-up before guest register changes retains the
+     * original path. Only the pinned worker may enter the native mixer. */
+    a->native_sfx=OSGetCoreId()==0;
+#endif
+    voice_service_locked(a);
+#ifdef XR_PORT_NATIVE_SFX
+    a->native_sfx=false;
+#endif
     uint64_t now=a->clock.vp_frames;
     if(!a->submit)a->stream_period=now;
     if(now-a->stream_period>MIX_PERIODS)a->stream_period=now-MIX_PERIODS;
@@ -293,6 +309,11 @@ static inline const uint8_t *pcm_pointer(PcmReader *r,uint32_t off){
     }
     return r->page+(off&4095);
 }
+#ifdef XR_PORT_NATIVE_SFX
+static const uint8_t *sfx_page(void *ctx,uint32_t page_offset){
+    return pcm_pointer(ctx,page_offset);
+}
+#endif
 __attribute__((weak)) bool xr_port_decode_adpcm(const uint8_t *block,size_t bytes,
                                                 unsigned ch,int16_t *out,size_t capacity){
     return xr_apu_decode_adpcm(block,bytes,ch,out,capacity);
@@ -416,6 +437,21 @@ static void mix_buffer_locked(XrApuMmio *a,uint32_t va,uint32_t fmt,
     uint32_t vol=voice_field(a->m->ram+va,NV_PAVS_VOICE_TAR_VOLA);
     int gl=(int)gain_q15(a,(vol>>4)&4095),gr=(int)gain_q15(a,vol>>20);
     PcmReader reader={.memory=a->m,.table=table,.index=UINT32_MAX};
+#ifdef XR_PORT_NATIVE_SFX
+    /* CBO, status and completion remain guest-visible. PCM never goes
+     * through both the generic mixer and the port's AX bus. */
+    if(a->native_sfx&&spb==ch&&(cs==1||cs==2)){
+        XrSfxRun r={.map=sfx_page,.context=&reader,.base=ba,.position=pos,
+            .loop_start=lbo,.end=end,.phase_q21=phase,.step_q21=step,
+            .left_q15=(unsigned)gl,.right_q15=(unsigned)gr,.channels=ch,
+            .loop=loop,.format=cs==2?XR_APU_XBOX_ADPCM:XR_APU_PCM16};
+        if(xr_port_mix_sfx(&r,a->mix,MIX_PERIODS,now-dt+1,(unsigned)dt)){
+            if(cs==2)++a->sfx_ima_runs;
+            else ++a->sfx_pcm_runs;
+            return;
+        }
+    }
+#endif
     /* Keep phase + 32 * step within 32 bits on the hot path. Padded
      * frames, byte PCM, odd bases and extreme pitches stay on the
      * checked reader, as do stereo pairs straddling a page boundary. */
