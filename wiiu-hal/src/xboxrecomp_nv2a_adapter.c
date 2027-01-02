@@ -3611,6 +3611,8 @@ bool hal_xr_nv2a_present(HalFramePlan plan,HalDrawView extra,HalDrawOverlay ov,v
             p.two=true;
         }
     }
+    extern void hal_input_split(bool) __attribute__((weak));
+    if(hal_input_split)hal_input_split(p.two);
     /* Record the handoff before WHB, arena invalidation or texture upload.
      * Bound the checkpoints even for titles that only clear at startup. */
     bool checkpoint=false;

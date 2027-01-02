@@ -166,6 +166,7 @@ static bool group_ok(const WHBGfxShaderGroup *group){
         program_ok(fs->program,fs->size,NULL);
 }
 #include "hal/wii_remote.h"
+#include "hal/input_wiiu.h"
 int main(void){
     WHBProcInit();bool gx=hal_gx2_init();WHBGfxShaderGroup shader={0};bool loaded=gx&&hal_xr_shader_load(&shader);
     unsigned checks=0,fail=0,stress_frames=0; char failures[1024]={0}; size_t flen=0; uint64_t stress_ms=0;
@@ -195,6 +196,10 @@ int main(void){
         CHECK(hal_remote_steer(.4f)>.49f&&hal_remote_steer(.4f)<.51f);
         CHECK(hal_remote_steer(-.4f)==-hal_remote_steer(.4f)&&hal_remote_steer(1.f)==1.f);
         k.extensionType=0xff;
+        CHECK(hal_input_mirror(false,true,true));
+        CHECK(!hal_input_mirror(true,true,true));
+        CHECK(!hal_input_mirror(false,false,true));
+        CHECK(!hal_input_mirror(false,true,false));
         CHECK(!hal_wii_controls(&k,&map,&held,axes,&lt,&rt));
     }
     HalGX2Triangle triangle[2]={{0}};

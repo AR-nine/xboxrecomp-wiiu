@@ -33,6 +33,10 @@ bool hal_input_read_buttons(unsigned kpad_channel,HalPadSource source,uint32_t *
 /* One XID packet, VPAD preferred, otherwise a compatible KPAD. */
 bool hal_input_xid_report(void *context,uint8_t report[20]);
 void hal_input_init(void);
+void hal_input_split(bool active);
+static inline bool hal_input_mirror(bool split,bool pad_idle,bool remote_active){
+    return !split&&pad_idle&&remote_active;
+}
 void hal_input_shutdown(void);
 enum { HAL_KPAD_ANY=4 };
 HalInputSnapshot hal_input_poll(unsigned kpad_channel);

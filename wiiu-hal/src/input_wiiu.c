@@ -10,6 +10,13 @@ static OSMutex input_lock;
 static bool initialized;
 static int primary=-2; /* first deliberate press, -1 = VPAD */
 static int partner=-1;
+static uint64_t pad_until;
+static bool split;
+static HalButtonLatch mirror[4];
+void hal_input_split(bool active){
+    if(!initialized)return;
+    OSLockMutex(&input_lock);split=active;OSUnlockMutex(&input_lock);
+}
 static bool supported(unsigned ext){
     return ext==WPAD_EXT_CORE||ext==WPAD_EXT_NUNCHUK||
            ext==WPAD_EXT_CLASSIC||ext==WPAD_EXT_PRO_CONTROLLER;
@@ -22,7 +29,7 @@ static uint32_t buttons(uint32_t native,uint32_t a,uint32_t start) {
 }
 void hal_input_init(void) {
     OSInitMutex(&input_lock);memset(&vp,0,sizeof vp);memset(kp,0,sizeof kp);
-    primary=-2;partner=-1;
+    primary=-2;partner=-1;split=false;pad_until=0;memset(mirror,0,sizeof mirror);
     KPADInit();for(unsigned i=0;i<4;i++)KPADSetButtonProcMode(i,KPAD_BUTTON_PROC_MODE_TIGHT);initialized=true;
 }
 static uint64_t motor_until[4];
@@ -74,7 +81,11 @@ static void poll_locked(unsigned channel){
         if(n>0&&err==VPAD_READ_SUCCESS){
             uint32_t pressed=0;
             for(int i=0;i<n&&i<8;i++)pressed|=buttons(data[i].trigger,VPAD_BUTTON_A,VPAD_BUTTON_PLUS);
-            if(primary==-2&&(pressed||data[0].hold||data[0].trigger))primary=-1;
+            if(pressed||data[0].hold||data[0].trigger||
+               fabsf(data[0].leftStick.x)>.1f||fabsf(data[0].leftStick.y)>.1f||
+               fabsf(data[0].rightStick.x)>.1f||fabsf(data[0].rightStick.y)>.1f){
+                primary=-1;pad_until=now+OSMillisecondsToTicks(350);
+            }
             vp.data=data[0];vp.valid=true;
             hal_button_latch_update(&vp.latch,buttons(vp.data.hold,VPAD_BUTTON_A,VPAD_BUTTON_PLUS),pressed);
         }else if(err!=VPAD_READ_NO_SAMPLES&&err!=VPAD_READ_BUSY){vp.valid=false;vp.latch=(HalButtonLatch){0};}
@@ -92,8 +103,9 @@ static void poll_locked(unsigned channel){
             if(data.extensionType==WPAD_EXT_CORE)a=WPAD_BUTTON_B;
             if(primary==-2&&supported(data.extensionType)&&(hold||trigger))primary=(int)channel;
             kp[channel].data=data;kp[channel].valid=supported(data.extensionType);
+            hal_button_latch_update(&mirror[channel],buttons(hold,a,start),buttons(trigger,a,start));
             hal_button_latch_update(&kp[channel].latch,buttons(hold,a,start),buttons(trigger,a,start));
-        }else if(err!=KPAD_ERROR_NO_SAMPLES&&err!=KPAD_ERROR_BUSY){kp[channel].valid=false;kp[channel].latch=(HalButtonLatch){0};}
+        }else if(err!=KPAD_ERROR_NO_SAMPLES&&err!=KPAD_ERROR_BUSY){kp[channel].valid=false;mirror[channel]=(HalButtonLatch){0};kp[channel].latch=(HalButtonLatch){0};}
     }
 }
 HalInputSnapshot hal_input_poll(unsigned channel) {
@@ -140,6 +152,9 @@ bool hal_input_xid_report(void *context,uint8_t out[20]){
     static const uint32_t pmap[]={WPAD_PRO_BUTTON_UP,WPAD_PRO_BUTTON_DOWN,WPAD_PRO_BUTTON_LEFT,WPAD_PRO_BUTTON_RIGHT,WPAD_PRO_BUTTON_PLUS,WPAD_PRO_BUTTON_MINUS,WPAD_PRO_BUTTON_STICK_L,WPAD_PRO_BUTTON_STICK_R,WPAD_PRO_BUTTON_A,WPAD_PRO_BUTTON_B,WPAD_PRO_BUTTON_X,WPAD_PRO_BUTTON_Y,WPAD_PRO_BUTTON_R,WPAD_PRO_BUTTON_L};
     for(unsigned k=1;k<4;k++)poll_locked(k);
     int first=primary;
+    /* With VPAD present the remote always owns XID 1. In a single view
+     * the same sample may also feed XID 0, with independent edge latches. */
+    if(vp.valid)first=-1;
     if(first>=0&&!kp[first].valid)first=primary=-2;
     if(first<0&&!vp.valid){
         for(int k=0;k<4;k++)if(kp[k].valid){first=k;break;}
@@ -149,7 +164,10 @@ bool hal_input_xid_report(void *context,uint8_t out[20]){
         partner=-2;
         for(int k=0;k<4;k++)if(k!=first&&kp[k].valid){partner=k;break;}
     }
-    int selected=second?partner:first;
+    bool duplicate=!second&&vp.valid&&partner>=0&&
+        hal_input_mirror(split,OSGetSystemTime()>=pad_until,kp[partner].valid);
+    if(!second&&!duplicate)for(unsigned k=0;k<4;k++)mirror[k].pending=0;
+    int selected=(second||duplicate)?partner:first;
     if(selected==-2&&!second&&vp.valid)selected=-1;
     remote_channel[second?1:0]=selected;
     if(selected==-1&&vp.valid){
@@ -163,7 +181,7 @@ bool hal_input_xid_report(void *context,uint8_t out[20]){
             lt=(hold&WPAD_PRO_BUTTON_ZL)!=0;rt=(hold&WPAD_PRO_BUTTON_ZR)!=0;
         }else if(!hal_wii_controls(s,&map,&hold,sticks,&lt,&rt))continue;
         remote_channel[second?1:0]=(int)i;
-        latch=hal_button_latch_read(&kp[i].latch);valid=true;
+        latch=hal_button_latch_read(duplicate?&mirror[i]:&kp[i].latch);valid=true;
     }
     if(valid){
         for(unsigned i=0;i<8;i++)if(hold&map[i])out[2]|=1u<<i;
