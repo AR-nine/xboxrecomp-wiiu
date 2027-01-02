@@ -1117,11 +1117,26 @@ static bool valid_access(NV2AState *d,uint32_t a,unsigned n){return d&&(n==1||n=
  * while the guest assembles and posts the next slot. */
 typedef struct {
     OSEvent ready,accepted,retired;
+    unsigned ack;
     unsigned completion; /* 0 running, 1 waiter registered, 2 retired */
     uint32_t address,value,capacity;
     uint8_t *copy;
     bool released,quit;
 } DmaJob;
+/* Register only if CPU1 has not yet released the source. Every signal
+ * has exactly one waiter and is consumed before this slot is reused. */
+static inline void accept_snapshot(DmaJob *job){
+    if(__atomic_exchange_n(&job->ack,2,__ATOMIC_ACQ_REL)==1)
+        OSSignalEvent(&job->accepted);
+}
+static inline void wait_snapshot(DmaJob *job){
+    unsigned pending=0;
+    for(unsigned i=0;i<32;i++)
+        if(__atomic_load_n(&job->ack,__ATOMIC_RELAXED)==2)break;
+    if(__atomic_compare_exchange_n(&job->ack,&pending,1,false,
+                                   __ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))
+        OSWaitEvent(&job->accepted);
+}
 typedef struct XrDmaQueue {
     OSMutex submit;
     DmaJob jobs[2],*current,*pending;
@@ -1148,7 +1163,7 @@ static int dma_worker(void *arg){
         write_locked(d,job->address,4,job->value);
         if(job->released)q->async_ticks+=OSGetSystemTime()-q->released_at;
         q->current=NULL;
-        if(!job->released)OSSignalEvent(&job->accepted);
+        if(!job->released)accept_snapshot(job);
         /* FIFO ordering protects slot reuse. Only a consumer that won
          * registration can receive a signal and must consume it first. */
         if(__atomic_exchange_n(&job->completion,2,__ATOMIC_ACQ_REL)==1)
@@ -1234,7 +1249,7 @@ void xr_nv2a_snapshot_ready(NV2AState *d){
     job->released=true;
     q->stats.snapshots++;
     q->released_at=OSGetSystemTime();
-    OSSignalEvent(&job->accepted);
+    accept_snapshot(job);
 }
 static bool bus_read(void *ctx,uint32_t addr,unsigned n,uint64_t *v){
     NV2AState *d=ctx;
@@ -1257,11 +1272,12 @@ static bool bus_write(void *ctx,uint32_t addr,unsigned n,uint64_t v){
         DmaJob *job=&q->jobs[q->next];
         /* This is the OTHER slot: its intervening successor has already
          * acknowledged, so no worker can still touch it. */
+        __atomic_store_n(&job->ack,0,__ATOMIC_RELAXED);
         __atomic_store_n(&job->completion,0,__ATOMIC_RELAXED);
         job->address=addr;job->value=(uint32_t)v;
         q->next^=1;
         OSSignalEvent(&job->ready);
-        OSWaitEvent(&job->accepted);
+        wait_snapshot(job);
         q->pending=job;
     }else{
         drain_submitted(q);
