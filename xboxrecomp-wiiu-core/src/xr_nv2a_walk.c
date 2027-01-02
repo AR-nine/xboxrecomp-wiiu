@@ -53,6 +53,21 @@ try_release:
             if(used){
                 get+=used*4;n+=used;
                 if(!ok){r=XR_PB_SINK_REJECTED;break;}
+                /* Adjacent native commands do not need scalar Kelvin
+                 * decode, GET validation or another aperture lookup.
+                 * Peek only within the same checked PUT and budget.
+                 * Leave invalid tails to fetch for exact fault offsets. */
+                if(native&&!called){
+                    avail-=used;
+                    while(avail>=6){
+                        uint32_t tag=xr_draw_word(ram+get);
+                        if(tag!=XR_NATIVE_MESH_TAG&&!xr_batch_tag(tag))break;
+                        used=draw(ram+get+4,avail-1,tag,&ok);
+                        if(!used)break;
+                        get+=4*(1+used);n+=1+used;avail-=1+used;
+                        if(!ok){r=XR_PB_SINK_REJECTED;goto end;}
+                    }
+                }
                 continue;
             }
         }
