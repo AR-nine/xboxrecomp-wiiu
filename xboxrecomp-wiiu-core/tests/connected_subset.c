@@ -168,6 +168,20 @@ static void stream32_test(void){
         CHECK(xr_stream32_pack(out,positions[j],colors[j],normals[j],uvs[j],planes.fog));
         CHECK(!memcmp(packed+8*i,out,sizeof out));
     }
+    uint8_t inter[3][28];
+    for(unsigned j=0;j<3;j++){
+        memcpy(inter[j],positions[j],12);memcpy(inter[j]+12,colors[j],4);
+        memcpy(inter[j]+16,normals[j],4);memcpy(inter[j]+20,uvs[j],8);
+    }
+    XrIndexedPlanes ip={inter[0],inter[0]+12,inter[0]+16,inter[0]+20,28,28,28,28,planes.fog};
+    uint32_t actual[24];
+    CHECK(xr_stream32_gather(actual,&ip,order,65533,3)&&!memcmp(actual,packed,sizeof actual));
+    for(unsigned j=0;j<5;j++){
+        unsigned k=3+4*j+(j>=3?8:0);
+        unsigned char save=inter[0][k];inter[0][k]=0xdf;
+        CHECK(!xr_stream32_gather(actual,&ip,order,65533,3));
+        inter[0][k]=save;
+    }
     positions[1][3]=127;
     CHECK(!xr_stream32_gather(packed,&planes,order,65533,3));
     uv[3]=127;CHECK(!xr_stream32_pack(out,p,NULL,NULL,uv,0));

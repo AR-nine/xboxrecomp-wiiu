@@ -73,6 +73,26 @@ static __attribute__((noinline,unused)) bool xr_stream32_gather(uint32_t *restri
     const unsigned stride=p->pos_stride;
     const uint8_t *pos=p->pos,*uv=p->uv,*color=p->color,*normal=p->normal;
     const uint32_t fog=p->fog;
+    /* The native fetch descriptor consumes byte-order-preserving
+     * XYZ, BGRA, CMP and UV dwords. No float or colour expansion.
+     * Fold the high-byte domain checks into one branch per vertex. */
+    if(uv&&color&&stride==p->uv_stride&&stride==p->color_stride&&
+       (!normal||stride==p->normal_stride)){
+        const uint32_t tint=xr_stream32_le(fog|0xff000000u);
+        for(unsigned i=0;i<n;i++,dst+=8){
+            unsigned j=(order[i]-low)*stride;
+            if(i+4<n)__builtin_prefetch(pos+(order[i+4]-low)*stride,0,1);
+            memcpy(dst,pos+j,12);dst[3]=tint;
+            memcpy(dst+4,color+j,4);
+            if(normal)memcpy(dst+5,normal+j,4);else dst[5]=0;
+            memcpy(dst+6,uv+j,8);
+            const uint8_t *d=(const uint8_t *)dst;
+            unsigned lanes=((unsigned)d[3]<<24u)|(d[7]<<16u)|(d[11]<<8u)|d[27];
+            if(__builtin_expect((((lanes&0x7f7f7f7fu)+0x21212121u)&0x80808080u)||
+                                (d[31]&127u)>=95,0))return false;
+        }
+        return true;
+    }
     if(uv && p->uv_stride==stride && (!color||p->color_stride==stride) &&
        (!normal||p->normal_stride==stride)){
         for(unsigned i=0;i<n;i++,dst+=8){
