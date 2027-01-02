@@ -1090,7 +1090,7 @@ retry_program:
         if(v.shader_prog==4){data[10]=uv[2];data[11]=uv[3];}
         /* Cube mode uses T1.xyz. Transport Z in the unused T2.x lane. */
         if(v.shader_prog==0x61)data[12]=out.o[NV2A_VSH_O_T0+1][2];
-        for(unsigned k=0;k<20;k++){if(!isfinite(data[k])){xr_telemetry_note("telemetry=nv2a_vsh_failure reason=nonfinite vertex=%u component=%u",i,k);return false;}program_vertices[remap[i]*20+k]=as_word(data[k]);}
+        for(unsigned k=0;k<20;k++){if(!isfinite(data[k])){xr_telemetry_note("telemetry=nv2a_vsh_failure reason=nonfinite vertex=%u component=%u",i,k);return false;}program_vertices[dst_index*20+k]=as_word(data[k]);}
     }
     /* Sample post-program positions before triangulation. oPos.xyz is in
      * surface units, and only the reciprocal of W is stored in the stream. */

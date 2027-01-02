@@ -1775,7 +1775,7 @@ HalXrNvStats hal_xr_nv2a_stats(void){if(!a.registered)return (HalXrNvStats){0};O
     r.clip_diffuse=atomic_load_explicit(&a.clip_diffuse,memory_order_relaxed);
     r.four_submitted=atomic_load_explicit(&a.four_submitted,memory_order_relaxed);
     OSUnlockMutex(&a.lock);return r;}
-typedef struct {Frame frame;bool two,split,safe;HalGX2Offscreen second;Cmd *retain;uint64_t bind_ticks;HalDrawView extra;HalDrawOverlay overlay;void *context;unsigned errors,draws,yuv_draws,offscreen_passes,offscreen_samples,four,raw_draws,raw_vertices,matrix_draws,matrix_vertices,lit_vertices,fog_vertices,projected_draws,reused,preserved,reseeds,feedback,cube_groups,cube_rebinds,cube_deferred,cube_hits;} Present;
+typedef struct {Frame frame;bool two,split,safe;HalGX2Offscreen second,sky_map[2];Cmd *retain,*sky_owner[2];bool sky_retain[2];uint64_t bind_ticks;HalDrawView extra;HalDrawOverlay overlay;void *context;unsigned errors,draws,yuv_draws,offscreen_passes,offscreen_samples,four,raw_draws,raw_vertices,matrix_draws,matrix_vertices,lit_vertices,fog_vertices,projected_draws,reused,preserved,reseeds,feedback,cube_groups,cube_rebinds,cube_deferred,cube_hits;} Present;
 enum { DRAW_TEXTURE_SLOTS=2048 };
 /* Only the GX2 owner touches these entries. Snapshot identities expire
  * at frame retirement. Across frames compare every byte, including mips. */
@@ -2665,13 +2665,16 @@ static bool rear_mesh(const Cmd *c){
 static bool rear_inside(const Cmd *c,const float *matrix,unsigned stride){
     /* Identity palettes retain object-space position in the first
      * three lanes. Skinned vertices require a separate bone transform. */
-    if(c->skin&&!c->extra[5])return false;
+    bool dome=c->skin&&c->stream_params[44]==4.f;
+    if(c->skin&&!c->extra[5]&&!dome)return false;
     for(unsigned j=0;j<c->ic;j+=1+c->ic/32){
         unsigned i=((const uint16_t *)c->indices)[j]-c->base_vertex;
         if(i>=c->vc)continue;
         const uint8_t *v=c->vertices+(size_t)i*stride;
         float p[4];
-        if(c->skin){
+        if(dome){
+            hal_kelvin_clip(p,matrix,(const float *)v);
+        }else if(c->skin){
             const float *f=(const float *)v;
             float pos[4]={f[0],f[1],f[2],1};
             float sk[4]={hal_kelvin_dp4(f+6,pos),hal_kelvin_dp4(f+10,pos),hal_kelvin_dp4(f+16,pos),1};
@@ -2691,6 +2694,15 @@ static bool rear_inside(const Cmd *c,const float *matrix,unsigned stride){
 /* No cockpit, HUD, video, depth-tested decals or feedback surfaces.
  * Only replay perspective sky geometry from the main colour attachment. */
 static bool rear_sky(const Cmd *c){
+    /* A 32 by 7 strip grid with a duplicated longitude seam. The
+     * atmosphere uses a rendered map, LEQUAL and no depth writes. Do
+     * not admit arbitrary screen-space postprocessing/feedback here. */
+    if(c->kind==DRAW&&c->matrix&&c->raw&&c->native&&c->run&&
+       c->rt_owner&&c->rt_owner->hd&&!c->rt_owner->cube_target&&
+       c->rt_source&&c->rt_source!=c->rt_owner&&!c->rt_source->cube_target&&
+       !c->state.depth_write&&!c->state.blend&&!c->state.alpha_test&&
+       !c->extra[5]&&!c->lighting&&c->skin&&c->stream_params[44]==4.f&&c->four==3&&
+       c->vc==33*8&&c->ic==32*7*6)return true;
     if(c->kind!=DRAW||!c->matrix||!c->native||!c->run||!c->ic||
        !c->rt_owner||!c->rt_owner->hd||c->rt_owner->cube_target||
        c->state.depth_test||c->state.blend||c->state.alpha_test||c->extra[5]||
@@ -2728,7 +2740,12 @@ static bool rear_scene(Present *p){
     View views[64]={0};
     const Cmd *ref=NULL;
     unsigned best=0;
+    Cmd *sky_first=NULL,*sky_end=NULL;
     for(Cmd *c=p->frame.head;c;c=c->next){
+        if(rear_sky(c)){
+            if(!sky_first)sky_first=c;
+            sky_end=c->next;
+        }
         if(!rear_mesh(c)||!c->matrix||c->lighting||c->extra[5]||c->state.blend)continue;
         float norm=hal_rear_dot(c->mvp+12,c->mvp+12);
         if(!(norm>.95f&&norm<1.05f))continue;
@@ -2744,6 +2761,8 @@ static bool rear_scene(Present *p){
     }
     HalRearTransform basis;
     if(!ref||best<2||!hal_rear_basis(&basis,p->frame.rear_vp,ref->mvp))return false;
+    float world[16];
+    hal_rear_object(world,&basis,ref->mvp);
     const unsigned stride_limit=FETCH_WINDOW;
     unsigned issued=0,objects=0,packed=0,paint=0,hits=0,uploads=0,refreshes=0;
     static unsigned frames;
@@ -2754,8 +2773,8 @@ static bool rear_scene(Present *p){
     if(!rear_horizon(identity))return false;
     HalRearTransform rotation=basis;
     for(unsigned j=0;j<3;j++)rotation.rows[j][3]=0;
-    unsigned skies=0;
-    for(unsigned pass=0;pass<2&&!p->errors;pass++)for(Cmd *c=p->frame.head;c;c=c->next){
+    unsigned skies=0,sky_inside=0;
+    for(unsigned pass=0;pass<2&&!p->errors;pass++)for(Cmd *c=pass?p->frame.head:sky_first;c&&(pass||c!=sky_end);c=c->next){
         bool sky=pass==0;
         if(!(sky?rear_sky(c):rear_mesh(c)))continue;
         const HalRearTransform *transform=sky?&rotation:&basis;
@@ -2767,25 +2786,39 @@ static bool rear_scene(Present *p){
         s.guest_clip=true;s.clip_x=s.clip_y=0;
         s.clip_w=s.source_w=REAR_W;s.clip_h=s.source_h=REAR_H;
         s.depth_compare=GX2_COMPARE_FUNC_LEQUAL;
-        if(sky)s.depth_write=false;
+        if(sky)s.depth_test=s.depth_write=false;
         s.color_keep=0;s.fit_display=false;s.probe_state=false;
         s.texture=NULL;s.extra_count=count?count-1:0;
         memset(s.extra_texture,0,sizeof s.extra_texture);
         ++draw_id;
+        HalGX2Texture atmosphere[2];
         unsigned i;
         for(i=0;i<count;i++){
             const Cmd *x=i?c->extra[i-1]:c;
-            if(!x||x->rt_source)break;
-            HalGX2Texture *tex=x->tex?draw_texture(x,&hits,&uploads,&refreshes):white_texture();
+            if(!x)break;
+            HalGX2Texture *tex;
+            if(x->rt_source){
+                if(!sky||i>=2)break;
+                unsigned slot=x->rt_source==p->sky_owner[0]?0:1;
+                tex=atmosphere+i;
+                *tex=(HalGX2Texture){0};
+                if(p->sky_owner[slot]!=x->rt_source||!p->sky_map[slot].valid||
+                   !sample_color(&p->sky_map[slot],x,tex))break;
+            }else tex=x->tex?draw_texture(x,&hits,&uploads,&refreshes):white_texture();
             if(!tex)break;
             if(!i)s.texture=tex;
             else s.extra_texture[i-1]=tex;
         }
         if(i!=count)continue;
         unsigned stride=stream_stride(c);
-        float matrix[16];
+        float local[16];
+        bool shared=!sky&&c->matrix&&!memcmp(ref->mvp,c->mvp,64);
+        float *matrix=shared?world:local;
         if(c->raw){
-            hal_rear_object(matrix,transform,c->mvp);
+            if(!shared)hal_rear_object(matrix,transform,c->mvp);
+            /* A distant sky can extend beyond the 500-unit scene far
+             * plane. Keep perspective XY/W, fixing Z halfway in clip. */
+            if(sky)for(unsigned j=0;j<4;j++)matrix[8+j]=.5f*matrix[12+j];
         }else{
             /* Packed clip vertices have no source-space position left.
              * Each reservation is disjoint. Change only XYZW after TV. */
@@ -2813,18 +2846,22 @@ static bool rear_scene(Present *p){
         if(!hal_nv2a_draw_aligned(&m,shader,&s,c->raw?matrix:identity,stride,&rebound,true)){
             p->errors++;break;
         }
-        if(sky){skies++;continue;}
+        if(sky){
+            skies++;
+            if(probe&&c->raw&&rear_inside(c,matrix,stride))sky_inside++;
+            continue;
+        }
         issued++;
         if(probe&&rear_inside(c,c->raw?matrix:identity,stride)){
             inside++;body+=c->extra[5]!=NULL;
         }
-        objects+=c->matrix&&memcmp(ref->mvp,c->mvp,64)!=0;
+        objects+=c->matrix&&!shared;
         paint+=c->extra[5]!=NULL;
     }
     hal_nv2a_end_scissor();
     if(xr_telemetry_note&&(probe||p->errors))
-        xr_telemetry_note("telemetry=gx2_rear frames=%u heading=%08x target=854x480 draws=%u world=%u objects=%u paint=%u packed=%u uploads=%u errors=%u inside=%u body=%u sprites=%u sky=%u horizon=1",
-            frames,p->frame.heading,issued,best,objects,paint,packed,uploads,p->errors,inside,body,sprites,skies);
+        xr_telemetry_note("telemetry=gx2_rear frames=%u heading=%08x target=854x480 draws=%u world=%u objects=%u paint=%u packed=%u uploads=%u errors=%u inside=%u body=%u sprites=%u sky=%u horizon=1 sky_maps=%u sky_inside=%u",
+            frames,p->frame.heading,issued,best,objects,paint,packed,uploads,p->errors,inside,body,sprites,skies,p->sky_map[0].valid+2*p->sky_map[1].valid,sky_inside);
     return issued!=0;
 }
 static void render(HalView view,void *ctx){
@@ -2967,6 +3004,11 @@ static void render(HalView view,void *ctx){
         if(dest&&c->rt_owner==c&&c->rt_seed&&!preserve&&!seed_color(c,m)){p->errors++;continue;}
         if(c->kind!=DRAW){hal_nv2a_clear(view,c->kind==COLOR,c->kind==DEPTH,c->rgba,c->depth);if(!display)p->offscreen_passes++;phase[6]+=OSGetSystemTime()-target_start;continue;}
         phase[6]+=OSGetSystemTime()-target_start;
+        if(p->frame.rear_pose&&c->rt_source&&rear_sky(c)){
+            p->sky_owner[0]=c->rt_source;
+            Cmd *other=c->extra[0]?c->extra[0]->rt_source:NULL;
+            if(other&&other!=c->rt_owner&&!other->cube_target)p->sky_owner[1]=other;
+        }
         HalGX2Offscreen snapshot={0};HalGX2Texture borrowed={0};++draw_id;
         HalGX2Texture ordinary[3]={0};
         unsigned count=c->four?nv2a_wiiu_units(c->four):1,t;
@@ -3227,6 +3269,12 @@ static void render(HalView view,void *ctx){
                 p->second=rt[i].target;
                 p->retain=keep?owner:NULL;
                 memset(&rt[i].target,0,sizeof rt[i].target);
+            }else if(!p->errors&&(owner==p->sky_owner[0]||owner==p->sky_owner[1])){
+                /* Keep the original surface alive through the DRC fence.
+                 * This is a transfer of ownership, never a GPU copy. */
+                unsigned slot=owner==p->sky_owner[0]?0:1;
+                p->sky_map[slot]=rt[i].target;p->sky_retain[slot]=keep;
+                memset(&rt[i].target,0,sizeof rt[i].target);
             }else if(keep)retain_color(owner,&rt[i].target);
             else hal_gx2_offscreen_destroy(&rt[i].target);
         }
@@ -3346,6 +3394,10 @@ bool hal_xr_nv2a_present(HalFramePlan plan,HalDrawView extra,HalDrawOverlay ov,v
     }else if(keep&&!p.errors&&keep==WHBGfxGetDRCColourBuffer()->surface.image){
         if(xr_telemetry_note&&!(holds++%120))
             xr_telemetry_note("telemetry=gx2_rear_hold frame=%u source=%u",hal_gx2_frames(),last_rear);
+    }
+    for(unsigned i=0;i<2;i++)if(p.sky_map[i].valid&&hal_gx2_healthy()){
+        if(p.sky_retain[i]&&!p.errors)retain_color(p.sky_owner[i],&p.sky_map[i]);
+        else hal_gx2_offscreen_destroy(&p.sky_map[i]);
     }
     if(p.second.valid){
         if(p.retain&&!p.errors)retain_color(p.retain,&p.second);
