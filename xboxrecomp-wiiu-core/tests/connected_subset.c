@@ -108,6 +108,16 @@ static void indexed_test(void){
     run[5]=__builtin_bswap32(2);run[3]=__builtin_bswap32(0x40001818);
     CHECK(!xr_draw_run(data,8,3,16,&parts));
 
+    /* Independent line and point batches stop before a visibility
+     * report. The report must run exactly once after the draw. */
+    uint32_t trail[]={2,0x40041800,0x000b000a,0x417fc,0,0x417d0,0x1000020};
+    for(unsigned i=0;i<7;i++)trail[i]=__builtin_bswap32(trail[i]);
+    CHECK(xr_draw_run((const uint8_t *)trail,7,2,0,&parts)&&parts.words==5&&parts.count==2);
+    trail[3]=__builtin_bswap32(0x417d0);
+    CHECK(!xr_draw_run((const uint8_t *)trail,7,2,0,&parts));
+    trail[0]=__builtin_bswap32(1);trail[3]=__builtin_bswap32(0x417fc);
+    trail[1]=__builtin_bswap32(0x41808);trail[2]=__builtin_bswap32(15);
+    CHECK(xr_draw_run((const uint8_t *)trail,7,1,0,&parts)&&parts.prim==1&&parts.count==1);
     uint32_t seq[]={8,0x417fc,0,0x417fc};
     for(unsigned i=0;i<4;i++)seq[i]=__builtin_bswap32(seq[i]);
     CHECK(xr_draw_run((const uint8_t *)seq,4,3,16,&parts)&&parts.words==3&&!parts.count);

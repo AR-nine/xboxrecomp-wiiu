@@ -2130,6 +2130,9 @@ static unsigned draw_run(const uint8_t *src,unsigned avail,bool *ok){
         xr_telemetry_nv_method(0,0x97,0x17fc,0,false,false);
         return run.words;
     }
+    /* emit() advanced g.draws before a following GET_REPORT. Keep the
+     * visibility latch when a later CLEAR or state transition reuses it. */
+    if(subs[0].zpass_enabled&&g.draws!=subs[0].zpass_draws)subs[0].zpass_count=1;
     grouped[run.prim]++;
     run_packets+=run.packets;
     subs[0].value[0x17fc/4]=device->pgraph.regs[0x17fc/4]=0;

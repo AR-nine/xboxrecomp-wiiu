@@ -111,7 +111,7 @@ static inline bool xr_draw_run(const uint8_t *src,unsigned limit,
                                 unsigned max_indices,unsigned max_inline,XrDrawRun *out){
     if(limit<3)return false;
     unsigned prim=xr_draw_word(src),at=1,kind=0,count=0,packets=0;
-    if(prim<5||prim>8)return false;
+    if(prim!=1&&prim!=2&&(prim<5||prim>8))return false;
     while(at<limit){
         unsigned header=xr_draw_word(src+4*at++);
         if(header==0x417fc){
