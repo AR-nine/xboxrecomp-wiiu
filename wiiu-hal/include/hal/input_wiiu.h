@@ -9,6 +9,8 @@ typedef struct {
     bool vpad_valid, kpad_valid;
     VPADStatus vpad;
     KPADStatus kpad;
+    unsigned kpad_mask;
+    int kpad_channel;
 } HalInputSnapshot;
 typedef struct {
     HalPadSource source;
@@ -32,6 +34,7 @@ bool hal_input_read_buttons(unsigned kpad_channel,HalPadSource source,uint32_t *
 bool hal_input_xid_report(void *context,uint8_t report[20]);
 void hal_input_init(void);
 void hal_input_shutdown(void);
+enum { HAL_KPAD_ANY=4 };
 HalInputSnapshot hal_input_poll(unsigned kpad_channel);
 HalPlayerInput hal_input_route(const HalInputSnapshot *input, HalPadSource source);
 HalTouchEvent hal_input_touch(HalDisplayState *state,const HalInputSnapshot *input);

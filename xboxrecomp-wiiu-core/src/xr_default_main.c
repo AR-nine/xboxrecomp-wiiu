@@ -273,10 +273,19 @@ int main(int argc,char **argv){
         if(running&&!xr_default_stop_requested()){
             HalMode mode=p->mode?p->mode(p->context):HAL_SINGLE;
             hal_display_mode(&state,mode==HAL_TWO_PLAYER?HAL_TWO_PLAYER:HAL_SINGLE);
-            HalInputSnapshot snapshot=hal_input_poll(0);
+            HalInputSnapshot snapshot=hal_input_poll(HAL_KPAD_ANY);
             /* Keep USB addresses stable once enumerated. Only select
              * dual scanout for complementary scene passes in the HAL. */
-            if(!paired&&!p->mode&&snapshot.vpad_valid&&snapshot.kpad_valid)
+            static unsigned last_mask=~0u;
+            unsigned mask=snapshot.kpad_mask|(snapshot.vpad_valid?16u:0u);
+            if(mask!=last_mask){
+                xr_telemetry_note("telemetry=xid_sources vpad=%u kpad_mask=%x first_channel=%d ext=%u",
+                    snapshot.vpad_valid,snapshot.kpad_mask,snapshot.kpad_channel,
+                    snapshot.kpad_valid?snapshot.kpad.extensionType:255);
+                last_mask=mask;
+            }
+            if(!paired && snapshot.kpad_valid &&
+               (snapshot.vpad_valid || (snapshot.kpad_mask&(snapshot.kpad_mask-1))))
                 paired=xr_ohci_attach_second(ohci,hal_input_xid_report,ohci);
             if(paired&&snapshot.kpad_valid&&snapshot.vpad_valid)mode=HAL_TWO_PLAYER;
             HalFramePlan plan=hal_display_plan(&state);

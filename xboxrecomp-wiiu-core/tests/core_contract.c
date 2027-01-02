@@ -36,8 +36,8 @@ static bool words(XrMemory *m,uint32_t addr,const uint32_t *p,unsigned n){
     for(unsigned i=0;i<n;i++)if(!xr_guest_store(m,addr+i*4,4,p[i]))return false;
     return true;
 }
-static bool control(XrMemory *m,XrOhci *o,unsigned address,const uint8_t setup[8],unsigned length){
-    uint32_t base=XR_OHCI0_BASE,td=0x5100,tail=0x5190,ed=0x5000;
+static bool control_hc(XrMemory *m,XrOhci *o,uint32_t base,unsigned address,const uint8_t setup[8],unsigned length){
+    uint32_t td=0x5100,tail=0x5190,ed=0x5000;
     uint32_t e[]={address|(8u<<16),tail,td,0};
     uint32_t t[]={0xf2000000,0x6000,td+16,0x6007};
     if(!xr_memory_ram_write(m,0x6000,setup,8)||!words(m,ed,e,4)||!words(m,td,t,4))return false;
@@ -56,6 +56,7 @@ static bool control(XrMemory *m,XrOhci *o,unsigned address,const uint8_t setup[8
        !xr_guest_load(m,0x4084,4,&v)||v!=td||!xr_guest_load(m,td,4,&v)||(v>>28)!=0)return false;
     return xr_guest_store(m,base+0xc,4,2)&&xr_guest_load(m,0x4084,4,&v)&&v==0;
 }
+#define control(m,o,addr,s,n) control_hc(m,o,XR_OHCI0_BASE,addr,s,n)
 /* Keep subsequent failures visible when an early PCM expectation fails. */
 static unsigned failure_lines[32],late_periods,late_accept,late_paced,late_events;
 int main(void){WHBProcInit();unsigned checks=0,fail=0;
@@ -153,6 +154,22 @@ int main(void){WHBProcInit();unsigned checks=0,fail=0;
             CHECK(xr_guest_store(&m,0x6100,4,0x12340600)&&xr_guest_store(&m,0x6104,2,0xfedc));
             xr_sleep_ns(2000000);xr_ohci_tick(ohci);
             CHECK(motor_port==0&&motor_left==0x1234&&motor_right==0xfedc);
+            /* Hand the test HCCA to HC1 only after quiescing HC0. */
+            CHECK(xr_guest_store(&m,XR_OHCI0_BASE+4,4,0));
+            CHECK(xr_guest_store(&m,XR_OHCI1_BASE+0x54,4,0x10010));
+            CHECK(xr_guest_store(&m,XR_OHCI1_BASE+0x18,4,0x4000));
+            CHECK(xr_guest_store(&m,XR_OHCI1_BASE+0x10,4,0x80000002));
+            CHECK(xr_guest_store(&m,XR_OHCI1_BASE+4,4,0x90));
+            CHECK(control_hc(&m,ohci,XR_OHCI1_BASE,0,device,18));
+            CHECK(control_hc(&m,ohci,XR_OHCI1_BASE,0,address,0));
+            CHECK(control_hc(&m,ohci,XR_OHCI1_BASE,7,setconfig,0));
+            ie[0]=7|(1u<<7)|(2u<<11)|(32u<<16);ie[2]=0x5210;
+            it[0]=0xf0140000;it[1]=0x6400;it[3]=0x6413;
+            CHECK(words(&m,0x5200,ie,4)&&words(&m,0x5210,it,4));
+            CHECK(xr_guest_store(&m,XR_OHCI1_BASE+4,4,0x94));
+            xr_sleep_ns(3000000);xr_ohci_tick(ohci);
+            CHECK(xr_ohci_irq_pending(&m,9)&&xid_reports==2);
+            CHECK(xr_guest_load(&m,0x6400,4,&v)&&v==0x00101400);
             xr_ohci_destroy(ohci);CHECK(!xr_guest_load(&m,XR_OHCI0_BASE,4,&v));
         }
         XrNvNet *nic=xr_nvnet_create(&m);CHECK(nic!=NULL);

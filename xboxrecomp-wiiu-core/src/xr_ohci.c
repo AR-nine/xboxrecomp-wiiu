@@ -278,6 +278,7 @@ bool xr_ohci_attach_second(XrOhci *o,XrXidInput input,void *context){
     Controller *h=&o->hc[1];OSLockMutex(&h->lock);
     if(!h->attached){
         h->input=input;h->context=context;h->attached=true;device_reset(h);
+        xr_telemetry_note("telemetry=xid_connected hc=1 port=0 address=0");
         h->reg[PORT/4]|=CCS|CSC|PPS;h->reg[STS/4]|=RHSC;
     }
     OSUnlockMutex(&h->lock);return true;

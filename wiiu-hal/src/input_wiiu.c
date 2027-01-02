@@ -8,6 +8,12 @@
 
 static OSMutex input_lock;
 static bool initialized;
+static int primary=-2; /* first deliberate press, -1 = VPAD */
+static int partner=-1;
+static bool supported(unsigned ext){
+    return ext==WPAD_EXT_CORE||ext==WPAD_EXT_NUNCHUK||
+           ext==WPAD_EXT_CLASSIC||ext==WPAD_EXT_PRO_CONTROLLER;
+}
 static struct { VPADStatus data; bool valid; uint64_t next; HalButtonLatch latch; } vp;
 static struct { KPADStatus data; bool valid; uint64_t next; HalButtonLatch latch; } kp[4];
 
@@ -16,6 +22,7 @@ static uint32_t buttons(uint32_t native,uint32_t a,uint32_t start) {
 }
 void hal_input_init(void) {
     OSInitMutex(&input_lock);memset(&vp,0,sizeof vp);memset(kp,0,sizeof kp);
+    primary=-2;partner=-1;
     KPADInit();for(unsigned i=0;i<4;i++)KPADSetButtonProcMode(i,KPAD_BUTTON_PROC_MODE_TIGHT);initialized=true;
 }
 static uint64_t motor_until[4];
@@ -43,7 +50,7 @@ void hal_input_xid_rumble(unsigned port,uint16_t low,uint16_t high){
             WPADControlMotor((WPADChan)ch,TRUE);
             motor_until[ch]=OSGetSystemTime()+OSMillisecondsToTicks(250);
         }else stop_remote(ch);
-    }else if(initialized&&!port&&vp.valid){
+    }else if(initialized&&vp.valid&&ch==-1){
         if(!power)VPADStopMotor(VPAD_CHAN_0);
         else{
             uint8_t pattern[15]={0};
@@ -67,6 +74,7 @@ static void poll_locked(unsigned channel){
         if(n>0&&err==VPAD_READ_SUCCESS){
             uint32_t pressed=0;
             for(int i=0;i<n&&i<8;i++)pressed|=buttons(data[i].trigger,VPAD_BUTTON_A,VPAD_BUTTON_PLUS);
+            if(primary==-2&&(pressed||data[0].hold||data[0].trigger))primary=-1;
             vp.data=data[0];vp.valid=true;
             hal_button_latch_update(&vp.latch,buttons(vp.data.hold,VPAD_BUTTON_A,VPAD_BUTTON_PLUS),pressed);
         }else if(err!=VPAD_READ_NO_SAMPLES&&err!=VPAD_READ_BUSY){vp.valid=false;vp.latch=(HalButtonLatch){0};}
@@ -82,17 +90,25 @@ static void poll_locked(unsigned channel){
                 a=WPAD_BUTTON_B;
             }
             if(data.extensionType==WPAD_EXT_CORE)a=WPAD_BUTTON_B;
-            kp[channel].data=data;kp[channel].valid=true;
+            if(primary==-2&&supported(data.extensionType)&&(hold||trigger))primary=(int)channel;
+            kp[channel].data=data;kp[channel].valid=supported(data.extensionType);
             hal_button_latch_update(&kp[channel].latch,buttons(hold,a,start),buttons(trigger,a,start));
         }else if(err!=KPAD_ERROR_NO_SAMPLES&&err!=KPAD_ERROR_BUSY){kp[channel].valid=false;kp[channel].latch=(HalButtonLatch){0};}
     }
 }
 HalInputSnapshot hal_input_poll(unsigned channel) {
     HalInputSnapshot s={0};if(!initialized)return s;OSLockMutex(&input_lock);
-    poll_locked(channel);s.vpad_valid=vp.valid;s.vpad=vp.data;
+    s.kpad_channel=-1;
+    if(channel==HAL_KPAD_ANY){
+        for(unsigned i=0;i<4;i++){
+            poll_locked(i);
+            if(kp[i].valid){s.kpad_mask|=1u<<i;if(channel==HAL_KPAD_ANY)channel=i;}
+        }
+    }else poll_locked(channel);
+    s.vpad_valid=vp.valid;s.vpad=vp.data;
     /* UI edges are consumed separately from the guest latch. */
     vp.data.trigger=0;vp.data.release=0;
-    if(channel<4){s.kpad_valid=kp[channel].valid;s.kpad=kp[channel].data;kp[channel].data.trigger=0;kp[channel].data.release=0;
+    if(channel<4){s.kpad_channel=channel;s.kpad_valid=kp[channel].valid;s.kpad=kp[channel].data;kp[channel].data.trigger=0;kp[channel].data.release=0;
         if(s.kpad.extensionType==WPAD_EXT_NUNCHUK){kp[channel].data.nunchuk.trigger=0;kp[channel].data.nunchuk.release=0;}
         if(s.kpad.extensionType==WPAD_EXT_PRO_CONTROLLER){kp[channel].data.pro.trigger=0;kp[channel].data.pro.release=0;}
         else if(s.kpad.extensionType==WPAD_EXT_CLASSIC){kp[channel].data.classic.trigger=0;kp[channel].data.classic.release=0;}}
@@ -122,13 +138,26 @@ bool hal_input_xid_report(void *context,uint8_t out[20]){
     bool valid=false;const uint32_t *map=NULL;
     static const uint32_t vmap[]={VPAD_BUTTON_UP,VPAD_BUTTON_DOWN,VPAD_BUTTON_LEFT,VPAD_BUTTON_RIGHT,VPAD_BUTTON_PLUS,VPAD_BUTTON_MINUS,VPAD_BUTTON_STICK_L,VPAD_BUTTON_STICK_R,VPAD_BUTTON_A,VPAD_BUTTON_B,VPAD_BUTTON_X,VPAD_BUTTON_Y,VPAD_BUTTON_R,VPAD_BUTTON_L};
     static const uint32_t pmap[]={WPAD_PRO_BUTTON_UP,WPAD_PRO_BUTTON_DOWN,WPAD_PRO_BUTTON_LEFT,WPAD_PRO_BUTTON_RIGHT,WPAD_PRO_BUTTON_PLUS,WPAD_PRO_BUTTON_MINUS,WPAD_PRO_BUTTON_STICK_L,WPAD_PRO_BUTTON_STICK_R,WPAD_PRO_BUTTON_A,WPAD_PRO_BUTTON_B,WPAD_PRO_BUTTON_X,WPAD_PRO_BUTTON_Y,WPAD_PRO_BUTTON_R,WPAD_PRO_BUTTON_L};
-    if(!second&&vp.valid){
-        remote_channel[0]=-1;
+    for(unsigned k=1;k<4;k++)poll_locked(k);
+    int first=primary;
+    if(first>=0&&!kp[first].valid)first=primary=-2;
+    if(first<0&&!vp.valid){
+        for(int k=0;k<4;k++)if(kp[k].valid){first=k;break;}
+    }
+    if(first>=0&&vp.valid)partner=-1;
+    else if(partner<0||partner==first||!kp[partner].valid){
+        partner=-2;
+        for(int k=0;k<4;k++)if(k!=first&&kp[k].valid){partner=k;break;}
+    }
+    int selected=second?partner:first;
+    if(selected==-2&&!second&&vp.valid)selected=-1;
+    remote_channel[second?1:0]=selected;
+    if(selected==-1&&vp.valid){
         const VPADStatus *s=&vp.data;map=vmap;hold=s->hold;latch=hal_button_latch_read(&vp.latch);
         sticks[0]=s->leftStick.x;sticks[1]=s->leftStick.y;sticks[2]=s->rightStick.x;sticks[3]=s->rightStick.y;
         lt=(hold&VPAD_BUTTON_ZL)!=0;rt=(hold&VPAD_BUTTON_ZR)!=0;valid=true;
     }else for(unsigned i=0;i<4&&!valid;i++){
-        poll_locked(i);if(!kp[i].valid)continue;const KPADStatus *s=&kp[i].data;
+        if((int)i!=selected||!kp[i].valid)continue;const KPADStatus *s=&kp[i].data;
         if(s->extensionType==WPAD_EXT_PRO_CONTROLLER){map=pmap;hold=s->pro.hold;
             sticks[0]=s->pro.leftStick.x;sticks[1]=s->pro.leftStick.y;sticks[2]=s->pro.rightStick.x;sticks[3]=s->pro.rightStick.y;
             lt=(hold&WPAD_PRO_BUTTON_ZL)!=0;rt=(hold&WPAD_PRO_BUTTON_ZR)!=0;
