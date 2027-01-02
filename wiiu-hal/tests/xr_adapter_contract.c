@@ -181,6 +181,12 @@ int main(void){
         CHECK(hal_wii_controls(&k,&map,&held,axes,&lt,&rt)&&lt==1&&rt==1);
         k.classic.hold=0;k.classic.leftTrigger=.25f;k.classic.rightTrigger=.5f;
         CHECK(hal_wii_controls(&k,&map,&held,axes,&lt,&rt)&&lt==.25f&&rt==.5f);
+        k=(KPADStatus){.extensionType=WPAD_EXT_NUNCHUK,.hold=WPAD_BUTTON_A|WPAD_BUTTON_PLUS};
+        k.nunchuk.stick.x=-.625f;k.nunchuk.hold=WPAD_BUTTON_C|WPAD_BUTTON_Z;
+        CHECK(hal_wii_controls(&k,&map,&held,axes,&lt,&rt)&&axes[0]==-.625f);
+        CHECK(rt==1&&lt==1&&(held&map[4])&&(held&map[10])&&!(held&map[8]));
+        k.hold=WPAD_BUTTON_B;k.nunchuk.hold=0;
+        CHECK(hal_wii_controls(&k,&map,&held,axes,&lt,&rt)&&!lt&&!rt&&(held&map[8]));
     }
     HalGX2Triangle triangle[2]={{0}};
     CHECK(gx&&hal_gx2_boot_triangle(triangle));

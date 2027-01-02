@@ -77,6 +77,10 @@ static void poll_locked(unsigned channel){
             uint32_t hold=data.hold,trigger=data.trigger,a=WPAD_BUTTON_A,start=WPAD_BUTTON_PLUS;
             if(data.extensionType==WPAD_EXT_PRO_CONTROLLER){hold=data.pro.hold;trigger=data.pro.trigger;a=WPAD_PRO_BUTTON_A;start=WPAD_PRO_BUTTON_PLUS;}
             else if(data.extensionType==WPAD_EXT_CLASSIC){hold=data.classic.hold;trigger=data.classic.trigger;a=WPAD_CLASSIC_BUTTON_A;start=WPAD_CLASSIC_BUTTON_PLUS;}
+            if(data.extensionType==WPAD_EXT_NUNCHUK){
+                hold|=data.nunchuk.hold;trigger|=data.nunchuk.trigger;
+                a=WPAD_BUTTON_B;
+            }
             kp[channel].data=data;kp[channel].valid=true;
             hal_button_latch_update(&kp[channel].latch,buttons(hold,a,start),buttons(trigger,a,start));
         }else if(err!=KPAD_ERROR_NO_SAMPLES&&err!=KPAD_ERROR_BUSY){kp[channel].valid=false;kp[channel].latch=(HalButtonLatch){0};}
@@ -88,6 +92,7 @@ HalInputSnapshot hal_input_poll(unsigned channel) {
     /* UI edges are consumed separately from the guest latch. */
     vp.data.trigger=0;vp.data.release=0;
     if(channel<4){s.kpad_valid=kp[channel].valid;s.kpad=kp[channel].data;kp[channel].data.trigger=0;kp[channel].data.release=0;
+        if(s.kpad.extensionType==WPAD_EXT_NUNCHUK){kp[channel].data.nunchuk.trigger=0;kp[channel].data.nunchuk.release=0;}
         if(s.kpad.extensionType==WPAD_EXT_PRO_CONTROLLER){kp[channel].data.pro.trigger=0;kp[channel].data.pro.release=0;}
         else if(s.kpad.extensionType==WPAD_EXT_CLASSIC){kp[channel].data.classic.trigger=0;kp[channel].data.classic.release=0;}}
     OSUnlockMutex(&input_lock);return s;
