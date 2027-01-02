@@ -2198,7 +2198,33 @@ reject:
     hal_gx2_texture_destroy(&temporary.texture);
     return NULL;
 }
+/* Six immutable, independently aligned UV variants. No per-flip GX2R
+ * creation/destruction or little-endian packing on the presentation path. */
+static bool ui_strip(const HalNvDrawState *state,const float m[16],bool safe,unsigned player){
+    static struct {HalNvVertex quad[4];} __attribute__((aligned(256))) strips[6];
+    static unsigned ready;
+    if(player>2)return false;
+    unsigned id=player*2+(unsigned)safe;
+    HalNvVertex *q=strips[id].quad;
+    if(!(ready&(1u<<id))){
+        for(unsigned i=0;i<4;i++){
+            float x=i&1,y=i>>1;
+            q[i]=(HalNvVertex){.pos={2*x-1,1-2*y,0,1},.uv={x,hal_view_v(y,safe,player)},.color={1,1,1,1}};
+        }
+        DCFlushRange(q,4*sizeof *q);
+        GX2Invalidate(GX2_INVALIDATE_MODE_ATTRIBUTE_BUFFER,q,4*sizeof *q);
+        ready|=1u<<id;
+    }
+    HalNvMesh mesh={.vertex_count=4};
+    mesh.vertices.buffer=q;mesh.vertices.elemCount=4;mesh.vertices.elemSize=sizeof *q;
+    return hal_nv2a_draw(&mesh,a.cfg.shader,state,m);
+}
 static bool draw_region(const HalGX2Texture *tex,unsigned w,unsigned h,const float m[16],bool display,bool indexed,bool coverage,bool safe,unsigned player){
+    if(display&&!coverage){
+        HalNvDrawState state={.texture=tex,.primitive=HAL_NV_TRIANGLE_STRIP,.fit_display=true,
+            .guest_clip=true,.clip_w=w,.clip_h=h,.source_w=w,.source_h=h};
+        return ui_strip(&state,m,safe,player);
+    }
     HalNvMesh mesh={0};uint8_t vertices[160];const uint8_t indices[]={0,0,1,0,2,0,0,0,2,0,3,0};
     for(unsigned i=0;i<4;i++){
         float x=i==1||i==2?1.f:0.f,y=i>=2?1.f:0.f;
@@ -2595,22 +2621,9 @@ static bool mirror_tv(void){
     HalGX2Offscreen source={.color=*tv,.valid=true};
     HalGX2Texture view={0};
     if(!hal_gx2_offscreen_texture(&source,&view,true))return false;
-    static HalNvVertex quad[4] __attribute__((aligned(256)))={
-        {.pos={-1, 1,0,1},.uv={0,0},.color={1,1,1,1}},
-        {.pos={ 1, 1,0,1},.uv={1,0},.color={1,1,1,1}},
-        {.pos={-1,-1,0,1},.uv={0,1},.color={1,1,1,1}},
-        {.pos={ 1,-1,0,1},.uv={1,1},.color={1,1,1,1}}};
-    static bool published;
-    if(!published){
-        DCFlushRange(quad,sizeof quad);
-        GX2Invalidate(GX2_INVALIDATE_MODE_ATTRIBUTE_BUFFER,quad,sizeof quad);
-        published=true;
-    }
-    HalNvMesh mesh={.vertex_count=4};
-    mesh.vertices.buffer=quad;mesh.vertices.elemCount=4;mesh.vertices.elemSize=sizeof *quad;
     HalNvDrawState state={.texture=&view,.primitive=HAL_NV_TRIANGLE_STRIP};
     float m[16];hal_mvp_identity(m);
-    return hal_nv2a_draw(&mesh,a.cfg.shader,&state,m);
+    return ui_strip(&state,m,false,0);
 }
 /* Replay only full-resolution perspective submissions. Neither a cube
  * face nor a history texture is a camera. The TV fence has retired, but
