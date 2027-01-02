@@ -83,8 +83,28 @@ static inline uint32_t xr_compact_batch(const uint8_t *src,unsigned avail,XrNati
 /* A run ends only at a matching END on subchannel zero. Never follow
  * guest branches here. Empty alignment headers consume a word but add
  * no payload. A failed probe has no externally visible side effects. */
-enum { XR_RUN_INDEX=1,XR_RUN_INLINE=2,XR_RUN_ARRAY=3 };
+enum { XR_RUN_INDEX=1,XR_RUN_INLINE=2,XR_RUN_ARRAY=3,XR_RUN_ATTR=4 };
 typedef struct {unsigned words,prim,kind,count,packets;} XrDrawRun;
+/* The immediate ABI commits at the last position component. Never
+ * consume a color or UV belonging to the following draw. */
+static inline bool xr_attr_run(const uint8_t *src,unsigned limit,XrDrawRun *out){
+    if(limit<3||xr_draw_word(src)!=6)return false;
+    unsigned at=1,n=0,packets=0;
+    while(at<limit){
+        unsigned h=xr_draw_word(src+4*at++);
+        if(h==0x417fc){
+            if(n<3||at>=limit||xr_draw_word(src+4*at))return false;
+            *out=(XrDrawRun){at+1,6,XR_RUN_ATTR,n,packets};
+            return true;
+        }
+        if(h!=0x4194c&&h!=0x818c8&&h!=0x101a00)return false;
+        unsigned words=h>>18;
+        if(words>limit-at)return false;
+        if(h==0x101a00&&++n>65536)return false;
+        at+=words;packets++;
+    }
+    return false;
+}
 static inline bool xr_draw_run(const uint8_t *src,unsigned limit,
                                 unsigned max_indices,unsigned max_inline,XrDrawRun *out){
     if(limit<3)return false;

@@ -2048,7 +2048,8 @@ static unsigned nested_mesh(const uint8_t *src,unsigned avail,uint32_t native,bo
 static unsigned draw_run(const uint8_t *src,unsigned avail,bool *ok){
     XrDrawRun run;
     if(g.prim||!packet_kelvin(0)||
-       !xr_draw_run(src,avail,NV_MAX_INDICES,NV_MAX_INLINE,&run))return 0;
+       (!xr_draw_run(src,avail,NV_MAX_INDICES,NV_MAX_INLINE,&run)&&
+        !xr_attr_run(src,avail,&run)))return 0;
     unsigned at=1;
     g.prim=run.prim;immediate=false;g.inline_count=g.idx_count=0;
     subs[0].valid[0x17fc/4]=1;
@@ -2059,6 +2060,25 @@ static unsigned draw_run(const uint8_t *src,unsigned avail,bool *ok){
         subs[0].value[0x17fc/4]=device->pgraph.regs[0x17fc/4]=0;
         g.prim=0;empty_pairs++;*ok=true;
         return run.words;
+    }
+    if(run.kind==XR_RUN_ATTR){
+        uint64_t start=OSGetSystemTime();
+        while(at<run.words-2){
+            unsigned h=xr_draw_word(src+4*at++),slot=(h&0x1ffc)>>2,n=h>>18;
+            for(unsigned k=0;k<n;k++){
+                unsigned value=stream_word(src+4*at++);
+                device->pgraph.regs[slot+k]=subs[0].value[slot+k]=value;
+                subs[0].valid[slot+k]=1;
+                inline_attr((slot+k)*4,value);
+            }
+            if(h==0x101a00){
+                if(!reserve_immediate()){*ok=false;return at;}
+                capture_immediate();
+            }
+        }
+        xr_telemetry_nv_kelvin_stream(0,xr_draw_word(src+4)&0x1ffc,stream_word(src+8),
+                                       run.words-3-run.packets);
+        xr_profile_method(0,OSGetSystemTime()-start);
     }
     while(at<run.words-2){
         unsigned h=xr_draw_word(src+4*at++),reg=h&0x1ffc,n=h>>18&2047;

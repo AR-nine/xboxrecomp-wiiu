@@ -38,7 +38,60 @@ static bool video_test_sink(void *unused,uint8_t *rgba,unsigned w,unsigned h,uns
     CHECK(rgba[8]>245&&rgba[9]<10&&rgba[10]<10&&rgba[11]==255);
     video_samples++;return hal_xr_pvideo_submit(NULL,rgba,w,h,x,y);
 }
+/* Exercise real native submissions in this connected contract. */
+static bool use_packets=true;
+bool xr_port_native_draws(void){return use_packets;}
+typedef struct {
+    unsigned calls,prim,count,bytes;
+    uint16_t indices[24];
+    uint32_t vertices[4*64];
+} DrawCapture;
+static DrawCapture record;
+static void record_draw(const struct nv2a_pb_draw *d){
+    record.calls++;
+    record.prim=d->prim;record.count=d->idx_count;record.bytes=d->inline_bytes;
+    if(!d->inline_data||!record.bytes||record.bytes>sizeof record.vertices||record.count>24){fail++;return;}
+    memcpy(record.indices,d->idx,2*record.count);
+    memcpy(record.vertices,d->inline_buf,record.bytes);
+}
+static void compare_runs(NV2AState *gpu){
+    static const struct nv2a_pb_backend tap={.on_draw=record_draw};
+    for(unsigned kind=0;kind<8;kind++){
+        DrawCapture reference={0};
+        for(unsigned packet=0;packet<2;packet++){
+            use_packets=packet!=0;
+            if(!xr_pb_init(&mem,gpu)){fail++;return;}
+            nv2a_pb_set_backend(&tap);
+            memset(&record,0,sizeof record);
+            unsigned prim=5+kind%4,n=prim==5?3:4;
+            pos=0x4000;cmd(0x200,640u<<16);cmd(0x204,480u<<16);
+            cmd(0x208,0x128);cmd(0x20c,0x0a000a00);cmd(0x210,0x10000);cmd(0x214,0x200000);
+            cmd(0x1760,0x42);cmd(0x176c,0x40);
+            cmd(0x17fc,prim);
+            for(unsigned v=0;v<n;v++){
+                push(0x40141818);
+                push(word(0.125f+v));push(word(-0.25f*kind));
+                push(0x80000000u);push(word(1));push(0xff00ff00u+kind*16+v);
+            }
+            cmd(0x17fc,0);
+            CHECK(run());
+            CHECK(record.calls==1&&record.bytes==n*20);
+            if(!packet)reference=record;
+            else CHECK(!memcmp(&record,&reference,sizeof record));
+            xr_pb_shutdown();
+        }
+    }
+    use_packets=true;
+}
 static void indexed_test(void){
+    uint32_t ribbon[]={6,0x4194c,0xa0b0c0d0,0x818c8,0,0x3f800000,
+                       0x101a00,0,0,0,0x3f800000,0x101a00,1,2,3,4,
+                       0x101a00,5,6,7,8,0x417fc,0};
+    for(unsigned i=0;i<23;i++)ribbon[i]=__builtin_bswap32(ribbon[i]);
+    XrDrawRun r;
+    for(unsigned i=0;i<23;i++)CHECK(!xr_attr_run((const uint8_t *)ribbon,i,&r));
+    CHECK(xr_attr_run((const uint8_t *)ribbon,23,&r)&&r.packets==5&&r.words==23&&r.count==3);
+
     uint32_t run[]={6,0x40041800,0x00010000,0x40001800,0x41808,2,0x417fc,0};
     for(unsigned k=0;k<8;k++)run[k]=__builtin_bswap32(run[k]);
     const uint8_t *data=(const uint8_t *)run;
@@ -282,7 +335,7 @@ static void render_test(void){
     CHECK(tv.x==160&&!tv.y&&tv.w==960&&tv.h==720);
     CHECK(drc.x==107&&!drc.y&&drc.w==640&&drc.h==480);
     NV2AState *gpu=xr_nv2a_create(&mem);CHECK(gpu!=NULL);if(!gpu)return;
-    packet_test(gpu);
+    packet_test(gpu);compare_runs(gpu);
     bool gx=hal_gx2_init();CHECK(gx);WHBGfxShaderGroup shader={0};bool loaded=gx&&hal_xr_shader_load(&shader);CHECK(loaded);
     bool exec=xr_pb_init(&mem,gpu);CHECK(exec);bool reg=false;
     if(loaded){
@@ -336,9 +389,16 @@ static void render_test(void){
         pos=0x4000;cmd(0x1b0c,0);cmd(0x1784,0);cmd(0x30c,1);cmd(0x35c,1);cmd(0x354,0x207);cmd(0x290,0x00100001);
         /* Complete nonidentity composite, screen-space translation. */
         for(unsigned i=0;i<16;i++)cmd(0x680+4*i,word(i%5==0?1.f:i==3?20.f:0.f));
-        cmd(0x1d90,0xff222244);cmd(0x1d94,0xf0);cmd(0x17fc,5);push(0x40000000u|(15u<<18)|0x1818);
-        for(unsigned i=0;i<3;i++){for(unsigned j=0;j<4;j++)push(word(verts[i][j]));push(colors[i]);}
+        cmd(0x1d90,0xff222244);cmd(0x1d94,0xf0);cmd(0x17fc,5);push(0x40000000u|(10u<<18)|0x1818);
+        for(unsigned i=0;i<3;i++){
+            if(i==2)push(0x40000000u|(5u<<18)|0x1818);
+            for(unsigned j=0;j<4;j++)push(word(verts[i][j]));
+            push(colors[i]);
+        }
         cmd(0x17fc,0);cmd(0x12c,0);cmd(0x130,0);CHECK(run());s=hal_xr_nv2a_stats();CHECK(s.accepted==2&&s.frames==2&&s.rejected==0);CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+        uint32_t tail=0;
+        CHECK(xr_pb_method_state(0,0x1818,&tail)&&tail==colors[2]);
+        CHECK(xr_pb_method_state(0,0x17fc,&tail)&&tail==0);
         /* Ordered quad, inline vertex stream, real GX2 triangle draw. */
         pos=0x4000;cmd(0x17fc,8);push(0x40000000u|(20u<<18)|0x1818);
         for(unsigned i=0;i<4;i++){float x=(i==0||i==3)?60.f:540.f,y=i<2?60.f:400.f;

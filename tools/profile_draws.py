@@ -7,7 +7,7 @@ from pathlib import Path
 PRIMS = {0: "empty", 1: "points", 2: "lines", 5: "triangles", 6: "strip", 7: "fan", 8: "quads"}
 
 
-def profile(path, race):
+def profile(path, race, frames=0):
     sites, attrs, hits = {}, collections.defaultdict(dict), collections.Counter()
     previous = start = None
     running = not race
@@ -38,7 +38,9 @@ def profile(path, race):
                     hits.update(pending)
                 previous = current
                 pending.clear()
-    if not start or previous[0] <= start[0]:
+                if frames and start and current[0] - start[0] >= frames:
+                    break
+    if not start or previous[0] <= start[0] or frames and previous[0]-start[0]!=frames:
         raise ValueError("missing interval")
     print("flips", start[0], previous[0], "scalar", sum(hits.values()))
     by_prim = collections.Counter()
@@ -46,6 +48,7 @@ def profile(path, race):
     for key, count in hits.items():
         by_prim[PRIMS[int(sites[key]["prim"])]] += count
         by_kind[("empty", "indices", "inline", "immediate")[int(sites[key]["kind"])]] += count
+    print("nonempty", sum(hits.values()) - by_kind["empty"])
     print(dict(by_prim))
     print(dict(by_kind))
     print("count primitive writer_hint first_header kind mode shader active_attributes")
@@ -60,5 +63,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log", type=Path)
     parser.add_argument("--race", action="store_true")
+    parser.add_argument("--frames", type=int, default=0, help="exact multiple of 60 flips")
     args = parser.parse_args()
-    profile(args.log, args.race)
+    profile(args.log, args.race, args.frames)
