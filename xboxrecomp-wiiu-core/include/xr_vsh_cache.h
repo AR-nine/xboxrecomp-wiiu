@@ -23,7 +23,18 @@ static inline bool xr_vsh_cube_exact(uint32_t shader,bool blend,bool alpha_test)
     return shader==0x61&&(blend||alpha_test);
 }
 static inline bool xr_vsh_stream_allowed(const XrMatrixPlan *plan, uint32_t shader_prog) {
-    return shader_prog != 0x61 && plan->light != XR_LIGHT_CUBE && !plan->project_uv1;
+    return shader_prog != 0x61 && !plan->skinned && plan->light != XR_LIGHT_CUBE &&
+           plan->light != XR_LIGHT_SCROLL;
+}
+/* The compact VS never reads the fourth specular light row outside
+ * cubemap mode. Use it to convey the planar offset/scale and color
+ * operation, avoiding a second walk over the packed vertex buffer. */
+static inline void xr_vsh_stream_modifiers(const XrMatrixPlan *m,float params[12][4]){
+    if(m->light==XR_LIGHT_CUBE||m->skinned)return;
+    params[6][0]=m->project_uv1?m->uv1_offset:0.f;
+    params[6][1]=m->project_uv1?m->uv1_scale:0.f;
+    params[6][2]=m->project_uv1?1.f:0.f;
+    params[6][3]=m->full_specular?2.f:m->twice?1.f:0.f;
 }
 bool xr_vsh_lower(const XrVshProgram *,const float c[][4],XrMatrixPlan *);
 /* Evaluate a recognized lighting family, preserving the NV2A D0 and T1

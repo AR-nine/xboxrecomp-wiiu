@@ -403,6 +403,12 @@ int main(void){
                 const unsigned words=variant?20:10,extra=variant>1?variant:0;
                 const bool force=variant==1;
                 actual[2*words]=0x12345678u;
+                /* The raster shader consumes object-space positions with
+                 * all other lanes identical to the CPU clip path. */
+                CHECK(hal_kelvin_pack_matrix(actual,source,2,NULL,variant!=0,extra,force,HAL_PACK_PRIMARY));
+                CHECK(actual[2*words]==0x12345678u);
+                uint32_t object[40];
+                memcpy(object,actual,2*words*sizeof *actual);
                 CHECK(hal_kelvin_pack_matrix(actual,source,2,rows,variant!=0,extra,force,HAL_PACK_PRIMARY));
                 CHECK(actual[2*words]==0x12345678u);
                 for(unsigned i=0;i<2;i++){
@@ -414,6 +420,8 @@ int main(void){
                     memcpy(ref+16,in[i]+16,16);
                     if(force)ref[19]=1.f;
                     CHECK(!memcmp(actual+i*words,ref,4*words));
+                    CHECK(!memcmp(object+i*words,in[i],16));
+                    CHECK(!memcmp(object+i*words+4,ref+4,4*(words-4)));
                 }
             }
             /* Full prefetch tile plus the single-record tail. Compare
@@ -488,6 +496,7 @@ int main(void){
                     CHECK(!memcmp(actual+10,ref,16));
                 }
                 source[23]=0x7fc00000u;
+                CHECK(!hal_kelvin_pack_matrix(actual,source,2,NULL,false,0,false,HAL_PACK_PRIMARY));
                 CHECK(!hal_kelvin_pack_matrix(actual,source,2,rows,false,0,false,HAL_PACK_PRIMARY));
                 source[23]=0x7f800000u;
                 CHECK(!hal_kelvin_pack_matrix(actual,source,2,rows,true,0,false,HAL_PACK_PRIMARY));
@@ -632,6 +641,17 @@ int main(void){
             CHECK(ready&&group_ok(&group));
             if(ready)hal_xr_shader_free(&group);
             CHECK(!group.vertexShader&&!group.pixelShader&&!group.fetchShaderProgram);
+        }
+        for(unsigned extended=0;extended<2;extended++){
+            WHBGfxShaderGroup group={0};
+            bool ready=hal_xr_raster_load(&group,extended);
+            CHECK(ready&&group_ok(&group));
+            if(ready){
+                const GX2UniformBlock *block=GX2GetVertexUniformBlock(group.vertexShader,"LightingBlock");
+                CHECK(block&&block->size==256&&block->offset==0);
+                CHECK(group.numAttributes==(extended?7:3));
+                hal_xr_shader_free(&group);
+            }
         }
         struct nv2a_pb_vsh rear={
             .shader_set=1,.shader_prog=0x21,.rc_set=1,.rc_ctl=0x11102,
@@ -842,6 +862,25 @@ int main(void){
             float values[19*4]={0};
             CHECK(hal_nv2a_pixel_update(&key,false,values));
             CHECK(!hal_nv2a_pixel_update(&key,true,values));
+            static HalNvUniformIndex ring;
+            unsigned bucket=hal_nv2a_bucket(mvp,light);
+            CHECK(!hal_nv2a_uniform_lookup(&ring,bucket,mvp,light));
+            hal_nv2a_uniform_publish(&ring,bucket,0,mvp,light);
+            CHECK(hal_nv2a_uniform_lookup(&ring,bucket,mvp,light)==1);
+            light[19]=-0.f;
+            CHECK(!hal_nv2a_uniform_lookup(&ring,bucket,mvp,light));
+            light[19]=0.f;
+            CHECK(hal_nv2a_uniform_lookup(&ring,bucket,mvp,light)==1);
+            hal_nv2a_uniform_retire(&ring);
+            CHECK(!hal_nv2a_uniform_lookup(&ring,bucket,mvp,light));
+            bucket=hal_nv2a_bucket(NULL,values);
+            hal_nv2a_uniform_publish(&ring,bucket,2047,NULL,values);
+            CHECK(hal_nv2a_uniform_lookup(&ring,bucket,NULL,values)==2048);
+            values[61]=42.f;
+            CHECK(!hal_nv2a_uniform_lookup(&ring,bucket,NULL,values));
+            values[61]=0.f;
+            hal_nv2a_uniform_retire(&ring);
+            CHECK(!hal_nv2a_uniform_lookup(&ring,bucket,NULL,values));
             values[19*4-1]=1.f;
             CHECK(hal_nv2a_pixel_update(&key,true,values));
             CHECK(hal_nv2a_pixel_update(&key,false,values)); /* shader or context reset */

@@ -2,6 +2,38 @@
 
 **Experimental, source-level porting toolkit.** xboxrecomp-wiiu is an open infrastructure project for independently authorized original Xbox software. It combines a static-recompiler-compatible CafeOS runtime with a native Wii U graphics, input and audio HAL. It does not contain commercial games, XBE images, generated title source code, game assets, proprietary soundtracks, firmware or SDK binaries.
 
+## Latte vertex processing
+
+The HAL submits object-space positions and screen-space XYZRHW to
+the raster vertex shader for eligible 40-byte and 80-byte arena draws.
+It selects the viewport, depth range and texture coordinate scales per
+draw. Point sprites carry their original centre and four UV corners.
+TV and rear-camera draws read the same immutable vertices. Each camera
+projects the centre and expands the corners in its own screen space.
+
+The compact 32-byte shader accepts compatible planar UV and diffuse
+normal streams. It also handles saturated color doubling and the full
+specular alpha multiplier. Translucent cube reflections keep the exact
+guest evaluator. Weighted skin rows, unsupported programs, projection
+with guest Q, resolve and video keep their existing dedicated paths.
+If the raster pair cannot load, CPU projection remains available.
+
+Compile `wiiu-hal/shaders/kelvin_raster.vert` with `scene.frag` for
+`kelvin_raster.gsh`. Define `RASTER_EXTENDED` immediately after the GLSL
+version line and pair it with `kelvin_four.frag` for
+`kelvin_raster_ext.gsh`. The extended group shares its vertex and fetch
+programs with the existing combiner views. Rebuild the embedded header
+with `python wiiu-hal/shaders/embed_matrix.py` after baking the pairs.
+
+`gx2_stream32` separates compact draws from additional raster VS work.
+`matrix_gpu`, `screen_gpu` and `sprites_gpu` count vertices in the sampled
+frame. `rear_gpu` counts additional rear submissions of the same data.
+`cpu_matrix_vertices` counts the remaining CPU clip projections for
+recognized matrix draws only. It excludes guest math and interpreted
+vertex programs. `gx2_uniforms` reports cumulative non-adjacent block
+reuse and uploads. The block index compares all native float bits and
+expires before any fenced ring slot can be reused.
+
 ## Voice stop, input and command submission
 
 The APU can reissue a pending idle notification for a locked voice whose

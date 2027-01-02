@@ -255,7 +255,7 @@ bool hal_xr_whb_scene(WHBGfxShaderGroup *s){
 }
 bool hal_xr_yuv_shader_load(WHBGfxShaderGroup *s){return load_basic(s,kelvin_yuv420_gsh);}
 bool hal_xr_shader_load(WHBGfxShaderGroup *s){return load_basic(s,bridge_gsh);}
-static bool load_extended(WHBGfxShaderGroup *s,unsigned variant,bool lighting,bool skin){
+static bool load_extended(WHBGfxShaderGroup *s,unsigned variant,bool lighting,bool skin,const uint8_t *custom){
     if(!hal_gx2_owner()||!s)return false;
     memset(s,0,sizeof *s);
     static const uint8_t *const shaders[]={kelvin_four_gsh,
@@ -272,7 +272,7 @@ static bool load_extended(WHBGfxShaderGroup *s,unsigned variant,bool lighting,bo
         kelvin_diffuse_gsh,
         kelvin_gloss_gsh,kelvin_factor_gsh,kelvin_mist_gsh,kelvin_haze_gsh,kelvin_veil_gsh,kelvin_sunlit_gsh,kelvin_opaque_rgb_gsh,kelvin_bump_gsh,kelvin_crossfade_gsh,kelvin_streak_gsh,kelvin_lacquer_gsh,kelvin_flare_gsh,kelvin_modulate2_gsh,kelvin_bright2_gsh,kelvin_rear_gsh,kelvin_rear_alpha_gsh};
     if(variant>sizeof shaders/sizeof *shaders||
-       !load_programs(s,skin?kelvin_skin_matrix_data:variant?shaders[variant-1]:(lighting?kelvin_lighting_matrix_data:kelvin_matrix_matrix_data)))return false;
+       !load_programs(s,custom?custom:skin?kelvin_skin_matrix_data:variant?shaders[variant-1]:(lighting?kelvin_lighting_matrix_data:kelvin_matrix_matrix_data)))return false;
     if(s->vertexShader->mode!=s->pixelShader->mode||
        !WHBGfxInitShaderAttribute(s,"aPosition",0,offsetof(HalNvVertex,pos),GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32)||
        !WHBGfxInitShaderAttribute(s,"aColor",0,offsetof(HalNvVertex,color),GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32)||
@@ -288,10 +288,10 @@ static bool load_extended(WHBGfxShaderGroup *s,unsigned variant,bool lighting,bo
 }
 
 bool hal_xr_four_shader_load(WHBGfxShaderGroup *s,unsigned variant){
-    return variant&&load_extended(s,variant,false,false);
+    return variant&&load_extended(s,variant,false,false,NULL);
 }
 bool hal_xr_skin_load(WHBGfxShaderGroup *s){
-    if(!load_extended(s,0,false,true))return false;
+    if(!load_extended(s,0,false,true,NULL))return false;
     const GX2UniformBlock *b=GX2GetVertexUniformBlock(s->vertexShader,"LightingBlock");
     if(!b||b->size!=256||s->vertexShader->mode!=GX2_SHADER_MODE_UNIFORM_BLOCK){
         release_group(s);return false;
@@ -299,8 +299,18 @@ bool hal_xr_skin_load(WHBGfxShaderGroup *s){
     return true;
 }
 bool hal_xr_lighting_load(WHBGfxShaderGroup *s){
-    return load_extended(s,0,true,false);
+    return load_extended(s,0,true,false,NULL);
 }
 bool hal_xr_matrix_load(WHBGfxShaderGroup *s,bool extended){
-    return extended?load_extended(s,0,false,false):load_basic(s,scene_matrix_data);
+    return extended?load_extended(s,0,false,false,NULL):load_basic(s,scene_matrix_data);
+}
+
+bool hal_xr_raster_load(WHBGfxShaderGroup *s,bool extended){
+    if(!(extended?load_extended(s,0,false,false,kelvin_raster_ext_matrix_data):
+                  load_basic(s,kelvin_raster_matrix_data)))return false;
+    const GX2UniformBlock *block=GX2GetVertexUniformBlock(s->vertexShader,"LightingBlock");
+    if(!block||block->size!=256||s->vertexShader->mode!=GX2_SHADER_MODE_UNIFORM_BLOCK){
+        release_group(s);return false;
+    }
+    return true;
 }

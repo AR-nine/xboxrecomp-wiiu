@@ -185,16 +185,32 @@ static void guest_blend(const HalNvDrawState *s,const HalNvDrawState *previous){
        old->src_alpha==b->src_alpha&&old->dst_alpha==b->dst_alpha)return;
     GX2SetBlendControl(GX2_RENDER_TARGET_0,b->src,b->dst,b->equation,TRUE,b->src_alpha,b->dst_alpha,b->equation);
 }
+static HalNvUniformIndex pixel_ring,vertex_ring;
+void hal_nv2a_uniform_stats(void){
+    if(xr_telemetry_note)xr_telemetry_note(
+        "telemetry=gx2_uniforms vs_hits=%u vs_uploads=%u ps_hits=%u ps_uploads=%u",
+        vertex_ring.hits,vertex_ring.misses,pixel_ring.hits,pixel_ring.misses);
+}
 static bool pixel_factors(const GX2PixelShader *ps,const float *f){
     static uint32_t slots[2048][128] __attribute__((aligned(GX2_UNIFORM_BLOCK_ALIGNMENT)));
     static unsigned next;
     const GX2UniformBlock *b=GX2GetPixelUniformBlock(ps,"CombinerBlock");
     if(!b||b->size>sizeof slots[0]||b->size<19*16)return false;
-    if(next==2048){if(!hal_gx2_sync())return false;next=0;}
+    unsigned key=hal_nv2a_bucket(NULL,f);
+    unsigned cached=hal_nv2a_uniform_lookup(&pixel_ring,key,NULL,f);
+    if(cached){
+        GX2SetPixelUniformBlock(b->offset,b->size,slots[cached-1]);
+        return true;
+    }
+    if(next==2048){
+        if(!hal_gx2_sync())return false;
+        hal_nv2a_uniform_retire(&pixel_ring);next=0;
+    }
     uint32_t *dst=slots[next++];
     hal_nv2a_pixel_constants(dst,f,19*4);
     memset(dst+19*4,0,sizeof slots[0]-19*16);
-    DCFlushRange(dst,b->size);GX2Invalidate(GX2_INVALIDATE_MODE_UNIFORM_BLOCK,dst,b->size);
+    DCFlushRange(dst,sizeof slots[0]);GX2Invalidate(GX2_INVALIDATE_MODE_UNIFORM_BLOCK,dst,sizeof slots[0]);
+    hal_nv2a_uniform_publish(&pixel_ring,key,next-1,NULL,f);
     GX2SetPixelUniformBlock(b->offset,b->size,dst);return true;
 }
 static bool lighting_block(const GX2VertexShader *vs,const float *matrix,const float *params){
@@ -202,13 +218,23 @@ static bool lighting_block(const GX2VertexShader *vs,const float *matrix,const f
     static unsigned next;
     const GX2UniformBlock *b=GX2GetVertexUniformBlock(vs,"LightingBlock");
     if(!b||b->size!=sizeof slots[0])return false;
-    if(next==2048){if(!hal_gx2_sync())return false;next=0;}
+    unsigned key=hal_nv2a_bucket(matrix,params);
+    unsigned cached=hal_nv2a_uniform_lookup(&vertex_ring,key,matrix,params);
+    if(cached){
+        GX2SetVertexUniformBlock(b->offset,256,slots[cached-1]);
+        return true;
+    }
+    if(next==2048){
+        if(!hal_gx2_sync())return false;
+        hal_nv2a_uniform_retire(&vertex_ring);next=0;
+    }
     /* Latte requires little-endian std140 storage (matrix_swap=1).
      * Apply that order to the complete block even on unreadable scanouts. */
     uint32_t *dst=slots[next++];
     hal_nv2a_pixel_constants(dst,matrix,16);
     hal_nv2a_pixel_constants(dst+16,params,48);
     DCFlushRange(dst,256);GX2Invalidate(GX2_INVALIDATE_MODE_UNIFORM_BLOCK,dst,256);
+    hal_nv2a_uniform_publish(&vertex_ring,key,next-1,matrix,params);
     GX2SetVertexUniformBlock(b->offset,256,dst);return true;
 }
 bool hal_nv2a_draw(const HalNvMesh *m,const WHBGfxShaderGroup *shader,const HalNvDrawState *s,const float mvp[16]){

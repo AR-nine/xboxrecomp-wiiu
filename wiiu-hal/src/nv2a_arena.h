@@ -68,3 +68,51 @@ static inline bool hal_nv2a_pixel_update(HalNvPixelKey *key,bool same_shader,con
     key->valid=true;
     return true;
 }
+
+/* Non-adjacent draws can reuse the same immutable std140 bytes even
+ * after another shader or camera took over the binding. Sampled words
+ * choose a bucket only. Both ranges must match bit for bit. */
+typedef struct {
+    unsigned index[128];
+    float snapshot[128][76];
+    unsigned hits,misses;
+} HalNvUniformIndex;
+static inline unsigned hal_nv2a_bucket(const float *m,const float *p){
+    uint32_t h,v;
+    memcpy(&h,p,4);
+    if(m){
+        memcpy(&v,m+3,4);h=h*31+v;
+        memcpy(&v,m+15,4);h=h*31+v;
+        memcpy(&v,p+3,4);h=h*31+v;
+        memcpy(&v,p+4,4);h=h*31+v;
+        memcpy(&v,p+44,4);h=h*31+v;
+    }else{
+        memcpy(&v,p+3,4);h=h*31+v;
+        memcpy(&v,p+64,4);h=h*31+v;
+        memcpy(&v,p+72,4);h=h*31+v;
+    }
+    return (h*2654435761u)>>25;
+}
+/* One index per ring. A zero return requests a fresh slot. */
+static inline unsigned hal_nv2a_uniform_lookup(HalNvUniformIndex *ring,unsigned key,
+                                                const float *m,const float *p){
+    const float *k=ring->snapshot[key];
+    if(ring->index[key]&&(!m||!memcmp(k,m,64))&&
+       !memcmp(k+(m?16:0),p,m?192:304)){
+        ring->hits++;
+        return ring->index[key];
+    }
+    ring->misses++;
+    return 0;
+}
+static inline void hal_nv2a_uniform_publish(HalNvUniformIndex *ring,unsigned key,unsigned slot,
+                                            const float *m,const float *p){
+    float *k=ring->snapshot[key];
+    if(m)memcpy(k,m,64);
+    memcpy(k+(m?16:0),p,m?192:304);
+    ring->index[key]=slot+1;
+}
+static inline void hal_nv2a_uniform_retire(HalNvUniformIndex *ring){
+    memset(ring->index,0,sizeof ring->index);
+}
+void hal_nv2a_uniform_stats(void);

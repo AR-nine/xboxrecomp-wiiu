@@ -19,6 +19,7 @@ typedef struct {uint32_t accepted,rejected,frames,dropped,render_errors,draws_pr
 bool hal_xr_projected_load(WHBGfxShaderGroup *);
 bool hal_xr_stream32_load(WHBGfxShaderGroup *);
 bool hal_xr_stream32_rgba_load(WHBGfxShaderGroup *);
+bool hal_xr_raster_load(WHBGfxShaderGroup *,bool extended);
 bool hal_xr_skin_load(WHBGfxShaderGroup *);
 /* Producer only. Returns an uncommitted preview valid until the next
  * reservation, submission or flip. A NULL result requests staging. */

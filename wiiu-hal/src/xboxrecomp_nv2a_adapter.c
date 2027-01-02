@@ -85,7 +85,7 @@ typedef struct Cmd {
     TextureSource *pin;
     struct Cmd *next,*tex_next,*surface_next,*checked_tail;
     uint64_t validated_epoch,tex_epoch;
-    bool matrix,lighting,fogged,projected,native,cube_face,cube_target,pooled,raw,raw_rgba,skin,rear_sprite;
+    bool matrix,lighting,fogged,projected,native,cube_face,cube_target,pooled,raw,raw_rgba,skin,rear_sprite,raster;
     Kind kind;
     uint32_t surface,target_w,target_h,target_pitch,target_format,target_zeta;
     struct Cmd *rt_owner,*rt_source,*extra[6];
@@ -1067,7 +1067,25 @@ static bool full_quad_target(const struct nv2a_pb_draw *d,unsigned w,unsigned h)
 enum { KELVIN_RESOLVE=10, KELVIN_DIFFUSE=12, KELVIN_OPAQUE_RGB=19 };
 static WHBGfxShaderGroup matrix_groups[2];
 static bool matrix_ready;
-static bool stream_ready,skin_ready;
+static bool stream_ready,skin_ready,raster_ready;
+static WHBGfxShaderGroup raster_owner[2],raster_views[NV2A_GSH_COUNT];
+static const WHBGfxShaderGroup *raster_group(unsigned id){
+    return id?&raster_views[id-1]:&raster_owner[0];
+}
+static void init_raster(void){
+    if(!hal_xr_raster_load(raster_owner,false))return;
+    if(!hal_xr_raster_load(raster_owner+1,true)){
+        hal_xr_shader_free(raster_owner);return;
+    }
+    for(unsigned i=0;i<NV2A_GSH_COUNT;i++)if(a.four_loaded[i]){
+        if(raster_owner[1].vertexShader->mode!=a.four_shader[i].pixelShader->mode){
+            hal_xr_shader_free(raster_owner+1);hal_xr_shader_free(raster_owner);return;
+        }
+        raster_views[i]=raster_owner[1];
+        raster_views[i].pixelShader=a.four_shader[i].pixelShader;
+    }
+    raster_ready=true;
+}
 static WHBGfxShaderGroup skin_owner,skin_views[NV2A_GSH_COUNT];
 static WHBGfxShaderGroup stream_owner,rgba_owner,stream_views[2][NV2A_GSH_COUNT];
 static WHBGfxShaderGroup projected_group;
@@ -1082,13 +1100,23 @@ static bool sprite_vertices(Cmd *c,const struct nv2a_pb_draw *d,float size,float
     for(unsigned i=0;i<d->idx_count;i++){
         float p[4],q[10]={0,0,0,0,0,0,1,1,1,1};
         if(!attr(d,0,d->idx[i],p)||(d->attr[3].size&&!attr(d,3,d->idx[i],q+6))||!p[3])return false;
-        float w=1.f/p[3];
-        q[2]=p[2]/zmax*w;q[3]=w;
-        for(unsigned k=0;k<4;k++){
-            q[4]=(k==1||k==2);q[5]=(k>=2);
-            q[0]=((2*p[0]+(2*q[4]-1)*size)/c->target_w-1)*w;
-            q[1]=(1-(2*p[1]+(2*q[5]-1)*size)/c->target_h)*w;
-            if(!hal_kelvin_store_vertex(c->vertices+(4*i+k)*40,q,10))return false;
+        if(c->raster){
+            /* The same centre is replayed twice. UV selects one corner,
+             * with no guest position expansion or TV-to-DRC writeback. */
+            memcpy(q,p,16);
+            for(unsigned k=0;k<4;k++){
+                q[4]=(k==1||k==2);q[5]=(k>=2);
+                if(!hal_kelvin_store_vertex(c->vertices+(4*i+k)*40,q,10))return false;
+            }
+        }else{
+            float w=1.f/p[3];
+            q[2]=p[2]/zmax*w;q[3]=w;
+            for(unsigned k=0;k<4;k++){
+                q[4]=(k==1||k==2);q[5]=(k>=2);
+                q[0]=((2*p[0]+(2*q[4]-1)*size)/c->target_w-1)*w;
+                q[1]=(1-(2*p[1]+(2*q[5]-1)*size)/c->target_h)*w;
+                if(!hal_kelvin_store_vertex(c->vertices+(4*i+k)*40,q,10))return false;
+            }
         }
         for(unsigned k=0;k<6;k++)idx[6*i+k]=(uint16_t)(c->base_vertex+4*i+corner[k]);
     }
@@ -1240,6 +1268,20 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
     if((four||morton_target(c))&&c->rt_owner&&c->target_w<a.cfg.width)c->rt_owner->rt_needed=true;
     if(bytes>BUDGET-a.build.bytes)goto fail;
     if(!(four==KELVIN_RESOLVE?alloc_mesh(c):alloc_stream(c)))goto fail;
+    if(rc==RC_MODULATE&&!four&&!rows&&!c->projected)c->movie=movie_get(stages);
+    /* Only publish raw screen/object positions to a compatible shader.
+     * Movie, projected-Q and two-pass resolve have separate vertex ABIs.
+     * Preserve the exact evaluator for translucent glass. */
+    c->raster=raster_ready&&c->run&&!params&&!c->movie&&!c->projected&&
+              four!=KELVIN_RESOLVE&&(!cube||rows)&&(!sprite||!four);
+    if(c->raster){
+        float *u=c->stream_params;
+        u[0]=2.f/c->target_w;u[1]=2.f/c->target_h;u[2]=1.f/nv2a_zmax(g->format);
+        u[3]=rows?0.f:sprite?2.f:1.f;
+        u[4]=u[5]=1.f;
+        u[6]=point_size/c->target_w;u[7]=-point_size/c->target_h;
+        for(unsigned i=8;i<14;i++)u[i]=1.f;
+    }
     if(sprite){
         if(!sprite_vertices(c,d,point_size,nv2a_zmax(g->format)))goto fail;
         c->rear_sprite=!four&&v->depth_enable&&g->blend_enable&&d->attr[0].size==4;
@@ -1287,6 +1329,19 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
         g->tex.color==0x12||g->tex.color==0x1e||
         (packed_font(g->tex.color)&&!nv2a_tex_size_from_format(g->tex.color)));
     const float zmax=nv2a_zmax(g->format);
+    if(c->raster){
+        if(texels){
+            if(!g->tex.width||!g->tex.height)goto fail;
+            c->stream_params[4]=1.f/g->tex.width;c->stream_params[5]=1.f/g->tex.height;
+        }
+        for(unsigned t=1;t<units;t++){
+            if(t==1&&v->shader_prog==4)continue; /* T0.zw */
+            if(stages[t].color!=0x11&&stages[t].color!=0x12)continue;
+            if(!stages[t].width||!stages[t].height)goto fail;
+            c->stream_params[6+2*t]=1.f/stages[t].width;
+            c->stream_params[7+2*t]=1.f/stages[t].height;
+        }
+    }
     const bool force_fog=!v->fog_enable&&(v->rc_fcw0==0x130c0300||v->rc_fcw0==0x13000300);
     /* Resolve all layout decisions once for dense lit/fogged batches.
      * Texel coordinates and projected UVs stay below. */
@@ -1321,7 +1376,7 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
                     __asm__ volatile("dcbz 0,%0" :: "r"(line) : "memory");
             }
 #endif
-            if(!hal_kelvin_pack_matrix((uint32_t *)out,in,n,c->mvp,
+            if(!hal_kelvin_pack_matrix((uint32_t *)out,in,n,c->raster?NULL:c->mvp,
                                        four!=0,cube?3:units==2?2:0,force_fog,color))goto fail;
         }
         goto vertices_ready;
@@ -1350,7 +1405,13 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
         uint8_t *vertex=c->vertices+(size_t)j*stride;
         float resolve[20];
         float *q=c->native?(float *)vertex:resolve;
-        if(rows)hal_kelvin_clip(q,c->mvp,p);
+        if(c->raster){
+            if(!rows){
+                if(d->attr[0].size!=4)p[3]=1.f;
+                if(!p[3]||fabsf(p[3])<0x1p-126f)goto fail;
+            }
+            memcpy(q,p,16);
+        }else if(rows)hal_kelvin_clip(q,c->mvp,p);
         else{
             float w=1.f;
             if(d->attr[0].size==4){
@@ -1360,14 +1421,14 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
             q[0]=(2*p[0]/c->target_w-1)*w;q[1]=(1-2*p[1]/c->target_h)*w;
             q[2]=(p[2]/zmax)*w;q[3]=w;
         }
-        q[4]=texels?uv[0]/g->tex.width:uv[0];
-        q[5]=texels?uv[1]/g->tex.height:uv[1];
+        q[4]=texels&&!c->raster?uv[0]/g->tex.width:uv[0];
+        q[5]=texels&&!c->raster?uv[1]/g->tex.height:uv[1];
         memcpy(q+6,col,sizeof col);
         if(four){
             for(unsigned k=10;k<16;k++)q[k]=0;
             for(unsigned t=1;t<units;t++){
                 float u[4];if(packed)memcpy(u,src+8+2*t,8);else if(!attr(d,9+t,j+lo,u)){goto fail;}
-                bool linear=stages[t].color==0x11||stages[t].color==0x12;
+                bool linear=!c->raster&&(stages[t].color==0x11||stages[t].color==0x12);
                 q[8+2*t]=linear?u[0]/stages[t].width:u[0];q[9+2*t]=linear?u[1]/stages[t].height:u[1];
             }
             if(cube){
@@ -1405,7 +1466,6 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
         }
     }
 vertices_ready:
-    if(rc==RC_MODULATE&&!four&&!rows&&!c->projected)c->movie=movie_get(stages);
     if(c->movie){c->yuv=true;c->texture_offset=stages[0].offset;}
     else if(rc!=RC_COLOR){if(!texture(c,&stages[0],!four&&!g->blend_enable&&!v->atest_enable&&(g->color_keep&0xff000000u)==0xff000000u,regs)){OSLockMutex(&a.lock);a.stats.texture_fail_reason=c->texture_fail;a.stats.texture_fail_format=g->tex.color;a.stats.texture_fail_width=g->tex.width;a.stats.texture_fail_height=g->tex.height;a.stats.texture_fail_offset=g->tex.offset;a.stats.texture_fail_frame_bytes=a.build.bytes;OSUnlockMutex(&a.lock);free_cmd(c);reject(REJECT_TEXTURE,g->tex.filter);return;}if(!c->shared_tex)bytes+=c->packed_bytes+(c->texture_bytes?c->texture_bytes:c->mip.image.length);}
     /* A8 scene storage sometimes doubles as an opaque scan image. Only
@@ -1456,7 +1516,7 @@ vertices_ready:
       .depth_compare=(GX2CompareFunction)(v->depth_func>=0x200&&v->depth_func<=0x207?v->depth_func-0x200:7),.alpha_compare=(GX2CompareFunction)(v->atest_func>=0x200&&v->atest_func<=0x207?v->atest_func-0x200:7),.alpha_ref=(v->atest_ref&255)/255.f,.point_size=point_size,.primitive=points?(sprite?HAL_NV_TRIANGLES:HAL_NV_POINTS):d->prim==NV_PRIM_LINES?HAL_NV_LINES:d->prim==NV_PRIM_TRIANGLES?HAL_NV_TRIANGLES:HAL_NV_TRIANGLE_STRIP};
     /* NV097 winding is screen-space (Y down), as is GX2's front-face
      * selector. Cull state is per draw; lines have no polygon faces. */
-    if(params)c->state.lighting=c->stream_params;
+    if(params||c->raster)c->state.lighting=c->stream_params;
     c->state.front_face=v->front_face==0x900?GX2_FRONT_FACE_CW:GX2_FRONT_FACE_CCW;
     if(v->cull_enable&&!points&&d->prim!=NV_PRIM_LINES){
         c->state.cull_front=v->cull_face==0x404||v->cull_face==0x408;
@@ -1722,6 +1782,7 @@ bool hal_xr_nv2a_register(const HalXrNvConfig *cfg){
     hal_gx2_expand_bc_uploads(false);
     for(unsigned i=0;i<NV2A_GSH_COUNT;i++)a.four_loaded[i]=hal_xr_four_shader_load(&a.four_shader[i],i+1);
     init_matrix_groups();
+    init_raster();
     /* Sample after the mandatory guest and WHB allocations. Keep this
      * immutable while producer and presenter share in-flight frames. */
     /* The default allocator can own the entire base heap. If the
@@ -1762,6 +1823,9 @@ static MeshRun *unfenced;
 void hal_xr_nv2a_unregister(void){if(!a.registered)return;hal_nv2a_identity_override(NULL,NULL);hal_gx2_matrix_swap_shader(NULL);
     hal_gx2_expand_bc_uploads(false);
     if(a.native_loaded&&hal_gx2_sync())WHBGfxFreeShaderGroup(&a.native_owner);
+    if(raster_ready){
+        raster_ready=false;hal_xr_shader_free(raster_owner+1);hal_xr_shader_free(raster_owner);
+    }
     if(skin_ready){skin_ready=false;hal_xr_shader_free(&skin_owner);}
     if(stream_ready){stream_ready=false;hal_xr_shader_free(&rgba_owner);hal_xr_shader_free(&stream_owner);}
     release_textures();if(projected_ready){hal_xr_shader_free(&projected_group);projected_ready=false;}if(matrix_ready){matrix_ready=false;hal_xr_shader_free(&matrix_groups[0]);hal_xr_shader_free(&matrix_groups[1]);}nv2a_pb_set_backend(a.previous);for(unsigned i=0;i<MAX_PENDING;i++)free_frame(&a.pending[i]);free_frame(&a.build);pages_shutdown();for(unsigned i=0;i<NV2A_GSH_COUNT;i++)if(a.four_loaded[i])hal_xr_shader_free(&a.four_shader[i]);a.registered=false;
@@ -1776,7 +1840,7 @@ HalXrNvStats hal_xr_nv2a_stats(void){if(!a.registered)return (HalXrNvStats){0};O
     r.clip_diffuse=atomic_load_explicit(&a.clip_diffuse,memory_order_relaxed);
     r.four_submitted=atomic_load_explicit(&a.four_submitted,memory_order_relaxed);
     OSUnlockMutex(&a.lock);return r;}
-typedef struct {Frame frame;bool two,split,safe;HalGX2Offscreen second,sky_map[2];Cmd *retain,*sky_owner[2];bool sky_retain[2];uint64_t bind_ticks;HalDrawView extra;HalDrawOverlay overlay;void *context;unsigned errors,draws,yuv_draws,offscreen_passes,offscreen_samples,four,raw_draws,raw_vertices,matrix_draws,matrix_vertices,lit_vertices,fog_vertices,projected_draws,reused,preserved,reseeds,feedback,cube_groups,cube_rebinds,cube_deferred,cube_hits;} Present;
+typedef struct {Frame frame;bool two,split,safe;HalGX2Offscreen second,sky_map[2];Cmd *retain,*sky_owner[2];bool sky_retain[2];uint64_t bind_ticks;HalDrawView extra;HalDrawOverlay overlay;void *context;unsigned errors,draws,yuv_draws,offscreen_passes,offscreen_samples,four,raw_draws,raw_vertices,raster_draws,raster_vertices,screen_vertices,sprite_vertices,rear_vertices,matrix_draws,matrix_vertices,lit_vertices,fog_vertices,projected_draws,reused,preserved,reseeds,feedback,cube_groups,cube_rebinds,cube_deferred,cube_hits;} Present;
 enum { DRAW_TEXTURE_SLOTS=2048 };
 /* Only the GX2 owner touches these entries. Snapshot identities expire
  * at frame retirement. Across frames compare every byte, including mips. */
@@ -2687,6 +2751,13 @@ static bool rear_inside(const Cmd *c,const float *matrix,unsigned stride){
                 bits=__builtin_bswap32(bits);memcpy(pos+k,&bits,4);
             }
             hal_kelvin_clip(p,matrix,pos);
+        }else if(c->raster){
+            if(c->rear_sprite){
+                const float *f=(const float *)v,*u=c->stream_params;
+                float w=1.f/f[3],centre[]={(f[0]*u[0]-1)*w,(1-f[1]*u[1])*w,w,1};
+                for(unsigned k=0;k<3;k++)p[k]=hal_kelvin_dp4(matrix+4*k,centre);
+                p[3]=p[2];p[2]=(p[3]-.15f)*(500.f/499.85f);
+            }else hal_kelvin_clip(p,matrix,(const float *)v);
         }else memcpy(p,v,sizeof p);
         if(p[2]>0&&p[2]<p[3]&&fabsf(p[0])<=p[3]&&fabsf(p[1])<=p[3])return true;
     }
@@ -2785,7 +2856,8 @@ static bool rear_scene(Present *p){
         /* Quads are expanded in disjoint slices. Transform once after
          * TV, then reject entire invisible batches before texture work.
          * Cull only distant DRC particles, never vehicles or the sky. */
-        if(c->rear_sprite&&!c->raw){
+        if(c->rear_sprite&&c->raster)sprites++;
+        if(c->rear_sprite&&!c->raw&&!c->raster){
             bool visible=false;
             if(c->vc%4||stream_stride(c)!=40)continue;
             for(unsigned j=0;j<c->vc;j+=4){
@@ -2831,7 +2903,16 @@ static bool rear_scene(Present *p){
         float local[16];
         bool shared=!sky&&c->matrix&&!memcmp(ref->mvp,c->mvp,64);
         float *matrix=shared?world:local;
-        if(c->raw){
+        float rear_params[48];
+        if(c->raster&&c->rear_sprite){
+            /* Keep the command immutable. The rear shader reconstructs
+             * a centre in clip XYW, then offsets the corners in rear NDC. */
+            memcpy(local,transform->rows,sizeof transform->rows);
+            memset(local+12,0,16);
+            memcpy(rear_params,c->stream_params,sizeof rear_params);
+            rear_params[3]=3.f;
+            s.lighting=rear_params;
+        }else if(c->raw||c->raster){
             if(!shared)hal_rear_object(matrix,transform,c->mvp);
             /* A distant sky can extend beyond the 500-unit scene far
              * plane. Keep perspective XY/W, fixing Z halfway in clip. */
@@ -2853,19 +2934,20 @@ static bool rear_scene(Present *p){
         m.vertices.buffer=c->run->data+c->view;
         m.vertices.elemSize=1;m.vertices.elemCount=remaining<bound?remaining:bound;
         m.indices.buffer=c->indices;
-        const WHBGfxShaderGroup *shader=c->skin?&skin_views[id-1]:
+        const WHBGfxShaderGroup *shader=c->raster?raster_group(id):c->skin?&skin_views[id-1]:
             c->raw?&stream_views[c->raw_rgba][id-1]:id?&a.four_shader[id-1]:a.cfg.shader;
         bool rebound;
-        if(!hal_nv2a_draw_aligned(&m,shader,&s,c->raw?matrix:identity,stride,&rebound,true)){
+        if(!hal_nv2a_draw_aligned(&m,shader,&s,(c->raw||c->raster)?matrix:identity,stride,&rebound,true)){
             p->errors++;break;
         }
+        if(c->raster)p->rear_vertices+=c->vc;
         if(sky){
             skies++;
-            if(probe&&c->raw&&rear_inside(c,matrix,stride))sky_inside++;
+            if(probe&&(c->raw||c->raster)&&rear_inside(c,matrix,stride))sky_inside++;
             continue;
         }
         issued++;
-        if(probe&&rear_inside(c,c->raw?matrix:identity,stride)){
+        if(probe&&rear_inside(c,(c->raw||c->raster)?matrix:identity,stride)){
             inside++;body+=c->extra[5]!=NULL;
         }
         objects+=c->matrix&&!shared;
@@ -3160,7 +3242,7 @@ static void render(HalView view,void *ctx){
         bool uploaded=packed||(c->four?hal_nv2a_mesh_upload_extended(&mesh,c->vertices,(size_t)c->vc*80,c->vc,c->indices,(size_t)c->ic*2,c->ic,2):hal_nv2a_mesh_upload(&mesh,c->vertices,(size_t)c->vc*40,c->vc,c->indices,(size_t)c->ic*2,c->ic,2));
         bool ok=uploaded&&t==count;
         if(ok){
-            const WHBGfxShaderGroup *shader=c->skin?&skin_views[c->four-1]:
+            const WHBGfxShaderGroup *shader=c->raster?raster_group(c->four):c->skin?&skin_views[c->four-1]:
                 c->raw?&stream_views[c->raw_rgba][c->four-1]:c->movie?&movie_shader:c->projected?&projected_group:
                 c->four?&a.four_shader[c->four-1]:a.cfg.shader;
             /* Clear-only frames do not exercise the fetch/texture path.
@@ -3197,7 +3279,7 @@ static void render(HalView view,void *ctx){
             }
             if(packed){
                 bool rebound=false;
-                ok=hal_nv2a_draw_aligned(&mesh,shader,&c->state,c->raw?c->mvp:m,stream_stride(c),&rebound,true);
+                ok=hal_nv2a_draw_aligned(&mesh,shader,&c->state,(c->raw||c->raster)?c->mvp:m,stream_stride(c),&rebound,true);
                 if(ok){streamed++;binds+=rebound;}
             }else ok=hal_nv2a_draw(&mesh,shader,&c->state,m);
             if(probe&&ok){
@@ -3205,6 +3287,11 @@ static void render(HalView view,void *ctx){
                 if(xr_telemetry_note)xr_telemetry_note("telemetry=gx2_draw_retired n=%u frame=%u",a.initial_draws+1,hal_gx2_frames());
                 a.initial_draws++;
                 if(xr_telemetry_checkpoint)xr_telemetry_checkpoint();
+            }
+            if(ok&&c->raster){
+                if(c->matrix){p->raster_draws++;p->raster_vertices+=c->vc;}
+                else if(c->stream_params[3]==2.f)p->sprite_vertices+=c->vc;
+                else p->screen_vertices+=c->vc;
             }
             if(ok&&c->projected)p->projected_draws++;
             else if(ok&&c->matrix){
@@ -3422,10 +3509,12 @@ bool hal_xr_nv2a_present(HalFramePlan plan,HalDrawView extra,HalDrawOverlay ov,v
          * Clear the aliases before free_frame releases source bytes. */
         retire_textures(cache_limit);
     }
+    if(p.matrix_draws&&!(hal_gx2_frames()%60))hal_nv2a_uniform_stats();
     if(xr_telemetry_note&&p.matrix_draws&&(!(hal_gx2_frames()%60)||p.errors))
-        xr_telemetry_note("telemetry=gx2_stream32 frame=%u ready=%u draws=%u vertices=%u cpu_matrix_draws=%u cpu_matrix_vertices=%u errors=%u",
+        xr_telemetry_note("telemetry=gx2_stream32 frame=%u ready=%u draws=%u vertices=%u cpu_matrix_draws=%u cpu_matrix_vertices=%u errors=%u raster=%u matrix_gpu=%u screen_gpu=%u sprites_gpu=%u rear_gpu=%u",
             hal_gx2_frames(),(unsigned)stream_ready,p.raw_draws,p.raw_vertices,
-            p.matrix_draws-p.raw_draws,p.matrix_vertices-p.raw_vertices,p.errors);
+            p.matrix_draws-p.raw_draws-p.raster_draws,p.matrix_vertices-p.raw_vertices-p.raster_vertices,p.errors,
+            (unsigned)raster_ready,p.raster_vertices,p.screen_vertices,p.sprite_vertices,p.rear_vertices);
     if(checkpoint){
         xr_telemetry_note("telemetry=gx2_present_result n=%u surface=%08x draws=%u errors=%u fault=%u",
                           a.prepared,p.frame.surface,p.draws,p.errors,hal_gx2_fault_code());

@@ -43,7 +43,17 @@ void main(){
     vUV1=vec2(0.0);
     vUV2=vec2(0.0);
     vUV3=vec2(0.0);
-    if(control.x>0.0){
+    // Light row 3 is free outside the reflection program. Avoid touching
+    // every packed colour on Espresso for ADD and scalar LIT programs.
+    if(control.x==0.0){
+        if(light[3].w==1.0)vColor=min(2.0*aColor,vec4(1.0));
+        if(light[3].z>0.0)vUV1=(aPosition.zx+light[3].xx)*light[3].yy;
+    }else if(control.x==3.0){
+        float d=dot(normalCMP(aCMP),world[0].xyz);
+        vColor=clamp(d*world[1]+world[2],0.0,1.0);
+    }else if(control.x==5.0){
+        vColor=clamp(world[0],0.0,1.0);
+    }else{
         vec3 n=normalCMP(aCMP);
         if(control.x==1.0){
             vec4 N=vec4(dot(world[0].xyz,n),dot(world[1].xyz,n),dot(world[2].xyz,n),1.0);
@@ -61,7 +71,7 @@ void main(){
             vec3 R=2.0*n*dot(n,light[0].xyz)-light[0].xyz;
             float b=max(dot(V,R),0.0);
             float spec=coeff.w==0.0?1.0:pow(b,clamp(coeff.w,-127.9961,127.9961));
-            vColor.a=coeff.x>0.0?clamp(aColor.a*spec,0.0,1.0):0.0;
+            vColor.a=coeff.x>0.0?clamp((light[3].w==2.0?1.0:aColor.a)*spec,0.0,1.0):0.0;
         }
     }
     if(control.w>=0.0){
