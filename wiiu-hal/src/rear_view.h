@@ -61,6 +61,9 @@ static inline bool hal_rear_basis(HalRearTransform *t,const float rear[16],const
         q[1]=hal_rear_dot(row,b)/det;
         q[2]=hal_rear_dot(row,c)/det;
         q[3]=row[3]-(q[0]*scene[3]+q[1]*scene[7]+q[2]*scene[15]);
+        /* Keep triangle winding even when viewport cancellation leaves
+         * a left-handed front camera. */
+        if(!i&&det<0)for(unsigned k=0;k<4;k++)q[k]=-q[k];
         if(!isfinite(q[3]))return false;
     }
     return true;

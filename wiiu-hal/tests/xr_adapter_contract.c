@@ -25,6 +25,12 @@ static bool native_hd;
 bool hal_xr_widescreen(void){return native_hd;}
 static bool mirror_test;
 static unsigned mirrors;
+static bool rear_test;
+static unsigned rear_presented;
+uint32_t hal_xr_rear_heading(void){return rear_test?0x8001u:0;}
+void hal_xr_rear_position(float *p){p[0]=p[1]=p[2]=0;}
+extern void hal_xr_material_draw(const struct nv2a_pb_draw *,const float [4][4],
+                                 const float *,const float *,bool,bool);
 bool hal_xr_aux_mirror(void){return mirror_test;}
 static bool scene_words(const GX2VertexShader *vs){
     float m[16];hal_mvp_identity(m);
@@ -58,6 +64,13 @@ void xr_boot_event(const char *tag,const void *p,size_t bytes){
 static char probes[10][144];
 static unsigned probe_count,draw_starts,draw_completions,present_results,quad_probes,quad_controls,quad_variants,quad_coverage,quad_position,native_probes;
 void xr_telemetry_note(const char *fmt,...){
+    if(!strncmp(fmt,"telemetry=gx2_rear ",19)){
+        char record[240];
+        va_list ap;va_start(ap,fmt);
+        vsnprintf(record,sizeof record,fmt,ap);va_end(ap);
+        if(strstr(record,"target=854x480 draws=2 ")&&strstr(record,"errors=0"))
+            rear_presented++;
+    }
     if(!strcmp(fmt,"telemetry=gx2_aux source=tv"))mirrors++;
     if(!strcmp(fmt,"telemetry=gx2_state_retired frame=%u"))state_fences++;
     if(!strncmp(fmt,"telemetry=gx2_native_probe ",27))native_probes++;
@@ -1153,6 +1166,23 @@ int main(void){
                 if(!i){g.clear_color=0xff3479b2;hooks->on_clear(0xf0);}
                 if(i==3)guest[scene+2560*470+87]^=0x20;
                 hooks->on_zclear(1);hooks->on_draw(&d);
+                if(!i){
+                    /* Two shared world draws behind the origin. Preserve
+                     * the next three flips without a rear pose. */
+                    float scene_rows[4][4]={{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,1,0}};
+                    float scale[4]={320,-240,1,0},offset[4]={320,240,0,0};
+                    v.depth_enable=1;
+                    for(unsigned j=0;j<3;j++){
+                        putf(16*j,(float)(j==1?1:-1));
+                        putf(16*j+4,(float)(j==2?2:1));
+                        putf(16*j+8,-8.f);
+                    }
+                    for(unsigned j=0;j<2;j++)
+                        hal_xr_material_draw(&d,scene_rows,scale,offset,false,false);
+                    for(unsigned j=0;j<3;j++)for(unsigned k=0;k<4;k++)putf(16*j+4*k,xyz[j][k]);
+                    v.depth_enable=0;
+                }
+                rear_test=!i;
                 g.color_offset=scan[i%2];
                 if(i<2){g.clear_color=i?0xff003077:0xffaa3300;hooks->on_clear(0xf0);}
                 g.tex=(Texture){.offset=scene,.width=640,.height=480,.pitch=2560,
@@ -1162,6 +1192,14 @@ int main(void){
             for(unsigned i=0;i<4;i++)CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
             s=hal_xr_nv2a_stats();
             CHECK(s.hd_scene==before.hd_scene+4);
+            CHECK(rear_presented==1&&hal_rear_target());
+            /* The scene and resolve counters advance only after checking
+             * both attachments are 1280x720. WHB can scan out at 1080p. */
+            const GX2Surface *tv_out=&WHBGfxGetTVColourBuffer()->surface;
+            CHECK(tv_out->width>=1280&&9*tv_out->width==16*tv_out->height);
+            if(probe_count<10)snprintf(probes[probe_count++],144,
+                "dual tv=%ux%u scene=1280x720 drc=854x480 rear=%u",
+                tv_out->width,tv_out->height,rear_presented);
             CHECK(s.hd_display==before.hd_display+4);
             CHECK(s.rt_reused==before.rt_reused+5);
             CHECK(s.rt_preserved==before.rt_preserved+4&&s.rt_reseeds==before.rt_reseeds+1);

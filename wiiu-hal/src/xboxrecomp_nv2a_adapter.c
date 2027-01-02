@@ -3161,7 +3161,17 @@ bool hal_xr_nv2a_present(HalFramePlan plan,HalDrawView extra,HalDrawOverlay ov,v
         if(draw)a.geometry_seen=true;
     }
     OSTime begin=OSGetSystemTime();
-    if(!hal_nv2a_frame(plan,render,overlay,&p))p.errors++;
+    if(!hal_nv2a_frame(plan,render,overlay,&p)){
+        p.errors++;
+        while(p.frame.runs){
+            MeshRun *run=p.frame.runs;p.frame.runs=run->next;
+            run->next=unfenced;unfenced=run;
+        }
+    }else if(p.frame.rear_pose&&plan.drc_view==HAL_VIEW_AUXILIARY){
+        /* A second set of pointer-only hits belongs to the DRC fence.
+         * Clear the aliases before free_frame releases source bytes. */
+        retire_textures(cache_limit);
+    }
     if(xr_telemetry_note&&p.matrix_draws&&(!(hal_gx2_frames()%60)||p.errors))
         xr_telemetry_note("telemetry=gx2_stream32 frame=%u ready=%u draws=%u vertices=%u cpu_matrix_draws=%u cpu_matrix_vertices=%u errors=%u",
             hal_gx2_frames(),(unsigned)stream_ready,p.raw_draws,p.raw_vertices,
