@@ -174,8 +174,9 @@ static void release_runs(MeshRun *run){
  * always get a dedicated view with a zero base and the full U16 range. */
 /* One shared fetch view addresses up to 32768 short or 13107 long vertices.
  * Preserve the U16 base constraint even on a mixed-index frame. */
-enum { FETCH_WINDOW=1024*1024 };
-_Static_assert(FETCH_WINDOW/32<65536,"vertex bias fits U16");
+/* Batch equal strides up to the entire U16 fetch domain. This changes
+ * bindings only: primitive boundaries, base indices and ordering survive. */
+static inline unsigned fetch_window(unsigned stride){return stride<<16;}
 static bool plan_stream(Cmd *c,bool preview){
     Frame *f=&a.build;
     const unsigned stride=stream_stride(c);
@@ -184,7 +185,7 @@ static bool plan_stream(Cmd *c,bool preview){
     unsigned view=run?run->used:0,start=view;
     if(run&&run->stride==stride){
         unsigned rel=(run->used-run->view+stride-1)/stride*stride;
-        if(rel+vb<=FETCH_WINDOW){view=run->view;start=view+rel;}
+        if(rel+vb<=fetch_window(stride)){view=run->view;start=view+rel;}
     }
     const unsigned imask=GX2_INDEX_BUFFER_ALIGNMENT-1u,vmask=GX2_VERTEX_BUFFER_ALIGNMENT-1u;
     unsigned index=(start+vb+imask)&~imask;
@@ -2763,7 +2764,6 @@ static bool rear_scene(Present *p){
     if(!ref||best<2||!hal_rear_basis(&basis,p->frame.rear_vp,ref->mvp))return false;
     float world[16];
     hal_rear_object(world,&basis,ref->mvp);
-    const unsigned stride_limit=FETCH_WINDOW;
     unsigned issued=0,objects=0,packed=0,paint=0,hits=0,uploads=0,refreshes=0;
     static unsigned frames;
     bool probe=xr_telemetry_note&&!(frames++%60);
@@ -2835,7 +2835,7 @@ static bool rear_scene(Present *p){
             packed++;
         }
         unsigned bound=c->vc*stride,remaining=c->run->used-c->view;
-        if(bound<stride_limit)bound=stride_limit;
+        if(bound<fetch_window(stride))bound=fetch_window(stride);
         HalNvMesh m={.vertex_count=c->base_vertex+c->vc,.index_count=c->ic,.index_size=2};
         m.vertices.buffer=c->run->data+c->view;
         m.vertices.elemSize=1;m.vertices.elemCount=remaining<bound?remaining:bound;
@@ -3128,7 +3128,8 @@ static void render(HalView view,void *ctx){
         bool packed=c->run!=NULL||c->raw;
         if(packed){
             const unsigned bytes=c->vc*stream_stride(c);
-            const unsigned bound=bytes>FETCH_WINDOW?bytes:FETCH_WINDOW;
+            const unsigned limit=fetch_window(stream_stride(c));
+            const unsigned bound=bytes>limit?bytes:limit;
             unsigned remaining=c->run?c->run->used-c->view:bytes;
             mesh.vertices.buffer=c->run?c->run->data+c->view:c->vertices;
             if(!c->run){
