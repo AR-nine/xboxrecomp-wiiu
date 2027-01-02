@@ -2,6 +2,35 @@
 
 **Experimental, source-level porting toolkit.** xboxrecomp-wiiu is an open infrastructure project for independently authorized original Xbox software. It combines a static-recompiler-compatible CafeOS runtime with a native Wii U graphics, input and audio HAL. It does not contain commercial games, XBE images, generated title source code, game assets, proprietary soundtracks, firmware or SDK binaries.
 
+## Voice stop, input and command submission
+
+The APU can reissue a pending idle notification for a locked voice whose
+state is already zero after 75 voice frames (50 ms). It does not release
+a guest lock or change an active voice. Game-specific status repair stays
+in the port.
+
+KPAD maps both Classic models, Nunchuk and the sideways Remote into XID.
+Classic L/R and ZL/ZR share the brake and accelerator axes. The Nunchuk
+stick steers. A bare Remote uses a smooth roll curve with a 0.10 dead zone
+and a rotated D-pad. The GamePad remains the primary controller when
+present. A remote can drive the primary port without VPAD or the second
+port alongside VPAD. Check physical tilt direction and button travel on
+hardware.
+
+CPU1 acknowledges ownership of each PFIFO snapshot before CPU2 can
+reuse the source. An early acknowledgement avoids an OS event. Compact
+triangle lists and strips can pack extended vertices into arena storage
+directly. Shared fetch programs and unchanged cube bindings survive
+adjacent material changes. Blended and alpha-tested 0x61 draws use the
+original evaluator for reflection vectors. The auxiliary camera rejects
+offscreen sprite batches and omits particles beyond 250 world units.
+The latter is a DRC detail tradeoff. Validate the glass visually on Latte.
+
+The Cemu 2.6 run 9227 passed all 16 suites (21,684 checks including the
+port). The adapter reserved 512 MiB of MEM2, expanded three RGBA8 mip
+chains and completed 362 stress frames (450 GX2 frames total). The game run uses a separate
+profile and does not reserve that memory.
+
 ## Rear scene, command submission and validation
 
 The 854×480 auxiliary pass clears its own colour target to a daylight
@@ -48,7 +77,7 @@ outstanding motors. The USB test checks the report payload. Hardware
 feedback, controller pairing and the game's event bindings need a console.
 
 The renderer keeps up to 256 immutable draw lists for eligible opaque
-32-byte strips. A list holds a private U16 index copy and the draw
+32-byte strips and triangle lists. Two four-way sets are probed per key. A list holds a private U16 index copy and the draw
 command. Material, camera and vertex buffers remain live. A hash hit
 requires an exact index comparison. Conflicts retain ordinary draws.
 The menu and HUD final composite reuses aligned strip geometry. The
@@ -457,11 +486,11 @@ The producer writes native vertices and indices to a frame-owned MEM2
 arena. Its first allocation uses the previous frame's size plus headroom.
 Growth adds a run without moving already queued geometry. The adaptive
 arena limit (up to 48 MiB) and 128 MiB pending queue limit include reserved space.
-The GX2 owner invalidates each populated run once. Small draws share
-a 32 KiB attribute view. The producer rebases their indices during the
-snapshot. A larger mesh gets a dedicated view with a zero base, retaining
-all 65,536 vertex indices. Consecutive draws reuse slot zero while address,
-byte extent and stride (40 or 80 bytes) match. Restoring a GX2 context or
+The GX2 owner invalidates each populated run once. Aligned draws share a
+view of up to 65,536 vertices. The producer rebases their indices during
+the snapshot. A draw that cannot fit starts a fresh view. Consecutive
+draws reuse slot zero while address, byte extent and stride (32, 40 or
+80 bytes) match. Restoring a GX2 context or
 using the portable uploader breaks this reuse. A successful completion
 fence releases storage. A failed fence quarantines it until a later sync.
 The portable uploader handles allocation fallback. Resolve commands
