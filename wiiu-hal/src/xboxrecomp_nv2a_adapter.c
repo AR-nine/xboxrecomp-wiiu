@@ -3175,20 +3175,24 @@ static void render_view(HalView view,void *ctx){
         GX2Invalidate(GX2_INVALIDATE_MODE_ATTRIBUTE_BUFFER,run->data,run->used);
         flushes++;
     }
-    for(Cmd *q=p->frame.head;q;q=q->next)if(q->resident&&q->resident->dirty){
-        GX2Invalidate(GX2_INVALIDATE_MODE_ATTRIBUTE_BUFFER,q->vertices,q->run->used);
-        q->resident->dirty=false;flushes++;
+    bool scene_frame=false;
+    for(Cmd *q=p->frame.head;q;q=q->next){
+        if(q->resident&&q->resident->dirty){
+            GX2Invalidate(GX2_INVALIDATE_MODE_ATTRIBUTE_BUFFER,q->vertices,q->run->used);
+            q->resident->dirty=false;flushes++;
+        }
+        if(!scene_frame&&q->rt_needed&&full_attachment(q))scene_frame=true;
     }
     phase[5]+=OSGetSystemTime()-start;
     HalGX2Offscreen *active=NULL,*output=NULL;
-    bool scene_frame=false,cube_written=true,safe=false;
+    bool cube_written=true,safe=false;
     unsigned safe_draws=0,full_draws=0;
     const Cmd *cached_cube=NULL;
     unsigned published_epoch=0;
     bool published=false;
     HalGX2Texture faces[HAL_GX2_FACE_COUNT]={0};
-    for(Cmd *q=p->frame.head;q;q=q->next)
-        if(full_attachment(q)&&q->rt_needed){scene_frame=true;break;}
+    /* Slots remain owned by this frame through the last resolve. */
+    unsigned last_slot=0;
     if(hal_xr_widescreen && hal_xr_widescreen()){
         for(Cmd *q=p->frame.head;q;q=q->next){
             Cmd *owner=q->rt_owner;
@@ -3235,8 +3239,12 @@ static void render_view(HalView view,void *ctx){
         }
         if(!display||(c->rt_owner&&c->rt_owner->rt_needed)){
             if(!c->rt_owner||!c->rt_owner->rt_needed)continue;
-            unsigned i;for(i=0;i<RT_SLOTS&&rt[i].owner!=c->rt_owner&&rt[i].owner;i++){}
-            if(i==RT_SLOTS){p->errors++;continue;}
+            unsigned i=last_slot;
+            if(rt[i].owner!=c->rt_owner){
+                for(i=0;i<RT_SLOTS&&rt[i].owner!=c->rt_owner&&rt[i].owner;i++){}
+                if(i==RT_SLOTS){p->errors++;continue;}
+                last_slot=i;
+            }
             if(!rt[i].owner){
                 if(retainable(c))rt[i].preserve=take_color(c,&rt[i].target,p);
                 if(c!=c->rt_owner||(!rt[i].target.valid&&!create_target(&rt[i].target,c))){p->errors++;continue;}
