@@ -73,6 +73,24 @@ int main(void){
     CHECK(xr_nt_create_file(nt,"D:\\xr-nt-test.bin",XR_FILE_READ,XR_FILE_OPEN,&h)==XR_NT_OK);
     CHECK(xr_nt_write_file(nt,h,a,4,NULL,&size)==XR_NT_ACCESS_DENIED);CHECK(xr_nt_close(nt,h)==XR_NT_OK);
     CHECK(xr_nt_create_file(nt,"D:\\xr-nt-test.bin",XR_FILE_WRITE,XR_FILE_OPEN,&h)==XR_NT_ACCESS_DENIED);
+    {
+        char dest[1024];snprintf(dest,sizeof dest,"%s/xr-atomic.bin",root);
+        unlink(dest);
+        for(unsigned i=1;i<=12;i++){
+            XrHandle slot;
+            XrNtStatus rc=xr_nt_create_file_shared(nt,"U:\\xr-atomic.bin",XR_FILE_WRITE,XR_FILE_OVERWRITE_IF,0,&slot);
+            CHECK(rc==XR_NT_OK);
+            if(rc)break;
+            CHECK(xr_nt_write_file(nt,slot,&i,sizeof i,NULL,&size)==XR_NT_OK&&size==sizeof i);
+            if(i>1){
+                FILE *old=fopen(dest,"rb");unsigned last=0;
+                CHECK(old&&fread(&last,sizeof last,1,old)==1&&last==i-1);
+                if(old)fclose(old);
+            }
+            CHECK(xr_nt_close(nt,slot)==XR_NT_OK);
+        }
+        unlink(dest);
+    }
     XrMemory mem={0};CHECK(xr_memory_init(&mem));if(mem.ram){
         const char name[]="D:\\xr-nt-test.bin";uint64_t val=0;
         CHECK(xr_memory_write(&mem,0x200,name,sizeof name-1));

@@ -89,7 +89,7 @@ typedef struct Object {
     union { struct { bool manual,signaled; } event;
             struct { uint32_t count,max; } sem;
             struct { bool manual,signaled,active;uint64_t due,period;uint32_t dpc; } timer;
-            struct { int fd; unsigned access; RawDisk *disk; off_t cursor; bool wavebank,archive; Ahead *ahead; uint32_t reads; char path[PATH_CAP]; } file;struct {DIR *dir;char path[PATH_CAP],pattern[256],pending[256];bool started,eof;uint32_t index;} directory;char target[PATH_CAP];struct {OSThread *host;uint32_t key;int32_t base,increment;bool done,alerted[2];OSEvent *start_gate;bool *start_cancel;} thread;struct {OSThread *owner;uint32_t owner_key,depth;bool abandoned;struct Object *next;} mutant; } u;
+            struct { int fd; unsigned access; RawDisk *disk; off_t cursor; bool wavebank,archive,failed; char *stage; Ahead *ahead; uint32_t reads; char path[PATH_CAP]; } file;struct {DIR *dir;char path[PATH_CAP],pattern[256],pending[256];bool started,eof;uint32_t index;} directory;char target[PATH_CAP];struct {OSThread *host;uint32_t key;int32_t base,increment;bool done,alerted[2];OSEvent *start_gate;bool *start_cancel;} thread;struct {OSThread *owner;uint32_t owner_key,depth;bool abandoned;struct Object *next;} mutant; } u;
 } Object;
 typedef struct Waiter { struct Waiter *next; OSEvent wake; bool granted,all,alertable; unsigned count,mode;OSThread *host; Object *objects[XR_NT_MAX_WAIT]; XrNtStatus result; } Waiter;
 typedef struct { Object *obj; uint32_t generation,key; } Slot;
@@ -123,7 +123,49 @@ static Object *thread_for_host(XrNt *nt,OSThread *host);
 static Object *make_object(Kind kind){
     Object *o=xr_boot_calloc("object",1,sizeof *o);if(o){o->kind=kind;o->refs=1;OSInitMutex(&o->lock);}return o;
 }
-static void drop_locked(Object *o){if(--o->refs==0){if(o->kind==FILE_OBJECT){archive_close(o->u.file.ahead);if(!o->u.file.disk||!--o->u.file.disk->users)close(o->u.file.fd);}else if(o->kind==DIRECTORY_OBJECT&&o->u.directory.dir)closedir(o->u.directory.dir);free(o);}}
+static bool save_crc(int fd,uint32_t *crc){
+    uint8_t bytes[2048];uint32_t v=~0u;
+    if(lseek(fd,0,SEEK_SET)<0)return false;
+    for(;;){
+        ssize_t n=read(fd,bytes,sizeof bytes);
+        if(n<0){if(errno==EINTR)continue;return false;}
+        if(!n)break;
+        for(ssize_t i=0;i<n;i++){
+            v^=bytes[i];
+            for(unsigned j=0;j<8;j++)v=(v>>1)^(0xedb88320u&-(v&1u));
+        }
+    }
+    *crc=~v;return true;
+}
+/* The old save stays in place until a single same-volume rename. Never
+ * emulate rename by deleting the previous slot first. */
+static bool save_finish(Object *o){
+    int fd=o->u.file.fd;
+    char *tmp=o->u.file.stage;
+    uint32_t before,after;
+    bool ok=!o->u.file.failed&&fsync(fd)==0&&save_crc(fd,&before);
+    if(close(fd))ok=false;
+    if(ok){
+        fd=open(tmp,O_RDONLY);
+        ok=fd>=0&&save_crc(fd,&after)&&before==after;
+        if(fd>=0&&close(fd))ok=false;
+    }
+    if(ok)ok=rename(tmp,o->u.file.path)==0;
+    if(!ok)unlink(tmp);
+    free(tmp);return ok;
+}
+static bool drop_locked(Object *o){
+    bool ok=true;
+    if(--o->refs==0){
+        if(o->kind==FILE_OBJECT){
+            archive_close(o->u.file.ahead);
+            if(o->u.file.stage)ok=save_finish(o);
+            else if(!o->u.file.disk||!--o->u.file.disk->users)ok=close(o->u.file.fd)==0;
+        }else if(o->kind==DIRECTORY_OBJECT&&o->u.directory.dir)closedir(o->u.directory.dir);
+        free(o);
+    }
+    return ok;
+}
 static void release(XrNt *nt,Object *o){OSLockMutex(&nt->lock);drop_locked(o);OSUnlockMutex(&nt->lock);}
 static XrHandle handle_for(unsigned i,const Slot *s){return (s->generation<<8)|(i+1);}
 static Slot *find_handle(XrNt *nt,XrHandle h){unsigned i=h&255u;if(!i||i>SLOTS)return NULL;Slot *s=&nt->slot[i-1];return s->obj&&!s->key&&handle_for(i-1,s)==h?s:NULL;}
@@ -189,7 +231,7 @@ static Object *acquire_filelike(XrNt *nt,XrHandle h){
 static XrNtStatus remove_id(XrNt *nt,uint32_t id,bool keyed){
     if(!nt)return XR_NT_INVALID_PARAMETER;
     OSLockMutex(&nt->lock);Slot *s=keyed?find_key(nt,id):find_handle(nt,id);
-    if(!s){OSUnlockMutex(&nt->lock);return XR_NT_INVALID_HANDLE;}Object *o=s->obj;s->obj=NULL;s->key=0;drop_locked(o);OSUnlockMutex(&nt->lock);return XR_NT_OK;
+    if(!s){OSUnlockMutex(&nt->lock);return XR_NT_INVALID_HANDLE;}Object *o=s->obj;s->obj=NULL;s->key=0;bool ok=drop_locked(o);OSUnlockMutex(&nt->lock);return ok?XR_NT_OK:XR_NT_IO_ERROR;
 }
 XrNt *xr_nt_create(const XrMounts *m){
     if(!m)return NULL;
@@ -664,7 +706,19 @@ XrNtStatus xr_nt_create_file_shared_ex(XrNt *nt,const char *guest,unsigned acces
     if(!exists)flags|=O_CREAT|O_EXCL;
     /* CafeOS may report EBUSY on a second writable open even when NT
      * sharing allows it. Never bypass compatible_share or guest access. */
-    if(mount.partition0&&nt->disk.users){
+    /* Whole-file replacements only. In-place random edits and shared
+     * writers retain their normal NT visibility semantics. */
+    if(mount.drive==2&&(access&XR_FILE_WRITE)&&!(share&XR_FILE_WRITE)&&(truncate||!exists)){
+        static unsigned nonce;
+        o->u.file.stage=malloc(PATH_CAP);
+        if(!o->u.file.stage){r=XR_NT_NO_MEMORY;goto failed;}
+        for(unsigned i=0;i<16;i++){
+            int n=snprintf(o->u.file.stage,PATH_CAP,"%s.xr-%08x",path,++nonce);
+            if(n<0||(size_t)n>=PATH_CAP){r=XR_NT_INVALID_PARAMETER;goto failed;}
+            fd=open(o->u.file.stage,O_CREAT|O_EXCL|O_RDWR,0666);
+            if(fd>=0||errno!=EEXIST)break;
+        }
+    }else if(mount.partition0&&nt->disk.users){
         if((access&XR_FILE_WRITE)&&!nt->disk.writable){r=XR_NT_ACCESS_DENIED;goto failed;}
         fd=nt->disk.fd;borrowed=true;
     }else{
@@ -676,7 +730,7 @@ XrNtStatus xr_nt_create_file_shared_ex(XrNt *nt,const char *guest,unsigned acces
         }
     }
     if(fd<0){phase="open";host_error=errno;r=from_errno(host_error);goto failed;}
-    created=!exists;
+    created=!exists&&!o->u.file.stage;
     do{rc=fstat(fd,&st);}while(rc<0&&errno==EINTR);
     if(rc){phase="fstat";host_error=errno;r=from_errno(host_error);goto failed;}
     if(!S_ISREG(st.st_mode)){r=S_ISDIR(st.st_mode)?XR_NT_FILE_IS_A_DIRECTORY:XR_NT_NOT_SUPPORTED;goto failed;}
@@ -706,6 +760,7 @@ XrNtStatus xr_nt_create_file_shared_ex(XrNt *nt,const char *guest,unsigned acces
     return XR_NT_OK;
 failed:
     if(fd>=0&&!borrowed)close(fd);
+    if(o->u.file.stage){if(fd>=0)unlink(o->u.file.stage);free(o->u.file.stage);}
     if(created)unlink(path); /* only the newly created leaf, never old data */
     OSUnlockMutex(&nt->lock);free(o);
     if(mount.partition0&&phase)
@@ -761,6 +816,7 @@ static XrNtStatus transfer(XrNt *nt,XrHandle h,void *buf,size_t n,const int64_t 
             }
             if(disk)o->u.file.cursor=start+(off_t)total;
         }
+        if(writing&&r)o->u.file.failed=true;
         if(disk)OSUnlockMutex(&disk->lock);
     }
     OSUnlockMutex(&o->lock);release(nt,o);return r;
