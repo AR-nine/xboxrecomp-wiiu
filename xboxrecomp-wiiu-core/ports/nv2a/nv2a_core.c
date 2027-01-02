@@ -1117,6 +1117,7 @@ static bool valid_access(NV2AState *d,uint32_t a,unsigned n){return d&&(n==1||n=
  * while the guest assembles and posts the next slot. */
 typedef struct {
     OSEvent ready,accepted,retired;
+    unsigned completion; /* 0 running, 1 waiter registered, 2 retired */
     uint32_t address,value,capacity;
     uint8_t *copy;
     bool released,quit;
@@ -1148,7 +1149,10 @@ static int dma_worker(void *arg){
         if(job->released)q->async_ticks+=OSGetSystemTime()-q->released_at;
         q->current=NULL;
         if(!job->released)OSSignalEvent(&job->accepted);
-        OSSignalEvent(&job->retired);
+        /* FIFO ordering protects slot reuse. Only a consumer that won
+         * registration can receive a signal and must consume it first. */
+        if(__atomic_exchange_n(&job->completion,2,__ATOMIC_ACQ_REL)==1)
+            OSSignalEvent(&job->retired);
         if(q->stats.submitted==1||!(q->stats.submitted&255u))
             xr_telemetry_note("telemetry=nv2a_worker core=%u puts=%u snapshots=%u slots=%u post_ack_us=%llu",
                 q->stats.core,q->stats.submitted,q->stats.snapshots,q->stats.slots,
@@ -1164,7 +1168,7 @@ bool xr_nv2a_worker_start(NV2AState *d){
     for(unsigned i=0;i<2;i++){
         OSInitEvent(&q->jobs[i].ready,false,OS_EVENT_MODE_AUTO);
         OSInitEvent(&q->jobs[i].accepted,false,OS_EVENT_MODE_AUTO);
-        OSInitEvent(&q->jobs[i].retired,true,OS_EVENT_MODE_MANUAL);
+        OSInitEvent(&q->jobs[i].retired,false,OS_EVENT_MODE_AUTO);
     }
     d->queue=q;
     q->thread=xr_thread_start_affinity(dma_worker,d,512*1024,16,OS_THREAD_ATTRIB_AFFINITY_CPU1);
@@ -1176,7 +1180,12 @@ static void drain_submitted(XrDmaQueue *q){
      * every older slot retired on the single FIFO worker. Reads following
      * the first drain therefore need no event operations. */
     if(q->pending){
-        OSWaitEvent(&q->pending->retired);
+        DmaJob *job=q->pending;
+        unsigned running=0;
+        if(__atomic_load_n(&job->completion,__ATOMIC_ACQUIRE)!=2 &&
+           __atomic_compare_exchange_n(&job->completion,&running,1,false,
+                                       __ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))
+            OSWaitEvent(&job->retired);
         q->pending=NULL;
     }
 }
@@ -1248,7 +1257,7 @@ static bool bus_write(void *ctx,uint32_t addr,unsigned n,uint64_t v){
         DmaJob *job=&q->jobs[q->next];
         /* This is the OTHER slot: its intervening successor has already
          * acknowledged, so no worker can still touch it. */
-        OSResetEvent(&job->retired);
+        __atomic_store_n(&job->completion,0,__ATOMIC_RELAXED);
         job->address=addr;job->value=(uint32_t)v;
         q->next^=1;
         OSSignalEvent(&job->ready);
