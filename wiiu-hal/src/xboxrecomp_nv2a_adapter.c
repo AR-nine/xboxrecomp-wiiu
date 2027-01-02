@@ -1739,7 +1739,7 @@ HalXrNvStats hal_xr_nv2a_stats(void){if(!a.registered)return (HalXrNvStats){0};O
     r.clip_diffuse=atomic_load_explicit(&a.clip_diffuse,memory_order_relaxed);
     r.four_submitted=atomic_load_explicit(&a.four_submitted,memory_order_relaxed);
     OSUnlockMutex(&a.lock);return r;}
-typedef struct {Frame frame;uint32_t rear[6];bool rear_valid;uint64_t bind_ticks;HalDrawView extra;HalDrawOverlay overlay;void *context;unsigned errors,draws,yuv_draws,offscreen_passes,offscreen_samples,four,raw_draws,raw_vertices,matrix_draws,matrix_vertices,lit_vertices,fog_vertices,projected_draws,reused,preserved,reseeds,feedback,cube_groups,cube_rebinds,cube_deferred,cube_hits;} Present;
+typedef struct {Frame frame;uint64_t bind_ticks;HalDrawView extra;HalDrawOverlay overlay;void *context;unsigned errors,draws,yuv_draws,offscreen_passes,offscreen_samples,four,raw_draws,raw_vertices,matrix_draws,matrix_vertices,lit_vertices,fog_vertices,projected_draws,reused,preserved,reseeds,feedback,cube_groups,cube_rebinds,cube_deferred,cube_hits;} Present;
 enum { DRAW_TEXTURE_SLOTS=2048 };
 /* Only the GX2 owner touches these entries. Snapshot identities expire
  * at frame retirement. Across frames compare every byte, including mips. */
@@ -2639,6 +2639,7 @@ static bool rear_scene(Present *p){
     for(Cmd *c=p->frame.head;c;c=c->next){
         if(!rear_mesh(c))continue;
         unsigned id=c->extra[5]?KELVIN_DIFFUSE:c->four;
+        if(id&&!a.four_loaded[id-1])continue;
         unsigned count=id?nv2a_wiiu_units(id):1;
         if(count>4||(!count&&!id))continue;
         HalNvDrawState s=c->state;
@@ -2901,15 +2902,6 @@ static void render(HalView view,void *ctx){
                 for(unsigned i=0;i<HAL_GX2_FACE_COUNT;i++)
                     if(!c->extra[i]->rt_source)complete=false;
                 if(complete)cached_cube=c;
-                if(complete&&p->frame.heading&&!p->rear_valid){
-                    bool current=true;
-                    for(unsigned i=0;i<6;i++){
-                        const Cmd *owner=c->extra[i]->rt_source;
-                        if(owner->target_w!=128||owner->target_h!=128||!retainable(owner))current=false;
-                        p->rear[i]=owner->surface;
-                    }
-                    p->rear_valid=current;
-                }
             }
             phase[10]+=OSGetSystemTime()-cube_start;
             p->cube_groups++;

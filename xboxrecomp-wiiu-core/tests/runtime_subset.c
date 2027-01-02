@@ -157,6 +157,24 @@ static void test_directional_vsh(void){
             CHECK(d0[3]==(i?.625f:.125f));
             CHECK(t1[2]==(i?-1.f:1.f));
         }
+        /* Mixed rows and signs, non-unit W, translated eye and a degenerate
+         * view ray. A changed low bit in T1 can select a different cube face. */
+        for(unsigned i=0;i<8;i++){
+            float rd[4],rt[3];
+            for(unsigned a=0;a<3;a++)for(unsigned b=0;b<4;b++)
+                k[a][b]=(float)((int)((a*7+b*3+i)%13)-6)*.125f;
+            for(unsigned a=0;a<4;a++){
+                in[0][a]=(float)((int)((3*a+i)%7)-3)*.25f;
+                in[2][a]=(float)((int)((5*a+2*i)%9)-4)*.125f;
+            }
+            if(i==0){
+                for(unsigned a=0;a<4;a++)in[0][a]=0.f;
+                k[7][2]=0.f;
+            }else k[7][2]=(float)i*.5f;
+            xr_vsh_light_reference(&cube,in,rd,rt);
+            xr_vsh_light(&cube,in,d0,t1);
+            CHECK(!memcmp(d0,rd,sizeof rd)&&!memcmp(t1,rt,sizeof rt));
+        }
     }
     /* Vary only the pre-viewport depth. The viewport maps Z to millions
      * of depth units and must have no influence on oFog or texture UV. */

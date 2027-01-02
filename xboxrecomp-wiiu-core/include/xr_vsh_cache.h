@@ -31,4 +31,5 @@ static inline bool xr_vsh_extended(const XrMatrixPlan *m){
 bool xr_vsh_effect_pack(const XrMatrixPlan *,const float input[][4],const float *fog,uint32_t dst[20]);
 bool xr_vsh_skin_pack(const XrMatrixPlan *,const float c[][4],const float input[][4],uint32_t dst[20]);
 void xr_vsh_light(const XrMatrixPlan *,const float input[][4],float d0[4],float t1[3]);
+void xr_vsh_light_reference(const XrMatrixPlan *,const float input[][4],float d0[4],float t1[3]);
 float xr_vsh_fog(const XrMatrixPlan *,const float position[4],uint32_t mode,float p0,float p1);

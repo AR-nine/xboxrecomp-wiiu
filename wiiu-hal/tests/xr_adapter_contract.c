@@ -761,14 +761,17 @@ int main(void){
             CHECK(q[0]==0&&q[1]==0&&q[2]>0&&q[2]<q[3]);
             hal_kelvin_clip(q,rear,(float[4]){1,1.55f,12,1});
             CHECK(q[3]<0);
-            HalNvVertex left[4],right[4];
-            CHECK(hal_rear_quad(5,0,-1,left)&&!hal_rear_quad(4,0,-1,right));
-            CHECK(left[0].pos[0]==-1 && left[1].pos[0]==1 && left[0].pos[3]==1);
-            CHECK(hal_rear_quad(4,.6f,.8f,left)&&hal_rear_quad(0,.6f,.8f,right));
-            CHECK(fabsf(left[1].pos[0]-right[0].pos[0])<1e-6f&&
-                  fabsf(left[1].pos[3]-right[0].pos[3])<1e-6f);
-            CHECK(left[1].uv[0]==1 && right[0].uv[0]==0);
-            CHECK(!hal_rear_quad(2,0,1,left)&&!hal_rear_quad(3,1,0,left));
+            /* A reflected texture cannot supply the pose or depth. */
+            HalRearTransform basis;
+            float scene[16]={1,0,0,-1,0,2,0,0,0,0,1,-8,0,0,1,-8};
+            CHECK(hal_rear_basis(&basis,rear,scene));
+            float obj[16],xyz[4]={2,0,-3,1},world[4];
+            hal_rear_object(obj,&basis,scene);
+            hal_kelvin_clip(world,rear,xyz);
+            hal_kelvin_clip(q,obj,xyz);
+            for(unsigned k=0;k<4;k++)CHECK(fabsf(q[k]-world[k])<1.e-5f);
+            memset(scene,0,sizeof scene);
+            CHECK(!hal_rear_basis(&basis,rear,scene));
             HalNvVertexKey vert={0};
             float mvp[16]={0},light[48]={0};
             CHECK(hal_nv2a_vertex_update(&vert,false,mvp,NULL));

@@ -602,11 +602,50 @@ static inline float light_dp4(const float *a,const float *b){
     return light_dp3(a,b)+a[3]*b[3];
 }
 
-void xr_vsh_light(const XrMatrixPlan *plan,const float input[][4],float d0[4],float t1[3]){
+#if defined(ESPRESSO) && (defined(__PPC__) || defined(__powerpc__))
+/* One position and one normal in the two lanes. Keep the order of the
+ * existing Espresso DP3 (y product, then x and z fused adds), and apply
+ * translation only to the position. Do not depend on the GQRs. */
+static inline void cube_basis(const float k[][4],const float *p,const float *normal,
+                              float v[3],float n[4]) {
+    float px,py,pz,nx,ny,nz,x,y,z;
+    __asm__(
+        ".machine push\n\t.machine gekko\n\t"
+        "lfs %6,0(%[p])\n\tlfs %7,4(%[p])\n\tlfs %8,8(%[p])\n\t"
+        "lfs %0,0(%[n])\n\tlfs %1,4(%[n])\n\tlfs %2,8(%[n])\n\t"
+        "ps_merge00 %6,%6,%0\n\tps_merge00 %7,%7,%1\n\tps_merge00 %8,%8,%2\n\t"
+        "lfs %0,4(%[k])\n\tlfs %1,20(%[k])\n\tlfs %2,36(%[k])\n\t"
+        "ps_muls0 %0,%7,%0\n\tps_muls0 %1,%7,%1\n\tps_muls0 %2,%7,%2\n\t"
+        "lfs %3,0(%[k])\n\tlfs %4,16(%[k])\n\tlfs %5,32(%[k])\n\t"
+        "ps_madds0 %0,%6,%3,%0\n\tps_madds0 %1,%6,%4,%1\n\tps_madds0 %2,%6,%5,%2\n\t"
+        "lfs %3,8(%[k])\n\tlfs %4,24(%[k])\n\tlfs %5,40(%[k])\n\t"
+        "ps_madds0 %0,%8,%3,%0\n\tps_madds0 %1,%8,%4,%1\n\tps_madds0 %2,%8,%5,%2\n\t"
+        "ps_merge11 %3,%0,%0\n\tps_merge11 %4,%1,%1\n\tps_merge11 %5,%2,%2\n\t"
+        ".machine pop"
+        : "=&f"(px),"=&f"(py),"=&f"(pz),"=&f"(nx),"=&f"(ny),"=&f"(nz),
+          "=&f"(x),"=&f"(y),"=&f"(z)
+        : [k]"b"(k),[p]"b"(p),[n]"b"(normal),
+          "m"(k[0]),"m"(k[1]),"m"(k[2]),
+          "m"(*(const float (*)[3])p),"m"(*(const float (*)[3])normal));
+    n[0]=nx;n[1]=ny;n[2]=nz;
+    v[0]=k[7][0]-(px+k[0][3]*p[3]);
+    v[1]=k[7][1]-(py+k[1][3]*p[3]);
+    v[2]=k[7][2]-(pz+k[2][3]*p[3]);
+}
+#endif
+
+static inline __attribute__((always_inline)) void light_eval(
+        const XrMatrixPlan *plan,const float input[][4],float d0[4],float t1[3],bool paired){
     const float (*k)[4]=plan->effects;
     const float *p=input[0],*normal=input[2],*eye=k[7],*coeff=k[8];
     const bool cube=plan->light==XR_LIGHT_CUBE;
     float n[4],v[3];
+#if defined(ESPRESSO) && (defined(__PPC__) || defined(__powerpc__))
+    if(paired && cube)cube_basis(k,p,normal,v,n);
+    else
+#else
+    (void)paired;
+#endif
     for(unsigned j=0;j<3;j++){
         n[j]=cube?light_dp3(k[j],normal):normal[j];
         v[j]=cube?eye[j]-light_dp4(k[j],p):p[j]-eye[j];
@@ -619,9 +658,15 @@ void xr_vsh_light(const XrMatrixPlan *plan,const float input[][4],float d0[4],fl
         /* The guest's quadratic light form already encodes material scale.
          * Apply register-combiner scaling only in the pixel stage. */
         float l[4];
+#ifdef ESPRESSO
+#pragma GCC unroll 4
+#endif
         for(unsigned j=0;j<4;j++)l[j]=light_dp4(k[3+j],n);
         d0[0]=d0[1]=d0[2]=light_dp4(l,n);
         float d=light_dp3(v,n),f=coeff[3]-fabsf(d),f2=f*f;
+#ifdef ESPRESSO
+#pragma GCC unroll 3
+#endif
         for(unsigned j=0;j<3;j++)t1[j]=(n[j]+n[j])*d-v[j];
         float a=f2*f2*f*coeff[1]+coeff[0];
         d0[3]=a<coeff[2]?a:coeff[2];
@@ -638,6 +683,16 @@ void xr_vsh_light(const XrMatrixPlan *plan,const float input[][4],float d0[4],fl
         d0[3]=(plan->full_specular?1.f:input[3][3])*run_ilu(ILU_LIT,&arg,&wr).v[2];
     }
     for(unsigned j=0;j<4;j++)d0[j]=d0[j]>0.f?(d0[j]<1.f?d0[j]:1.f):0.f;
+}
+
+void xr_vsh_light(const XrMatrixPlan *plan,const float input[][4],float d0[4],float t1[3]){
+    light_eval(plan,input,d0,t1,true);
+}
+
+/* Separate section. The production link discards this scalar test oracle. */
+void xr_vsh_light_reference(const XrMatrixPlan *plan,const float input[][4],
+                            float d0[4],float t1[3]){
+    light_eval(plan,input,d0,t1,false);
 }
 
 /* The recognized oFog MIN precedes viewport scale, offset and RCC.
