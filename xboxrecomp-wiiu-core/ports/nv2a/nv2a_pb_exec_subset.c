@@ -1807,19 +1807,28 @@ static unsigned replay_mesh(const XrIndexedDraw *d,bool *ok){
 static unsigned port_batch(const uint8_t *src,unsigned avail,uint32_t tag,bool *ok){
     XrNativeBatch b;
     if(!native_draws||!xr_native_batch(tag,src,avail,&b))return 0;
-    /* Complete non-indexed effect packet. The envelope proved the
-     * 16-bit vertex range. Preserve the last hardware range register. */
-    if(tag==XR_NATIVE_ARRAY_TAG&&!g.prim&&packet_kelvin(0)&&b.count<=NV_MAX_INDICES){
+    /* The producer validated the complete HUD/effect payload. Preserve
+     * the observable last values without dispatching BEGIN/END twice. */
+    bool arrays=tag==XR_NATIVE_ARRAY_TAG;
+    if(!g.prim&&packet_kelvin(0)&&(arrays?b.count<=NV_MAX_INDICES:b.count*b.arg<=NV_MAX_INLINE)){
         uint64_t begin=OSGetSystemTime();
-        immediate=false;g.prim=b.prim;g.inline_count=0;
-        g.idx_count=b.count;
+        immediate=false;g.prim=b.prim;g.inline_count=g.idx_count=0;
+        if(!arrays){
+            unsigned words=b.arg*b.count;
+            if(!stream_payload(0,0x1818,src+8,words,&device->pgraph.regs[0x1818/4])){
+                g.prim=0;
+                goto legacy;
+            }
+        }else{
+            g.idx_count=b.count;
 #pragma GCC unroll 4
-        for(unsigned i=0;i<b.count;i++)g.idx[i]=(uint16_t)(b.arg+i);
-        unsigned tail=(b.count-1)&~255u;
-        unsigned last=(b.arg+tail)|(((b.count-1)&255)<<24);
-        subs[0].value[0x1810/4]=device->pgraph.regs[0x1810/4]=last;
-        subs[0].valid[0x1810/4]=1;
-        xr_telemetry_nv_kelvin_stream(0,0x1810,b.arg|((b.count<256?b.count-1:255)<<24),1+tail/256);
+            for(unsigned i=0;i<b.count;i++)g.idx[i]=(uint16_t)(b.arg+i);
+            unsigned tail=(b.count-1)&~255u;
+            unsigned last=(b.arg+tail)|(((b.count-1)&255)<<24);
+            subs[0].value[0x1810/4]=device->pgraph.regs[0x1810/4]=last;
+            subs[0].valid[0x1810/4]=1;
+            xr_telemetry_nv_kelvin_stream(0,0x1810,b.arg|((b.count<256?b.count-1:255)<<24),1+tail/256);
+        }
         subs[0].value[0x17fc/4]=device->pgraph.regs[0x17fc/4]=b.prim;
         subs[0].valid[0x17fc/4]=1;
         *ok=finish_primitive(subs);
@@ -1834,6 +1843,7 @@ static unsigned port_batch(const uint8_t *src,unsigned avail,uint32_t tag,bool *
         g.prim=g.idx_count=g.inline_count=0;
         goto submitted;
     }
+legacy:
     *ok=xr_nv2a_method(device,0,0x17fc,b.prim);
     if(*ok&&tag==XR_NATIVE_INLINE_TAG){
         unsigned n=b.arg*b.count;
