@@ -26,7 +26,7 @@ bool hal_xr_widescreen(void){return native_hd;}
 static bool mirror_test;
 static unsigned mirrors;
 static bool rear_test;
-static unsigned rear_presented;
+static unsigned rear_presented, split_views;
 static unsigned rear_holds;
 static bool repeat_test;
 bool hal_xr_rear_repeat(void){return repeat_test;}
@@ -67,6 +67,7 @@ void xr_boot_event(const char *tag,const void *p,size_t bytes){
 static char probes[10][144];
 static unsigned probe_count,draw_starts,draw_completions,present_results,quad_probes,quad_controls,quad_variants,quad_coverage,quad_position,native_probes;
 void xr_telemetry_note(const char *fmt,...){
+    if(!strncmp(fmt,"telemetry=gx2_split ",20))split_views++;
     if(!strncmp(fmt,"telemetry=gx2_rear_hold ",24))rear_holds++;
     if(!strncmp(fmt,"telemetry=gx2_rear ",19)){
         char record[240];
@@ -1193,6 +1194,11 @@ int main(void){
                     for(unsigned j=0;j<3;j++)for(unsigned k=0;k<4;k++)putf(16*j+4*k,xyz[j][k]);
                     v.depth_enable=0;
                 }
+                if(i>=2){
+                    v.depth_enable=1;g.clip_y=i==2?0:16;g.clip_h=i==2?240:224;
+                    hooks->on_draw(&d);g.clip_y=240;hooks->on_draw(&d);
+                    g.clip_y=0;g.clip_h=480;v.depth_enable=0;
+                }
                 rear_test=i<2;
                 repeat_test=i==1;
                 g.color_offset=scan[i%2];
@@ -1201,7 +1207,15 @@ int main(void){
                     .color=0x12,.addr_u=3,.addr_v=3,.valid=1};
                 hooks->on_draw(&d);hooks->on_flip(g.color_offset,2560);
             }
-            for(unsigned i=0;i<4;i++)CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
+            for(unsigned i=0;i<4;i++){
+                HalFramePlan plan=hal_display_plan(&state);
+                if(i>=2)plan.player2=HAL_PAD_KPAD;
+                CHECK(hal_xr_nv2a_present(plan,NULL,NULL,NULL));
+            }
+            CHECK(hal_view_v(0,false,1)==0 && hal_view_v(1,false,1)==.5f);
+            CHECK(hal_view_v(0,false,2)==.5f && hal_view_v(1,false,2)==1);
+            CHECK(fabsf(hal_view_v(0,true,1)*720-24)<.001f);
+            CHECK(split_views==1);
             s=hal_xr_nv2a_stats();
             CHECK(s.hd_scene==before.hd_scene+4);
             CHECK(rear_presented==1&&rear_holds==1&&hal_rear_target());

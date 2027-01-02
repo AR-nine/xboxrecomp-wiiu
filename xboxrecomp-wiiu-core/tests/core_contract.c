@@ -111,6 +111,8 @@ int main(void){WHBProcInit();unsigned checks=0,fail=0;
             CHECK(xr_guest_store(&m,XR_OHCI0_BASE+0x0c,4,4)&&xr_guest_load(&m,XR_OHCI0_BASE+0x0c,4,&v)&&!(v&4));
             CHECK(xr_guest_store(&m,XR_OHCI0_BASE+0x54,4,0x10)&&xr_guest_load(&m,XR_OHCI0_BASE+0x54,4,&v)&&!(v&3));
             CHECK(xr_ohci_attach_gamepad(ohci,xid_test_input,NULL));
+            CHECK(xr_ohci_attach_second(ohci,xid_test_input,NULL));
+            CHECK(xr_guest_load(&m,XR_OHCI1_BASE+0x54,4,&v)&&(v&0x10101)==0x10101);
             CHECK(xr_guest_load(&m,XR_OHCI0_BASE+0x54,4,&v)&&(v&0x10101)==0x10101);
             CHECK(xr_guest_store(&m,XR_OHCI0_BASE+0x54,4,0x10010)&&xr_guest_load(&m,XR_OHCI0_BASE+0x54,4,&v)&&(v&0x100003)==0x100003);
             CHECK(xr_guest_store(&m,XR_OHCI0_BASE+0x54,4,0x100000));
