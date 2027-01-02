@@ -34,10 +34,18 @@ static bool sector_list(GX2PrimitiveMode mode,unsigned count,const uint16_t *ind
     if(count<24||count>1024)return false;
     unsigned key=count*2654435761u+mode;
     for(unsigned i=0;i<8;i++)key=(key^indices[i*(count-1)/7])*16777619u;
-    SectorList *list=sectors+(key>>24);
+    /* Four immutable ways per set. Bound miss traffic even for sectors
+     * that share their first indices. No reuse until GPU retirement. */
+    SectorList *set=sectors+((key>>24)&252u),*list=NULL;
+    for(unsigned way=0;way<4;way++){
+        SectorList *slot=set+way;
+        if(!slot->count||(slot->mode==mode&&slot->count==count&&
+                          slot->bytes&&!memcmp(slot->indices,indices,2*count))){
+            list=slot;break;
+        }
+    }
+    if(!list)return false;
     if(list->count){
-        if(!list->bytes||list->mode!=mode||list->count!=count||
-           memcmp(list->indices,indices,2*count))return false;
         static unsigned hits;
         if(xr_telemetry_note&&!(hits++&65535u))
             xr_telemetry_note("telemetry=gx2_list hits=%u bytes=%u",hits,list->bytes);
@@ -387,7 +395,8 @@ bool hal_nv2a_draw_aligned(const HalNvMesh *m,const WHBGfxShaderGroup *shader,
     if(s->probe_coverage)GX2SetColorControl(GX2_LOGIC_OP_SET,0,FALSE,TRUE);
     if(m->index_count){
         if(!(stream&&stride==32&&m->index_size==2&&s->depth_test&&!s->blend&&
-             mode==GX2_PRIMITIVE_MODE_TRIANGLE_STRIP&&sector_list(mode,count,m->indices.buffer)))
+             (mode==GX2_PRIMITIVE_MODE_TRIANGLE_STRIP||mode==GX2_PRIMITIVE_MODE_TRIANGLES)&&
+             sector_list(mode,count,m->indices.buffer)))
             GX2DrawIndexedEx(mode,count,m->index_size==2?GX2_INDEX_TYPE_U16:GX2_INDEX_TYPE_U32,m->indices.buffer,0,1);
     }
     else GX2DrawEx(mode,count,0,1);
