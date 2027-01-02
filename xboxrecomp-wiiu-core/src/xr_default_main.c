@@ -234,6 +234,7 @@ int main(int argc,char **argv){
     xr_boot_stage("ac97.begin");
     ac97=xr_ac97_create(&memory,xa2_submit_samples);if(!ac97){note(log,"error=ac97_init");goto cleanup;}
     xr_boot_stage("ohci.begin");
+    bool paired=false;
     ohci=xr_ohci_create(&memory);if(!ohci||!xr_ohci_attach_gamepad(ohci,hal_input_xid_report,NULL)){note(log,"error=ohci_init");goto cleanup;}
     xr_boot_stage("nvnet.begin");nic=xr_nvnet_create(&memory);if(!nic){note(log,"error=nvnet_init");goto cleanup;}note(log,"gx2=1 input=1 ax=1 nv2a_subset=1 ohci=1 nvnet=1 link=down");
     XrImports imports={&memory,nt,image.pages};GuestJob job={&image,&imports,calls};
@@ -273,7 +274,14 @@ int main(int argc,char **argv){
             HalMode mode=p->mode?p->mode(p->context):HAL_SINGLE;
             hal_display_mode(&state,mode==HAL_TWO_PLAYER?HAL_TWO_PLAYER:HAL_SINGLE);
             HalInputSnapshot snapshot=hal_input_poll(0);
-            HalFramePlan plan=hal_display_plan(&state);HalTouchEvent touch=hal_input_touch(&state,&snapshot);
+            /* Keep USB addresses stable once enumerated. Only select
+             * dual scanout for complementary scene passes in the HAL. */
+            if(!paired&&!p->mode&&snapshot.vpad_valid&&snapshot.kpad_valid)
+                paired=xr_ohci_attach_second(ohci,hal_input_xid_report,ohci);
+            if(paired&&snapshot.kpad_valid&&snapshot.vpad_valid)mode=HAL_TWO_PLAYER;
+            HalFramePlan plan=hal_display_plan(&state);
+            if(paired&&mode==HAL_TWO_PLAYER)plan.player2=HAL_PAD_KPAD;
+            HalTouchEvent touch=hal_input_touch(&state,&snapshot);
             if(p->input)p->input(&snapshot,plan,touch,p->context);
             if(!audio_worker)audio_tick(&audio);
             xr_profile_audio(atomic_exchange_explicit(&audio.ticks,0,memory_order_relaxed));

@@ -7,6 +7,7 @@ typedef struct XrOhci XrOhci;
 typedef bool (*XrXidInput)(void *context,uint8_t report[20]);
 XrOhci *xr_ohci_create(XrMemory *m);
 bool xr_ohci_attach_gamepad(XrOhci *o,XrXidInput input,void *context);
+bool xr_ohci_attach_second(XrOhci *,XrXidInput,void *);
 void xr_ohci_destroy(XrOhci *o);
 void xr_ohci_tick(XrOhci *o);
 bool xr_ohci_irq_pending(XrMemory *m,unsigned vector);

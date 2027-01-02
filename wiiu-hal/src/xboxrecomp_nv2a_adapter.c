@@ -1749,7 +1749,7 @@ HalXrNvStats hal_xr_nv2a_stats(void){if(!a.registered)return (HalXrNvStats){0};O
     r.clip_diffuse=atomic_load_explicit(&a.clip_diffuse,memory_order_relaxed);
     r.four_submitted=atomic_load_explicit(&a.four_submitted,memory_order_relaxed);
     OSUnlockMutex(&a.lock);return r;}
-typedef struct {Frame frame;uint64_t bind_ticks;HalDrawView extra;HalDrawOverlay overlay;void *context;unsigned errors,draws,yuv_draws,offscreen_passes,offscreen_samples,four,raw_draws,raw_vertices,matrix_draws,matrix_vertices,lit_vertices,fog_vertices,projected_draws,reused,preserved,reseeds,feedback,cube_groups,cube_rebinds,cube_deferred,cube_hits;} Present;
+typedef struct {Frame frame;bool two,split,safe;HalGX2Offscreen second;Cmd *retain;uint64_t bind_ticks;HalDrawView extra;HalDrawOverlay overlay;void *context;unsigned errors,draws,yuv_draws,offscreen_passes,offscreen_samples,four,raw_draws,raw_vertices,matrix_draws,matrix_vertices,lit_vertices,fog_vertices,projected_draws,reused,preserved,reseeds,feedback,cube_groups,cube_rebinds,cube_deferred,cube_hits;} Present;
 enum { DRAW_TEXTURE_SLOTS=2048 };
 /* Only the GX2 owner touches these entries. Snapshot identities expire
  * at frame retirement. Across frames compare every byte, including mips. */
@@ -2198,11 +2198,11 @@ reject:
     hal_gx2_texture_destroy(&temporary.texture);
     return NULL;
 }
-static bool draw_quad(const HalGX2Texture *tex,unsigned w,unsigned h,const float m[16],bool display,bool indexed,bool coverage,bool safe){
+static bool draw_region(const HalGX2Texture *tex,unsigned w,unsigned h,const float m[16],bool display,bool indexed,bool coverage,bool safe,unsigned player){
     HalNvMesh mesh={0};uint8_t vertices[160];const uint8_t indices[]={0,0,1,0,2,0,0,0,2,0,3,0};
     for(unsigned i=0;i<4;i++){
         float x=i==1||i==2?1.f:0.f,y=i>=2?1.f:0.f;
-        float v[10]={2*x-1,1-2*y,0,1,x,hal_nv2a_present_v(y,safe),1,1,1,1};for(unsigned j=0;j<10;j++)putf(vertices+40*i+4*j,v[j]);
+        float v[10]={2*x-1,1-2*y,0,1,x,hal_view_v(y,safe,player),1,1,1,1};for(unsigned j=0;j<10;j++)putf(vertices+40*i+4*j,v[j]);
     }
     bool ok;
     if(indexed)ok=hal_nv2a_mesh_upload(&mesh,vertices,sizeof vertices,4,indices,sizeof indices,6,2);
@@ -2214,6 +2214,9 @@ static bool draw_quad(const HalGX2Texture *tex,unsigned w,unsigned h,const float
     HalNvDrawState state={.probe_coverage=coverage,.texture=tex,.primitive=HAL_NV_TRIANGLES,.fit_display=display,.guest_clip=true,.clip_w=w,.clip_h=h,.source_w=w,.source_h=h};
     if(ok)ok=hal_nv2a_draw(&mesh,a.cfg.shader,&state,m);
     hal_nv2a_mesh_destroy(&mesh);return ok;
+}
+static bool draw_quad(const HalGX2Texture *tex,unsigned w,unsigned h,const float m[16],bool display,bool indexed,bool coverage,bool safe){
+    return draw_region(tex,w,h,m,display,indexed,coverage,safe,0);
 }
 static bool blit_color(const HalGX2Texture *tex,unsigned w,unsigned h,const float m[16],bool display){
     return draw_quad(tex,w,h,m,display,true,false,false);
@@ -2749,6 +2752,14 @@ static bool rear_scene(Present *p){
 static void render(HalView view,void *ctx){
     Present *p=ctx;
     if(view!=HAL_VIEW_PRIMARY){
+        if(view==HAL_VIEW_SECOND_PLAYER&&!p->errors){
+            if(p->split){
+                HalGX2Texture tex={0};float id[16];hal_mvp_identity(id);
+                if(!p->second.valid||!hal_gx2_offscreen_texture(&p->second,&tex,true)||
+                   !draw_region(&tex,p->second.color.surface.width,p->second.color.surface.height,
+                                id,true,true,false,p->safe,2))p->errors++;
+            }else if(!p->extra&&!mirror_tv())p->errors++;
+        }
         if(view==HAL_VIEW_AUXILIARY&&!p->errors){
             bool rear=rear_scene(p);
             p->frame.rear_rendered=rear&&!p->errors;
@@ -3101,6 +3112,19 @@ static void render(HalView view,void *ctx){
         if(output&&!p->errors){
             HalGX2Texture resolved={0};
             safe=safe_draws>0;
+            if(p->two&&!p->extra){
+                unsigned bands=0;
+                for(Cmd *q=p->frame.head;q;q=q->next)
+                    if(q->kind==DRAW&&q->rt_owner&&q->rt_owner->hd&&!q->rt_owner->cube_target)
+                        bands|=hal_split_band(&q->state);
+                p->split=bands==3||bands==12;
+                if(p->split){
+                    p->safe=safe=bands==12;
+                    static unsigned views;
+                    if(xr_telemetry_note&&!(views++%120))
+                        xr_telemetry_note("telemetry=gx2_split tv=1 drc=2 bands=%u",bands);
+                }
+            }
             static unsigned reported,frames;
             unsigned aperture=safe?448:480;
             if(xr_telemetry_note&&(reported!=aperture||!(++frames&255))){
@@ -3108,7 +3132,7 @@ static void render(HalView view,void *ctx){
                 xr_telemetry_note("telemetry=gx2_aperture lines=%u centered=%u full=%u",aperture,safe_draws,full_draws);
             }
             if(!hal_gx2_offscreen_texture(output,&resolved,true)||
-               !draw_quad(&resolved,output->color.surface.width,output->color.surface.height,m,true,true,false,safe))p->errors++;
+               !draw_region(&resolved,output->color.surface.width,output->color.surface.height,m,true,true,false,safe,p->split?1:0))p->errors++;
         }
         /* Final display blit precedes retirement. A subsequent overlapping
          * write in the same frame supersedes the earlier attachment. */
@@ -3121,7 +3145,11 @@ static void render(HalView view,void *ctx){
                     keep=false;break;
                 }
             }
-            if(keep)retain_color(owner,&rt[i].target);
+            if(p->split&&output==&rt[i].target){
+                p->second=rt[i].target;
+                p->retain=keep?owner:NULL;
+                memset(&rt[i].target,0,sizeof rt[i].target);
+            }else if(keep)retain_color(owner,&rt[i].target);
             else hal_gx2_offscreen_destroy(&rt[i].target);
         }
     }
@@ -3183,7 +3211,7 @@ static void render(HalView view,void *ctx){
 static void overlay(void *ctx){Present *p=ctx;if(p->overlay)p->overlay(p->context);}
 bool hal_xr_nv2a_present(HalFramePlan plan,HalDrawView extra,HalDrawOverlay ov,void *context){
     if(!hal_gx2_owner()||!a.registered)return false;
-    Present p={.extra=extra,.overlay=ov,.context=context};
+    Present p={.two=plan.drc_view==HAL_VIEW_SECOND_PLAYER,.extra=extra,.overlay=ov,.context=context};
     OSLockMutex(&a.lock);
     if(a.pending_count){
         p.frame=a.pending[a.pending_head];memset(&a.pending[a.pending_head],0,sizeof(Frame));
@@ -3193,6 +3221,16 @@ bool hal_xr_nv2a_present(HalFramePlan plan,HalDrawView extra,HalDrawOverlay ov,v
     unsigned queued=a.pending_count;
     OSUnlockMutex(&a.lock);
     if(!p.frame.head)return false;
+    if(plan.drc_view==HAL_VIEW_AUXILIARY&&plan.player2==HAL_PAD_KPAD&&!extra){
+        unsigned bands=0;
+        for(Cmd *q=p.frame.head;q;q=q->next)
+            if(q->kind==DRAW&&q->rt_owner&&full_attachment(q->rt_owner)&&!q->rt_owner->cube_target)
+                bands|=hal_split_band(&q->state);
+        if(bands==3||bands==12){
+            plan.drc_view=HAL_VIEW_SECOND_PLAYER;plan.overlay=false;
+            p.two=true;
+        }
+    }
     /* Record the handoff before WHB, arena invalidation or texture upload.
      * Bound the checkpoints even for titles that only clear at startup. */
     bool checkpoint=false;
@@ -3230,6 +3268,10 @@ bool hal_xr_nv2a_present(HalFramePlan plan,HalDrawView extra,HalDrawOverlay ov,v
     }else if(keep&&!p.errors&&keep==WHBGfxGetDRCColourBuffer()->surface.image){
         if(xr_telemetry_note&&!(holds++%120))
             xr_telemetry_note("telemetry=gx2_rear_hold frame=%u source=%u",hal_gx2_frames(),last_rear);
+    }
+    if(p.second.valid){
+        if(p.retain&&!p.errors)retain_color(p.retain,&p.second);
+        else if(hal_gx2_healthy())hal_gx2_offscreen_destroy(&p.second);
     }
     if(!p.errors&&p.frame.rear_pose&&plan.drc_view==HAL_VIEW_AUXILIARY){
         /* A second set of pointer-only hits belongs to the DRC fence.

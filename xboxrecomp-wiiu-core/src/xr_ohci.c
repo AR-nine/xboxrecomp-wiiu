@@ -266,6 +266,15 @@ bool xr_ohci_attach_gamepad(XrOhci *o,XrXidInput input,void *context){
     h->reg[PORT/4]|=CCS|CSC|PPS;h->reg[STS/4]|=RHSC;OSUnlockMutex(&h->lock);
     xr_telemetry_note("telemetry=xid_connected hc=0 port=0 address=0");return true;
 }
+bool xr_ohci_attach_second(XrOhci *o,XrXidInput input,void *context){
+    if(!o||!input)return false;
+    Controller *h=&o->hc[1];OSLockMutex(&h->lock);
+    if(!h->attached){
+        h->input=input;h->context=context;h->attached=true;device_reset(h);
+        h->reg[PORT/4]|=CCS|CSC|PPS;h->reg[STS/4]|=RHSC;
+    }
+    OSUnlockMutex(&h->lock);return true;
+}
 void xr_ohci_destroy(XrOhci *o){if(!o)return;for(unsigned i=0;i<2;i++)xr_memory_bind_device(o->m,i?XR_MMIO_OHCI1:XR_MMIO_OHCI0,(XrMmioDevice){0});free(o);}
 void xr_ohci_tick(XrOhci *o){if(!o)return;for(unsigned i=0;i<2;i++){Controller *h=&o->hc[i];OSLockMutex(&h->lock);tick(h);OSUnlockMutex(&h->lock);}}
 bool xr_ohci_irq_pending(XrMemory *m,unsigned vector){

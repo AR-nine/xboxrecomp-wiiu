@@ -20,6 +20,19 @@ static inline float hal_nv2a_present_v(float edge,bool safe){
     return safe?.5f+(edge-.5f)/projection:edge;
 }
 
+/* Bits 0/1 are complementary views, bit 2 denotes the inset pair.
+ * Mixed apertures must not accidentally route an effect to player 2. */
+static inline unsigned hal_split_band(const HalNvDrawState *s){
+    if(!s->guest_clip||!s->depth_test||s->source_w!=640||s->source_h!=480||
+       s->clip_x||s->clip_w!=640)return 0;
+    if(s->clip_h==240)return s->clip_y==0?1:s->clip_y==240?2:0;
+    if(s->clip_h==224)return s->clip_y==16?4:s->clip_y==240?8:0;
+    return 0;
+}
+static inline float hal_view_v(float edge,bool safe,unsigned player){
+    return hal_nv2a_present_v(player?.5f*(edge+player-1):edge,safe);
+}
+
 /* Already validated by hal_nv2a_draw_aligned. Preserve outward rounding
  * when fitting a guest clip to a differently sized scan buffer. */
 static inline HalNvRect hal_nv2a_scissor(const HalNvDrawState *s,HalNvRect view){
