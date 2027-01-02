@@ -56,20 +56,31 @@ static void record_draw(const struct nv2a_pb_draw *d){
 }
 static void compare_runs(NV2AState *gpu){
     static const struct nv2a_pb_backend tap={.on_draw=record_draw};
-    for(unsigned kind=0;kind<12;kind++){
+    for(unsigned kind=0;kind<18;kind++){
         DrawCapture reference={0};
         for(unsigned packet=0;packet<2;packet++){
             use_packets=packet!=0;
             if(!xr_pb_init(&mem,gpu)){fail++;return;}
             nv2a_pb_set_backend(&tap);
             memset(&record,0,sizeof record);
-            unsigned prim=5+kind%4,n=prim==5?3:4;
+            unsigned prim=kind<12?5+kind%4:(unsigned[]){5,6,8}[kind%3];
+            unsigned n=prim==5?3:4;
             pos=kind<8?0x4000:0x5800;
             cmd(0x200,640u<<16);cmd(0x204,480u<<16);
             cmd(0x208,0x128);cmd(0x20c,0x0a000a00);cmd(0x210,0x10000);cmd(0x214,0x200000);
             cmd(0x1760,0x42);cmd(0x176c,0x40);
             cmd(0x17fc,prim);
             for(unsigned v=0;v<n;v++){
+                if(kind>=12){
+                    cmd(0x194c,0xff007f01u+v*0x010101u);
+                    push(0x818c8);push(word(-0.25f*v));push(word(0.125f+v));
+                    if(kind>=15){push(0x81880);push(word(1+v));push(word(-0.5f*v));}
+                    else{
+                        push(0x101a00);push(word(1+v));push(word(-0.5f*v));
+                        push(0x80000000u);push(word(1));
+                    }
+                    continue;
+                }
                 push(0x40141818);
                 push(word(0.125f+v));push(word(-0.25f*kind));
                 push(0x80000000u);push(word(1));push(0xff00ff00u+kind*16+v);
@@ -83,7 +94,7 @@ static void compare_runs(NV2AState *gpu){
                 CHECK(traversed==(pos-0x5800)/4);
             }
             CHECK(xr_pb_scalar_ends()==(packet?0u:1u));
-            CHECK(record.calls==1&&record.bytes==n*20);
+            CHECK(record.calls==1&&record.bytes==n*(kind<12?20:256));
             if(!packet)reference=record;
             else CHECK(!memcmp(&record,&reference,sizeof record));
             xr_pb_shutdown();
