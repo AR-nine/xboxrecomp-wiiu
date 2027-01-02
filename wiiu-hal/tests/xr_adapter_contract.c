@@ -380,6 +380,8 @@ int main(void){
         }
         {
             _Alignas(4) uint16_t ids[]={5,65535,6,17,12},out[6]={0,0,0,0,0,0xface};
+            hal_kelvin_rebase((uint8_t *)(out+1),ids+1,4,5,0);
+            for(unsigned j=1;j<5;j++)CHECK(out[j]==ids[j]-5u);
             hal_kelvin_rebase((uint8_t *)out,ids,5,5,0);
             CHECK(out[0]==0&&out[1]==65530&&out[2]==1&&out[3]==12&&out[4]==7&&out[5]==0xface);
             hal_kelvin_rebase((uint8_t *)out,ids+2,3,6,65524);

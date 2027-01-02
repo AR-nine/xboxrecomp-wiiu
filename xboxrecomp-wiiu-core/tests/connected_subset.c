@@ -195,6 +195,19 @@ static void stream32_test(void){
         CHECK(!memcmp(actual+k*8,inter[order[k]-65533],28));
         CHECK(actual[k*8+7]==packed[k*8+3]);
     }
+    /* Compare the same reordered raw lanes across all alignment phases
+     * against the original byte stream. No numeric float comparison. */
+    for(unsigned shift=0;shift<4;shift++){
+        _Alignas(4) uint8_t bytes[sizeof inter+4];
+        memcpy(bytes+shift,inter,sizeof inter);
+        XrIndexedPlanes moved=ip;
+        moved.pos=bytes+shift;
+        CHECK(xr_xbox_snapshot(actual,&moved,order,65533,3,2));
+        for(unsigned k=0;k<3;k++)
+            CHECK(!memcmp(actual+k*8,inter[order[k]-65533],28)&&actual[k*8+7]==packed[k*8+3]);
+        bytes[shift+27]=0x7f;
+        CHECK(!xr_xbox_snapshot(actual,&moved,order,65533,3,2));
+    }
     ip.normal_stride++;
     CHECK(!xr_xbox_layout(&ip));
     ip.normal_stride--;
