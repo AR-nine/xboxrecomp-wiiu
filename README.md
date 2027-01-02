@@ -2,6 +2,53 @@
 
 **Experimental, source-level porting toolkit.** xboxrecomp-wiiu is an open infrastructure project for independently authorized original Xbox software. It combines a static-recompiler-compatible CafeOS runtime with a native Wii U graphics, input and audio HAL. It does not contain commercial games, XBE images, generated title source code, game assets, proprietary soundtracks, firmware or SDK binaries.
 
+## Dual-controller output and resource lifetime
+
+In the default runtime a valid VPAD plus a valid channel-zero KPAD can
+attach a second XID device on OHCI1. The adapter looks for complementary
+depth-tested 640-wide clip bands on a full-size attachment. It accepts
+two 240-line views or two 224-line views within the centered aperture.
+When both are present it samples the top half for TV and the bottom half
+for DRC. Each output fills its target using the original split frame.
+This does not reconstruct missing vertical detail or change the game's
+split-screen lens. The single-player rear pass remains independent.
+
+XID output reports on endpoint 2 and control SET_REPORT carry two
+little-endian motor strengths. The bridge uses the larger value for
+a short VPAD duty pattern or a WPAD pulse on the selected KPAD channel.
+Remote stop deadlines are serviced during input polling. Shutdown stops
+outstanding motors. The USB test checks the report payload. Hardware
+feedback, controller pairing and the game's event bindings need a console.
+
+The renderer keeps up to 256 immutable draw lists for eligible opaque
+32-byte strips. A list holds a private U16 index copy and the draw
+command. Material, camera and vertex buffers remain live. A hash hit
+requires an exact index comparison. Conflicts retain ordinary draws.
+The menu and HUD final composite reuses aligned strip geometry. The
+producer recycles up to 1 MiB of retired command pages independently
+of fenced vertex storage. Unregistering releases the spare pages.
+
+On the read-only disc mount up to three CPU0 workers can each
+prefetch a 256 KiB archive window with an independent file position.
+On U, exclusive creates and whole-file replacements use a sibling
+staging file. Final close flushes it, computes CRC32 and checks the
+reopened data before a same-directory rename. Failed checks leave
+the previous destination in place. This protects individual files.
+Shared writes and in-place edits keep NT semantics. It supplies no
+multi-file transaction or guarantee against SD power loss.
+
+Tagged 44.1 kHz stereo SSL streams can retain a private tail with
+a successor of 1 to 16 segments. Bank ownership changes only after
+AX accepts the period. A new source starts with a fresh phase when
+the old one drained. The contract compares 16+8 and 16+12 source
+banks, rejected periods and the exact output frame counts.
+
+Cemu run 9033 passed 21,511 checks in 16 suites. The adapter held
+512 MiB of MEM2, expanded three RGBA8 mip chains, ran 361 stress frames
+and completed 12 teardown cycles with a queued frame. NT tests cover
+12 save publications and an interrupted write. These are lifecycle
+tests. Ten consecutive full races have not been measured.
+
 ## Display aperture and auxiliary view
 
 The bundled scene shader reads the 16 floats of `MatrixBlock` in
