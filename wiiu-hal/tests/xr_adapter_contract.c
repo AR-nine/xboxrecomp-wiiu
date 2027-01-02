@@ -27,6 +27,9 @@ static bool mirror_test;
 static unsigned mirrors;
 static bool rear_test;
 static unsigned rear_presented;
+static unsigned rear_holds;
+static bool repeat_test;
+bool hal_xr_rear_repeat(void){return repeat_test;}
 uint32_t hal_xr_rear_heading(void){return rear_test?0x8001u:0;}
 void hal_xr_rear_position(float *p){p[0]=p[1]=p[2]=0;}
 extern void hal_xr_material_draw(const struct nv2a_pb_draw *,const float [4][4],
@@ -64,6 +67,7 @@ void xr_boot_event(const char *tag,const void *p,size_t bytes){
 static char probes[10][144];
 static unsigned probe_count,draw_starts,draw_completions,present_results,quad_probes,quad_controls,quad_variants,quad_coverage,quad_position,native_probes;
 void xr_telemetry_note(const char *fmt,...){
+    if(!strncmp(fmt,"telemetry=gx2_rear_hold ",24))rear_holds++;
     if(!strncmp(fmt,"telemetry=gx2_rear ",19)){
         char record[240];
         va_list ap;va_start(ap,fmt);
@@ -783,6 +787,13 @@ int main(void){
             hal_kelvin_clip(world,rear,xyz);
             hal_kelvin_clip(q,obj,xyz);
             for(unsigned k=0;k<4;k++)CHECK(fabsf(q[k]-world[k])<1.e-5f);
+            float quad[40]={0};
+            quad[0]=-.5f;quad[1]=.5f;quad[3]=2.f;quad[4]=.25f;
+            quad[20]=.5f;quad[21]=-.5f;
+            hal_rear_sprite(&basis,quad);
+            CHECK(quad[3]!=0&&quad[3]==quad[23]&&quad[4]==.25f);
+            CHECK(fabsf((quad[20]-quad[0])/quad[3]-.5f)<1.e-5f);
+            CHECK(fabsf((quad[1]-quad[21])/quad[3]-.5f)<1.e-5f);
             memset(scene,0,sizeof scene);
             CHECK(!hal_rear_basis(&basis,rear,scene));
             HalNvVertexKey vert={0};
@@ -1182,7 +1193,8 @@ int main(void){
                     for(unsigned j=0;j<3;j++)for(unsigned k=0;k<4;k++)putf(16*j+4*k,xyz[j][k]);
                     v.depth_enable=0;
                 }
-                rear_test=!i;
+                rear_test=i<2;
+                repeat_test=i==1;
                 g.color_offset=scan[i%2];
                 if(i<2){g.clear_color=i?0xff003077:0xffaa3300;hooks->on_clear(0xf0);}
                 g.tex=(Texture){.offset=scene,.width=640,.height=480,.pitch=2560,
@@ -1192,7 +1204,7 @@ int main(void){
             for(unsigned i=0;i<4;i++)CHECK(hal_xr_nv2a_present(hal_display_plan(&state),NULL,NULL,NULL));
             s=hal_xr_nv2a_stats();
             CHECK(s.hd_scene==before.hd_scene+4);
-            CHECK(rear_presented==1&&hal_rear_target());
+            CHECK(rear_presented==1&&rear_holds==1&&hal_rear_target());
             /* The scene and resolve counters advance only after checking
              * both attachments are 1280x720. WHB can scan out at 1080p. */
             const GX2Surface *tv_out=&WHBGfxGetTVColourBuffer()->surface;

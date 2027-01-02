@@ -85,7 +85,7 @@ typedef struct Cmd {
     TextureSource *pin;
     struct Cmd *next,*tex_next,*surface_next,*checked_tail;
     uint64_t validated_epoch,tex_epoch;
-    bool matrix,lighting,fogged,projected,native,cube_face,cube_target,pooled,raw,raw_rgba,skin;
+    bool matrix,lighting,fogged,projected,native,cube_face,cube_target,pooled,raw,raw_rgba,skin,rear_sprite;
     Kind kind;
     uint32_t surface,target_w,target_h,target_pitch,target_format,target_zeta;
     struct Cmd *rt_owner,*rt_source,*extra[6];
@@ -121,10 +121,11 @@ typedef struct {Cmd *head,*tail;MeshRun *runs;DrawPage *pages;unsigned reserved,
     uint64_t verify_ticks;
     uint32_t heading;
     float rear_vp[16];
-    bool rear_pose;
+    bool rear_pose,rear_repeat,rear_rendered;
 } Frame;
 extern uint32_t hal_xr_rear_heading(void) __attribute__((weak));
 extern void hal_xr_rear_position(float *) __attribute__((weak));
+extern bool hal_xr_rear_repeat(void) __attribute__((weak));
 extern bool hal_xr_aux_mirror(void) __attribute__((weak));
 /* The standalone adapter contract does not require a core telemetry sink. */
 extern void xr_profile_flip(uint64_t *,uint64_t *,uint64_t *) __attribute__((weak));
@@ -1214,6 +1215,7 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
     if(!(four==KELVIN_RESOLVE?alloc_mesh(c):alloc_stream(c)))goto fail;
     if(sprite){
         if(!sprite_vertices(c,d,point_size,nv2a_zmax(g->format)))goto fail;
+        c->rear_sprite=!four&&v->depth_enable&&g->blend_enable&&d->attr[0].size==4;
         goto vertices_ready;
     }
     /* Decode only indexed vertices, including sparse buffers. Position 0 is
@@ -1509,6 +1511,7 @@ static void on_flip(uint32_t surface,uint32_t pitch){
         float car[3];
         hal_xr_rear_position(car);
         a.build.rear_pose=hal_rear_camera(a.build.rear_vp,a.build.heading,car);
+        a.build.rear_repeat=hal_xr_rear_repeat&&hal_xr_rear_repeat();
     }
     ++a.frame;memset(a.targets[a.frame&1],0,sizeof a.targets[0]);a.last_target_end=0;
     memset(a.tex_head,0,sizeof a.tex_head);
@@ -2603,9 +2606,31 @@ static bool mirror_tv(void){
  * face nor a history texture is a camera. The TV fence has retired, but
  * the vertex arena and source snapshots still belong to this frame. */
 static bool rear_mesh(const Cmd *c){
-    return c->kind==DRAW&&c->matrix&&c->native&&c->run&&c->ic&&
+    return c->kind==DRAW&&(c->matrix||c->rear_sprite)&&c->native&&c->run&&c->ic&&
            c->rt_owner&&c->rt_owner->hd&&!c->rt_owner->cube_target&&
            c->state.depth_test&&!c->rt_source&&!c->movie&&!c->yuv;
+}
+/* Diagnostic only: a submitted draw can be entirely clipped. Probe
+ * indexed vertices, never sparse padding, and count each batch once.
+ * This tests frustum membership, not visibility after occlusion. */
+static bool rear_inside(const Cmd *c,const float *matrix,unsigned stride){
+    if(c->skin)return false;
+    for(unsigned j=0;j<c->ic;j+=1+c->ic/32){
+        unsigned i=((const uint16_t *)c->indices)[j]-c->base_vertex;
+        if(i>=c->vc)continue;
+        const uint8_t *v=c->vertices+(size_t)i*stride;
+        float p[4];
+        if(c->raw){
+            float pos[4]={0,0,0,1};
+            for(unsigned k=0;k<3;k++){
+                uint32_t bits;memcpy(&bits,v+4*k,4);
+                bits=__builtin_bswap32(bits);memcpy(pos+k,&bits,4);
+            }
+            hal_kelvin_clip(p,matrix,pos);
+        }else memcpy(p,v,sizeof p);
+        if(p[2]>0&&p[2]<p[3]&&fabsf(p[0])<=p[3]&&fabsf(p[1])<=p[3])return true;
+    }
+    return false;
 }
 static bool rear_scene(Present *p){
     if(!p->frame.rear_pose||!hal_rear_target())return false;
@@ -2617,7 +2642,7 @@ static bool rear_scene(Present *p){
     const Cmd *ref=NULL;
     unsigned best=0;
     for(Cmd *c=p->frame.head;c;c=c->next){
-        if(!rear_mesh(c)||c->lighting||c->extra[5]||c->state.blend)continue;
+        if(!rear_mesh(c)||!c->matrix||c->lighting||c->extra[5]||c->state.blend)continue;
         float norm=hal_rear_dot(c->mvp+12,c->mvp+12);
         if(!(norm>.95f&&norm<1.05f))continue;
         unsigned key;
@@ -2634,6 +2659,9 @@ static bool rear_scene(Present *p){
     if(!ref||best<2||!hal_rear_basis(&basis,p->frame.rear_vp,ref->mvp))return false;
     const unsigned stride_limit=FETCH_WINDOW;
     unsigned issued=0,objects=0,packed=0,paint=0,hits=0,uploads=0,refreshes=0;
+    static unsigned frames;
+    bool probe=xr_telemetry_note&&!(frames++%60);
+    unsigned inside=0,body=0,sprites=0;
     float identity[16];hal_mvp_identity(identity);
     hal_gx2_reset_attrib_binding();
     for(Cmd *c=p->frame.head;c;c=c->next){
@@ -2667,7 +2695,11 @@ static bool rear_scene(Present *p){
         }else{
             /* Packed clip vertices have no source-space position left.
              * Each reservation is disjoint. Change only XYZW after TV. */
-            for(unsigned j=0;j<c->vc;j++){
+            if(c->rear_sprite){
+                for(unsigned j=0;j<c->vc;j+=4)
+                    hal_rear_sprite(&basis,(float *)(c->vertices+(size_t)j*stride));
+                sprites++;
+            }else for(unsigned j=0;j<c->vc;j++){
                 float *q=(float *)(c->vertices+(size_t)j*stride);
                 hal_rear_transform(&basis,q,q,1.f);
             }
@@ -2688,14 +2720,16 @@ static bool rear_scene(Present *p){
             p->errors++;break;
         }
         issued++;
-        objects+=memcmp(ref->mvp,c->mvp,64)!=0;
+        if(probe&&rear_inside(c,c->raw?matrix:identity,stride)){
+            inside++;body+=c->extra[5]!=NULL;
+        }
+        objects+=c->matrix&&memcmp(ref->mvp,c->mvp,64)!=0;
         paint+=c->extra[5]!=NULL;
     }
     hal_nv2a_end_scissor();
-    static unsigned frames;
-    if(xr_telemetry_note&&(!(frames++%60)||p->errors))
-        xr_telemetry_note("telemetry=gx2_rear frames=%u heading=%08x target=854x480 draws=%u world=%u objects=%u paint=%u packed=%u uploads=%u errors=%u",
-            frames,p->frame.heading,issued,best,objects,paint,packed,uploads,p->errors);
+    if(xr_telemetry_note&&(probe||p->errors))
+        xr_telemetry_note("telemetry=gx2_rear frames=%u heading=%08x target=854x480 draws=%u world=%u objects=%u paint=%u packed=%u uploads=%u errors=%u inside=%u body=%u sprites=%u",
+            frames,p->frame.heading,issued,best,objects,paint,packed,uploads,p->errors,inside,body,sprites);
     return issued!=0;
 }
 static void render(HalView view,void *ctx){
@@ -2703,6 +2737,7 @@ static void render(HalView view,void *ctx){
     if(view!=HAL_VIEW_PRIMARY){
         if(view==HAL_VIEW_AUXILIARY&&!p->errors){
             bool rear=rear_scene(p);
+            p->frame.rear_rendered=rear&&!p->errors;
             if(!rear&&!p->errors&&hal_xr_aux_mirror&&hal_xr_aux_mirror()){
                 if(!mirror_tv())p->errors++;
                 else if(xr_telemetry_note&&hal_gx2_frames()<=2)
@@ -3161,13 +3196,28 @@ bool hal_xr_nv2a_present(HalFramePlan plan,HalDrawView extra,HalDrawOverlay ov,v
         if(draw)a.geometry_seen=true;
     }
     OSTime begin=OSGetSystemTime();
-    if(!hal_nv2a_frame(plan,render,overlay,&p)){
+    /* No pointers to commands or guest memory survive the fence. Retain
+     * the WHB color attachment for at most one contiguous present. */
+    static unsigned last_rear,holds;
+    static const void *last_image;
+    bool clean=plan.drc_view==HAL_VIEW_AUXILIARY&&!extra&&!(plan.overlay&&ov);
+    const void *keep=clean&&p.frame.rear_pose&&p.frame.rear_repeat&&
+        last_rear==hal_gx2_frames()?last_image:NULL;
+    last_image=NULL;
+    if(!hal_gx2_frame_retain(plan,render,ov?overlay:NULL,&p,keep)){
         p.errors++;
         while(p.frame.runs){
             MeshRun *run=p.frame.runs;p.frame.runs=run->next;
             run->next=unfenced;unfenced=run;
         }
-    }else if(p.frame.rear_pose&&plan.drc_view==HAL_VIEW_AUXILIARY){
+    }else if(p.frame.rear_rendered&&!p.errors&&clean){
+        last_image=WHBGfxGetDRCColourBuffer()->surface.image;
+        last_rear=hal_gx2_frames();
+    }else if(keep&&!p.errors&&keep==WHBGfxGetDRCColourBuffer()->surface.image){
+        if(xr_telemetry_note&&!(holds++%120))
+            xr_telemetry_note("telemetry=gx2_rear_hold frame=%u source=%u",hal_gx2_frames(),last_rear);
+    }
+    if(!p.errors&&p.frame.rear_pose&&plan.drc_view==HAL_VIEW_AUXILIARY){
         /* A second set of pointer-only hits belongs to the DRC fence.
          * Clear the aliases before free_frame releases source bytes. */
         retire_textures(cache_limit);

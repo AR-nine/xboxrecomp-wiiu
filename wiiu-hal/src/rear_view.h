@@ -75,6 +75,19 @@ static inline void hal_rear_transform(const HalRearTransform *t,float out[4],con
     out[3]=hal_rear_dot(t->rows[2],v)+point*t->rows[2][3];
     out[2]=(out[3]-.15f*point)*(500.f/(500.f-.15f));
 }
+/* The original XYZRHW point has already been expanded into a 40-byte
+ * vertex quad. Rotate its centre only. Keep a screen-aligned footprint
+ * in the rear view and leave both UV and diffuse attributes intact. */
+static inline void hal_rear_sprite(const HalRearTransform *t,float *p){
+    float centre[4]={(p[0]+p[20])*.5f,(p[1]+p[21])*.5f,p[2],p[3]};
+    float dx=(p[20]-p[0])*.5f/p[3],dy=(p[1]-p[21])*.5f/p[3];
+    hal_rear_transform(t,centre,centre,1.f);
+    for(unsigned i=0;i<4;i++,p+=10){
+        p[0]=centre[0]+((i==1||i==2)?dx:-dx)*centre[3];
+        p[1]=centre[1]+(i>=2?-dy:dy)*centre[3];
+        p[2]=centre[2];p[3]=centre[3];
+    }
+}
 static inline void hal_rear_object(float out[16],const HalRearTransform *t,const float m[16]){
     for(unsigned j=0;j<4;j++){
         float col[4]={m[j],m[4+j],0,m[12+j]},v[4];

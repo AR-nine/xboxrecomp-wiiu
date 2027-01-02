@@ -37,6 +37,10 @@ void hal_gx2_shutdown(void);
 bool hal_gx2_owner(void);
 unsigned hal_gx2_rejected_calls(void);
 unsigned hal_gx2_frames(void);
+/* Only reuse a fenced auxiliary image from the immediately preceding
+ * frame. WHB still copies it to the next scan buffer and swaps both. */
+bool hal_gx2_frame_retain(HalFramePlan plan,HalDrawView draw,HalDrawOverlay overlay,
+                          void *context,const void *drc_image);
 unsigned hal_gx2_fault_code(void);
 bool hal_gx2_healthy(void);
 bool hal_gx2_sync(void);

@@ -412,6 +412,10 @@ static void clear_target(GX2ColorBuffer *c,GX2DepthBuffer *d){
         GX2_CLEAR_FLAGS_DEPTH|GX2_CLEAR_FLAGS_STENCIL);
 }
 bool hal_gx2_frame(HalFramePlan plan,HalDrawView draw,HalDrawOverlay overlay,void *ctx){
+    return hal_gx2_frame_retain(plan,draw,overlay,ctx,NULL);
+}
+bool hal_gx2_frame_retain(HalFramePlan plan,HalDrawView draw,HalDrawOverlay overlay,
+                          void *ctx,const void *drc_image){
     if(!hal_gx2_healthy()||in_frame)return false;
     in_frame=true;
     WHBGfxBeginRender();
@@ -428,13 +432,16 @@ bool hal_gx2_frame(HalFramePlan plan,HalDrawView draw,HalDrawOverlay overlay,voi
     WHBGfxFinishRenderTV();
     if(!hal_gx2_healthy())goto failed;
     WHBGfxBeginRenderDRC();
-    clear_target(WHBGfxGetDRCColourBuffer(),WHBGfxGetDRCDepthBuffer());
-    if(!hal_gx2_healthy())goto failed;
-    restore_view(drc.state);
-    view_color=WHBGfxGetDRCColourBuffer();view_depth=WHBGfxGetDRCDepthBuffer();view_context=drc.state;
-    bind_target(view_color,view_depth);
-    if(draw)draw(plan.drc_view,ctx);
-    if(plan.drc_view==HAL_VIEW_AUXILIARY&&plan.overlay&&overlay)overlay(ctx);
+    if(!frames||!drc_image||drc_image!=WHBGfxGetDRCColourBuffer()->surface.image||
+       plan.drc_view!=HAL_VIEW_AUXILIARY||(plan.overlay&&overlay)){
+        clear_target(WHBGfxGetDRCColourBuffer(),WHBGfxGetDRCDepthBuffer());
+        if(!hal_gx2_healthy())goto failed;
+        restore_view(drc.state);
+        view_color=WHBGfxGetDRCColourBuffer();view_depth=WHBGfxGetDRCDepthBuffer();view_context=drc.state;
+        bind_target(view_color,view_depth);
+        if(draw)draw(plan.drc_view,ctx);
+        if(plan.drc_view==HAL_VIEW_AUXILIARY&&plan.overlay&&overlay)overlay(ctx);
+    }
     if(!hal_gx2_healthy())goto failed;
     WHBGfxFinishRenderDRC();
     if(!frames)hal_gx2_stage("GX2SwapScanBuffers.begin");
