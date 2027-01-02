@@ -1807,6 +1807,33 @@ static unsigned replay_mesh(const XrIndexedDraw *d,bool *ok){
 static unsigned port_batch(const uint8_t *src,unsigned avail,uint32_t tag,bool *ok){
     XrNativeBatch b;
     if(!native_draws||!xr_native_batch(tag,src,avail,&b))return 0;
+    /* Complete non-indexed effect packet. The envelope proved the
+     * 16-bit vertex range. Preserve the last hardware range register. */
+    if(tag==XR_NATIVE_ARRAY_TAG&&!g.prim&&packet_kelvin(0)&&b.count<=NV_MAX_INDICES){
+        uint64_t begin=OSGetSystemTime();
+        immediate=false;g.prim=b.prim;g.inline_count=0;
+        g.idx_count=b.count;
+#pragma GCC unroll 4
+        for(unsigned i=0;i<b.count;i++)g.idx[i]=(uint16_t)(b.arg+i);
+        unsigned tail=(b.count-1)&~255u;
+        unsigned last=(b.arg+tail)|(((b.count-1)&255)<<24);
+        subs[0].value[0x1810/4]=device->pgraph.regs[0x1810/4]=last;
+        subs[0].valid[0x1810/4]=1;
+        xr_telemetry_nv_kelvin_stream(0,0x1810,b.arg|((b.count<256?b.count-1:255)<<24),1+tail/256);
+        subs[0].value[0x17fc/4]=device->pgraph.regs[0x17fc/4]=b.prim;
+        subs[0].valid[0x17fc/4]=1;
+        *ok=finish_primitive(subs);
+        xr_profile_method(1,OSGetSystemTime()-begin);
+        xr_telemetry_nv_kelvin_stream(0,0x17fc,b.prim,1+*ok);
+        if(!*ok){
+            log_draw_rejected(subs,"end",g.prim);
+            xr_telemetry_nv_method(0,0x97,0x17fc,0,false,false);
+            return b.words;
+        }
+        subs[0].value[0x17fc/4]=device->pgraph.regs[0x17fc/4]=0;
+        g.prim=g.idx_count=g.inline_count=0;
+        goto submitted;
+    }
     *ok=xr_nv2a_method(device,0,0x17fc,b.prim);
     if(*ok&&tag==XR_NATIVE_INLINE_TAG){
         unsigned n=b.arg*b.count;
@@ -1820,6 +1847,7 @@ static unsigned port_batch(const uint8_t *src,unsigned avail,uint32_t tag,bool *
         }
     }
     if(*ok)*ok=xr_nv2a_method(device,0,0x17fc,0);
+submitted:
     if(*ok){
         static unsigned issued[2];
         unsigned count=++issued[tag==XR_NATIVE_INLINE_TAG];
