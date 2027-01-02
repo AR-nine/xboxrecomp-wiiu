@@ -165,10 +165,23 @@ static bool group_ok(const WHBGfxShaderGroup *group){
                                           GX2_TESSELLATION_MODE_DISCRETE)&&
         program_ok(fs->program,fs->size,NULL);
 }
+#include "hal/wii_remote.h"
 int main(void){
     WHBProcInit();bool gx=hal_gx2_init();WHBGfxShaderGroup shader={0};bool loaded=gx&&hal_xr_shader_load(&shader);
     unsigned checks=0,fail=0,stress_frames=0; char failures[1024]={0}; size_t flen=0; uint64_t stress_ms=0;
 #define CHECK(x) do{checks++;if(!(x)){fail++;if(flen<sizeof failures-1)flen+=snprintf(failures+flen,sizeof failures-flen,"%u:%s\n",__LINE__,#x);}}while(0)
+    {
+        KPADStatus k={0};const uint32_t *map=NULL;uint32_t held=0;float axes[4]={0},lt=0,rt=0;
+        k.extensionType=WPAD_EXT_CLASSIC;
+        k.classic.hold=WPAD_CLASSIC_BUTTON_ZR|WPAD_CLASSIC_BUTTON_L|WPAD_CLASSIC_BUTTON_A;
+        k.classic.leftStick.x=-.5f;k.classic.rightStick.y=.75f;
+        CHECK(hal_wii_controls(&k,&map,&held,axes,&lt,&rt));
+        CHECK(lt==1&&rt==1&&axes[0]==-.5f&&axes[3]==.75f&&(held&map[8]));
+        k.classic.hold=WPAD_CLASSIC_BUTTON_ZL|WPAD_CLASSIC_BUTTON_R;
+        CHECK(hal_wii_controls(&k,&map,&held,axes,&lt,&rt)&&lt==1&&rt==1);
+        k.classic.hold=0;k.classic.leftTrigger=.25f;k.classic.rightTrigger=.5f;
+        CHECK(hal_wii_controls(&k,&map,&held,axes,&lt,&rt)&&lt==.25f&&rt==.5f);
+    }
     HalGX2Triangle triangle[2]={{0}};
     CHECK(gx&&hal_gx2_boot_triangle(triangle));
     CHECK(hal_gx2_frames()==0&&hal_gx2_healthy());

@@ -1,4 +1,5 @@
 #include "hal/input_wiiu.h"
+#include "hal/wii_remote.h"
 
 #include <coreinit/mutex.h>
 #include <coreinit/time.h>
@@ -115,7 +116,6 @@ bool hal_input_xid_report(void *context,uint8_t out[20]){
     bool valid=false;const uint32_t *map=NULL;
     static const uint32_t vmap[]={VPAD_BUTTON_UP,VPAD_BUTTON_DOWN,VPAD_BUTTON_LEFT,VPAD_BUTTON_RIGHT,VPAD_BUTTON_PLUS,VPAD_BUTTON_MINUS,VPAD_BUTTON_STICK_L,VPAD_BUTTON_STICK_R,VPAD_BUTTON_A,VPAD_BUTTON_B,VPAD_BUTTON_X,VPAD_BUTTON_Y,VPAD_BUTTON_R,VPAD_BUTTON_L};
     static const uint32_t pmap[]={WPAD_PRO_BUTTON_UP,WPAD_PRO_BUTTON_DOWN,WPAD_PRO_BUTTON_LEFT,WPAD_PRO_BUTTON_RIGHT,WPAD_PRO_BUTTON_PLUS,WPAD_PRO_BUTTON_MINUS,WPAD_PRO_BUTTON_STICK_L,WPAD_PRO_BUTTON_STICK_R,WPAD_PRO_BUTTON_A,WPAD_PRO_BUTTON_B,WPAD_PRO_BUTTON_X,WPAD_PRO_BUTTON_Y,WPAD_PRO_BUTTON_R,WPAD_PRO_BUTTON_L};
-    static const uint32_t cmap[]={WPAD_CLASSIC_BUTTON_UP,WPAD_CLASSIC_BUTTON_DOWN,WPAD_CLASSIC_BUTTON_LEFT,WPAD_CLASSIC_BUTTON_RIGHT,WPAD_CLASSIC_BUTTON_PLUS,WPAD_CLASSIC_BUTTON_MINUS,0,0,WPAD_CLASSIC_BUTTON_A,WPAD_CLASSIC_BUTTON_B,WPAD_CLASSIC_BUTTON_X,WPAD_CLASSIC_BUTTON_Y,WPAD_CLASSIC_BUTTON_ZR,WPAD_CLASSIC_BUTTON_ZL};
     if(!second&&vp.valid){
         remote_channel[0]=-1;
         const VPADStatus *s=&vp.data;map=vmap;hold=s->hold;latch=hal_button_latch_read(&vp.latch);
@@ -126,9 +126,8 @@ bool hal_input_xid_report(void *context,uint8_t out[20]){
         if(s->extensionType==WPAD_EXT_PRO_CONTROLLER){map=pmap;hold=s->pro.hold;
             sticks[0]=s->pro.leftStick.x;sticks[1]=s->pro.leftStick.y;sticks[2]=s->pro.rightStick.x;sticks[3]=s->pro.rightStick.y;
             lt=(hold&WPAD_PRO_BUTTON_ZL)!=0;rt=(hold&WPAD_PRO_BUTTON_ZR)!=0;
-        }else if(s->extensionType==WPAD_EXT_CLASSIC){map=cmap;hold=s->classic.hold;
-            sticks[0]=s->classic.leftStick.x;sticks[1]=s->classic.leftStick.y;sticks[2]=s->classic.rightStick.x;sticks[3]=s->classic.rightStick.y;
-            lt=s->classic.leftTrigger;rt=s->classic.rightTrigger;
+        }else if(hal_wii_controls(s,&map,&hold,sticks,&lt,&rt)){
+            /* Both XID ports use the same mapping. */
         }else if(second){
             static const uint32_t remote[]={WPAD_BUTTON_UP,WPAD_BUTTON_DOWN,WPAD_BUTTON_LEFT,WPAD_BUTTON_RIGHT,
                 WPAD_BUTTON_PLUS,WPAD_BUTTON_MINUS,0,0,WPAD_BUTTON_A,WPAD_BUTTON_B,WPAD_BUTTON_1,WPAD_BUTTON_2,0,0};
