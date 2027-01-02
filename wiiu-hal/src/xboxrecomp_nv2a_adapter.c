@@ -93,7 +93,7 @@ typedef struct {
 } Geometry;
 enum { GEO_SLOTS=2048,GEO_LIMIT=16*1024*1024 };
 static Geometry sectors[GEO_SLOTS];
-static unsigned geo_bytes,geo_hits,geo_fills,geo_fetch;
+static unsigned geo_bytes,geo_hits,geo_fills,geo_fetch,early_hits;
 typedef struct Cmd {
     Geometry *resident;
     Movie *movie;
@@ -231,8 +231,12 @@ static bool resident_mesh(Cmd *c,const void *vertices,const uint16_t *ids){
     Geometry *g=&sectors[slot],*other=g+1;
     /* The single producer borrowed this exact allocation during the
      * current draw. The indices were compared in the lookup. */
-    if(g->run&&g->run->data==src)goto borrowed;
-    if(other->run&&other->run->data==src){g=other;goto borrowed;}
+    if(other->run&&other->run->data==src)g=other;
+    if(g->run&&g->run->data==src){
+        ++early_hits;
+        ++geo_hits;
+        goto pin;
+    }
     if(other->signature==hash && (g->signature!=hash ||
        (other->run&&other->vc==c->vc&&other->ic==c->ic&&
         same_vertex_bytes(other->run->data,src,vb)&&!memcmp(other->run->data+off,ids,ib))))
@@ -242,7 +246,6 @@ static bool resident_mesh(Cmd *c,const void *vertices,const uint16_t *ids){
         g=other;
     if(g->run&&g->vc==c->vc&&g->ic==c->ic&&
        same_vertex_bytes(g->run->data,src,vb)&&!memcmp(g->run->data+off,ids,ib)){
-borrowed:
         ++geo_hits;
     }else{
         /* Admit only repeat candidates. A one-frame effect should not
@@ -265,12 +268,13 @@ borrowed:
         DCFlushRange(run->data,run->used);
         g->vc=c->vc;g->ic=c->ic;g->layout=c->fetch_id>>1;g->dirty=true;++geo_fills;
     }
+pin:
     atomic_fetch_add_explicit(&g->refs,1,memory_order_relaxed);
     c->resident=g;c->run=g->run;c->vertices=g->run->data;c->indices=c->vertices+off;
     c->base_vertex=c->view=0;c->native=true;
     if(xr_telemetry_note&&!((geo_hits+geo_fills)&8191u))
-        xr_telemetry_note("telemetry=gx2_resident hits=%u fills=%u bytes=%u guest_fetch=%u",
-                          geo_hits,geo_fills,geo_bytes,geo_fetch);
+        xr_telemetry_note("telemetry=gx2_resident hits=%u fills=%u bytes=%u guest_fetch=%u early_hits=%u",
+                          geo_hits,geo_fills,geo_bytes,geo_fetch,early_hits);
     return true;
 }
 static void release_runs(MeshRun *run){
@@ -3726,7 +3730,10 @@ bool hal_xr_nv2a_present(HalFramePlan plan,HalDrawView extra,HalDrawOverlay ov,v
         retire_textures(cache_limit);
     }
     if(p.matrix_draws&&!(hal_gx2_frames()%60))hal_nv2a_uniform_stats();
-    if(xr_telemetry_note&&p.matrix_draws&&(!(hal_gx2_frames()%60)||p.errors))
+    /* A 60-frame sample alone can permanently alias the alternating
+     * rear refresh. Sample the paired frame when it has real work. */
+    if(xr_telemetry_note&&p.matrix_draws&&(!(hal_gx2_frames()%60)||p.errors||
+       (p.rear_vertices&&hal_gx2_frames()%60==1)))
         xr_telemetry_note("telemetry=gx2_stream32 frame=%u ready=%u draws=%u vertices=%u cpu_matrix_draws=%u cpu_matrix_vertices=%u errors=%u raster=%u matrix_gpu=%u screen_gpu=%u sprites_gpu=%u rear_gpu=%u",
             hal_gx2_frames(),(unsigned)stream_ready,p.raw_draws,p.raw_vertices,
             p.matrix_draws-p.raw_draws-p.raster_draws,p.matrix_vertices-p.raw_vertices-p.raster_vertices,p.errors,
