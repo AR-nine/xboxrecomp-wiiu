@@ -28,12 +28,68 @@ typedef enum { EVENT, SEMAPHORE, TIMER, FILE_OBJECT, LINK_OBJECT, THREAD_OBJECT,
 /* One host open per mounted raw image. Lifetime is guarded by nt->lock.
  * Each NT file object retains its own cursor, including across shared opens. */
 typedef struct {OSMutex lock;int fd;unsigned users;bool writable;} RawDisk;
+#include "xr_cafe_platform.h"
+/* Read-only media only. The worker never holds an NT lock, guest pointer or
+ * the demand fd. A completed window is immutable until the next request. */
+typedef struct {
+    OSEvent request,ready;
+    XrThread *thread;
+    int fd;
+    off_t start;
+    size_t valid;
+    bool pending,stop;
+    unsigned hits;
+    unsigned char data[256*1024];
+} Ahead;
+static atomic_uint archive_count;
+static int archive_worker(void *ctx){
+    Ahead *a=ctx;
+    for(;;){
+        OSWaitEvent(&a->request);
+        if(a->stop)return 0;
+        ssize_t n=lseek(a->fd,a->start,SEEK_SET)<0?-1:read(a->fd,a->data,sizeof a->data);
+        a->valid=n>0?(size_t)n:0;
+        OSSignalEvent(&a->ready);
+    }
+}
+static Ahead *archive_open(const char *path){
+    if(atomic_fetch_add(&archive_count,1)<3){
+        Ahead *a=calloc(1,sizeof *a);
+        if(a){
+            a->fd=open(path,O_RDONLY);
+            if(a->fd>=0){
+                OSInitEvent(&a->request,FALSE,OS_EVENT_MODE_AUTO);
+                OSInitEvent(&a->ready,FALSE,OS_EVENT_MODE_AUTO);
+                a->thread=xr_thread_start_affinity(archive_worker,a,65536,18,OS_THREAD_ATTRIB_AFFINITY_CPU0);
+                if(a->thread)return a;
+                close(a->fd);
+            }
+            free(a);
+        }
+    }
+    atomic_fetch_sub(&archive_count,1);return NULL;
+}
+static void archive_close(Ahead *a){
+    if(!a)return;
+    if(a->pending)OSWaitEvent(&a->ready);
+    a->stop=true;OSSignalEvent(&a->request);
+    xr_thread_join(&a->thread,NULL);
+    close(a->fd);free(a);atomic_fetch_sub(&archive_count,1);
+}
+static bool archive_hit(Ahead *a,int fd,off_t pos,void *dst,size_t n){
+    if(a->pending){OSWaitEvent(&a->ready);a->pending=false;}
+    if(pos<0||pos<a->start||n>a->valid||(size_t)(pos-a->start)>a->valid-n||
+       pos>LONG_MAX-(long)n||lseek(fd,pos+n,SEEK_SET)<0)return false;
+    memcpy(dst,a->data+(pos-a->start),n);
+    if(!(a->hits++&127))xr_telemetry_note("telemetry=archive_hit offset=%u bytes=%u hits=%u",(unsigned)pos,(unsigned)n,a->hits);
+    return true;
+}
 typedef struct Object {
     Kind kind; unsigned refs, granted_access, share;bool read_only_volume; OSMutex lock; XrMemory *shadow_mem;uint32_t shadow_va;
     union { struct { bool manual,signaled; } event;
             struct { uint32_t count,max; } sem;
             struct { bool manual,signaled,active;uint64_t due,period;uint32_t dpc; } timer;
-            struct { int fd; unsigned access; RawDisk *disk; off_t cursor; bool wavebank; uint32_t reads; char path[PATH_CAP]; } file;struct {DIR *dir;char path[PATH_CAP],pattern[256],pending[256];bool started,eof;uint32_t index;} directory;char target[PATH_CAP];struct {OSThread *host;uint32_t key;int32_t base,increment;bool done,alerted[2];OSEvent *start_gate;bool *start_cancel;} thread;struct {OSThread *owner;uint32_t owner_key,depth;bool abandoned;struct Object *next;} mutant; } u;
+            struct { int fd; unsigned access; RawDisk *disk; off_t cursor; bool wavebank,archive; Ahead *ahead; uint32_t reads; char path[PATH_CAP]; } file;struct {DIR *dir;char path[PATH_CAP],pattern[256],pending[256];bool started,eof;uint32_t index;} directory;char target[PATH_CAP];struct {OSThread *host;uint32_t key;int32_t base,increment;bool done,alerted[2];OSEvent *start_gate;bool *start_cancel;} thread;struct {OSThread *owner;uint32_t owner_key,depth;bool abandoned;struct Object *next;} mutant; } u;
 } Object;
 typedef struct Waiter { struct Waiter *next; OSEvent wake; bool granted,all,alertable; unsigned count,mode;OSThread *host; Object *objects[XR_NT_MAX_WAIT]; XrNtStatus result; } Waiter;
 typedef struct { Object *obj; uint32_t generation,key; } Slot;
@@ -67,7 +123,7 @@ static Object *thread_for_host(XrNt *nt,OSThread *host);
 static Object *make_object(Kind kind){
     Object *o=xr_boot_calloc("object",1,sizeof *o);if(o){o->kind=kind;o->refs=1;OSInitMutex(&o->lock);}return o;
 }
-static void drop_locked(Object *o){if(--o->refs==0){if(o->kind==FILE_OBJECT){if(!o->u.file.disk||!--o->u.file.disk->users)close(o->u.file.fd);}else if(o->kind==DIRECTORY_OBJECT&&o->u.directory.dir)closedir(o->u.directory.dir);free(o);}}
+static void drop_locked(Object *o){if(--o->refs==0){if(o->kind==FILE_OBJECT){archive_close(o->u.file.ahead);if(!o->u.file.disk||!--o->u.file.disk->users)close(o->u.file.fd);}else if(o->kind==DIRECTORY_OBJECT&&o->u.directory.dir)closedir(o->u.directory.dir);free(o);}}
 static void release(XrNt *nt,Object *o){OSLockMutex(&nt->lock);drop_locked(o);OSUnlockMutex(&nt->lock);}
 static XrHandle handle_for(unsigned i,const Slot *s){return (s->generation<<8)|(i+1);}
 static Slot *find_handle(XrNt *nt,XrHandle h){unsigned i=h&255u;if(!i||i>SLOTS)return NULL;Slot *s=&nt->slot[i-1];return s->obj&&!s->key&&handle_for(i-1,s)==h?s:NULL;}
@@ -627,6 +683,8 @@ XrNtStatus xr_nt_create_file_shared_ex(XrNt *nt,const char *guest,unsigned acces
     /* Truncate a validated open file, not an unverified path or directory. */
     if(truncate&&exists&&ftruncate(fd,0)){r=from_errno(errno);goto failed;}
     const char *ext=strrchr(path,'.');
+    o->u.file.archive=o->read_only_volume && ext && (!strcasecmp(ext,".rws")||!strcasecmp(ext,".bgd")||
+        !strcasecmp(ext,".bgv")||!strcasecmp(ext,".txd"));
     o->u.file.wavebank=ext && !strcasecmp(ext,".xwb");
     o->u.file.fd=fd;o->u.file.access=access;o->granted_access=access;o->share=share;memcpy(o->u.file.path,path,strlen(path)+1);
     r=insert(nt,o,0,out);if(r)goto failed;
@@ -672,6 +730,15 @@ static XrNtStatus transfer(XrNt *nt,XrHandle h,void *buf,size_t n,const int64_t 
         if((off||disk)&&lseek(o->u.file.fd,start,SEEK_SET)<0)r=from_errno(errno);
         else{
             size_t total=0;
+            if(o->u.file.archive&&n&&!writing){
+                o->u.file.ahead=archive_open(o->u.file.path);
+                o->u.file.archive=false;
+            }
+            Ahead *ahead=o->u.file.ahead;
+            if(ahead&&n){
+                if(!off)start=lseek(o->u.file.fd,0,SEEK_CUR);
+                if(archive_hit(ahead,o->u.file.fd,start,buf,n))total=n;
+            }
             while(total<n){
                 ssize_t got=writing?write(o->u.file.fd,(uint8_t *)buf+total,n-total):
                                     read(o->u.file.fd,(uint8_t *)buf+total,n-total);
@@ -680,6 +747,12 @@ static XrNtStatus transfer(XrNt *nt,XrHandle h,void *buf,size_t n,const int64_t 
                 total+=(size_t)got;
             }
             if(done)*done=total;
+            if(ahead&&n&&!r&&n==total&&start>=0&&start<=LONG_MAX-(long)n){
+                off_t end=start+(off_t)n;
+                if(end<ahead->start||(size_t)(end-ahead->start)>=ahead->valid){
+                    ahead->start=end;ahead->pending=true;OSSignalEvent(&ahead->request);
+                }
+            }
             if(!writing && o->u.file.wavebank){
                 unsigned seq=++o->u.file.reads;
                 if(seq==1 || !(seq&63u) || r || total!=n)

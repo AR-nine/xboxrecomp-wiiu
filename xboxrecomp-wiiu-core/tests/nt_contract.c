@@ -47,6 +47,19 @@ int main(void){
     CHECK(xr_ke_set_event(nt,0x1000,&prev)==XR_NT_OK&&!prev);CHECK(xr_ke_wait_for_single_object(nt,0x1000,&poll)==XR_NT_OK);
     CHECK(xr_ke_reset_event(nt,0x1000,&prev)==XR_NT_OK&&prev);CHECK(xr_ke_wait_for_single_object(nt,0x1000,&poll)==XR_NT_TIMEOUT);
     CHECK(xr_ke_remove_event(nt,0x1000)==XR_NT_OK);CHECK(xr_ke_wait_for_single_object(nt,0x1000,&poll)==XR_NT_INVALID_HANDLE);
+    snprintf(path,sizeof path,"%s/xr-nt-ahead.rws",root);
+    FILE *ar=fopen(path,"wb");CHECK(ar!=NULL);
+    if(ar){
+        for(int i=0;i<8192;i++)fputc(i&255,ar);
+        fclose(ar);
+        CHECK(xr_nt_create_file(nt,"D:\\xr-nt-ahead.rws",XR_FILE_READ,XR_FILE_OPEN,&h)==XR_NT_OK);
+        unsigned char chunk[1024];size_t got;int64_t seek=9;
+        CHECK(xr_nt_read_file(nt,h,chunk,17,NULL,&got)==XR_NT_OK&&got==17);
+        CHECK(xr_nt_read_file(nt,h,chunk,sizeof chunk,NULL,&got)==XR_NT_OK&&got==1024&&chunk[0]==17&&chunk[1023]==16);
+        CHECK(xr_nt_read_file(nt,h,chunk,9,&seek,&got)==XR_NT_OK&&chunk[0]==9);
+        CHECK(xr_nt_close(nt,h)==XR_NT_OK);
+        unlink(path);
+    }
     snprintf(path,sizeof path,"%s/xr-nt-test.bin",root);unlink(path);
     CHECK(xr_nt_create_file(nt,"T:\\xr-nt-test.bin",XR_FILE_READ,XR_FILE_OPEN,&h)==XR_NT_NAME_NOT_FOUND);
     CHECK(xr_nt_create_file(nt,"T:\\xr-nt-test.bin",XR_FILE_READ|XR_FILE_WRITE,XR_FILE_CREATE,&h)==XR_NT_OK);
