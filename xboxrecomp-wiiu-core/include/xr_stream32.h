@@ -174,3 +174,27 @@ static __attribute__((noinline,unused)) bool xr_stream32_gather(uint32_t *restri
     }
     return true;
 }
+
+/* Compare only bytes consumed by the fetch program. The producer has
+ * checked the plane spans and index bounds. Never trust an address or
+ * a sampled signature as evidence that a guest mesh stayed immutable. */
+static inline bool xr_xbox_matches(const uint8_t *resident,const XrIndexedPlanes *p,
+        const uint16_t *order,unsigned low,unsigned n,unsigned layout){
+    const uint32_t fog=xr_stream32_le(p->fog|0xff000000u);
+    if(!layout||layout>3)return false;
+    for(unsigned i=0;i<n;i++,resident+=32){
+        const uint8_t *src=p->pos+(order[i]-low)*p->pos_stride;
+        uint32_t diff=0;
+#pragma GCC unroll 8
+        for(unsigned k=0;k<8;k++){
+            uint32_t x,y;
+            memcpy(&x,resident+4*k,4);
+            if(k==7)y=fog;
+            else if(layout==1&&k==6)y=0;
+            else memcpy(&y,src+4*k,4);
+            diff|=x^y;
+        }
+        if(diff)return false;
+    }
+    return true;
+}

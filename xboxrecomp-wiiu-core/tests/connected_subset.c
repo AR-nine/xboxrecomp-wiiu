@@ -208,6 +208,15 @@ static void stream32_test(void){
         bytes[shift+27]=0x7f;
         CHECK(!xr_xbox_snapshot(actual,&moved,order,65533,3,2));
     }
+    CHECK(xr_xbox_matches((uint8_t *)actual,&ip,order,65533,3,2));
+    for(unsigned byte=0;byte<sizeof inter;byte++){
+        inter[byte/28][byte%28]^=1;
+        CHECK(!xr_xbox_matches((uint8_t *)actual,&ip,order,65533,3,2));
+        inter[byte/28][byte%28]^=1;
+    }
+    ip.fog^=1;
+    CHECK(!xr_xbox_matches((uint8_t *)actual,&ip,order,65533,3,2));
+    ip.fog^=1;
     ip.normal_stride++;
     CHECK(!xr_xbox_layout(&ip));
     ip.normal_stride--;
