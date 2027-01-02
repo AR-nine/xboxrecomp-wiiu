@@ -81,6 +81,7 @@ static void poll_locked(unsigned channel){
                 hold|=data.nunchuk.hold;trigger|=data.nunchuk.trigger;
                 a=WPAD_BUTTON_B;
             }
+            if(data.extensionType==WPAD_EXT_CORE)a=WPAD_BUTTON_B;
             kp[channel].data=data;kp[channel].valid=true;
             hal_button_latch_update(&kp[channel].latch,buttons(hold,a,start),buttons(trigger,a,start));
         }else if(err!=KPAD_ERROR_NO_SAMPLES&&err!=KPAD_ERROR_BUSY){kp[channel].valid=false;kp[channel].latch=(HalButtonLatch){0};}
@@ -131,15 +132,7 @@ bool hal_input_xid_report(void *context,uint8_t out[20]){
         if(s->extensionType==WPAD_EXT_PRO_CONTROLLER){map=pmap;hold=s->pro.hold;
             sticks[0]=s->pro.leftStick.x;sticks[1]=s->pro.leftStick.y;sticks[2]=s->pro.rightStick.x;sticks[3]=s->pro.rightStick.y;
             lt=(hold&WPAD_PRO_BUTTON_ZL)!=0;rt=(hold&WPAD_PRO_BUTTON_ZR)!=0;
-        }else if(hal_wii_controls(s,&map,&hold,sticks,&lt,&rt)){
-            /* Both XID ports use the same mapping. */
-        }else if(second){
-            static const uint32_t remote[]={WPAD_BUTTON_UP,WPAD_BUTTON_DOWN,WPAD_BUTTON_LEFT,WPAD_BUTTON_RIGHT,
-                WPAD_BUTTON_PLUS,WPAD_BUTTON_MINUS,0,0,WPAD_BUTTON_A,WPAD_BUTTON_B,WPAD_BUTTON_1,WPAD_BUTTON_2,0,0};
-            map=remote;hold=s->hold;
-            sticks[0]=(float)!!(hold&WPAD_BUTTON_RIGHT)-(float)!!(hold&WPAD_BUTTON_LEFT);
-            rt=!!(hold&WPAD_BUTTON_2);lt=!!(hold&WPAD_BUTTON_1);
-        }else continue;
+        }else if(!hal_wii_controls(s,&map,&hold,sticks,&lt,&rt))continue;
         remote_channel[second?1:0]=(int)i;
         latch=hal_button_latch_read(&kp[i].latch);valid=true;
     }

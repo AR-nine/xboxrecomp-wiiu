@@ -187,6 +187,15 @@ int main(void){
         CHECK(rt==1&&lt==1&&(held&map[4])&&(held&map[10])&&!(held&map[8]));
         k.hold=WPAD_BUTTON_B;k.nunchuk.hold=0;
         CHECK(hal_wii_controls(&k,&map,&held,axes,&lt,&rt)&&!lt&&!rt&&(held&map[8]));
+        k=(KPADStatus){.extensionType=WPAD_EXT_CORE,.hold=WPAD_BUTTON_A|WPAD_BUTTON_2|WPAD_BUTTON_UP};
+        k.acc.y=.07f;
+        CHECK(hal_wii_controls(&k,&map,&held,axes,&lt,&rt)&&!axes[0]&&rt&&!lt&&(held&map[10])&&(held&map[2]));
+        k.hold=WPAD_BUTTON_1|WPAD_BUTTON_B;k.acc.y=-.8f;
+        CHECK(hal_wii_controls(&k,&map,&held,axes,&lt,&rt)&&axes[0]==-1&&lt&&!rt&&(held&map[8]));
+        CHECK(hal_remote_steer(.4f)>.49f&&hal_remote_steer(.4f)<.51f);
+        CHECK(hal_remote_steer(-.4f)==-hal_remote_steer(.4f)&&hal_remote_steer(1.f)==1.f);
+        k.extensionType=0xff;
+        CHECK(!hal_wii_controls(&k,&map,&held,axes,&lt,&rt));
     }
     HalGX2Triangle triangle[2]={{0}};
     CHECK(gx&&hal_gx2_boot_triangle(triangle));
