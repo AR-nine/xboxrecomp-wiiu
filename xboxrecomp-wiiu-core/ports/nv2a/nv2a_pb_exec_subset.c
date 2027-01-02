@@ -631,6 +631,37 @@ static void map_indices(const XrIndexedDraw *draw,IndexedMesh *mesh){
     }
     if(draw->indices&1)mesh_index(mesh,i,draw->odd,tag);
 }
+/* Rigid, reflected and deformed passes often share topology but never
+ * share evaluated vertices. Store only the source IDs and dense mapping.
+ * PFIFO serialization protects these slots. Copy the mapping on a hit,
+ * since flat shading and primitive expansion may edit the scratch IDs. */
+static void map_atomic(const XrIndexedDraw *draw,IndexedMesh *mesh){
+    typedef struct {unsigned count,odd; IndexedMesh ids;uint16_t original[XR_INDEX_LIMIT];} Topology;
+    static Topology cache[128];
+    static unsigned hits,misses;
+    unsigned n=draw->indices;
+    if(draw->runs!=1||n<24||n>XR_INDEX_LIMIT){map_indices(draw,mesh);return;}
+    unsigned bytes=(n&~1u)*2;
+    const uint8_t *p=draw->pairs[0];
+    unsigned key=(stream_word(p)^stream_word(p+bytes-4)^(n*31u)) * 2654435761u;
+    Topology *t=cache+(key>>25);
+    if(t->count==n&&t->odd==draw->odd&&!memcmp(t->original,p,bytes)){
+        mesh->low=t->ids.low;mesh->high=t->ids.high;mesh->unique=t->ids.unique;
+        memcpy(mesh->ordered,t->ids.ordered,2*mesh->unique);
+        memcpy(mesh->dense,t->ids.dense,2*n);
+        for(unsigned j=0;j<n;j++)g.idx[j]=mesh->ordered[mesh->dense[j]];
+        hits++;
+    }else{
+        map_indices(draw,mesh);
+        memcpy(t->original,p,bytes);
+        memcpy(t->ids.ordered,mesh->ordered,2*mesh->unique);
+        memcpy(t->ids.dense,mesh->dense,2*n);
+        t->ids.low=mesh->low;t->ids.high=mesh->high;t->ids.unique=mesh->unique;
+        t->count=n;t->odd=draw->odd;misses++;
+    }
+    if(!((hits+misses)&16383u))
+        xr_telemetry_note("telemetry=gx2_topology hits=%u misses=%u",hits,misses);
+}
 static bool prepare_streams(const VertexAttr *attrs,const IndexedMesh *mesh){
     unsigned low=65535,high=0;
     if(!g.idx_count)return false;
@@ -1919,7 +1950,7 @@ static unsigned indexed_draw(const uint8_t *src,unsigned avail,uint32_t native,b
     XrIndexedDraw draw;
     if(native){
         if(!native_draws || !xr_native_view(src,avail,&draw))return 0;
-        if(g.prim || (v.mode&3)!=2 || !packet_kelvin(0))return replay_mesh(&draw,ok);
+        if(g.prim || ((v.mode&3)!=2&&(v.mode&3)!=0) || !packet_kelvin(0))return replay_mesh(&draw,ok);
     }else if(g.prim || (v.mode&3)!=2 || !packet_kelvin(0) ||
              !xr_indexed_view(src,avail,&draw))return 0;
     Subchannel *s=subs;
@@ -1927,7 +1958,8 @@ static unsigned indexed_draw(const uint8_t *src,unsigned avail,uint32_t native,b
      * before END. Commit the original shadow values, including on errors. */
     static IndexedMesh mesh;
     uint64_t begin=OSGetSystemTime();
-    map_indices(&draw,&mesh);
+    if(native)map_atomic(&draw,&mesh);
+    else map_indices(&draw,&mesh);
     uint64_t pack=OSGetSystemTime()-begin;
     unsigned last=draw.runs-1;
     uint32_t last_pair=stream_word(draw.pairs[last]+4*(draw.lengths[last]-1));
@@ -1953,6 +1985,11 @@ static unsigned indexed_draw(const uint8_t *src,unsigned avail,uint32_t native,b
     }
     s->value[0x17fc/4]=device->pgraph.regs[0x17fc/4]=0;
     g.prim=g.idx_count=g.inline_count=0;
+    if(native&&v.shader_prog==0x61){
+        static unsigned glass,paint;
+        if(xr_vsh_cube_exact(v.shader_prog,g.blend_enable,v.atest_enable))glass++;else paint++;
+        if(!((glass+paint)&2047u))xr_telemetry_note("telemetry=gx2_vehicle cube_exact=%u cube_opaque=%u",glass,paint);
+    }
     if(native && (++native_submitted==1 || !(native_submitted&16383u)))
         xr_telemetry_note("telemetry=gx2_direct submitted=%u prim=%u count=%u",native_submitted,draw.primitive,draw.indices);
     routes[native?4:5]++;
