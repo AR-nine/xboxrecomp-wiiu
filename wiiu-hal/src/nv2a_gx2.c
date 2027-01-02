@@ -284,7 +284,11 @@ bool hal_nv2a_draw_aligned(const HalNvMesh *m,const WHBGfxShaderGroup *shader,
     bool same_vs=same_mode&&cache.vs==vs;
     bool same_ps=same_mode&&cache.ps==shader->pixelShader;
     if(!same_mode)GX2SetShaderMode(shader->vertexShader->mode);
-    if(!same_mode||cache.shader!=shader)GX2SetFetchShader(&shader->fetchShader);
+    /* Combiner views share an immutable fetch program. Include its
+     * register image as well as its address in the identity check. */
+    if(!same_mode||!cache.shader||(cache.shader!=shader&&
+       memcmp(&cache.shader->fetchShader,&shader->fetchShader,sizeof shader->fetchShader)))
+        GX2SetFetchShader(&shader->fetchShader);
     if(!same_vs)GX2SetVertexShader(vs);
     if(!same_ps)GX2SetPixelShader(shader->pixelShader);
     bool transform=clip&&!identity;

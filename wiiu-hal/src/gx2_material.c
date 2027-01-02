@@ -191,12 +191,15 @@ bool hal_gx2_prepare_cube(const HalGX2Texture faces[6],bool rewritten){
 void hal_gx2_texture_bind(const HalGX2Texture *t,unsigned unit){
     if(!hal_gx2_owner()||!t||!t->valid)return;
     if(unit>=HAL_GX2_FACE_FIRST+HAL_GX2_FACE_COUNT){GX2SetPixelTexture(&t->texture,unit);GX2SetPixelSampler(&t->sampler,unit);return;}
+    bool image=!last_bound_tex[unit].valid||memcmp(&last_bound_tex[unit].image,&t->texture,sizeof t->texture);
+    bool sampler=!last_bound_tex[unit].valid||memcmp(&last_bound_tex[unit].sampler,&t->sampler,sizeof t->sampler);
+    if(!image&&!sampler)return;
     if(unit>=HAL_GX2_FACE_FIRST)++cube_epoch;
-    if(!last_bound_tex[unit].valid||memcmp(&last_bound_tex[unit].image,&t->texture,sizeof t->texture)){
+    if(image){
         GX2SetPixelTexture(&t->texture,unit);
         last_bound_tex[unit].image=t->texture;
     }
-    if(!last_bound_tex[unit].valid||memcmp(&last_bound_tex[unit].sampler,&t->sampler,sizeof t->sampler)){
+    if(sampler){
         GX2SetPixelSampler(&t->sampler,unit);
         last_bound_tex[unit].sampler=t->sampler;
     }
