@@ -8,7 +8,7 @@
 typedef bool (*XrNv2aPacketSink)(uint32_t sub,uint32_t method,const uint8_t *src,
                                 uint32_t count,uint32_t *shadow);
 const uint8_t *xr_nv2a_snapshot(NV2AState *,const uint8_t *,uint32_t);
-void xr_nv2a_snapshot_ready(NV2AState *);
+void xr_nv2a_snapshot_ready(NV2AState *,const uint8_t *,uint32_t,uint32_t,bool (*)(const uint8_t *,unsigned));
 /* Draw returns zero without side effects when it does not own the
  * packet. A committed draw includes its END, even on submission error. */
 typedef unsigned (*XrNv2aDrawSink)(const uint8_t *,unsigned,uint32_t,bool *);

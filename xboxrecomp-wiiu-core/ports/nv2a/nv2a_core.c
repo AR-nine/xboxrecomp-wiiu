@@ -1122,6 +1122,9 @@ typedef struct {
     uint32_t address,value,capacity;
     uint8_t *copy;
     bool released,quit;
+    const uint8_t *base,*captured;
+    uint32_t end,limit,bytes;
+    XrNv2aLinearCheck check;
 } DmaJob;
 /* Register only if CPU1 has not yet released the source. Every signal
  * has exactly one waiter and is consumed before this slot is reused. */
@@ -1143,6 +1146,7 @@ typedef struct XrDmaQueue {
     XrThread *thread;
     uint32_t next;
     uint64_t released_at,async_ticks;
+    unsigned ahead;
     XrNvWorkerStats stats;
 } XrDmaQueue;
 static bool write_locked(void *,uint32_t,unsigned,uint64_t);
@@ -1234,6 +1238,7 @@ const uint8_t *xr_nv2a_snapshot(NV2AState *d,const uint8_t *src,uint32_t size){
     XrDmaQueue *q=d->queue;
     DmaJob *job=q?q->current:NULL;
     if(!job||job->released||!size||size>2u*1024*1024)return NULL;
+    if(job->captured==src&&job->bytes==size)return job->copy;
     if(size>job->capacity){
         unsigned capacity=(size+65535u)&~65535u;
         uint8_t *p=realloc(job->copy,capacity);
@@ -1243,9 +1248,11 @@ const uint8_t *xr_nv2a_snapshot(NV2AState *d,const uint8_t *src,uint32_t size){
     memcpy(job->copy,src,size);
     return job->copy;
 }
-void xr_nv2a_snapshot_ready(NV2AState *d){
+void xr_nv2a_snapshot_ready(NV2AState *d,const uint8_t *ram,uint32_t end,
+                            uint32_t limit,XrNv2aLinearCheck check){
     XrDmaQueue *q=d->queue;
     DmaJob *job=q->current;
+    job->base=ram;job->end=end;job->limit=limit;job->check=check;
     job->released=true;
     q->stats.snapshots++;
     q->released_at=OSGetSystemTime();
@@ -1261,6 +1268,21 @@ static bool bus_read(void *ctx,uint32_t addr,unsigned n,uint64_t *v){
     OSUnlockMutex(&q->submit);
     return ok;
 }
+/* The last acknowledged linear tail cannot rebind subchannels. While
+ * CPU1 owns it, CPU2 can freeze a consecutive range within the same
+ * physical aperture. GET and reference reads still drain in FIFO order.
+ * Never speculate through a jump, a fence or a change of DMA mapping. */
+static bool queue_ahead(DmaJob *prev,DmaJob *job,uint32_t address,uint32_t put){
+    if(!prev||!prev->released||prev->address!=address||prev->value!=prev->end||
+       put<=prev->end||put>prev->limit||put>XR_KERNEL_DATA_BASE||(put&3))return false;
+    uint32_t n=put-prev->end;
+    if(n<64||n>job->capacity||!prev->check)return false;
+    const uint8_t *src=prev->base+prev->end;
+    memcpy(job->copy,src,n);
+    if(!prev->check(job->copy,n))return false;
+    job->captured=src;job->bytes=n;
+    return true;
+}
 static bool bus_write(void *ctx,uint32_t addr,unsigned n,uint64_t v){
     NV2AState *d=ctx;
     XrDmaQueue *q=d?d->queue:NULL;
@@ -1270,14 +1292,17 @@ static bool bus_write(void *ctx,uint32_t addr,unsigned n,uint64_t v){
     if(n==4&&addr>=USER_BASE&&addr<USER_BASE+32*0x10000u&&
        (addr&0xffff)==NV_USER_DMA_PUT){
         DmaJob *job=&q->jobs[q->next];
-        /* This is the OTHER slot: its intervening successor has already
-         * acknowledged, so no worker can still touch it. */
+        /* One accepted slot plus at most one frozen slot in flight. */
+        if(q->pending)wait_snapshot(q->pending);
+        job->captured=NULL;
+        bool ahead=queue_ahead(q->pending,job,addr,(uint32_t)v);
         __atomic_store_n(&job->ack,0,__ATOMIC_RELAXED);
         __atomic_store_n(&job->completion,0,__ATOMIC_RELAXED);
         job->address=addr;job->value=(uint32_t)v;
         q->next^=1;
         OSSignalEvent(&job->ready);
-        wait_snapshot(job);
+        if(!ahead)wait_snapshot(job);
+        else if(!(q->ahead++&1023u))xr_telemetry_note("telemetry=nv2a_ahead puts=%u bytes=%u",q->ahead,job->bytes);
         q->pending=job;
     }else{
         drain_submitted(q);

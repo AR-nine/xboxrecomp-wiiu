@@ -34,8 +34,8 @@ try_release:
         if(copy&&check(copy,put-get)){
             /* No branches or embedded writes. Rebase within the snapshot
              * without ever forming a pointer before its allocation. */
+            xr_nv2a_snapshot_ready(d,ram,put,relative?put:hi,check);
             retries=0;ram=copy;put-=get;get=lo=0;hi=put;
-            xr_nv2a_snapshot_ready(d);
         }
     }
     while(get!=put||called){uint32_t w;r=fetch(mem,ram,&get,lo,hi,budget,&n,&w);if(r)break;
