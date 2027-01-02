@@ -14,6 +14,20 @@ static inline void hal_kelvin_clip_rows(float dst[16],const float r[4][4],
         dst[12+k]=w;
     }
 }
+/* The UI emitter supplies native dwords after its ordered snapshot.
+ * XY(Z)(RHW), packed diffuse and UV are tightly contiguous. */
+static inline bool hal_hud_vertex(float out[10],const uint32_t *src,unsigned dim){
+    if(dim<2||dim>4)return false;
+    out[2]=0.f;out[3]=1.f;
+    memcpy(out,src,dim*4);
+    memcpy(out+4,src+dim+1,8);
+    for(unsigned j=0;j<6;j++){
+        uint32_t word;
+        memcpy(&word,out+j,4);
+        if((word&0x7f800000u)==0x7f800000u||(j==3&&!(word&0x7f800000u)))return false;
+    }
+    return true;
+}
 static inline float hal_kelvin_dp4(const float *r,const float *v){
     return r[0]*v[0]+r[1]*v[1]+r[2]*v[2]+r[3]*v[3];
 }

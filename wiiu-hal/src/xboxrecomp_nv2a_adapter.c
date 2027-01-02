@@ -1453,6 +1453,30 @@ static void submit_draw(const struct nv2a_pb_draw *d,const float rows[4][4],
         }
         goto vertices_ready;
     }
+    /* Bypass generic per-attribute conversion for a complete dense
+     * rectangle/strip. Never read holes from a sparse indexed list. */
+    if(!packed&&c->raster&&!rows&&!four&&!direct&&!twice&&rc==RC_MODULATE&&
+       d->inline_data&&d->inline_buf&&uv_slot==9&&c->ic==c->vc&&!lo){
+        const VertexAttr *p=d->attr,*col=p+3,*uv=p+9;
+        unsigned dim=p->size,words=dim+3;
+        if(p->type==2&&dim>=2&&dim<=4&&p->offset==0&&p->stride==words*4&&
+           col->type==0&&col->size==4&&col->offset==dim*4&&col->stride==p->stride&&
+           uv->type==2&&uv->size==2&&uv->offset==dim*4+4&&uv->stride==p->stride&&
+           d->inline_bytes==words*4*c->vc){
+            unsigned i=0;
+            for(;i<c->vc&&d->idx[i]==i;i++){
+                const uint32_t *src=d->inline_buf+i*words;
+                float *out=(float *)(c->vertices+i*40);
+                if(!hal_hud_vertex(out,src,dim))goto fail;
+                nv2a_rc_unpack(src[dim],out+6);
+            }
+            if(i==c->vc){
+                static unsigned hud;
+                if(xr_telemetry_note&&!(hud++&8191u))xr_telemetry_note("telemetry=gx2_hud draws=%u dim=%u",hud,dim);
+                goto vertices_ready;
+            }
+        }
+    }
     for(unsigned i=0;i<(packed?c->vc:c->ic);i++){
         unsigned j=packed?i:d->idx[i]-lo;
         float p[4],uv[4],col[4]={1,1,1,1};

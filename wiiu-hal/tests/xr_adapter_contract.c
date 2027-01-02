@@ -346,6 +346,13 @@ int main(void){
         /* Both native layouts preserve all finite words and stop at the
          * last active lane. A NaN or infinity in any used lane rejects it. */
         float lanes[20]={-0.f,0x1.fffffep+127f,-0x1.fffffep+127f,1.f,-.25f};
+        for(unsigned dim=2;dim<=4;dim++){
+            uint32_t src[7]={0};float out[10];
+            src[0]=0x3f800000;src[3]=0x40000000;src[dim]=0xffffffff;
+            src[dim+1]=0x3f000000;src[dim+2]=0;
+            CHECK(hal_hud_vertex(out,src,dim)&&out[0]==1.f&&out[3]==(dim==4?2.f:1.f)&&out[4]==.5f&&out[5]==0);
+            src[dim+1]=0x7f800000;CHECK(!hal_hud_vertex(out,src,dim));
+        }
         uint8_t native[80],corners[160];
         CHECK(hal_kelvin_sprite(corners,lanes));
         for(unsigned i=0;i<4;i++){
