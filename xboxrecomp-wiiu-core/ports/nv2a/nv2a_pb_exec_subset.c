@@ -1024,6 +1024,12 @@ retry_program:
     }
     /* Native vehicle passes already have first-use order and the exact
      * dense remap, including on retry after a skin palette miss. */
+    /* Non-mesh streams discover unique IDs as they go. Reserve an upper
+     * bound without committing it. Only triangle lists/strips keep the
+     * original index count through topology conversion. */
+    if(!unique&&!mesh&&compact&&*accelerated&&xr_vsh_extended(matrix)&&
+       hal_xr_stream80_reserve&&(d->prim==5||d->prim==6))
+        direct=hal_xr_stream80_reserve(d->idx_count,d->idx_count);
     const bool ordered=compact&&mesh;
     if(!unique)for(unsigned i=0;i<(ordered?mesh->unique:d->idx_count);i++){
         unsigned index,dst_index;
@@ -1050,11 +1056,11 @@ retry_program:
             }
         }
         if(*accelerated&&xr_vsh_extended(matrix)){
-            uint32_t *dst=program_vertices+20*dst_index;
+            uint32_t *dst=(direct?direct:program_vertices)+20*dst_index;
             bool ok=(matrix->skinned||matrix->light==XR_LIGHT_CUBE)?xr_vsh_skin_pack(matrix,v.c,input,dst):
                                       xr_vsh_effect_pack(matrix,input,fog,dst);
             if(!ok){
-                *accelerated=false;unique=0;count=0;
+                direct=NULL;*accelerated=false;unique=0;count=0;
                 goto retry_program;
             }
             continue;
