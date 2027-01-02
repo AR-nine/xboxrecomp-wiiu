@@ -911,7 +911,7 @@ static bool program_batch(struct nv2a_pb_draw *d,VertexAttr attrs[16],bool flat,
      * on the full-precision skinned mesh path. A missing shader simply
      * retains the exact CPU evaluator. */
     if(*accelerated&&xr_vsh_extended(matrix)&&
-       ((matrix->skinned&&((v.shader_prog!=0x61&&v.shader_prog!=1)||interpolate_fog))||
+       (((matrix->skinned||matrix->light==XR_LIGHT_CUBE)&&((v.shader_prog!=0x61&&v.shader_prog!=1)||interpolate_fog))||
         !hal_xr_skin_draw||!hal_xr_skin_ready||!hal_xr_skin_ready(backend)||
         !stream32_params(matrix,interpolate_fog,params)))*accelerated=false;
     /* Constant writes are disabled. Memoize pure shader invocations only
@@ -1008,7 +1008,7 @@ retry_program:
                     return false;
                 }
             }
-            bool ok=matrix->skinned?xr_vsh_skin_pack(matrix,v.c,input,base+20*i):
+            bool ok=(matrix->skinned||matrix->light==XR_LIGHT_CUBE)?xr_vsh_skin_pack(matrix,v.c,input,base+20*i):
                                       xr_vsh_effect_pack(matrix,input,fog,base+20*i);
             if(!ok){
                 *accelerated=false;count=0;
@@ -1041,7 +1041,7 @@ retry_program:
         }
         if(*accelerated&&xr_vsh_extended(matrix)){
             uint32_t *dst=program_vertices+20*remap[i];
-            bool ok=matrix->skinned?xr_vsh_skin_pack(matrix,v.c,input,dst):
+            bool ok=(matrix->skinned||matrix->light==XR_LIGHT_CUBE)?xr_vsh_skin_pack(matrix,v.c,input,dst):
                                       xr_vsh_effect_pack(matrix,input,fog,dst);
             if(!ok){
                 *accelerated=false;unique=0;count=0;

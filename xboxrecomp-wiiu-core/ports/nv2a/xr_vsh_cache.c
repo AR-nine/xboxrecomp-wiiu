@@ -513,7 +513,18 @@ bool xr_vsh_effect_pack(const XrMatrixPlan *m,const float v[][4],const float *fo
  * partially prepared draw. Unusual W, invalid addresses and exceptional
  * arithmetic fall back to the original program before submission. */
 bool xr_vsh_skin_pack(const XrMatrixPlan *m,const float c[][4],const float v[][4],uint32_t dst[20]){
-    if(!m->skinned || v[0][3]!=1.f || v[2][3]!=1.f)return false;
+    if(v[0][3]!=1.f || v[2][3]!=1.f)return false;
+    /* Use the full-float Latte lighting path for rigid objects too.
+     * Identity palette rows keep the original CMP normal and avoid the
+     * second packed normal conversion on reflective windows. */
+    if(!m->skinned){
+        if(m->light!=XR_LIGHT_CUBE)return false;
+        float rigid[20]={v[0][0],v[0][1],v[0][2],v[2][2],v[9][0],v[9][1],
+                         1,0,0,0, 0,1,0,0, v[2][0],v[2][1], 0,0,1,0};
+        for(unsigned i=0;i<20;i++)if(!(fabsf(rigid[i])<0x1p25f))return false;
+        memcpy(dst,rigid,sizeof rigid);
+        return true;
+    }
     unsigned address[2];
     for(unsigned i=0;i<2;i++){
         float x=v[4][i]+.001f;

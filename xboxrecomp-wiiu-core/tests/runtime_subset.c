@@ -141,6 +141,12 @@ static void test_directional_vsh(void){
         XrMatrixPlan cube={0};
         float (*k)[4]=cube.effects;
         cube.light=XR_LIGHT_CUBE;
+        float rigid[16][4]={{2,3,4,1}, {0}, {-.25f,.5f,.75f,1}};
+        uint32_t lanes[20];
+        CHECK(xr_vsh_extended(&cube)&&xr_vsh_skin_pack(&cube,NULL,rigid,lanes));
+        float expected[20]={2,3,4,.75f,0,0,1,0,0,0,0,1,0,0,-.25f,.5f,0,0,1,0};
+        CHECK(!memcmp(lanes,expected,sizeof lanes));
+        rigid[0][3]=0;CHECK(!xr_vsh_skin_pack(&cube,NULL,rigid,lanes));
         CHECK(!xr_vsh_stream_allowed(&cube,0x61));
         CHECK(!xr_vsh_stream_allowed(&cube,0x21));
         CHECK(!xr_vsh_stream_allowed(&matrix,0x61));

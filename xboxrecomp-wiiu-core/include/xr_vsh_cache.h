@@ -26,7 +26,7 @@ bool xr_vsh_lower(const XrVshProgram *,const float c[][4],XrMatrixPlan *);
 /* Evaluate a recognized lighting family, preserving the NV2A D0 and T1
  * outputs independently of clip position. */
 static inline bool xr_vsh_extended(const XrMatrixPlan *m){
-    return m->skinned||m->light>=XR_LIGHT_DIFFUSE;
+    return m->skinned||m->light==XR_LIGHT_CUBE||m->light>=XR_LIGHT_DIFFUSE;
 }
 bool xr_vsh_effect_pack(const XrMatrixPlan *,const float input[][4],const float *fog,uint32_t dst[20]);
 bool xr_vsh_skin_pack(const XrMatrixPlan *,const float c[][4],const float input[][4],uint32_t dst[20]);

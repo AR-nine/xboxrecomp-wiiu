@@ -2614,13 +2614,20 @@ static bool rear_mesh(const Cmd *c){
  * indexed vertices, never sparse padding, and count each batch once.
  * This tests frustum membership, not visibility after occlusion. */
 static bool rear_inside(const Cmd *c,const float *matrix,unsigned stride){
-    if(c->skin)return false;
+    /* Identity palettes retain object-space position in the first
+     * three lanes. Skinned vertices require a separate bone transform. */
+    if(c->skin&&!c->extra[5])return false;
     for(unsigned j=0;j<c->ic;j+=1+c->ic/32){
         unsigned i=((const uint16_t *)c->indices)[j]-c->base_vertex;
         if(i>=c->vc)continue;
         const uint8_t *v=c->vertices+(size_t)i*stride;
         float p[4];
-        if(c->raw){
+        if(c->skin){
+            const float *f=(const float *)v;
+            float pos[4]={f[0],f[1],f[2],1};
+            float sk[4]={hal_kelvin_dp4(f+6,pos),hal_kelvin_dp4(f+10,pos),hal_kelvin_dp4(f+16,pos),1};
+            hal_kelvin_clip(p,matrix,sk);
+        }else if(c->raw){
             float pos[4]={0,0,0,1};
             for(unsigned k=0;k<3;k++){
                 uint32_t bits;memcpy(&bits,v+4*k,4);
